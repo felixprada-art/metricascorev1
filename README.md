@@ -1921,11 +1921,10 @@ flowchart TD
 
 ---
 
-### 7.41. Laboratorio QA: Comparador de Paridad A/B en Ventana Dividida (50% / 50%)
+### 7.41. Laboratorio QA: Sistema de Comparación de Data según Tipo de CSV Descargado (Ventana Dividida 50% / 50%)
 - **Selección Interfazada en Tarjetas de Sprint (`ProductSprintsView.vue`)**:
   - Casilla de selección compacta ubicada en la esquina superior izquierda de cada tarjeta (`✓ #1` y `✓ #2`).
-  - Iluminación unificada en color rojo de alto contraste (`border-2 !border-rose-500 ring-2 ring-rose-500/70 bg-[#221319]/95 shadow-[0_0_34px_rgba(244,63,94,0.35)]`) para ambos Sprints seleccionados, manteniendo la columna derecha limpia para `Ir al Sprint →` y `Configurar Sprint`.
-  - Botón superior `🧪 Comparativa (X/2)` con contador reactivo y realce neón.
+  - Iluminación unificada en color rojo de alto contraste (`border-2 !border-rose-500 ring-2 ring-rose-500/70 bg-[#221319]/95 shadow-[0_0_34px_rgba(244,63,94,0.35)]`) para ambos Sprints seleccionados, manteniendo la columna derecha limpia para `Ir al Sprint →` y `Configurar Sprint` y el botón de acción `🧪 Comparativa (2/2)` en su estilo cian original.
   - **Atajo inteligente para 2 Sprints**: Si el portafolio tiene exactamente 2 Sprints cargados, al pulsar `🧪 Comparativa` se seleccionan automáticamente colocando `SOLO VISIBLES` a la izquierda (Parte 1) y `TODAS LAS COLUMNAS` a la derecha (Parte 2), abriendo el comparador directo.
 - **Motor Analítico Puro en Memoria de Solo Lectura (`sprintParityComparator.js`)**:
   - Opera sobre clones en memoria (`loadSprintParitySnapshotReadOnly`) con **cero escrituras** en `localStorage` o Cloud Firestore y sin mutar stores globales.
@@ -1934,19 +1933,22 @@ flowchart TD
     - `🟢 100% Paridad Funcional`: Métricas y clasificaciones idénticas.
     - `🟡 Variación Esperada`: Diferencias explicadas exclusivamente por metadatos ausentes en el CSV (ej. Tags, Fechas secundarias).
     - `🔴 Discrepancia en KPIs / Clasificación`: Incongruencias en conteos o asignación de categorías de tareas.
-- **Modal Panorámico con Acordeones Desplegables (`SprintParityLabModal.vue`)**:
+- **Modal Panorámico con Acordeones Desplegables y Jerarquía Tipográfica Estilizada (`SprintParityLabModal.vue`)**:
   - Vista sincronizada 50% / 50% Lado a Lado (`Parte 1` vs. `Parte 2`).
+  - **Jerarquía tipográfica ligera y limpia**: Títulos de tarjetas, subtítulos y números de KPIs estilizados con pesos ligeros (`font-medium` y `font-normal`) y tonos suaves (`text-slate-300` y `text-slate-400`) sobre escala mínima `text-sm`, evitando números recargados o saturación de negritas.
   - **Siempre visible arriba**: Semáforo global, cabecera de ambos Sprints y el bloque completo de los **9 KPIs Calculados** con badges de variación `Δ Delta` y filtro `"Ver Solo Diferencias"` vs `"Ver Todos"`.
   - **Acordeones colapsables (cerrados por defecto)**:
     1. `1. Cobertura de Campos Operativos del CSV` (mostrando conteo de diferencias y ocupación exacta `X/Total filas`).
     2. `3. Distribución de Carga por Desarrollador` (con detalle de desarrolladores y variaciones en tareas, HUs, bugs o puntos limpios).
     3. `4. Desglose Paralelo de Tareas por Task ID` (alineadas por ID o título normalizado de respaldo, con buscador reactivo al expandir).
 - **Exportación Directa en Archivo Markdown Dividido (`.md`)**:
-  - Botón principal de descarga `📥 Descargar Markdown Dividido (.md)` que genera y descarga el archivo directamente.
+  - Botón único de exportación `📥 Descargar Markdown Dividido (.md)` (sin botón redundante de portapapeles) que genera y descarga el archivo directamente.
   - Estructura del reporte en 3 partes completas para auditoría técnica:
     - `# PARTE 1: REPORTE SPRINT 1 — [Nombre] ([Formato])`
     - `# PARTE 2: REPORTE SPRINT 2 — [Nombre] ([Formato])`
     - `# PARTE 3: CRUCE DE DIFERENCIAS E INCONGRUENCIAS (PARTE 1 vs. PARTE 2)` (tabla comparativa de KPIs con causas detectadas, listado de `Task ID` con discrepancia de clasificación y listado de `Task ID` con variaciones en `Status`, `Assignee`, `Parent ID`, `Complejidad`, `Fechas` o `Tags`).
+- **Puntos de Respaldo Local en Git**:
+  - Etiquetas y ramas locales de respaldo: `sistema-comparacion-data-tipo-csv-listo` (`backup/sistema-comparacion-data-tipo-csv-listo`), `readme-actualizado-comparativa-csv-descarga` y `comparativas-auditoria-sprints-tipo-csv-funcionando`.
 
 ---
 
