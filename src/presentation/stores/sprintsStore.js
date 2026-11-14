@@ -14,9 +14,111 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { FirestorePortfolioRepository } from '../../infrastructure/firebase/FirestorePortfolioRepository.js'
+import {
+  compressForLocalCache,
+  decompressFromFirestore,
+  decompressFromLocalCache
+} from '../../infrastructure/compression/PayloadCompressionService.js'
+import { reprocessStoredSprintRows } from '../../infrastructure/csv/CsvIngestionAdapter.js'
+import { runAllAdvancedMetrics } from '../../application/metrics/MetricsEngineOrchestrator.js'
 import { useUsersStore } from './usersStore.js'
 
 const LOCAL_STORAGE_SPRINTS_KEY = 'epic_sprints_v1'
+const LOCAL_CACHE_SPRINT_KEY_PREFIX = 'epic_v1_sprint_utf16:'
+
+/**
+ * Re-evalúa en caliente las filas CSV almacenadas de un Sprint y sobreescribe
+ * cualquier resumen congelado (`metrics`, `progress`, `rowCount`) con las reglas vigentes.
+ *
+ * @param {Object} sprint - Entidad Sprint
+ * @returns {boolean} `true` si las métricas fueron actualizadas
+ */
+function rehydrateSprintSummaryMetricsInPlace(sprint) {
+  if (!sprint || !sprint.id || !sprint.hasCsvDataset) return false
+
+  try {
+    let rawRows = null
+    let sprintLabel = sprint.detectedSprintName || sprint.name || sprint.id
+
+    if (typeof localStorage !== 'undefined') {
+      const cachedUtf16 = localStorage.getItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${sprint.id}`)
+      if (cachedUtf16) {
+        const decompressed = decompressFromLocalCache(cachedUtf16)
+        if (decompressed && Array.isArray(decompressed.prunedRows) && decompressed.prunedRows.length > 0) {
+          rawRows = decompressed.prunedRows
+          sprintLabel = decompressed.sprintName || sprintLabel
+        }
+      }
+    }
+
+    if (!rawRows && sprint.compressedDatasetBase64) {
+      const unpacked = decompressFromFirestore(sprint.compressedDatasetBase64)
+      if (unpacked && Array.isArray(unpacked.prunedRows) && unpacked.prunedRows.length > 0) {
+        rawRows = unpacked.prunedRows
+        sprintLabel = unpacked.sprintName || sprintLabel
+      }
+    }
+
+    if (!rawRows || rawRows.length === 0) return false
+
+    const freshRows = reprocessStoredSprintRows(rawRows, {
+      targetSprintName: sprintLabel
+    })
+    if (freshRows.length === 0) return false
+
+    // Persistir las filas re-hidratadas en el caché local UTF-16 para lectura en 0ms
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const utf16 = compressForLocalCache({
+          sprintId: sprint.id,
+          sprintName: sprintLabel,
+          prunedRows: freshRows
+        })
+        if (utf16) {
+          localStorage.setItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${sprint.id}`, utf16)
+        }
+      } catch {}
+    }
+
+    const advanced = runAllAdvancedMetrics(freshRows, {
+      sprintId: sprint.id,
+      sprintName: sprintLabel
+    })
+    const execSummary = advanced?.executiveSummary || {}
+
+    const nextProgress = Math.min(
+      100,
+      Math.max(0, Math.round(Number(execSummary.completionRatePercent || 0)))
+    )
+    const nextMetrics = {
+      total: freshRows.length,
+      totalSubtitle: `${Number(execSummary.completedTasksCount || 0)} completadas`,
+      qa: Number(execSummary.totalBugsCount || 0),
+      qaSubtitle: 'Bugs detectados',
+      gitFlow: `${Number(execSummary.netCleanWeightedPoints || 0)} pts`,
+      gitFlowSubtitle: `${Number(execSummary.weightedEffectivenessPercent || 0)}% efectividad`,
+      velocity: Number(execSummary.approvedWeightedPoints || 0)
+    }
+
+    const changed =
+      sprint.progress !== nextProgress ||
+      sprint.rowCount !== freshRows.length ||
+      sprint.metrics?.total !== nextMetrics.total ||
+      sprint.metrics?.totalSubtitle !== nextMetrics.totalSubtitle ||
+      sprint.metrics?.qa !== nextMetrics.qa ||
+      sprint.metrics?.gitFlow !== nextMetrics.gitFlow ||
+      sprint.metrics?.gitFlowSubtitle !== nextMetrics.gitFlowSubtitle ||
+      sprint.metrics?.velocity !== nextMetrics.velocity
+
+    sprint.rowCount = freshRows.length
+    sprint.progress = nextProgress
+    sprint.metrics = nextMetrics
+    return changed
+  } catch (err) {
+    console.warn('Error re-hidratando métricas de sprint en caliente:', err)
+    return false
+  }
+}
 
 function readLocalSprints() {
   try {
@@ -60,6 +162,11 @@ function readLocalSprints() {
               s.metrics.gitFlow = '0 pts'
               s.metrics.gitFlowSubtitle = 'Por definir'
               s.metrics.velocity = 0
+              wasModified = true
+            }
+          }
+          if (s.hasCsvDataset) {
+            if (rehydrateSprintSummaryMetricsInPlace(s)) {
               wasModified = true
             }
           }
@@ -134,6 +241,8 @@ export const useSprintsStore = defineStore('sprints', () => {
                     s.metrics.gitFlowSubtitle = 'Capacidad estimada'
                     s.metrics.velocity = 0
                   }
+                } else if (s.hasCsvDataset) {
+                  rehydrateSprintSummaryMetricsInPlace(s)
                 }
                 if (s.detectedSprintName && String(s.detectedSprintName).trim() && s.name !== s.detectedSprintName) {
                   s.name = String(s.detectedSprintName).trim()
@@ -440,6 +549,59 @@ export const useSprintsStore = defineStore('sprints', () => {
     }
   }
 
+  /**
+   * Re-evalúa en memoria todos los sprints existentes que posean CSV cargado
+   * sin borrar portafolios ni sprints, sobreescribiendo cualquier métrica congelada.
+   */
+  function recomputeAllSprintsMetricsInMemory() {
+    let updatedCount = 0
+    const nextList = sprints.value.map((s) => {
+      if (!s || !s.hasCsvDataset) return s
+      const clone = { ...s, metrics: { ...(s.metrics || {}) } }
+      if (rehydrateSprintSummaryMetricsInPlace(clone)) {
+        updatedCount++
+      }
+      return clone
+    })
+    sprints.value = nextList
+    persistLocally()
+    return updatedCount
+  }
+
+  /**
+   * Sincroniza en caliente el resumen ejecutivo calculado desde la vista de métricas
+   * sobre el objeto Sprint en memoria y localStorage.
+   */
+  function syncSprintLiveExecutiveSummary(sprintId, execSummary, rowCount) {
+    if (!sprintId || !execSummary) return
+    const idx = sprints.value.findIndex((s) => s.id === sprintId)
+    if (idx === -1) return
+
+    const current = sprints.value[idx]
+    const totalRows = Number(rowCount || current.rowCount || 0)
+    const nextProgress = Math.min(
+      100,
+      Math.max(0, Math.round(Number(execSummary.completionRatePercent || 0)))
+    )
+    const nextMetrics = {
+      total: totalRows,
+      totalSubtitle: `${Number(execSummary.completedTasksCount || 0)} completadas`,
+      qa: Number(execSummary.totalBugsCount || 0),
+      qaSubtitle: 'Bugs detectados',
+      gitFlow: `${Number(execSummary.netCleanWeightedPoints || 0)} pts`,
+      gitFlowSubtitle: `${Number(execSummary.weightedEffectivenessPercent || 0)}% efectividad`,
+      velocity: Number(execSummary.approvedWeightedPoints || 0)
+    }
+
+    sprints.value[idx] = {
+      ...current,
+      rowCount: totalRows,
+      progress: nextProgress,
+      metrics: nextMetrics
+    }
+    persistLocally()
+  }
+
   return {
     sprints,
     isLoading,
@@ -451,6 +613,8 @@ export const useSprintsStore = defineStore('sprints', () => {
     updateSprint,
     deleteSprint,
     flushAllSprints,
-    reorderSprints
+    reorderSprints,
+    recomputeAllSprintsMetricsInMemory,
+    syncSprintLiveExecutiveSummary
   }
 })

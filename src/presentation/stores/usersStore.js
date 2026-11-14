@@ -1083,10 +1083,28 @@ export const useUsersStore = defineStore('users', () => {
   async function syncDevelopersFromCsv(rows, sprintIdentifier, areaId = '') {
     if (!Array.isArray(rows) || rows.length === 0 || !sprintIdentifier) return []
 
-    // 1. Extraer todos los desarrolladores únicos del CSV (bilingüe y tolerante a variantes)
-    const discoveredDevs = new Set()
+    // 0. Recolectar todos los aprobadores MR del corte para no confundirlos con desarrolladores ejecutores en co-asignaciones
+    const allSprintMrApprovers = new Set()
     for (const row of rows) {
       if (!row || typeof row !== 'object') continue
+      const rawApproverCell =
+        row['Aprobador MR (users)'] || row['Aprobador MR'] || row['Aprobador'] || row.approver || ''
+      const rowApprovers = splitAssignees(rawApproverCell)
+        .map((a) => normalizePersonName(a))
+        .filter((a) => a && a !== 'sin asignar')
+      for (const normApp of rowApprovers) {
+        allSprintMrApprovers.add(normApp)
+      }
+    }
+
+    // 1. Extraer únicamente desarrolladores ejecutores de entregables medibles (excluyendo Épicas contenedoras y tareas fuera de alcance)
+    const discoveredDevs = new Set()
+    const discoveredNormDevs = new Set()
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue
+      if (row.isOfficialSprintTask === false) continue
+      if (row.isEpic === true || Number(row.descendantCount || 0) > 0) continue
+
       const raw =
         row['Assignee'] ||
         row['Personas asignadas'] ||
@@ -1098,19 +1116,48 @@ export const useUsersStore = defineStore('users', () => {
         row['Responsable']
       const assignees = splitAssignees(raw)
 
-      // Extraer Aprobador MR oficial de la fila para no auto-registrar revisores de PR en células de desarrollo
-      const rawApproverCell = row['Aprobador MR (users)'] || row['Aprobador MR'] || row['Aprobador'] || row.approver || ''
-      const rowApprovers = splitAssignees(rawApproverCell).map((a) => normalizePersonName(a)).filter((a) => a && a !== 'sin asignar')
+      const rawApproverCell =
+        row['Aprobador MR (users)'] || row['Aprobador MR'] || row['Aprobador'] || row.approver || ''
+      const rowApprovers = splitAssignees(rawApproverCell)
+        .map((a) => normalizePersonName(a))
+        .filter((a) => a && a !== 'sin asignar')
 
       for (const dev of assignees) {
         if (!dev || dev === 'Sin asignar' || dev.toLowerCase() === 'unassigned') continue
         const normDev = normalizePersonName(dev)
-        // Si hay múltiples asignados y este asignado es exclusivamente el Aprobador MR en ClickUp, no es un desarrollador ejecutor de esta célula
-        if (assignees.length > 1 && rowApprovers.includes(normDev)) {
+        // Si hay múltiples asignados y este asignado es Aprobador MR, no es ejecutor de la tarea
+        if (
+          assignees.length > 1 &&
+          (rowApprovers.includes(normDev) || allSprintMrApprovers.has(normDev))
+        ) {
           continue
         }
         discoveredDevs.add(dev.trim())
+        discoveredNormDevs.add(normDev)
       }
+    }
+
+    // Limpiar vinculaciones residuales en usuarios que solo fungieron como Aprobador MR o co-dueños de épica en este sprint
+    const allSprintKeys = getAllKeysForSprint(sprintIdentifier)
+    let cleanedStaleApprovers = false
+    for (const existingUser of users.value) {
+      if (!existingUser || !Array.isArray(existingUser.assignedSprints)) continue
+      const uNorm = normalizePersonName(existingUser.name)
+      if (!discoveredNormDevs.has(uNorm) && allSprintMrApprovers.has(uNorm)) {
+        const filteredSprints = existingUser.assignedSprints.filter((sp) => {
+          const spNorm = normalizeSprintKey(sp)
+          const spLower = String(sp).trim().toLowerCase()
+          return !allSprintKeys.some((k) => k === sp || k === spLower || (spNorm && k === spNorm))
+        })
+        if (filteredSprints.length !== existingUser.assignedSprints.length) {
+          existingUser.assignedSprints = filteredSprints
+          cleanedStaleApprovers = true
+        }
+      }
+    }
+    if (cleanedStaleApprovers) {
+      persistLocally()
+      syncUsersToAreasStore()
     }
 
     if (discoveredDevs.size === 0) return []

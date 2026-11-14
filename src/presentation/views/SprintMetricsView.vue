@@ -433,10 +433,17 @@ watch(
   async (newRows) => {
     if (hasRealSprintCsv.value && sprintId.value) {
       try {
-        await metricsStore.recalculateMetricsFromRows(newRows, {
+        const res = await metricsStore.recalculateMetricsFromRows(newRows, {
           sprintId: sprintId.value,
           sprintName: currentSprintName.value
         })
+        if (res?.executiveSummary) {
+          sprintsStore.syncSprintLiveExecutiveSummary(
+            sprintId.value,
+            res.executiveSummary,
+            newRows.length
+          )
+        }
       } catch (err) {
         console.warn('Error recalculando KPIs reactivamente:', err)
       }
@@ -482,10 +489,17 @@ async function hydrateActiveSprintIfNeeded() {
         productId.value
       ).catch((err) => console.warn('Error sincronizando usuarios en hidratación desde caché:', err))
     }
-    await metricsStore.recalculateMetricsFromRows(activeSprintRows.value, {
+    const res = await metricsStore.recalculateMetricsFromRows(activeSprintRows.value, {
       sprintId: targetHydrateSprintId,
       sprintName: currentSprintName.value
     })
+    if (res?.executiveSummary) {
+      sprintsStore.syncSprintLiveExecutiveSummary(
+        targetHydrateSprintId,
+        res.executiveSummary,
+        activeSprintRows.value.length
+      )
+    }
     return
   }
 
@@ -505,10 +519,17 @@ async function hydrateActiveSprintIfNeeded() {
           productId.value
         ).catch((err) => console.warn('Error sincronizando usuarios en hidratación desde Firestore:', err))
       }
-      await metricsStore.recalculateMetricsFromRows(activeSprintRows.value, {
+      const res = await metricsStore.recalculateMetricsFromRows(activeSprintRows.value, {
         sprintId: targetHydrateSprintId,
         sprintName: currentSprintName.value
       })
+      if (res?.executiveSummary) {
+        sprintsStore.syncSprintLiveExecutiveSummary(
+          targetHydrateSprintId,
+          res.executiveSummary,
+          activeSprintRows.value.length
+        )
+      }
     } catch (err) {
       console.warn('Error hidratando payload CSV comprimido desde Firestore:', err)
     }

@@ -30,6 +30,7 @@ import {
 } from '../infrastructure/compression/PayloadCompressionService.js'
 import {
   registerIngestionResetHook,
+  reprocessStoredSprintRows,
   resetGlobalIngestionState,
 } from '../infrastructure/csv/CsvIngestionAdapter.js'
 import {
@@ -245,8 +246,11 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
       try {
         const decompressed = decompressFromLocalCache(cachedUtf16)
         if (decompressed && Array.isArray(decompressed.prunedRows)) {
+          const reprocessedRows = reprocessStoredSprintRows(decompressed.prunedRows, {
+            targetSprintName: decompressed.sprintName,
+          })
           const reprofiled = profileDynamicSchema({
-            prunedRows: decompressed.prunedRows,
+            prunedRows: reprocessedRows,
             detectedSprintName: decompressed.sprintName,
           })
           const hydratedRecord = Object.freeze({
@@ -434,7 +438,15 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     lastReconciliationAudit.value = dataset.reconciliationAudit
 
     const metricsStore = useDynamicMetricsStore()
-    metricsStore.restoreCachedSprintMetricsIfAvailable(dataset.sprintId)
+    const restored = metricsStore.restoreCachedSprintMetricsIfAvailable(dataset.sprintId)
+    if (!restored && Array.isArray(dataset.prunedRows) && dataset.prunedRows.length > 0) {
+      metricsStore
+        .recalculateMetricsFromRows(dataset.prunedRows, {
+          sprintId: dataset.sprintId,
+          sprintName: dataset.sprintName,
+        })
+        .catch(() => {})
+    }
 
     return true
   }
@@ -455,9 +467,14 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     const unpacked = decompressFromFirestore(firestoreBase64Payload)
     if (!unpacked || !Array.isArray(unpacked.prunedRows)) return null
 
+    const targetSprintName = config?.sprintName || unpacked.sprintName
+    const reprocessedRows = reprocessStoredSprintRows(unpacked.prunedRows, {
+      targetSprintName,
+    })
+
     const profiled = profileDynamicSchema({
-      prunedRows: unpacked.prunedRows,
-      detectedSprintName: config?.sprintName || unpacked.sprintName,
+      prunedRows: reprocessedRows,
+      detectedSprintName: targetSprintName,
     })
 
     const record = commitDatasetBundleToState({

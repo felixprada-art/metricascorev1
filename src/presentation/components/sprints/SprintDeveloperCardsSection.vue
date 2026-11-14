@@ -51,6 +51,9 @@ import { enrichRowsWithHierarchy } from '../../../domain/schema/taskHierarchy.js
 import {
   compareDevelopersByWorkload,
   computeMaxDeveloperTasks,
+  computeTotalTeamAssignedTasks,
+  computeWorkloadSharePct,
+  computeWorkloadBarFillPct,
   isUnassignedAlert,
   resolveBarHeightPct
 } from '../../../domain/schema/developerOrdering.js'
@@ -168,17 +171,10 @@ const excludedDevelopersList = computed(() => {
 
 const excludedCount = computed(() => excludedDevelopersList.value.length)
 
-// Drag & Drop reactivo
-const customDevOrder = ref([])
-const draggedDevId = ref(null)
-const dragOverDevId = ref(null)
-
-// Orden manual (Drag & Drop): SOLO en memoria de la sesión actual. La regla maestra es el orden
-// descendente por carga de trabajo ("Sin asignar" al final). Nada se persiste entre recargas ni
-// se arrastra entre sprints: al recargar o cambiar de sprint se vuelve al orden por carga.
+// La regla maestra e inmutable es el orden descendente por carga de trabajo ("Sin asignar" al final).
+// Se purga cualquier clave heredada de orden manual en localStorage al montar el componente.
 const LEGACY_ORDER_KEY_PREFIX = 'epic_workload_cards_order_v'
 
-// Limpia las claves viejas de orden guardadas (v1 global, v2 por sprint) que ignoraban la regla
 function purgeLegacyOrderKeys() {
   try {
     const staleKeys = []
@@ -190,21 +186,9 @@ function purgeLegacyOrderKeys() {
   } catch {}
 }
 
-function resetToWorkloadOrder() {
-  customDevOrder.value = []
-}
-
 onMounted(() => {
   purgeLegacyOrderKeys()
-  resetToWorkloadOrder()
 })
-
-watch(
-  () => [props.sprintId, effectiveSprintKey.value],
-  () => {
-    resetToWorkloadOrder()
-  }
-)
 
 // Paleta determinista para avatares (100% libre de morados)
 const AVATAR_PALETTE = [
@@ -494,11 +478,18 @@ const processedData = computed(() => {
     return b
   }
 
-  // Pre-sembrar buckets con desarrolladores registrados ACTIVOS en este sprint (que no estén desvinculados)
+  // Pre-sembrar buckets con desarrolladores registrados ACTIVOS en este sprint (que no estén desvinculados).
+  // Si el sprint tiene tareas reales de CSV y la persona figura como Aprobador MR, no pre-sembramos un
+  // bucket vacío de 0 tareas (si tiene tareas como ejecutor, `distributeRowsToDevelopers` lo incluirá).
+  const approverNormSet = new Set(Array.from(approverNamesSet).map((a) => normalizePersonName(a)))
   if (targetSprintName) {
     for (const u of registeredUsers) {
       // 1. Aislamiento por Célula / Squad: Solo pre-sembrar desarrolladores que pertenezcan a esta célula
       if (props.squadLabel && !isUserInSquad(u, props.squadLabel)) {
+        continue
+      }
+
+      if (sourceRows.length > 0 && approverNormSet.has(normalizePersonName(u.name))) {
         continue
       }
 
@@ -758,37 +749,39 @@ const processedData = computed(() => {
   //      sin contar épicas contenedoras).
   //   2. Desempate: mayor % terminado y luego alfabético.
   //   3. Integrantes con 0 tareas después de los que tienen carga (consecuencia del orden descendente).
-  //   4. "Sin asignar" SIEMPRE al final, sin importar cuántas tareas tenga.
-  // Se recalcula con cada sprint/CSV (nada está fijado a un sprint específico).
-  const baseList = [...developersBuilt].sort((a, b) =>
+  //   4. "Sin asignar" SIEMPRE al final (última columna en la gráfica y última tarjeta en la grilla).
+  const sortedList = [...developersBuilt].sort((a, b) =>
     compareDevelopersByWorkload(
       { name: a.name, total: a.totalDeliverables, completionPct: a.percentage },
       { name: b.name, total: b.totalDeliverables, completionPct: b.percentage }
     )
   )
 
-  // Orden manual por Drag & Drop (solo sesión actual): se respeta únicamente si cubre a TODOS los
-  // integrantes actuales; en caso contrario rige siempre el orden descendente por carga.
-  let finalDevelopers = baseList
-  const savedOrder = customDevOrder.value
-  const savedCoversAll = savedOrder.length > 0 && baseList.every((d) => savedOrder.includes(d.id))
-  if (savedCoversAll) {
-    const orderMap = new Map(savedOrder.map((id, index) => [id, index]))
-    finalDevelopers = [...baseList].sort((a, b) => orderMap.get(a.id) - orderMap.get(b.id))
-  }
-
-  // Escala de altura de las barras: `maxDeveloperTasks` se calcula ÚNICAMENTE entre integrantes
-  // reales (se excluye "Sin asignar") para que un bucket huérfano enorme no aplaste al equipo.
+  // Escala y distribución de carga sobre los desarrolladores reales (excluyendo "Sin asignar"):
+  //   - `maxDeveloperTasks`: máximo de entregables entre desarrolladores reales (referencia 100% barra verde).
+  //   - `totalTeamAssignedTasks`: suma total de entregables de todos los desarrolladores reales (% de carga).
   const maxDeveloperTasks = computeMaxDeveloperTasks(
-    baseList.map((d) => ({ total: d.totalDeliverables, isUnassigned: d.isUnassigned }))
+    sortedList.map((d) => ({ total: d.totalDeliverables, isUnassigned: d.isUnassigned, name: d.name }))
+  )
+  const totalTeamAssignedTasks = computeTotalTeamAssignedTasks(
+    sortedList.map((d) => ({ total: d.totalDeliverables, isUnassigned: d.isUnassigned, name: d.name }))
   )
 
+  const baseList = sortedList.map((d) => ({
+    ...d,
+    totalTasks: d.totalDeliverables,
+    workloadSharePct: d.isUnassigned
+      ? 0
+      : computeWorkloadSharePct(d.totalDeliverables, totalTeamAssignedTasks),
+    workloadBarFillPct: d.isUnassigned
+      ? 0
+      : computeWorkloadBarFillPct(d.totalDeliverables, maxDeveloperTasks)
+  }))
+
   return {
-    developers: finalDevelopers,
-    isManualOrder: savedCoversAll,
+    developers: baseList,
     maxDeveloperTasks,
-    // La gráfica de barras SIEMPRE se pinta de mayor a menor carga ("Sin asignar" al final),
-    // independiente del orden manual de las tarjetas
+    totalTeamAssignedTasks,
     chartDevelopers: baseList,
     maxDeliverables,
     totalSprintDeliverables,
@@ -797,7 +790,6 @@ const processedData = computed(() => {
 })
 
 const developers = computed(() => processedData.value.developers)
-const isManualOrder = computed(() => Boolean(processedData.value.isManualOrder))
 const maxDeveloperTasks = computed(() => processedData.value.maxDeveloperTasks || 1)
 
 /**
@@ -808,8 +800,8 @@ function isAlertDev(dev) {
 }
 
 /**
- * Altura (%) de la cápsula gris de un integrante: proporcional a su total de tareas respecto
- * al integrante REAL con más carga (100%). "Sin asignar" usa una altura fija controlada.
+ * Altura (%) de la cápsula contenedora: 100% uniforme para los desarrolladores reales
+ * (Capacidad Máxima de Referencia) y 65% controlada para la alerta de "Sin asignar".
  */
 function barHeightPct(dev) {
   return resolveBarHeightPct(
@@ -819,55 +811,6 @@ function barHeightPct(dev) {
 }
 const chartDevelopers = computed(() => processedData.value.chartDevelopers)
 const maxDeliverables = computed(() => processedData.value.maxDeliverables)
-
-// ============================================================================
-// LÓGICA DE DRAG & DROP ENTRE TARJETAS DE DESARROLLADOR
-// ============================================================================
-function onCardDragStart(event, devId) {
-  draggedDevId.value = devId
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', devId)
-  }
-}
-
-function onCardDragOver(event, devId) {
-  event.preventDefault()
-  if (draggedDevId.value && draggedDevId.value !== devId) {
-    dragOverDevId.value = devId
-  }
-}
-
-function onCardDragLeave(devId) {
-  if (dragOverDevId.value === devId) {
-    dragOverDevId.value = null
-  }
-}
-
-function onCardDrop(event, targetDevId) {
-  event.preventDefault()
-  const sourceId = draggedDevId.value
-  dragOverDevId.value = null
-  draggedDevId.value = null
-
-  if (!sourceId || sourceId === targetDevId) return
-
-  const currentList = developers.value.map((d) => d.id)
-  const sourceIndex = currentList.indexOf(sourceId)
-  const targetIndex = currentList.indexOf(targetDevId)
-
-  if (sourceIndex === -1 || targetIndex === -1) return
-
-  currentList.splice(sourceIndex, 1)
-  currentList.splice(targetIndex, 0, sourceId)
-
-  customDevOrder.value = currentList
-}
-
-function onCardDragEnd() {
-  draggedDevId.value = null
-  dragOverDevId.value = null
-}
 
 // ============================================================================
 // MANEJO DEL MODAL DETALLADO
@@ -935,20 +878,12 @@ const modalFilteredDeliverables = computed(() => {
             Carga de Trabajo por Desarrollador
           </h3>
           <p class="text-[11px] font-mono text-slate-400">
-            Estilo nativo ClickUp · 100% data real del CSV · Orden por carga (mayor a menor, "Sin asignar" al final) · Arrastra las tarjetas para reordenar solo esta sesión · Exclusión de épicas en KPI
+            Estilo nativo ClickUp · 100% data real del CSV · Orden descendente por carga ("Sin asignar" al final) · Exclusión de épicas en KPI
           </p>
         </div>
       </div>
 
       <div class="flex items-center gap-2 text-xs font-mono text-slate-400">
-        <button
-          v-if="isManualOrder"
-          type="button"
-          class="px-2.5 py-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 font-semibold transition hover:bg-emerald-500/20 hover:border-emerald-400/60"
-          @click="resetToWorkloadOrder"
-        >
-          Restaurar orden por carga
-        </button>
         <span class="px-2.5 py-1 rounded-full border border-white/10 bg-white/5 text-slate-300">
           {{ developers.length }} integrantes
         </span>
@@ -977,18 +912,18 @@ const modalFilteredDeliverables = computed(() => {
         <div>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h4 class="text-base sm:text-lg font-bold text-white tracking-tight">
-              Carga de Trabajo por Integrante
+              Carga de Trabajo por Desarrollador
             </h4>
             <span class="text-[10px] font-mono px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-semibold">
-              Volumen vs. % Terminado
+              Distribución de Carga (%)
             </span>
           </div>
           <p class="text-[11px] font-mono text-slate-400 mt-1">
-            Mide el volumen de entregables por integrante (altura de barra) y el porcentaje en fases de salida (verde: Terminado ✓).
+            Mide la distribución de carga operativa del sprint por desarrollador (ordenada de mayor a menor volumen de entregables asignados).
           </p>
         </div>
 
-        <!-- Barras verticales: TOTAL de tareas (grande) + % terminado arriba de cada cápsula, escala real y avatar abajo -->
+        <!-- Barras verticales: % de Carga sobre el Equipo arriba de cada cápsula de referencia uniforme y escalera verde interna -->
         <div class="flex-1 flex items-stretch justify-between sm:justify-around gap-2 sm:gap-3 h-60 sm:h-64 pt-1 pb-2 px-2 sm:px-4">
           <div
             v-for="dev in (chartDevelopers || [])"
@@ -1000,7 +935,7 @@ const modalFilteredDeliverables = computed(() => {
             class="flex flex-col items-center h-full gap-2 cursor-pointer group/bar relative flex-1"
             :class="isAlertDev(dev) ? 'max-w-[92px] ml-1 border-l border-dashed border-amber-500/30 pl-4' : 'max-w-[56px]'"
           >
-            <!-- Pista de la barra: la altura de la cápsula es proporcional al total de tareas del integrante -->
+            <!-- Pista de la barra: cápsula gris de referencia al 100% y relleno verde proporcional al máximo real -->
             <div class="relative flex-1 w-full min-h-0 mt-10">
               <!-- Alerta de Gestión: "Sin asignar" con tareas huérfanas (badge amarillo con el total) -->
               <div
@@ -1016,27 +951,21 @@ const modalFilteredDeliverables = computed(() => {
                 </span>
               </div>
 
-              <!-- Integrante real: total de tareas (blanco/negrita) y debajo el % terminado (verde) -->
+              <!-- Integrante real: % de Carga sobre el Equipo (verde) arriba de cada cápsula -->
               <div
                 v-else
                 class="absolute left-1/2 -translate-x-1/2 flex flex-col items-center leading-none whitespace-nowrap select-none"
                 :style="{ bottom: `calc(${barHeightPct(dev)}% + 6px)` }"
               >
                 <span
-                  class="text-sm sm:text-base font-black tabular-nums transition-colors"
-                  :class="(dev?.totalDeliverables || 0) > 0 ? 'text-white' : 'text-slate-500'"
+                  class="text-[10px] sm:text-[11px] font-mono font-bold transition-colors"
+                  :class="(dev?.workloadSharePct || 0) > 0 ? 'text-emerald-400 group-hover/bar:text-emerald-300' : 'text-slate-500'"
                 >
-                  {{ dev?.totalDeliverables || 0 }}t
-                </span>
-                <span
-                  class="mt-1 text-[10px] sm:text-[11px] font-mono font-bold transition-colors"
-                  :class="(dev?.percentage || 0) > 0 ? 'text-emerald-400 group-hover/bar:text-emerald-300' : 'text-slate-500'"
-                >
-                  {{ dev?.percentage || 0 }}%
+                  {{ dev?.workloadSharePct || 0 }}%
                 </span>
               </div>
 
-              <!-- Cápsula: alerta amarilla punteada para "Sin asignar"; gris + relleno verde para el equipo -->
+              <!-- Cápsula: alerta amarilla punteada para "Sin asignar"; gris (100% referencia) + relleno verde en escalera para el equipo -->
               <div
                 class="absolute bottom-0 left-1/2 -translate-x-1/2 w-2.5 sm:w-3.5 rounded-full overflow-hidden flex flex-col justify-end transition-all duration-500 group-hover/bar:ring-2"
                 :class="
@@ -1046,11 +975,11 @@ const modalFilteredDeliverables = computed(() => {
                 "
                 :style="{ height: `${barHeightPct(dev)}%` }"
               >
-                <!-- Relleno inferior verde (#22C55E) proporcional a Terminado (no aplica a la alerta) -->
+                <!-- Relleno inferior verde (#22C55E) proporcional a (dev.totalTasks / maxDeveloperTasks) * 100% -->
                 <div
                   v-if="!isAlertDev(dev)"
                   class="w-full bg-[#22C55E] rounded-full transition-all duration-500"
-                  :style="{ height: `${dev.percentage}%` }"
+                  :style="{ height: `${dev.workloadBarFillPct}%` }"
                 />
               </div>
             </div>
@@ -1091,6 +1020,10 @@ const modalFilteredDeliverables = computed(() => {
                 <span class="text-slate-400">Total entregables:</span>
                 <span class="text-white font-bold">{{ dev.totalDeliverables }}</span>
               </div>
+              <div v-if="!dev.isUnassigned" class="flex justify-between text-[10px] font-mono py-0.5">
+                <span class="text-emerald-400">% Carga equipo:</span>
+                <span class="text-emerald-300 font-bold">{{ dev.workloadSharePct }}%</span>
+              </div>
               <div class="flex justify-between text-[10px] font-mono py-0.5">
                 <span class="text-emerald-400">Terminado (✓):</span>
                 <span class="text-emerald-400 font-bold">{{ dev.terminadoCount }}</span>
@@ -1100,7 +1033,7 @@ const modalFilteredDeliverables = computed(() => {
                 <span class="text-slate-300 font-bold">{{ dev.sinTerminarCount }}</span>
               </div>
               <div class="flex justify-between text-[10px] font-mono py-0.5 border-t border-white/5 mt-1 pt-1">
-                <span class="text-emerald-400 font-semibold">% Avance:</span>
+                <span class="text-emerald-400 font-semibold">% Terminado:</span>
                 <span class="text-emerald-300 font-bold">{{ dev.percentage }}%</span>
               </div>
             </div>
@@ -1111,10 +1044,10 @@ const modalFilteredDeliverables = computed(() => {
         <div class="flex flex-wrap items-center justify-between text-[11px] font-mono text-slate-400 border-t border-white/5 pt-2.5 mt-auto gap-2">
           <div class="flex items-center gap-4">
             <span class="flex items-center gap-1.5 text-emerald-400 font-semibold">
-              <span class="h-2.5 w-2.5 rounded-full bg-[#22C55E]" /> Verde: Entregables Terminados (✓)
+              <span class="h-2.5 w-2.5 rounded-full bg-[#22C55E]" /> Verde: % de Carga sobre el Equipo
             </span>
             <span class="flex items-center gap-1.5 text-slate-300">
-              <span class="h-2.5 w-2.5 rounded-full bg-[#323642]" /> Gris: Total Asignado (Sin terminar)
+              <span class="h-2.5 w-2.5 rounded-full bg-[#323642]" /> Gris: Capacidad Máxima de Referencia
             </span>
           </div>
           <span class="text-[10px] text-slate-500 hidden sm:inline">
@@ -1124,17 +1057,11 @@ const modalFilteredDeliverables = computed(() => {
       </article>
 
       <!-- ================================================================ -->
-      <!-- TARJETAS INDIVIDUALES POR DESARROLLADOR CON DRAG & DROP          -->
+      <!-- TARJETAS INDIVIDUALES POR DESARROLLADOR (ORDEN DESCENDENTE)       -->
       <!-- ================================================================ -->
       <article
         v-for="dev in (developers || [])"
         :key="dev?.id"
-        draggable="true"
-        @dragstart="onCardDragStart($event, dev?.id)"
-        @dragover="onCardDragOver($event, dev?.id)"
-        @dragleave="onCardDragLeave(dev?.id)"
-        @drop="onCardDrop($event, dev?.id)"
-        @dragend="onCardDragEnd"
         role="button"
         tabindex="0"
         @click="openDevModal(dev)"
@@ -1142,19 +1069,12 @@ const modalFilteredDeliverables = computed(() => {
         class="group rounded-2xl border p-4 sm:p-5 flex flex-col justify-between shadow-xl backdrop-blur-xl transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl cursor-pointer select-none"
         :class="[
           isAlertDev(dev)
-            ? 'bg-amber-950/10 hover:border-amber-400/60'
-            : 'bg-[#171a22]/95 hover:border-white/20',
-          draggedDevId === dev?.id
-            ? 'opacity-40 scale-95 ring-2 ring-emerald-500/50 border-emerald-500/40'
-            : dragOverDevId === dev?.id
-              ? 'border-emerald-400 ring-2 ring-emerald-500/60 scale-[1.02] bg-[#1a202c]'
-              : isAlertDev(dev)
-                ? 'border-amber-500/40'
-                : 'border-white/10'
+            ? 'bg-amber-950/10 border-amber-500/40 hover:border-amber-400/60'
+            : 'bg-[#171a22]/95 border-white/10 hover:border-white/20'
         ]"
       >
         <div>
-          <!-- Cabecera de la Tarjeta: Avatar + Nombre + Grip Handle -->
+          <!-- Cabecera de la Tarjeta: Avatar + Nombre -->
           <div class="flex items-start justify-between gap-2 mb-3">
             <div class="flex items-center gap-2.5 min-w-0">
               <div
@@ -1207,10 +1127,6 @@ const modalFilteredDeliverables = computed(() => {
               >
                 <Trash2 class="h-3.5 w-3.5" />
               </button>
-
-              <span class="p-1 cursor-grab active:cursor-grabbing hover:text-slate-300 text-slate-500" title="Arrastra para reordenar tarjeta">
-                <GripVertical class="h-3.5 w-3.5" />
-              </span>
             </div>
           </div>
 

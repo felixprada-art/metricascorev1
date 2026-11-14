@@ -254,18 +254,17 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
       evaluatedCustomMetrics: evaluatedCustomMetrics.value,
     })
 
-    // Persistir métricas procesadas en caché local UTF-16 para hidratación 0ms en recarga (F5)
-    writeCompressedLocalState(`${LOCAL_METRICS_KEY_PREFIX}${sprintId}`, {
-      metricsPacket: normalizedMetricsPacket,
-      evaluatedCustomMetrics: evaluatedCustomMetrics.value,
-    })
+    // Las métricas DERIVADAS (KPIs, gráficas, clasificación de bugs) ya NO se persisten en
+    // localStorage: se recalculan siempre desde las tareas crudas del sprint al abrirlo, de modo que
+    // cualquier cambio de código se refleje con F5 sin re-subir el CSV. Solo viven en memoria (LRU).
   }
 
   /**
-   * Restaura en `0ms` las métricas previamente calculadas de un Sprint al cambiar de vista.
+   * Restaura desde memoria (solo la sesión actual) las métricas ya calculadas de un Sprint.
+   * Nunca lee métricas derivadas desde `localStorage`: la vista siempre las recalcula al montar.
    *
    * @param {string} sprintId - Identificador del Sprint
-   * @returns {boolean} `true` si existía en caché y fue restaurado
+   * @returns {boolean} `true` si existía en memoria y fue restaurado
    */
   function restoreCachedSprintMetricsIfAvailable(sprintId) {
     const cleanId = String(sprintId || '').trim()
@@ -281,22 +280,6 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     const fromMap = sprintMetricsMap.value[cleanId]
     if (fromMap) {
       advancedMetricsResult.value = fromMap
-      return true
-    }
-
-    // Restaurar desde localStorage UTF-16 en 0ms
-    const cachedLocal = readCompressedLocalState(
-      `${LOCAL_METRICS_KEY_PREFIX}${cleanId}`,
-      null
-    )
-    if (cachedLocal && cachedLocal.metricsPacket) {
-      advancedMetricsResult.value = cachedLocal.metricsPacket
-      evaluatedCustomMetrics.value = cachedLocal.evaluatedCustomMetrics || []
-      sprintMetricsLruCache.set(cleanId, cachedLocal)
-      sprintMetricsMap.value = {
-        ...sprintMetricsMap.value,
-        [cleanId]: cachedLocal.metricsPacket,
-      }
       return true
     }
 

@@ -162,16 +162,16 @@ async function handleCorporateLogout() {
 }
 
 /**
- * Flush General DEV ejecutado desde el Sidebar para acceso global e instantáneo.
+ * Refresco de Caché DEV en caliente (sin borrar portafolios, sprints ni CSVs).
  */
 async function handleSidebarMasterFlush() {
   try {
-    const executed = await executeMasterSystemFlush({ showConfirmation: true })
+    const executed = await executeMasterSystemFlush({ showConfirmation: false })
     if (executed) {
-      window.location.href = '/dashboard'
+      window.location.reload()
     }
   } catch (err) {
-    console.error('Error al ejecutar Flush General DEV desde el Sidebar:', err)
+    console.error('Error al refrescar caché DEV desde el Sidebar:', err)
   }
 }
 </script>
@@ -325,11 +325,11 @@ async function handleSidebarMasterFlush() {
       <!-- Divisor sutil antes de la acción de purga -->
       <div class="my-2 border-t border-white/[0.08]" />
 
-      <!-- Botón Maestro: Flush General DEV en el Menú Principal del Sidebar (Debajo de Áreas) -->
+      <!-- Botón Maestro: Refrescar Caché sin borrar datos en el Menú Principal del Sidebar -->
       <button
         type="button"
-        :title="isSidebarCollapsed ? 'Flush General DEV' : ''"
-        class="group relative flex cursor-pointer items-center text-xs font-semibold transition-all duration-200 ease-out sm:text-[13px] border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 hover:border-rose-400 hover:text-white shadow-[0_0_15px_rgba(239,68,68,0.2)] active:scale-95"
+        :title="isSidebarCollapsed ? 'Refrescar Caché sin borrar datos' : 'Limpia cachés visuales y recalcula métricas en vivo conservando Portafolios, Sprints y CSVs'"
+        class="group relative flex cursor-pointer items-center text-xs font-semibold transition-all duration-200 ease-out sm:text-[13px] border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 hover:border-emerald-400 hover:text-white shadow-[0_0_15px_rgba(16,185,129,0.2)] active:scale-95"
         :class="[
           isSidebarCollapsed
             ? 'w-full justify-start gap-3 px-3.5 py-2.5 rounded-xl md:mx-auto md:h-11 md:w-11 md:justify-center md:items-center md:px-0 md:gap-0'
@@ -340,18 +340,18 @@ async function handleSidebarMasterFlush() {
         <Zap class="h-4.5 w-4.5 shrink-0 text-amber-400 group-hover:text-amber-300 animate-pulse drop-shadow-[0_0_8px_rgba(245,158,11,0.6)]" />
 
         <span
-          class="flex-1 truncate text-left whitespace-nowrap font-bold text-rose-200 group-hover:text-white transition-colors duration-200"
+          class="flex-1 truncate text-left whitespace-nowrap font-bold text-emerald-200 group-hover:text-white transition-colors duration-200"
           :class="isSidebarCollapsed ? 'block md:hidden' : 'block'"
         >
-          Flush General DEV
+          Refrescar Caché DEV
         </span>
 
         <!-- Tooltip flotante con Dark Glassmorphism en modo colapsado (solo escritorio) -->
         <span
           v-if="isSidebarCollapsed"
-          class="pointer-events-none absolute left-full z-50 ml-3.5 hidden md:block rounded-lg border border-rose-500/40 bg-[#140b0e]/95 backdrop-blur-md px-3 py-1.5 text-xs font-medium whitespace-nowrap text-rose-200 opacity-0 shadow-[0_4px_20px_rgba(239,68,68,0.5)] transition-opacity duration-150 group-hover:opacity-100"
+          class="pointer-events-none absolute left-full z-50 ml-3.5 hidden md:block rounded-lg border border-emerald-500/40 bg-[#0b1410]/95 backdrop-blur-md px-3 py-1.5 text-xs font-medium whitespace-nowrap text-emerald-200 opacity-0 shadow-[0_4px_20px_rgba(16,185,129,0.4)] transition-opacity duration-150 group-hover:opacity-100"
         >
-          ⚡ Flush General DEV (Purgar Todo)
+          ⚡ Refrescar Caché sin borrar datos
         </span>
       </button>
     </nav>

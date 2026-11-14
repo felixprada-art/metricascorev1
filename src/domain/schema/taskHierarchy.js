@@ -278,8 +278,31 @@ export function enrichRowsWithHierarchy(rows, options = {}) {
   const source = Array.isArray(rows) ? rows : []
   if (source.length === 0) return []
 
-  // Clonación superficial para mantener pureza funcional
-  const out = source.map((r) => (r && typeof r === 'object' ? { ...r } : r))
+  // Clonación superficial y limpieza de banderas sintéticas previas para re-hidratación pura en caliente
+  const out = source.map((r) => {
+    if (!r || typeof r !== 'object') return r
+    const clone = { ...r }
+    if (clone.assigneeInherited) {
+      clone['Assignee'] = ''
+      delete clone.assigneeInherited
+    }
+    if (clone.sprintInherited) {
+      clone['Sprints'] = ''
+      delete clone.sprintInherited
+    }
+    delete clone.isEpic
+    delete clone.descendantIds
+    delete clone.descendantCount
+    delete clone.parentEpicId
+    delete clone.parentEpicName
+    delete clone.parentTaskId
+    delete clone.hierarchyDepth
+    delete clone.isOfficialSprintTask
+    delete clone.incongruenceType
+    delete clone.incongruenceLabel
+    delete clone.clickupPath
+    return clone
+  })
 
   // ==========================================================================
   // FASE 1: INDEXACIÓN GLOBAL EN O(N)

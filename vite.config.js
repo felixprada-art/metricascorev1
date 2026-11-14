@@ -16,6 +16,12 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url))
     }
   },
+  server: {
+    // Evita que el navegador retenga bundles viejos en desarrollo: cada F5 sirve el código vigente.
+    headers: {
+      'Cache-Control': 'no-store'
+    }
+  },
   optimizeDeps: {
     include: [
       'vue',

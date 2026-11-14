@@ -3,105 +3,69 @@
  * Módulo: systemFlush.js
  * Capa: Presentation / Utils
  * Descripción:
- *   Función maestra y atómica para ejecutar el Flush General de toda la data
- *   residual, caché de métricas, áreas y portafolios en desarrollo.
+ *   Refresco en caliente de cachés derivadas y re-hidratación de métricas
+ *   SIN BORRAR DATOS (conserva intactos Portafolios, Áreas, Sprints, Usuarios
+ *   y los datasets CSV cargados).
  * ============================================================================
  */
 
-import { usePortfolioStore } from '../stores/portfolioStore.js'
-import { useAreasStore } from '../stores/areasStore.js'
 import { useUsersStore } from '../stores/usersStore.js'
 import { useSprintsStore } from '../stores/sprintsStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
+import { flushDerivedCachesNow } from '../../infrastructure/storage/cacheVersion.js'
+import { resetGlobalIngestionState } from '../../infrastructure/csv/CsvIngestionAdapter.js'
 import { terminateMetricsWorker } from '../../infrastructure/workers/MetricsWorkerClient.js'
 
-export async function executeMasterSystemFlush(options = { showConfirmation: true }) {
+export async function executeMasterSystemFlush(options = { showConfirmation: false }) {
   if (options.showConfirmation) {
     const confirmed = window.confirm(
-      '⚠️ FLUSH GENERAL DEV (PURGADO TOTAL)\n\n' +
-      '¿Estás seguro de que deseas ejecutar el Flush General DEV?\n\n' +
-      '• Se purgará TODA la data en desarrollo: Sprints, Usuarios, Exclusiones y Cachés.\n' +
-      '• Se eliminarán de forma permanente en Firestore y LocalStorage todos los usuarios y sprints creados.\n' +
-      '• El sistema quedará en cero limpio de data cableada.\n\n' +
-      '¿Deseas continuar?'
+      '🔄 REFRESCAR CACHÉ SIN BORRAR DATOS\n\n' +
+      '• Se limpiarán únicamente las cachés visuales y métricas derivadas obsoletas.\n' +
+      '• Se re-evaluarán en caliente las filas CSV de todos los Sprints existentes.\n' +
+      '• Tus Portafolios, Sprints creados, Usuarios y CSVs subidos NO se borrarán.\n\n' +
+      '¿Deseas refrescar ahora?'
     )
     if (!confirmed) return false
   }
 
   try {
-    const portfolioStore = usePortfolioStore()
-    const areasStore = useAreasStore()
     const usersStore = useUsersStore()
     const sprintsStore = useSprintsStore()
     const schemaStore = useSchemaCatalogStore()
     const metricsStore = useDynamicMetricsStore()
 
-    // 1. Limpieza de memoria y esquemas PRIMERO para no revivir datos
-    schemaStore.clearSchemaContext()
-    if (schemaStore.sprintsDatasetMap) {
-      schemaStore.sprintsDatasetMap = {}
-    }
-    schemaStore.activeSprintId = null
-    schemaStore.detectedSprintName = null
-    schemaStore.prunedRows = []
-    schemaStore.rawHeaders = []
-    metricsStore.resetAllDynamicMetricsState()
+    const previousActiveSprintId = schemaStore.activeSprintId
 
-    // 2. Limpieza de claves directas de LocalStorage
-    const epicKeysToRemove = [
-      'epic_portfolio_projects_v1',
-      'epic_portfolio_kpis_v1',
-      'epic_portfolio_header_v1',
-      'epic_deleted_default_projects_v1',
-      'epic_areas_v1',
-      'epic_areas_kpis_v1',
-      'epic_deleted_default_areas_v1',
-      'epic_users_v1',
-      'epic_user_roles_v1',
-      'epic_deleted_user_names_v1',
-      'epic_sprint_exclusions_v1',
-      'epic_sprints_v1',
-      'epic_v1_pinned_global_recipes_utf16',
-      'epic_v1_sprint_custom_recipes_utf16',
-      'epic_v1_chat_history_utf16',
-      'epic_workload_cards_order_v1',
-      'epic_sprint_kpi_order_v1'
-    ]
+    // 1. Limpiar exclusivamente cachés derivadas en localStorage / sessionStorage
+    flushDerivedCachesNow()
 
-    for (const key of epicKeysToRemove) {
-      try {
-        localStorage.removeItem(key)
-      } catch {}
+    // 2. Reiniciar cachés en memoria (LRU y estado de ingesta) sin tocar datasets crudos UTF-16
+    resetGlobalIngestionState()
+    schemaStore.resetAllIngestionCaches()
+    metricsStore.resetAllDynamicMetricsCaches()
+
+    // 3. Re-evaluar en caliente todos los sprints existentes desde sus filas CSV guardadas
+    if (typeof sprintsStore.recomputeAllSprintsMetricsInMemory === 'function') {
+      sprintsStore.recomputeAllSprintsMetricsInMemory()
     }
 
-    // 3. Limpieza de caché dinámico prefijado
-    try {
-      const allKeys = Object.keys(localStorage)
-      for (const k of allKeys) {
-        if (
-          k.startsWith('epic_v1_metrics_utf16:') ||
-          k.startsWith('epic_v1_sprint_dataset_cache:') ||
-          k.startsWith('epic_cache_') ||
-          k.startsWith('epic_')
-        ) {
-          localStorage.removeItem(k)
-        }
-      }
-    } catch {}
+    // 4. Re-sincronizar desarrolladores de todos los sprints con las reglas vigentes
+    if (typeof usersStore.syncAllSprintsWithDatasets === 'function') {
+      await usersStore.syncAllSprintsWithDatasets()
+    }
 
-    // 4. Limpieza reactiva atómica en stores y Firestore
-    await usersStore.flushDemoUsers()
-    await sprintsStore.flushAllSprints()
-    await portfolioStore.restoreDefaultPortfolio()
-    await areasStore.restoreDefaultAreas()
+    // 5. Si había un sprint activo abierto, re-hidratarlo inmediatamente en memoria
+    if (previousActiveSprintId) {
+      schemaStore.activateSprintDataset(previousActiveSprintId)
+    }
 
-    // 5. Terminar workers en segundo plano
+    // 6. Reiniciar instancia del worker para garantizar código fresco
     terminateMetricsWorker()
 
     return true
   } catch (err) {
-    console.error('Error durante executeMasterSystemFlush:', err)
+    console.error('Error durante executeMasterSystemFlush (refresco sin pérdida):', err)
     throw err
   }
 }

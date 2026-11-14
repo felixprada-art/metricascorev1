@@ -963,6 +963,62 @@ function processParsedCsvResult(parsedResult, options = {}) {
 }
 
 /**
+ * Re-procesa en caliente las filas de un Sprint ya existente en localStorage o Firestore,
+ * limpiando propiedades sintéticas congeladas y re-ejecutando la sanitización,
+ * inyección de Sprint y jerarquía de 2 fases con las reglas vigentes de código.
+ *
+ * @param {Array<Object>} storedRows - Filas previamente almacenadas del Sprint
+ * @param {Object} [options={}] - Opciones (`targetSprintName`, `sprintName`)
+ * @returns {Array<Object>} Filas frescas re-evaluadas al 100%
+ */
+export function reprocessStoredSprintRows(storedRows = [], options = {}) {
+  if (!Array.isArray(storedRows) || storedRows.length === 0) return []
+
+  const cleanedRows = []
+  for (let i = 0; i < storedRows.length; i++) {
+    const raw = storedRows[i]
+    if (!raw || typeof raw !== 'object') continue
+
+    const clone = { ...raw }
+    if (clone.assigneeInherited) {
+      clone['Assignee'] = ''
+      delete clone.assigneeInherited
+    }
+    if (clone.sprintInherited) {
+      clone['Sprints'] = ''
+      if ('Sprint' in clone) clone['Sprint'] = ''
+      if ('sprints' in clone) clone['sprints'] = ''
+      delete clone.sprintInherited
+    }
+    delete clone.isEpic
+    delete clone.parentEpicId
+    delete clone.parentEpicName
+    delete clone.parentTaskId
+    delete clone.hierarchyDepth
+    delete clone.descendantIds
+    delete clone.descendantCount
+    delete clone.isOfficialSprintTask
+    delete clone.incongruenceType
+    delete clone.incongruenceLabel
+    delete clone.clickupPath
+
+    const sanitized = sanitizeAndPruneClickUpRow(clone)
+    cleanedRows.push(sanitized)
+  }
+
+  if (cleanedRows.length === 0) return []
+
+  const injectionResult = injectSprintIntoEmptyRows(cleanedRows, options)
+  const detectedSprintName =
+    options?.targetSprintName ||
+    options?.sprintName ||
+    injectionResult.dominantSprintName ||
+    extractSprintNameFromClickUpRows(cleanedRows)
+
+  return enrichRowsWithHierarchy(cleanedRows, { targetSprintName: detectedSprintName })
+}
+
+/**
  * Parsea, valida y poda un insumo CSV de ClickUp utilizando PapaParse.
  *
  * Soporta tanto texto CSV plano en memoria (ejecución síncrona inmediata, ideal
