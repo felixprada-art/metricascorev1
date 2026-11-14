@@ -73,6 +73,7 @@ import SprintChartsDropdownSection from '../components/sprints/SprintChartsDropd
 import SprintDeveloperCardsSection from '../components/sprints/SprintDeveloperCardsSection.vue'
 import SprintTraceabilityTableSection from '../components/sprints/SprintTraceabilityTableSection.vue'
 import SprintIngestionAuditSection from '../components/sprints/SprintIngestionAuditSection.vue'
+import SprintParityLabModal from '@/components/SprintParityLabModal.vue'
 import epicLogo from '@/assets/epic-logo.png'
 
 const route = useRoute()
@@ -91,6 +92,8 @@ const isUpdatingFridayCsv = ref(false)
 const csvUpdateError = ref('')
 /** Resumen reactivo mostrado tras ejecutar el corte semanal viernes a viernes */
 const fridayReconciliationBanner = ref(null)
+/** Estado del Modal Temporal QA Comparador de Paridad A/B entre Sprints */
+const isParityLabModalOpen = ref(false)
 
 // Estados reactivos para los tres contenedores colapsables (Dropdowns / Acordeones)
 // 1. Dropdown 1: Detalles en Gráficos (Complejidad, Carga por Dev, Flujo y Matriz) - Plegado por defecto
@@ -1746,6 +1749,16 @@ watch(
               class="hidden"
               @change="onCsvFileSelected"
             />
+
+            <!-- Botón Discreto Temporal QA: Comparador de Paridad A/B entre 2 Sprints -->
+            <button
+              type="button"
+              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/[0.06] px-3.5 py-2.5 text-xs font-mono font-bold text-white transition-all duration-200 hover:border-[#00E5FF] hover:bg-[#00E5FF]/15 hover:shadow-[0_0_18px_rgba(0,229,255,0.45)] active:scale-95"
+              title="Abrir Laboratorio Temporal QA para comparar paridad A/B entre 2 Sprints"
+              @click="isParityLabModalOpen = true"
+            >
+              <span>🧪 Comparar Sprints (QA)</span>
+            </button>
 
             <!-- Botón Oficial: "🔄 Actualizar CSV (Corte Semanal / Viernes)" en Verde Lima con Glow Cian -->
             <button
@@ -4356,5 +4369,13 @@ watch(
         </div>
       </div>
     </Teleport>
+
+    <!-- Modal Temporal QA: Comparador de Paridad A/B entre 2 Sprints (100% aislado) -->
+    <SprintParityLabModal
+      :open="isParityLabModalOpen"
+      :initial-sprint-id="sprintId"
+      :initial-product-id="productId"
+      @close="isParityLabModalOpen = false"
+    />
   </div>
 </template>
