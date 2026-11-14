@@ -70,6 +70,8 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
     })
     if (freshRows.length === 0) return false
 
+    const resolvedAudit = freshRows.ingestionAudit || savedAudit || null
+
     // Persistir las filas re-hidratadas en el caché local UTF-16 para lectura en 0ms
     if (typeof localStorage !== 'undefined') {
       try {
@@ -77,7 +79,7 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
           sprintId: sprint.id,
           sprintName: sprintLabel,
           prunedRows: freshRows,
-          ingestionAudit: freshRows.ingestionAudit || savedAudit || null
+          ingestionAudit: resolvedAudit
         })
         if (utf16) {
           localStorage.setItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${sprint.id}`, utf16)
@@ -105,9 +107,33 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
       velocity: Number(execSummary.approvedWeightedPoints || 0)
     }
 
+    const nextExportType = resolvedAudit?.exportType || sprint.csvExportType || ''
+    const nextColumnCount = Number(
+      resolvedAudit?.rawColumnCount || sprint.csvColumnCount || 0
+    )
+    const nextAuditSummary = resolvedAudit
+      ? {
+          exportType: resolvedAudit.exportType,
+          rawColumnCount: Number(resolvedAudit.rawColumnCount || 0),
+          canonicalTotalCount: Number(resolvedAudit.canonicalTotalCount || 42),
+          canonicalMatchedCount: Number(resolvedAudit.canonicalMatchedCount || 0),
+          detectedHeaders: Array.isArray(resolvedAudit.detectedHeaders)
+            ? resolvedAudit.detectedHeaders
+            : [],
+          missingCanonicalHeaders: Array.isArray(resolvedAudit.missingCanonicalHeaders)
+            ? resolvedAudit.missingCanonicalHeaders
+            : [],
+          validRowCount: Number(resolvedAudit.validRowCount || freshRows.length),
+          rawRowCount: Number(resolvedAudit.rawRowCount || freshRows.length)
+        }
+      : sprint.ingestionAuditSummary || null
+
     const changed =
       sprint.progress !== nextProgress ||
       sprint.rowCount !== freshRows.length ||
+      sprint.csvExportType !== nextExportType ||
+      sprint.csvColumnCount !== nextColumnCount ||
+      (!sprint.ingestionAuditSummary && Boolean(nextAuditSummary)) ||
       sprint.metrics?.total !== nextMetrics.total ||
       sprint.metrics?.totalSubtitle !== nextMetrics.totalSubtitle ||
       sprint.metrics?.qa !== nextMetrics.qa ||
@@ -117,6 +143,9 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
 
     sprint.rowCount = freshRows.length
     sprint.progress = nextProgress
+    sprint.csvExportType = nextExportType
+    sprint.csvColumnCount = nextColumnCount
+    sprint.ingestionAuditSummary = nextAuditSummary
     sprint.metrics = nextMetrics
     return changed
   } catch (err) {
@@ -175,7 +204,7 @@ function readLocalSprints() {
               wasModified = true
             }
           }
-          if (s.detectedSprintName && String(s.detectedSprintName).trim() && s.name !== s.detectedSprintName) {
+          if (!s.name && s.detectedSprintName && String(s.detectedSprintName).trim()) {
             s.name = String(s.detectedSprintName).trim()
             wasModified = true
           }
@@ -249,7 +278,7 @@ export const useSprintsStore = defineStore('sprints', () => {
                 } else if (s.hasCsvDataset) {
                   rehydrateSprintSummaryMetricsInPlace(s)
                 }
-                if (s.detectedSprintName && String(s.detectedSprintName).trim() && s.name !== s.detectedSprintName) {
+                if (!s.name && s.detectedSprintName && String(s.detectedSprintName).trim()) {
                   s.name = String(s.detectedSprintName).trim()
                 }
                 return s
@@ -360,7 +389,7 @@ export const useSprintsStore = defineStore('sprints', () => {
     const durationText = rawSprint.durationText || `${durationDays} días`
     const hasCsvDataset = Boolean(rawSprint.hasCsvDataset)
 
-    const finalSprintName = (rawSprint.detectedSprintName || cleanName).trim()
+    const finalSprintName = (cleanName || rawSprint.detectedSprintName || '').trim()
     const payload = {
       id: sprintId,
       productId: cleanProductId,
@@ -377,6 +406,9 @@ export const useSprintsStore = defineStore('sprints', () => {
       // Metadatos e hidratación comprimida LZW Base64 provenientes del Dropzone CSV de ClickUp
       hasCsvDataset,
       detectedSprintName: rawSprint.detectedSprintName || '',
+      csvExportType: hasCsvDataset ? (rawSprint.csvExportType || '') : '',
+      csvColumnCount: hasCsvDataset ? Number(rawSprint.csvColumnCount || 0) : 0,
+      ingestionAuditSummary: hasCsvDataset ? (rawSprint.ingestionAuditSummary || null) : null,
       rowCount: hasCsvDataset ? Number(rawSprint.rowCount) || 0 : 0,
       compressedDatasetBase64: rawSprint.compressedDatasetBase64 || null,
       csvTelemetry: rawSprint.csvTelemetry || null,
@@ -444,10 +476,11 @@ export const useSprintsStore = defineStore('sprints', () => {
       }
     }
 
+    const explicitName = updates.name ? String(updates.name).trim() : ''
     const detectedName = updates.detectedSprintName ? String(updates.detectedSprintName).trim() : ''
     const finalUpdates = {
       ...updates,
-      ...(detectedName ? { name: detectedName } : {})
+      ...(explicitName ? { name: explicitName } : detectedName ? { name: detectedName } : {})
     }
 
     const idx = sprints.value.findIndex((s) => s.id === sprintId)

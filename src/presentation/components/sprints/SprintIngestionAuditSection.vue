@@ -4,39 +4,36 @@
  * Subcomponente: SprintIngestionAuditSection.vue
  * Capa: Presentation / Components / Sprints
  * Descripción:
- *   Sección colapsable y concisa ubicada al final de `SprintMetricsView.vue`:
- *   "Auditoría de Ingesta y Log de Inconsistencias de Data".
- *
- *   Estructura:
- *     - Barra superior compacta (siempre visible): Tipo de CSV cargado
- *       (`Todas las columnas` vs. `Solo visibles`), fecha y conteo de filas
- *       validadas, píldoras rápidas con alertas de columnas e inconsistencias
- *       por tarea, y botón para desplegar/ocultar el detalle.
- *     - Contenido desplegable conciso (2 bloques limpios):
- *         1. Impacto en Columnas y Proyección de Métricas (solo columnas
- *            ausentes o 100% vacías que afectan KPIs en ese Sprint).
- *         2. Log de Inconsistencias por Tarea (Validación ClickUp) con filtro
- *            rápido por tipo de alerta o check verde limpio si hay 0 anomalías.
+ *   Barra ejecutiva de alto contraste al final de `SprintMetricsView.vue` con
+ *   botón directo `🔍 Ver Auditoría de Campos e Inconsistencias (Modal)` que abre
+ *   un Modal independiente amplio (`max-w-5xl`, alto contraste) mostrando:
+ *     1. La Matriz Completa de 15 Campos Clave + Ocupación (`X/Total filas con dato`)
+ *        y el listado completo de columnas detectadas vs. 42 canónicas faltantes
+ *        (`CsvAuditMatrixView.vue`).
+ *     2. La tabla filtrable y buscable de inconsistencias por tarea con contraste
+ *        perfecto (`#FFFFFF`, `text-slate-200`, `#A3E635`, `#22D3EE`, `#FBBF24`, `#FF2E54`).
  * ============================================================================
  */
 
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import {
   ShieldCheck,
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
   ExternalLink,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Search,
+  X
 } from 'lucide-vue-next'
 import {
-  buildIngestionAuditFromRows
+  buildIngestionAuditFromRows,
+  formatSprintCsvBadgeText
 } from '../../../infrastructure/csv/CsvIngestionAdapter.js'
 import {
   CSV_EXPORT_MODES,
-  COLUMN_AUDIT_STATES,
   TASK_ANOMALY_CODES
 } from '../../../infrastructure/csv/csvIngestionValidator.js'
+import CsvAuditMatrixView from './CsvAuditMatrixView.vue'
 
 const props = defineProps({
   isOpen: {
@@ -62,30 +59,73 @@ const props = defineProps({
   lastUpdatedAt: {
     type: String,
     default: ''
+  },
+  sprintName: {
+    type: String,
+    default: ''
   }
 })
 
 const emit = defineEmits(['update:isOpen'])
 
+const isModalOpen = ref(Boolean(props.isOpen))
+const activeModalViewTab = ref('ALL') // 'ALL' | 'MATRIX' | 'ANOMALIES'
 const activeAnomalyFilter = ref('ALL')
+const searchQuery = ref('')
 
-function toggleSection() {
-  emit('update:isOpen', !props.isOpen)
+watch(
+  () => props.isOpen,
+  (val) => {
+    isModalOpen.value = Boolean(val)
+  }
+)
+
+function openAuditModal() {
+  if (!effectiveAudit.value) return
+  isModalOpen.value = true
+  emit('update:isOpen', true)
 }
 
+function closeAuditModal() {
+  isModalOpen.value = false
+  emit('update:isOpen', false)
+}
+
+function onKeyDown(e) {
+  if (e.key === 'Escape' && isModalOpen.value) {
+    closeAuditModal()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeyDown)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeyDown)
+})
+
 /**
- * Resuelve el objeto `ingestionAudit` persistido o lo construye al vuelo en O(N)
- * si el Sprint provino de una sesión previa sin requerir resubir el CSV.
+ * Resuelve el objeto `ingestionAudit` completo (o lo enriquece en O(N) si provino
+ * de una sesión previa sin `fieldInventory`).
  */
 const effectiveAudit = computed(() => {
   if (props.hasRealData) {
-    if (props.audit && typeof props.audit === 'object') {
+    if (
+      props.audit &&
+      typeof props.audit === 'object' &&
+      Array.isArray(props.audit.fieldInventory) &&
+      props.audit.fieldInventory.length > 0
+    ) {
       return props.audit
     }
     if (Array.isArray(props.rows) && props.rows.length > 0) {
-      return buildIngestionAuditFromRows(props.rows)
+      return buildIngestionAuditFromRows(props.rows, {
+        savedHeaderMeta: props.audit?.headerMeta || null,
+        fileName: props.audit?.fileName || ''
+      })
     }
-    return null
+    return props.audit || null
   }
 
   if (props.isDemoActive && Array.isArray(props.rows) && props.rows.length > 0) {
@@ -93,6 +133,17 @@ const effectiveAudit = computed(() => {
   }
 
   return null
+})
+
+const sprintFormatBadgeText = computed(() => {
+  if (!effectiveAudit.value) return ''
+  return (
+    effectiveAudit.value.sprintCardBadgeText ||
+    formatSprintCsvBadgeText(
+      effectiveAudit.value.exportType,
+      effectiveAudit.value.rawColumnCount
+    )
+  )
 })
 
 const formattedAuditDate = computed(() => {
@@ -186,328 +237,367 @@ watch(
 )
 
 const filteredAnomalies = computed(() => {
-  if (activeAnomalyFilter.value === 'ALL') {
-    return taskAnomalies.value
+  let list = taskAnomalies.value
+  if (activeAnomalyFilter.value !== 'ALL') {
+    list = list.filter(
+      (item) => Array.isArray(item.codes) && item.codes.includes(activeAnomalyFilter.value)
+    )
   }
-  return taskAnomalies.value.filter(
-    (item) => Array.isArray(item.codes) && item.codes.includes(activeAnomalyFilter.value)
+
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return list
+
+  return list.filter(
+    (item) =>
+      String(item.id || '').toLowerCase().includes(q) ||
+      String(item.title || '').toLowerCase().includes(q) ||
+      String(item.statusLabel || '').toLowerCase().includes(q) ||
+      (Array.isArray(item.issues) &&
+        item.issues.some((iss) => String(iss).toLowerCase().includes(q)))
   )
 })
 
 function getIssueBadgeClass(issueText) {
   const lower = String(issueText || '').toLowerCase()
   if (lower.includes('no estándar') || lower.includes('sin task')) {
-    return 'border-[#FF2E54]/45 bg-[#FF2E54]/10 text-rose-300'
+    return 'border-[#FF2E54]/60 bg-[#FF2E54]/15 text-[#FF2E54]'
   }
   if (lower.includes('sin assignee') || lower.includes('fechas de ciclo')) {
-    return 'border-amber-400/40 bg-amber-500/10 text-amber-300'
+    return 'border-[#FBBF24]/60 bg-[#FBBF24]/15 text-[#FBBF24]'
   }
-  return 'border-[#00E5FF]/35 bg-[#00E5FF]/10 text-cyan-200'
+  return 'border-[#22D3EE]/55 bg-[#22D3EE]/15 text-[#22D3EE]'
 }
 </script>
 
 <template>
-  <div class="rounded-2xl border border-white/10 bg-[#111319]/90 backdrop-blur-xl shadow-2xl transition-all duration-300 overflow-hidden">
-    <!-- ==================================================================== -->
-    <!-- BARRA SUPERIOR COMPACTA (SIEMPRE VISIBLE)                            -->
-    <!-- ==================================================================== -->
-    <button
-      type="button"
-      class="w-full flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-5 py-4 hover:bg-white/[0.02] transition-colors cursor-pointer text-left select-none"
-      @click="toggleSection"
-    >
-      <div class="flex items-center gap-3 min-w-0">
-        <span
-          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border"
-          :class="
-            !effectiveAudit
-              ? 'border-white/10 bg-slate-800/70 text-slate-400'
-              : columnAlertsTotal === 0 && totalTaskAnomaliesCount === 0
-                ? 'border-[#BBF900]/35 bg-[#BBF900]/10 text-[#BBF900]'
-                : 'border-[#00E5FF]/35 bg-[#00E5FF]/10 text-[#00E5FF]'
-          "
-        >
-          <ShieldCheck
-            v-if="!effectiveAudit || (columnAlertsTotal === 0 && totalTaskAnomaliesCount === 0)"
-            class="h-4 w-4"
-          />
-          <AlertTriangle v-else class="h-4 w-4 text-amber-300" />
-        </span>
+  <!-- ====================================================================== -->
+  <!-- BARRA EJECUTIVA INFERIOR DE ALTO CONTRASTE CON ACCIÓN A MODAL          -->
+  <!-- ====================================================================== -->
+  <div class="rounded-2xl border border-white/20 bg-[#111520]/95 backdrop-blur-xl shadow-2xl px-5 py-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+    <div class="flex items-start sm:items-center gap-3.5 min-w-0">
+      <span
+        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border"
+        :class="
+          !effectiveAudit
+            ? 'border-white/20 bg-white/[0.06] text-slate-200'
+            : columnAlertsTotal === 0 && totalTaskAnomaliesCount === 0
+              ? 'border-[#A3E635]/55 bg-[#A3E635]/15 text-[#A3E635]'
+              : 'border-[#22D3EE]/55 bg-[#22D3EE]/15 text-[#22D3EE]'
+        "
+      >
+        <ShieldCheck
+          v-if="!effectiveAudit || (columnAlertsTotal === 0 && totalTaskAnomaliesCount === 0)"
+          class="h-5 w-5"
+        />
+        <AlertTriangle v-else class="h-5 w-5 text-[#FBBF24]" />
+      </span>
 
-        <div class="min-w-0">
-          <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2 flex-wrap">
-            <span>Auditoría de Ingesta y Log de Inconsistencias de Data</span>
+      <div class="min-w-0 space-y-1">
+        <div class="flex items-center gap-2.5 flex-wrap">
+          <h3 class="text-sm sm:text-base font-extrabold text-white">
+            Auditoría de Campos e Inconsistencias del CSV
           </h3>
-          <p v-if="effectiveAudit" class="text-[11px] font-mono text-slate-400 mt-0.5 flex items-center gap-2 flex-wrap">
-            <span>
-              {{ effectiveAudit.validRowCount }}/{{ effectiveAudit.rawRowCount }} filas validadas
-            </span>
-            <span v-if="formattedAuditDate" class="text-slate-500">·</span>
-            <span v-if="formattedAuditDate">{{ formattedAuditDate }}</span>
-          </p>
-          <p v-else class="text-[11px] font-mono text-slate-500 mt-0.5">
-            Carga un CSV de ClickUp en el Sprint para habilitar el diagnóstico de ingesta
-          </p>
-        </div>
-      </div>
 
-      <!-- Píldoras rápidas + Botón Desplegar/Ocultar -->
-      <div class="flex items-center gap-2 flex-wrap lg:justify-end shrink-0">
-        <template v-if="effectiveAudit">
-          <!-- Píldora Tipo de CSV -->
           <span
-            class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-mono font-bold"
+            v-if="effectiveAudit"
+            class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-mono font-extrabold uppercase tracking-wide"
             :class="
               effectiveAudit.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
-                ? 'border-[#00E5FF]/40 bg-[#00E5FF]/10 text-[#00E5FF]'
-                : 'border-[#0090FF]/45 bg-[#0090FF]/15 text-sky-300'
+                ? 'border-[#A3E635]/60 bg-[#A3E635]/15 text-[#A3E635]'
+                : 'border-[#22D3EE]/60 bg-[#22D3EE]/15 text-[#22D3EE]'
             "
           >
-            <FileSpreadsheet class="h-3 w-3" />
-            <span>{{ effectiveAudit.exportBadgeLabel }}</span>
+            <FileSpreadsheet class="h-3 w-3 shrink-0" />
+            <span>{{ sprintFormatBadgeText }}</span>
           </span>
+        </div>
 
-          <!-- Píldora Alertas de Columnas -->
-          <span
-            class="inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-mono font-bold"
-            :class="
-              columnAlertsTotal > 0
-                ? 'border-amber-400/40 bg-amber-500/10 text-amber-300'
-                : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-            "
-          >
-            {{ columnAlertsTotal }} {{ columnAlertsTotal === 1 ? 'alerta columna' : 'alertas columnas' }}
+        <p v-if="effectiveAudit" class="text-xs font-mono text-slate-200 flex items-center gap-2 flex-wrap">
+          <span>
+            <strong class="text-white">{{ effectiveAudit.validRowCount }}/{{ effectiveAudit.rawRowCount }}</strong> filas validadas
           </span>
-
-          <!-- Píldora Inconsistencias por Tarea -->
-          <span
-            class="inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-mono font-bold"
-            :class="
-              totalTaskAnomaliesCount > 0
-                ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-                : 'border-[#BBF900]/40 bg-[#BBF900]/10 text-[#BBF900]'
-            "
-          >
+          <span class="text-white/40">•</span>
+          <span :class="columnAlertsTotal > 0 ? 'text-[#FBBF24] font-bold' : 'text-[#A3E635] font-bold'">
+            {{ columnAlertsTotal }} {{ columnAlertsTotal === 1 ? 'alerta de campo' : 'alertas de campos' }}
+          </span>
+          <span class="text-white/40">•</span>
+          <span :class="totalTaskAnomaliesCount > 0 ? 'text-[#FF2E54] font-bold' : 'text-[#A3E635] font-bold'">
             {{
               totalTaskAnomaliesCount > 0
-                ? `${totalTaskAnomaliesCount} ${totalTaskAnomaliesCount === 1 ? 'tarea con alerta' : 'tareas con alertas'}`
-                : '✓ 0 inconsistencias'
+                ? `${totalTaskAnomaliesCount} ${totalTaskAnomaliesCount === 1 ? 'tarea con observación' : 'tareas con observaciones'}`
+                : '✓ 0 inconsistencias por tarea'
             }}
           </span>
-        </template>
-
-        <span
-          class="inline-flex items-center gap-1.5 rounded-lg border border-[#0090FF]/40 bg-[#0090FF]/10 px-2.5 py-1 text-[11px] font-mono font-bold text-[#00E5FF] transition-all duration-300"
-          :class="{ 'border-[#00E5FF] bg-[#00E5FF]/15 text-white': isOpen }"
-        >
-          <span>{{ isOpen ? 'Ocultar' : 'Detalle' }}</span>
-          <ChevronDown
-            class="h-3.5 w-3.5 transition-transform duration-300"
-            :class="{ 'rotate-180': isOpen }"
-          />
-        </span>
+          <template v-if="formattedAuditDate">
+            <span class="text-white/40">•</span>
+            <span class="text-slate-200">{{ formattedAuditDate }}</span>
+          </template>
+        </p>
+        <p v-else class="text-xs font-mono text-slate-200">
+          Carga un archivo CSV de ClickUp en el Sprint para habilitar el inventario de campos y el log de inconsistencias.
+        </p>
       </div>
-    </button>
+    </div>
 
-    <!-- ==================================================================== -->
-    <!-- CONTENIDO DESPLEGABLE CONCISO (2 BLOQUES LIMPIOS)                    -->
-    <!-- ==================================================================== -->
-    <div v-show="isOpen" class="border-t border-white/10 p-5 space-y-5 bg-[#0c0f15]/70">
-      <div
-        v-if="!effectiveAudit"
-        class="rounded-xl border border-white/10 bg-black/30 p-4 text-xs text-slate-400 text-center font-mono"
+    <div class="flex items-center justify-end shrink-0">
+      <button
+        type="button"
+        :disabled="!effectiveAudit"
+        class="w-full sm:w-auto cursor-pointer inline-flex items-center justify-center gap-2 rounded-xl border border-[#22D3EE]/65 bg-[#22D3EE]/15 px-4 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-[0_0_20px_rgba(34,211,238,0.2)] hover:bg-[#22D3EE] hover:text-black transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+        @click="openAuditModal"
       >
-        No hay datos CSV hidratados en este Sprint todavía.
-      </div>
+        <span>🔍 Ver Auditoría de Campos e Inconsistencias (Modal)</span>
+      </button>
+    </div>
+  </div>
 
-      <template v-else>
-        <!-- ================================================================ -->
-        <!-- BLOQUE 1: IMPACTO EN COLUMNAS Y PROYECCIÓN DE MÉTRICAS           -->
-        <!-- ================================================================ -->
-        <div class="space-y-2.5">
-          <div class="flex items-center justify-between gap-2 flex-wrap">
-            <h4 class="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
-              1. Impacto en Columnas y Proyección de Métricas
-            </h4>
-            <span class="text-[11px] font-mono text-slate-400">
-              {{ effectiveAudit.rawColumnCount }} cabeceras detectadas · {{ effectiveAudit.breakdown.explicitTypeCount }} tipos explícitos / {{ effectiveAudit.breakdown.heuristicTypeCount }} heurísticos
-            </span>
-          </div>
-
-          <!-- Alertas de regresión frente a carga previa si existen -->
-          <div
-            v-if="regressionAlerts.length > 0"
-            class="space-y-1.5"
-          >
-            <div
-              v-for="(regMsg, rIdx) in regressionAlerts"
-              :key="`reg-${rIdx}`"
-              class="rounded-xl border border-[#FF2E54]/45 bg-[#FF2E54]/10 px-3.5 py-2 text-xs text-rose-200 font-medium"
-            >
-              {{ regMsg }}
+  <!-- ====================================================================== -->
+  <!-- MODAL AMPLIO DE AUDITORÍA DE CAMPOS E INCONSISTENCIAS (`max-w-5xl`)    -->
+  <!-- ====================================================================== -->
+  <Teleport to="body">
+    <div
+      v-if="isModalOpen && effectiveAudit"
+      class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md animate-fade-in"
+      @mousedown.self="closeAuditModal"
+    >
+      <div
+        class="relative w-full max-w-5xl max-h-[92vh] flex flex-col rounded-2xl border border-white/25 bg-[#090d16] shadow-[0_0_65px_rgba(0,0,0,0.95)] text-white overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+      >
+        <!-- Cabecera Fija del Modal -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/15 bg-[#0e1422] px-5 py-4 shrink-0">
+          <div class="min-w-0 space-y-1">
+            <div class="flex items-center gap-2.5 flex-wrap">
+              <h3 class="text-base sm:text-lg font-extrabold text-white tracking-tight">
+                Auditoría de Campos e Inconsistencias de Data
+              </h3>
+              <span
+                class="inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-mono font-extrabold uppercase"
+                :class="
+                  effectiveAudit.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
+                    ? 'border-[#A3E635]/65 bg-[#A3E635]/15 text-[#A3E635]'
+                    : 'border-[#22D3EE]/65 bg-[#22D3EE]/15 text-[#22D3EE]'
+                "
+              >
+                {{ sprintFormatBadgeText }}
+              </span>
             </div>
+
+            <p class="text-xs font-mono text-slate-200 flex items-center gap-2 flex-wrap">
+              <span v-if="sprintName || effectiveAudit.detectedSprintName" class="font-bold text-white">
+                {{ sprintName || effectiveAudit.detectedSprintName }}
+              </span>
+              <span v-if="(sprintName || effectiveAudit.detectedSprintName) && effectiveAudit.fileName" class="text-white/40">•</span>
+              <span v-if="effectiveAudit.fileName">{{ effectiveAudit.fileName }}</span>
+              <span v-if="formattedAuditDate" class="text-white/40">•</span>
+              <span v-if="formattedAuditDate">{{ formattedAuditDate }}</span>
+            </p>
           </div>
 
-          <!-- Filas/Chips breves SOLO de columnas ausentes o 100% vacías -->
-          <div
-            v-if="missingOrEmptyColumns.length > 0"
-            class="grid grid-cols-1 md:grid-cols-2 gap-2"
-          >
-            <div
-              v-for="col in missingOrEmptyColumns"
-              :key="col.key"
-              class="rounded-xl border border-white/10 bg-[#121620] px-3.5 py-2.5 flex flex-col gap-1"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <strong class="text-xs font-mono font-bold text-white">
-                  {{ col.columnName }}
-                </strong>
-                <span
-                  class="rounded-md border px-2 py-0.5 text-[10px] font-mono font-bold shrink-0"
-                  :class="
-                    col.state === COLUMN_AUDIT_STATES.MISSING
-                      ? 'border-[#FF2E54]/45 bg-[#FF2E54]/15 text-rose-300'
-                      : 'border-amber-400/45 bg-amber-500/15 text-amber-300'
-                  "
-                >
-                  {{ col.stateLabel }}
-                </span>
-              </div>
-              <p class="text-[11px] text-slate-300 leading-snug">
-                <span class="text-[#00E5FF] font-mono">→</span> {{ col.kpiImpact }}
-              </p>
+          <div class="flex items-center gap-2 self-end sm:self-center shrink-0">
+            <!-- Selector rápido de sección dentro del Modal -->
+            <div class="hidden md:flex items-center gap-1 rounded-xl border border-white/15 bg-black/40 p-1">
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-mono font-bold transition"
+                :class="activeModalViewTab === 'ALL' ? 'bg-[#22D3EE] text-black' : 'text-slate-200 hover:text-white'"
+                @click="activeModalViewTab = 'ALL'"
+              >
+                Vista Completa
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-mono font-bold transition"
+                :class="activeModalViewTab === 'MATRIX' ? 'bg-[#A3E635] text-black' : 'text-slate-200 hover:text-white'"
+                @click="activeModalViewTab = 'MATRIX'"
+              >
+                Matriz de Campos
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-mono font-bold transition"
+                :class="activeModalViewTab === 'ANOMALIES' ? 'bg-[#FBBF24] text-black' : 'text-slate-200 hover:text-white'"
+                @click="activeModalViewTab = 'ANOMALIES'"
+              >
+                Inconsistencias ({{ totalTaskAnomaliesCount }})
+              </button>
             </div>
-          </div>
 
-          <!-- Estado limpio cuando ninguna columna clave está ausente ni 100% vacía -->
-          <div
-            v-else-if="regressionAlerts.length === 0"
-            class="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 flex items-center gap-2 text-xs text-emerald-300"
-          >
-            <CheckCircle2 class="h-4 w-4 shrink-0 text-emerald-400" />
-            <span>
-              Todas las columnas clave del diccionario ClickUp están presentes y contienen datos para la proyección de KPIs.
-            </span>
+            <button
+              type="button"
+              class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-white/25 bg-white/[0.08] text-white transition hover:bg-[#FF2E54] hover:border-[#FF2E54]"
+              title="Cerrar modal"
+              @click="closeAuditModal"
+            >
+              <X class="h-4 w-4" />
+            </button>
           </div>
         </div>
 
-        <!-- ================================================================ -->
-        <!-- BLOQUE 2: LOG DE INCONSISTENCIAS POR TAREA (VALIDACIÓN CLICKUP)  -->
-        <!-- ================================================================ -->
-        <div class="space-y-2.5 pt-2 border-t border-white/10">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <h4 class="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
-              2. Log de Inconsistencias por Tarea (Validación ClickUp)
-            </h4>
+        <!-- Cuerpo Desplazable del Modal -->
+        <div class="flex-1 overflow-y-auto p-5 space-y-6 bg-[#090d16]">
+          <!-- ============================================================== -->
+          <!-- SECCIÓN 1: MATRIZ DE CAMPOS E INVENTARIO COMPLETO DE COLUMNAS  -->
+          <!-- ============================================================== -->
+          <div v-if="activeModalViewTab === 'ALL' || activeModalViewTab === 'MATRIX'">
+            <CsvAuditMatrixView
+              :audit="effectiveAudit"
+              :default-headers-expanded="true"
+              :default-alerts-expanded="true"
+            />
+          </div>
 
-            <!-- Filtro rápido por tipo de alerta -->
-            <div
-              v-if="taskAnomalies.length > 0"
-              class="flex items-center gap-1.5 flex-wrap"
-            >
+          <!-- ============================================================== -->
+          <!-- SECCIÓN 2: TABLA FILTRABLE DE INCONSISTENCIAS POR TAREA        -->
+          <!-- ============================================================== -->
+          <div
+            v-if="activeModalViewTab === 'ALL' || activeModalViewTab === 'ANOMALIES'"
+            class="space-y-3 pt-2"
+            :class="{ 'border-t border-white/20 pt-5': activeModalViewTab === 'ALL' }"
+          >
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h4 class="text-sm sm:text-base font-mono font-extrabold uppercase tracking-wider text-white">
+                  Log Filtrable de Inconsistencias por Tarea (Validación ClickUp)
+                </h4>
+                <p class="text-xs text-slate-200 mt-0.5">
+                  Revisión individual de tipos heurísticos, tareas sin asignar, estados fuera del vocabulario, versiones y fechas de ciclo.
+                </p>
+              </div>
+
+              <!-- Buscador rápido en alto contraste -->
+              <div v-if="taskAnomalies.length > 0" class="relative w-full lg:w-72 shrink-0">
+                <Search class="h-3.5 w-3.5 text-[#22D3EE] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  v-model="searchQuery"
+                  type="text"
+                  placeholder="Filtrar por ID, título o alerta..."
+                  class="w-full rounded-xl border border-white/25 bg-[#06090f] pl-8 pr-3 py-2 text-xs text-white placeholder-slate-300 focus:border-[#22D3EE] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <!-- Píldoras de filtro por categoría de anomalía -->
+            <div v-if="taskAnomalies.length > 0" class="flex items-center gap-1.5 flex-wrap">
               <button
                 v-for="opt in filterOptions"
                 :key="opt.code"
                 type="button"
-                class="cursor-pointer rounded-lg border px-2.5 py-1 text-[11px] font-mono font-semibold transition"
+                class="cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-mono font-bold transition"
                 :class="
                   activeAnomalyFilter === opt.code
-                    ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
-                    : 'border-white/10 bg-black/30 text-slate-400 hover:text-slate-200 hover:border-white/20'
+                    ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[#22D3EE]'
+                    : 'border-white/20 bg-[#101521] text-slate-200 hover:border-white/40 hover:text-white'
                 "
                 @click="activeAnomalyFilter = opt.code"
               >
                 {{ opt.label }} ({{ opt.count }})
               </button>
             </div>
-          </div>
 
-          <!-- Check verde limpio cuando hay 0 anomalías -->
-          <div
-            v-if="taskAnomalies.length === 0"
-            class="rounded-xl border border-[#BBF900]/35 bg-[#BBF900]/[0.08] px-4 py-3 flex items-center gap-2.5 text-xs text-[#BBF900]"
-          >
-            <CheckCircle2 class="h-4 w-4 shrink-0 text-[#BBF900]" />
-            <span class="font-medium">
-              ✓ Validación ClickUp 100% limpia: ninguna tarea presenta inconsistencias de tipo, asignación, estado, versión o fechas de ciclo.
-            </span>
-          </div>
+            <!-- Estado 100% limpio -->
+            <div
+              v-if="taskAnomalies.length === 0"
+              class="rounded-xl border border-[#A3E635]/50 bg-[#A3E635]/15 px-4 py-3.5 flex items-center gap-2.5 text-xs sm:text-sm font-bold text-[#A3E635]"
+            >
+              <CheckCircle2 class="h-5 w-5 shrink-0 text-[#A3E635]" />
+              <span>
+                ✓ Validación ClickUp 100% limpia: ninguna tarea presenta inconsistencias de tipo, asignación, estado, versión o fechas de ciclo.
+              </span>
+            </div>
 
-          <!-- Tabla compacta de tareas con anomalías -->
-          <div
-            v-else
-            class="rounded-xl border border-white/10 bg-[#0e121a] overflow-hidden"
-          >
-            <div class="max-h-[340px] overflow-y-auto overflow-x-auto">
-              <table class="w-full text-left border-collapse text-xs">
-                <thead class="sticky top-0 z-10 bg-[#151a24] text-[10px] font-mono uppercase tracking-wider text-slate-400 border-b border-white/10">
-                  <tr>
-                    <th class="px-3 py-2.5 whitespace-nowrap">Task ID</th>
-                    <th class="px-3 py-2.5">Título</th>
-                    <th class="px-3 py-2.5 whitespace-nowrap">Estado</th>
-                    <th class="px-3 py-2.5">Inconsistencia detectada</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-white/5">
-                  <tr
-                    v-for="(item, idx) in filteredAnomalies"
-                    :key="`${item.id}-${idx}`"
-                    class="hover:bg-white/[0.03] transition-colors"
-                  >
-                    <!-- Task ID -->
-                    <td class="px-3 py-2 font-mono whitespace-nowrap">
-                      <a
-                        v-if="item.url"
-                        :href="item.url"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="text-[#00E5FF] hover:underline font-bold inline-flex items-center gap-1"
-                      >
-                        <span>#{{ item.id }}</span>
-                        <ExternalLink class="h-3 w-3 opacity-75" />
-                      </a>
-                      <span v-else class="text-slate-400">#{{ item.id }}</span>
-                    </td>
+            <!-- Sin resultados para la búsqueda actual -->
+            <div
+              v-else-if="filteredAnomalies.length === 0"
+              class="rounded-xl border border-white/20 bg-[#101521] px-4 py-6 text-center text-xs font-mono text-slate-200"
+            >
+              No se encontraron tareas con el filtro actual.
+            </div>
 
-                    <!-- Título -->
-                    <td class="px-3 py-2 text-slate-200 font-medium max-w-[340px] truncate" :title="item.title">
-                      {{ item.title }}
-                    </td>
-
-                    <!-- Estado -->
-                    <td class="px-3 py-2 whitespace-nowrap">
-                      <span
-                        class="inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-mono font-bold border"
-                        :style="{
-                          backgroundColor: `${item.statusHex}1F`,
-                          borderColor: `${item.statusHex}55`,
-                          color: item.statusHex
-                        }"
-                      >
-                        {{ item.statusLabel }}
-                      </span>
-                    </td>
-
-                    <!-- Inconsistencias detectadas -->
-                    <td class="px-3 py-2">
-                      <div class="flex flex-wrap gap-1">
-                        <span
-                          v-for="(issue, iIdx) in item.issues"
-                          :key="iIdx"
-                          class="inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-mono font-semibold"
-                          :class="getIssueBadgeClass(issue)"
+            <!-- Tabla de alto contraste -->
+            <div
+              v-else
+              class="rounded-xl border border-white/20 bg-[#0d121d] overflow-hidden"
+            >
+              <div class="max-h-[400px] overflow-y-auto overflow-x-auto">
+                <table class="w-full text-left border-collapse text-xs">
+                  <thead class="sticky top-0 z-10 bg-[#151d2e] text-[11px] font-mono font-extrabold uppercase tracking-wider text-white border-b border-white/20">
+                    <tr>
+                      <th class="px-3.5 py-3 whitespace-nowrap">Task ID</th>
+                      <th class="px-3.5 py-3">Título de la Tarea</th>
+                      <th class="px-3.5 py-3 whitespace-nowrap">Estado ClickUp</th>
+                      <th class="px-3.5 py-3">Inconsistencia Detectada</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-white/10">
+                    <tr
+                      v-for="(item, idx) in filteredAnomalies"
+                      :key="`${item.id}-${idx}`"
+                      class="hover:bg-white/[0.05] transition-colors"
+                    >
+                      <td class="px-3.5 py-2.5 font-mono whitespace-nowrap">
+                        <a
+                          v-if="item.url"
+                          :href="item.url"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="text-[#22D3EE] hover:underline font-extrabold inline-flex items-center gap-1"
                         >
-                          {{ issue }}
+                          <span>#{{ item.id }}</span>
+                          <ExternalLink class="h-3 w-3" />
+                        </a>
+                        <span v-else class="text-white font-bold">#{{ item.id }}</span>
+                      </td>
+
+                      <td class="px-3.5 py-2.5 text-white font-semibold max-w-[360px]" :title="item.title">
+                        <span class="line-clamp-2 leading-snug">{{ item.title }}</span>
+                      </td>
+
+                      <td class="px-3.5 py-2.5 whitespace-nowrap">
+                        <span class="inline-flex items-center gap-1.5 rounded-md border border-white/25 bg-black/50 px-2.5 py-1 text-[11px] font-mono font-bold text-white">
+                          <span
+                            class="h-2 w-2 rounded-full shrink-0"
+                            :style="{ backgroundColor: item.statusHex || '#22D3EE' }"
+                          />
+                          <span>{{ item.statusLabel }}</span>
                         </span>
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+                      </td>
+
+                      <td class="px-3.5 py-2.5">
+                        <div class="flex flex-wrap gap-1.5">
+                          <span
+                            v-for="(issue, iIdx) in item.issues"
+                            :key="iIdx"
+                            class="inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-mono font-bold"
+                            :class="getIssueBadgeClass(issue)"
+                          >
+                            {{ issue }}
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
-      </template>
+
+        <!-- Pie Fijo del Modal -->
+        <div class="flex items-center justify-between gap-3 border-t border-white/15 bg-[#0e1422] px-5 py-3.5 shrink-0">
+          <span class="text-xs font-mono text-slate-200">
+            Mostrando {{ filteredAnomalies.length }} de {{ taskAnomalies.length }} tareas con observaciones · {{ effectiveAudit.detectedHeaders?.length || effectiveAudit.rawColumnCount }} columnas inventariadas
+          </span>
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-extrabold text-black hover:bg-[#67e8f9] transition"
+            @click="closeAuditModal"
+          >
+            Cerrar Auditoría
+          </button>
+        </div>
+      </div>
     </div>
-  </div>
+  </Teleport>
 </template>

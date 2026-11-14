@@ -8,8 +8,10 @@
  *   sin duplicar reglas para:
  *     1. Identificar automáticamente el modo de exportación del CSV de ClickUp:
  *        - `"TODAS LAS COLUMNAS"` vs. `"SOLO COLUMNAS VISIBLES"`.
- *     2. Auditar la presencia y llenado de las columnas clave que alimentan los KPIs
- *        (`Presente con datos`, `Presente pero 100% vacía`, `Ausente en el CSV`).
+ *     2. Generar el inventario completo de cabeceras (`detectedHeaders` vs
+ *        `missingCanonicalHeaders` sobre las 42 columnas canónicas de `CLICKUP_BASE_COLUMNS`)
+ *        y la Matriz Completa de Campos Clave y Ocupación (`X/Total filas con dato`),
+ *        persistidos en cada Sprint para comparaciones A/B campo por campo.
  *     3. Comparar contra un dataset previamente hidratado del Sprint para alertar
  *        regresiones de columnas críticas y deltas de volumen/bugs antes de guardar.
  *     4. Construir un registro compacto y liviano de inconsistencias por tarea
@@ -20,6 +22,7 @@
 import Papa from 'papaparse'
 import {
   CLICKUP_ACTIVE_COLUMNS,
+  CLICKUP_BASE_COLUMNS,
   EXCLUDED_DOMAIN_COLUMNS,
   validateCsvIntegrity,
   extractSprintNameFromClickUpRows,
@@ -30,7 +33,11 @@ import {
   isContainerEpicTask,
   summarizeRowsByTaskType,
 } from '../../domain/schema/clickupSchemaConstants.js'
-import { enrichRowsWithHierarchy } from '../../domain/schema/taskHierarchy.js'
+import {
+  enrichRowsWithHierarchy,
+  extractRowTaskId,
+  splitNormalizedIds,
+} from '../../domain/schema/taskHierarchy.js'
 import {
   INTERNAL_SYNTHETIC_ROW_FIELDS,
   sanitizeAndPruneClickUpRow,
@@ -158,6 +165,18 @@ function extractRowComplexity(row) {
 }
 
 /**
+ * Extrae el valor efectivo de Priority de una fila sanitizada.
+ *
+ * @param {Object} row
+ * @returns {string}
+ */
+function extractRowPriority(row) {
+  if (!row || typeof row !== 'object') return ''
+  const raw = row['Priority'] ?? row['Prioridad'] ?? row.priority ?? ''
+  return hasCellData(raw) ? String(raw).trim() : ''
+}
+
+/**
  * Extrae el valor efectivo de Fecha de Inicio (`Start Date`) de una fila sanitizada.
  *
  * @param {Object} row
@@ -196,7 +215,23 @@ function extractRowDevEndDate(row) {
 }
 
 /**
- * Extrae el valor de cierre general de respaldo (`Date Done` / `Date Closed`) cuando existe.
+ * Extrae el valor de `Date Created` de una fila sanitizada.
+ *
+ * @param {Object} row
+ * @returns {string}
+ */
+function extractRowDateCreated(row) {
+  if (!row || typeof row !== 'object') return ''
+  const raw =
+    row['Date Created'] ??
+    row['Date Created Text'] ??
+    row['Fecha de creación'] ??
+    ''
+  return hasCellData(raw) ? String(raw).trim() : ''
+}
+
+/**
+ * Extrae el valor de cierre general (`Date Closed` / `Date Done`) cuando existe.
  *
  * @param {Object} row
  * @returns {string}
@@ -204,16 +239,28 @@ function extractRowDevEndDate(row) {
 function extractRowFallbackCloseDate(row) {
   if (!row || typeof row !== 'object') return ''
   const raw =
-    row['Date Done'] ??
-    row['Date Done Text'] ??
     row['Date Closed'] ??
     row['Date Closed Text'] ??
+    row['Date Done'] ??
+    row['Date Done Text'] ??
     ''
   return hasCellData(raw) ? String(raw).trim() : ''
 }
 
 /**
- * Extrae el Assignee directo de ClickUp (ignorando herencia sintética cuando se audita higiene).
+ * Extrae el valor crudo de `Parent ID` en una fila sanitizada.
+ *
+ * @param {Object} row
+ * @returns {string}
+ */
+function extractRowRawParentId(row) {
+  if (!row || typeof row !== 'object') return ''
+  const raw = row['Parent ID'] ?? row.parent_id ?? row.parentTaskId ?? ''
+  return hasCellData(raw) ? String(raw).replace(/[\[\]"'#]/g, '').trim() : ''
+}
+
+/**
+ * Extrae el Assignee directo o efectivo de ClickUp.
  *
  * @param {Object} row
  * @param {boolean} [ignoreInherited=false]
@@ -233,6 +280,21 @@ function extractRowAssignee(row, ignoreInherited = false) {
 }
 
 /**
+ * Divide una cadena de usuarios asignados en nombres limpios individuales.
+ *
+ * @param {string} rawAssigneeStr
+ * @returns {Array<string>}
+ */
+function splitAssigneeNames(rawAssigneeStr) {
+  if (!rawAssigneeStr || isSprintValueEmpty(rawAssigneeStr)) return []
+  return String(rawAssigneeStr)
+    .replace(/[\[\]]/g, '')
+    .split(',')
+    .map((part) => part.trim().replace(/^["']+|["']+$/g, '').trim())
+    .filter((name) => name && !isSprintValueEmpty(name))
+}
+
+/**
  * Extrae el Aprobador MR de una fila sanitizada.
  *
  * @param {Object} row
@@ -245,6 +307,153 @@ function extractRowMrApprover(row) {
 }
 
 /**
+ * Evalúa si una columna canónica de `CLICKUP_BASE_COLUMNS` (42 columnas) se encuentra
+ * cubierta por las cabeceras detectadas en el archivo CSV (soportando alias nativos de ClickUp).
+ *
+ * @param {string} canonicalCol
+ * @param {Array<string>} detectedHeaders
+ * @param {Set<string>} normalizedSet
+ * @returns {boolean}
+ */
+function isCanonicalColumnMatched(canonicalCol, detectedHeaders, normalizedSet) {
+  const normCanon = normalizeHeaderLower(canonicalCol)
+  if (normalizedSet.has(normCanon)) return true
+
+  if (canonicalCol === 'Task Type') {
+    return detectedHeaders.some((h) => isTaskTypeColumnHeader(h))
+  }
+  if (canonicalCol === 'Task Description') {
+    return (
+      normalizedSet.has('task content') ||
+      normalizedSet.has('content') ||
+      normalizedSet.has('description')
+    )
+  }
+  if (canonicalCol === 'Assignee') {
+    return (
+      normalizedSet.has('assignees') ||
+      normalizedSet.has('personas asignadas')
+    )
+  }
+  if (canonicalCol === 'Status') {
+    return normalizedSet.has('estado')
+  }
+  if (canonicalCol === 'Sprints') {
+    return normalizedSet.has('sprint')
+  }
+  if (canonicalCol === 'Complejidad (drop down)') {
+    return detectedHeaders.some((h) =>
+      normalizeHeaderLower(h).startsWith('complejidad')
+    )
+  }
+  if (canonicalCol === 'Fecha de Fin (DES) (date)') {
+    return detectedHeaders.some((h) =>
+      normalizeHeaderLower(h).startsWith('fecha de fin (des)')
+    )
+  }
+  if (canonicalCol === 'Aprobador MR (users)') {
+    return normalizedSet.has('aprobador mr')
+  }
+  if (canonicalCol === 'Priority') {
+    return normalizedSet.has('prioridad')
+  }
+
+  return false
+}
+
+/**
+ * Calcula las listas exactas de cabeceras detectadas vs columnas canónicas faltantes
+ * sobre el diccionario oficial de 42 columnas (`CLICKUP_BASE_COLUMNS`).
+ *
+ * @param {Array<string>} cleanedHeaders
+ * @returns {{
+ *   detectedHeaders: Array<string>,
+ *   missingCanonicalHeaders: Array<string>,
+ *   canonicalTotalCount: number,
+ *   canonicalMatchedCount: number
+ * }}
+ */
+function computeCanonicalHeaderDiff(cleanedHeaders = []) {
+  const uniqueDetected = []
+  const seenLower = new Set()
+  for (const raw of cleanedHeaders) {
+    const clean = cleanHeaderName(raw)
+    if (!clean || INTERNAL_SYNTHETIC_ROW_FIELDS.includes(clean)) continue
+    const low = clean.toLowerCase()
+    if (!seenLower.has(low)) {
+      seenLower.add(low)
+      uniqueDetected.push(clean)
+    }
+  }
+
+  const normalizedSet = new Set(uniqueDetected.map(normalizeHeaderLower))
+  const missingCanonicalHeaders = CLICKUP_BASE_COLUMNS.filter(
+    (canonCol) => !isCanonicalColumnMatched(canonCol, uniqueDetected, normalizedSet)
+  )
+
+  return {
+    detectedHeaders: uniqueDetected,
+    missingCanonicalHeaders,
+    canonicalTotalCount: CLICKUP_BASE_COLUMNS.length,
+    canonicalMatchedCount:
+      CLICKUP_BASE_COLUMNS.length - missingCanonicalHeaders.length,
+  }
+}
+
+/**
+ * Construye el mapa booleano `presentKeys` para los 15 campos clave de la matriz.
+ *
+ * @param {Array<string>} cleanedHeaders
+ * @returns {Object}
+ */
+function computePresentKeysFromHeaders(cleanedHeaders = []) {
+  const normalizedSet = new Set(cleanedHeaders.map(normalizeHeaderLower))
+  return {
+    taskId:
+      normalizedSet.has('task id') ||
+      normalizedSet.has('task_id') ||
+      normalizedSet.has('custom id'),
+    taskName:
+      normalizedSet.has('task name') ||
+      normalizedSet.has('task_name') ||
+      normalizedSet.has('name'),
+    taskType: cleanedHeaders.some((h) => isTaskTypeColumnHeader(h)),
+    status: normalizedSet.has('status') || normalizedSet.has('estado'),
+    assignee:
+      normalizedSet.has('assignee') ||
+      normalizedSet.has('assignees') ||
+      normalizedSet.has('personas asignadas'),
+    tags: normalizedSet.has('tags'),
+    sprints: normalizedSet.has('sprints') || normalizedSet.has('sprint'),
+    parentId: normalizedSet.has('parent id') || normalizedSet.has('parent_id'),
+    complexity: cleanedHeaders.some((h) => {
+      const n = normalizeHeaderLower(h)
+      return n === 'complejidad (drop down)' || n.startsWith('complejidad')
+    }),
+    priority: normalizedSet.has('priority') || normalizedSet.has('prioridad'),
+    mrApprover:
+      normalizedSet.has('aprobador mr (users)') ||
+      normalizedSet.has('aprobador mr'),
+    startDate:
+      normalizedSet.has('start date') ||
+      normalizedSet.has('start date text') ||
+      normalizedSet.has('date started'),
+    devEndDate: cleanedHeaders.some((h) => {
+      const n = normalizeHeaderLower(h)
+      return n === 'fecha de fin (des) (date)' || n.startsWith('fecha de fin (des)')
+    }),
+    dateCreated:
+      normalizedSet.has('date created') ||
+      normalizedSet.has('date created text'),
+    dateClosed:
+      normalizedSet.has('date closed') ||
+      normalizedSet.has('date closed text') ||
+      normalizedSet.has('date done') ||
+      normalizedSet.has('date done text'),
+  }
+}
+
+/**
  * Detecta la presencia de cabeceras clave y clasifica el tipo de exportación del CSV:
  *   - `"TODAS LAS COLUMNAS"`: presencia de `Task Type`, `Task Content`, `Latest Comment`,
  *     `Date Created` o `>= 25` cabeceras.
@@ -254,88 +463,93 @@ function extractRowMrApprover(row) {
  *
  * @param {Array<string>} rawHeaders - Lista de cabeceras crudas o inferidas
  * @param {Object} [savedHeaderMeta=null] - Metadatos previos persistidos si existen
- * @returns {{
- *   exportType: string,
- *   rawColumnCount: number,
- *   presentKeys: {
- *     taskType: boolean,
- *     sprints: boolean,
- *     tags: boolean,
- *     complexity: boolean,
- *     startDate: boolean,
- *     devEndDate: boolean,
- *     assignee: boolean,
- *     status: boolean,
- *     mrApprover: boolean
- *   }
- * }}
+ * @returns {Object}
  */
 export function inspectCsvHeaderMetadata(rawHeaders = [], savedHeaderMeta = null) {
+  const fallbackCleaned = (Array.isArray(rawHeaders) ? rawHeaders : [])
+    .map(cleanHeaderName)
+    .filter((h) => h && !INTERNAL_SYNTHETIC_ROW_FIELDS.includes(h))
+
   if (
     savedHeaderMeta &&
     typeof savedHeaderMeta === 'object' &&
     savedHeaderMeta.presentKeys &&
     savedHeaderMeta.exportType
   ) {
+    const baseHeaders =
+      Array.isArray(savedHeaderMeta.detectedHeaders) &&
+      savedHeaderMeta.detectedHeaders.length > 0
+        ? savedHeaderMeta.detectedHeaders
+        : fallbackCleaned
+    const diff = computeCanonicalHeaderDiff(baseHeaders)
+    const fallbackPresent = computePresentKeysFromHeaders(baseHeaders)
+
     return {
       exportType: savedHeaderMeta.exportType,
-      rawColumnCount: Number(savedHeaderMeta.rawColumnCount || rawHeaders.length || 0),
-      presentKeys: { ...savedHeaderMeta.presentKeys },
+      rawColumnCount: Number(
+        savedHeaderMeta.rawColumnCount || diff.detectedHeaders.length || 0
+      ),
+      canonicalTotalCount: diff.canonicalTotalCount,
+      canonicalMatchedCount: Number(
+        savedHeaderMeta.canonicalMatchedCount ?? diff.canonicalMatchedCount
+      ),
+      detectedHeaders: diff.detectedHeaders,
+      missingCanonicalHeaders:
+        Array.isArray(savedHeaderMeta.missingCanonicalHeaders) &&
+        savedHeaderMeta.detectedHeaders
+          ? savedHeaderMeta.missingCanonicalHeaders
+          : diff.missingCanonicalHeaders,
+      presentKeys: {
+        ...fallbackPresent,
+        ...savedHeaderMeta.presentKeys,
+      },
     }
   }
 
-  const cleanedHeaders = (Array.isArray(rawHeaders) ? rawHeaders : [])
-    .map(cleanHeaderName)
-    .filter((h) => h && !INTERNAL_SYNTHETIC_ROW_FIELDS.includes(h))
-
-  const normalizedSet = new Set(cleanedHeaders.map(normalizeHeaderLower))
+  const diff = computeCanonicalHeaderDiff(fallbackCleaned)
+  const normalizedSet = new Set(diff.detectedHeaders.map(normalizeHeaderLower))
 
   const hasExactTaskType = normalizedSet.has('task type')
   const hasShortType = normalizedSet.has('type') || normalizedSet.has('tipo')
   const hasFullExportSignature =
-    cleanedHeaders.length >= 25 ||
-    normalizedSet.has('task content') ||
-    normalizedSet.has('latest comment') ||
-    normalizedSet.has('date created') ||
-    (hasExactTaskType && !hasShortType)
+    diff.detectedHeaders.length >= 25 ||
+    (!hasShortType &&
+      (hasExactTaskType ||
+        normalizedSet.has('task content') ||
+        normalizedSet.has('latest comment') ||
+        normalizedSet.has('date created')))
 
   const exportType = hasFullExportSignature
     ? CSV_EXPORT_MODES.ALL_COLUMNS
     : CSV_EXPORT_MODES.VISIBLE_COLUMNS
 
-  const presentKeys = {
-    taskType: cleanedHeaders.some((h) => isTaskTypeColumnHeader(h)),
-    sprints:
-      normalizedSet.has('sprints') ||
-      normalizedSet.has('sprint'),
-    tags: normalizedSet.has('tags'),
-    complexity: cleanedHeaders.some((h) => {
-      const n = normalizeHeaderLower(h)
-      return n === 'complejidad (drop down)' || n.startsWith('complejidad')
-    }),
-    startDate:
-      normalizedSet.has('start date') ||
-      normalizedSet.has('start date text') ||
-      normalizedSet.has('date started'),
-    devEndDate: cleanedHeaders.some((h) => {
-      const n = normalizeHeaderLower(h)
-      return n === 'fecha de fin (des) (date)' || n.startsWith('fecha de fin (des)')
-    }),
-    assignee:
-      normalizedSet.has('assignee') ||
-      normalizedSet.has('assignees') ||
-      normalizedSet.has('personas asignadas'),
-    status: normalizedSet.has('status') || normalizedSet.has('estado'),
-    mrApprover:
-      normalizedSet.has('aprobador mr (users)') ||
-      normalizedSet.has('aprobador mr'),
-  }
+  const presentKeys = computePresentKeysFromHeaders(diff.detectedHeaders)
 
   return {
     exportType,
-    rawColumnCount: cleanedHeaders.length,
+    rawColumnCount: diff.detectedHeaders.length,
+    canonicalTotalCount: diff.canonicalTotalCount,
+    canonicalMatchedCount: diff.canonicalMatchedCount,
+    detectedHeaders: diff.detectedHeaders,
+    missingCanonicalHeaders: diff.missingCanonicalHeaders,
     presentKeys,
   }
+}
+
+/**
+ * Construye el texto oficial del badge de tarjeta de Sprint para distinguir Sprints A/B:
+ *   - `TODAS LAS COLUMNAS • 42 campos`
+ *   - `SOLO VISIBLES • 11 campos`
+ *
+ * @param {string} exportType
+ * @param {number} columnCount
+ * @returns {string}
+ */
+export function formatSprintCsvBadgeText(exportType, columnCount = 0) {
+  const cols = Number(columnCount || 0)
+  const isAll = exportType === CSV_EXPORT_MODES.ALL_COLUMNS
+  const prefix = isAll ? 'TODAS LAS COLUMNAS' : 'SOLO VISIBLES'
+  return cols > 0 ? `${prefix} • ${cols} campos` : prefix
 }
 
 /**
@@ -400,23 +614,15 @@ function summarizePreviousSprintRows(previousRows = []) {
 }
 
 /**
- * Construye el objeto ligero `ingestionAudit` a partir de un arreglo de filas sanitizadas
- * y enriquecidas con jerarquía (`prunedRows`).
+ * Construye el objeto completo y ligero `ingestionAudit` a partir de un arreglo de filas
+ * sanitizadas y enriquecidas con jerarquía (`prunedRows`).
  *
  * Se utiliza tanto en la pre-ingesta / carga fresca como en `reprocessStoredSprintRows`
  * al rehidratar Sprints previamente almacenados en `localStorage` o Firestore.
  *
  * @param {Array<Object>} rows - Filas sanitizadas y con jerarquía resuelta
  * @param {Object} [options={}]
- * @param {Array<string>} [options.rawColumns] - Cabeceras originales detectadas en el CSV
- * @param {number} [options.rawRowCount] - Total de filas brutas leídas antes de descartar vacías
- * @param {number} [options.missingTaskIdCount] - Filas sin Task ID
- * @param {number} [options.missingTaskNameCount] - Filas sin Task Name
- * @param {Array<Object>} [options.previousRows] - Filas existentes del Sprint antes de reemplazar/conciliar
- * @param {Object} [options.savedHeaderMeta] - Metadatos de cabecera preservados en caché
- * @param {string} [options.fileName] - Nombre del archivo CSV
- * @param {string} [options.auditedAt] - Timestamp ISO opcional
- * @returns {Object} Objeto serializable liviano `ingestionAudit`
+ * @returns {Object} Objeto serializable `ingestionAudit`
  */
 export function buildIngestionAuditFromRows(rows = [], options = {}) {
   const safeRows = Array.isArray(rows) ? rows : []
@@ -445,17 +651,40 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     inferredHeaders = Array.from(keySet)
   }
 
-  const headerMeta = inspectCsvHeaderMetadata(
+  let headerMeta = inspectCsvHeaderMetadata(
     inferredHeaders,
     options.savedHeaderMeta || null
   )
 
-  // Si inferimos desde filas ya guardadas donde `sanitizeAndPruneClickUpRow` siempre inyecta `tags: []`
-  // y `'Task Type': ''`, ajustar presencia real en modo "SOLO COLUMNAS VISIBLES" sin datos
+  // Si inferimos desde filas ya guardadas sin `savedHeaderMeta` donde `sanitizeAndPruneClickUpRow`
+  // inyecta `tags: []`, `'Task Type'` y `'Sprints'` heredado, depurar presencia real para Sprints previos
   if (isInferredFromStoredRows && !options.savedHeaderMeta) {
+    let cleanedStoredHeaders = [...headerMeta.detectedHeaders]
     const anyTags = safeRows.some((r) => Array.isArray(r?.tags) && r.tags.length > 0)
-    if (!anyTags && headerMeta.exportType === CSV_EXPORT_MODES.VISIBLE_COLUMNS) {
-      headerMeta.presentKeys.tags = false
+    const anyExplicitSprint = safeRows.some(
+      (r) => !r?.sprintInherited && !isSprintValueEmpty(r?.['Sprints'] ?? r?.['Sprint'] ?? r?.['sprints'])
+    )
+
+    if (headerMeta.exportType === CSV_EXPORT_MODES.VISIBLE_COLUMNS) {
+      if (!anyTags) {
+        cleanedStoredHeaders = cleanedStoredHeaders.filter(
+          (h) => h.toLowerCase() !== 'tags'
+        )
+      }
+      if (!anyExplicitSprint) {
+        cleanedStoredHeaders = cleanedStoredHeaders.filter(
+          (h) => !/^sprints?$/i.test(h)
+        )
+      }
+      const hasShortTypeHeader = cleanedStoredHeaders.some(
+        (h) => h.toLowerCase() === 'type' || h.toLowerCase() === 'tipo'
+      )
+      if (hasShortTypeHeader) {
+        cleanedStoredHeaders = cleanedStoredHeaders.filter(
+          (h) => h !== 'Task Type'
+        )
+      }
+      headerMeta = inspectCsvHeaderMetadata(cleanedStoredHeaders, null)
     }
   }
 
@@ -470,14 +699,28 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
   let explicitSprintCount = 0
   let rowsWithTagsCount = 0
   let bugsWithVersionCount = 0
+  let rowsWithParentIdCount = 0
   let rowsWithComplexityCount = 0
+  let rowsWithPriorityCount = 0
   let rowsWithStartDateCount = 0
   let rowsWithDevEndDateCount = 0
+  let rowsWithDateCreatedCount = 0
+  let rowsWithDateClosedCount = 0
   let rowsWithMrApproverCount = 0
+  let rowsWithDirectAssigneeCount = 0
   let assignedDeliverableCount = 0
   let unassignedDeliverableCount = 0
+  let rowsWithStatusCount = 0
   let mappedStatusCount = 0
   let unmappedStatusCount = 0
+
+  const uniqueDevelopersMap = new Map()
+  const uniqueApproversSet = new Set()
+  const versionCountsMap = new Map()
+  const platformsSet = new Set()
+  const priorityValuesMap = new Map()
+  const referencedParentIds = new Set()
+  const sprintLabelsFreq = new Map()
 
   const anomalyCounts = {
     totalTasksWithAnomalies: 0,
@@ -521,6 +764,13 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     const rawSprint = row['Sprints'] ?? row['Sprint'] ?? row['sprints']
     if (!row.sprintInherited && !isSprintValueEmpty(rawSprint)) {
       explicitSprintCount += 1
+      const cleanSprintStr = String(rawSprint).replace(/[\[\]]/g, '').trim()
+      if (cleanSprintStr) {
+        sprintLabelsFreq.set(
+          cleanSprintStr,
+          (sprintLabelsFreq.get(cleanSprintStr) || 0) + 1
+        )
+      }
     }
 
     const hasTags = Array.isArray(row.tags)
@@ -528,16 +778,57 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
       : hasCellData(row.tags)
     if (hasTags) rowsWithTagsCount += 1
 
-    const hasVersion = Boolean(
-      row.versionLabel ||
-        (Array.isArray(row.appVersions) && row.appVersions.length > 0)
-    )
+    // Recolección de versiones y plataformas para chips de inventario
+    const rowVersions =
+      Array.isArray(row.appVersions) && row.appVersions.length > 0
+        ? row.appVersions
+        : row.versionLabel
+          ? [row.versionLabel]
+          : []
+    for (const ver of rowVersions) {
+      const cleanVer = String(ver || '').trim()
+      if (cleanVer) {
+        versionCountsMap.set(cleanVer, (versionCountsMap.get(cleanVer) || 0) + 1)
+      }
+    }
+
+    if (row.platform) {
+      if (row.platform === 'Android & iOS') {
+        platformsSet.add('Android')
+        platformsSet.add('iOS')
+      } else {
+        platformsSet.add(String(row.platform).trim())
+      }
+    }
+
+    const hasVersion = rowVersions.length > 0
     if (typeDesc.isBug && hasVersion) {
       bugsWithVersionCount += 1
     }
 
+    const rawParentId = extractRowRawParentId(row)
+    if (rawParentId) {
+      rowsWithParentIdCount += 1
+      referencedParentIds.add(rawParentId)
+    }
+    const subtaskChildIds = splitNormalizedIds(
+      row["Subtask ID's"] ?? row.subtask_ids ?? row['Subtasks']
+    )
+    if (subtaskChildIds.length > 0 && taskId) {
+      referencedParentIds.add(extractRowTaskId(row))
+    }
+
     const complexityVal = extractRowComplexity(row)
     if (complexityVal) rowsWithComplexityCount += 1
+
+    const priorityVal = extractRowPriority(row)
+    if (priorityVal) {
+      rowsWithPriorityCount += 1
+      priorityValuesMap.set(
+        priorityVal,
+        (priorityValuesMap.get(priorityVal) || 0) + 1
+      )
+    }
 
     const startDateVal = extractRowStartDate(row)
     if (startDateVal) rowsWithStartDateCount += 1
@@ -545,10 +836,33 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     const devEndDateVal = extractRowDevEndDate(row)
     if (devEndDateVal) rowsWithDevEndDateCount += 1
 
-    if (extractRowMrApprover(row)) rowsWithMrApproverCount += 1
+    const dateCreatedVal = extractRowDateCreated(row)
+    if (dateCreatedVal) rowsWithDateCreatedCount += 1
 
-    // Assignee sobre entregables medibles (excluyendo Épicas contenedoras)
+    const dateClosedVal = extractRowFallbackCloseDate(row)
+    if (dateClosedVal) rowsWithDateClosedCount += 1
+
+    const mrApproverVal = extractRowMrApprover(row)
+    if (mrApproverVal) {
+      rowsWithMrApproverCount += 1
+      for (const approver of splitAssigneeNames(mrApproverVal)) {
+        uniqueApproversSet.add(approver.toLowerCase())
+      }
+    }
+
+    // Assignee directo y único por desarrollador
+    const directAssignee = extractRowAssignee(row, true)
     const effectiveAssignee = extractRowAssignee(row, false)
+    if (directAssignee || effectiveAssignee) {
+      rowsWithDirectAssigneeCount += 1
+    }
+    for (const devName of splitAssigneeNames(effectiveAssignee || directAssignee)) {
+      const keyLower = devName.toLowerCase()
+      if (!uniqueDevelopersMap.has(keyLower)) {
+        uniqueDevelopersMap.set(keyLower, devName)
+      }
+    }
+
     if (!isContainerEpic) {
       if (effectiveAssignee) {
         assignedDeliverableCount += 1
@@ -559,6 +873,7 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
 
     // Estado oficial según clickupStatusVocabulary.js
     const rawStatusStr = String(row['Status'] ?? row.status ?? '').trim()
+    if (rawStatusStr) rowsWithStatusCount += 1
     const statusDesc = resolveClickUpStatusDescriptor(row)
     if (statusDesc.isUnmapped) {
       unmappedStatusCount += 1
@@ -566,7 +881,7 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
       mappedStatusCount += 1
     }
 
-    // Registro compacto de anomalías por tarea para el Log inferior del Dashboard
+    // Registro compacto de anomalías por tarea para el Modal de Auditoría
     const rowCodes = []
     const rowIssues = []
 
@@ -616,7 +931,7 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
       const missingEnd =
         statusDesc.hasExitedDevelopment &&
         !devEndDateVal &&
-        !extractRowFallbackCloseDate(row)
+        !dateClosedVal
 
       if (missingStart || missingEnd) {
         rowCodes.push(TASK_ANOMALY_CODES.MISSING_CYCLE_DATES)
@@ -648,6 +963,29 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     }
   }
 
+  // Calcular jerarquía: Épicas, Tareas Padre (no épicas con descendientes) y Subtareas vinculadas
+  let parentTasksCount = 0
+  let linkedSubtasksCount = 0
+  for (const row of safeRows) {
+    if (!row || typeof row !== 'object') continue
+    const rowId = extractRowTaskId(row)
+    const isEpic = isContainerEpicTask(row)
+    if (
+      !isEpic &&
+      (Number(row.descendantCount || 0) > 0 ||
+        (rowId && referencedParentIds.has(rowId)))
+    ) {
+      parentTasksCount += 1
+    }
+    if (
+      extractRowRawParentId(row) ||
+      Number(row.hierarchyDepth || 0) > 0 ||
+      Boolean(row.parentEpicId)
+    ) {
+      linkedSubtasksCount += 1
+    }
+  }
+
   // Sobrescribir conteos de identidad si se detectaron antes de descartar filas
   if (
     typeof options.missingTaskIdCount === 'number' &&
@@ -669,6 +1007,290 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     return COLUMN_AUDIT_STATES.WITH_DATA
   }
 
+  const formatFieldBadge = (state, totalRows) => {
+    if (state === COLUMN_AUDIT_STATES.WITH_DATA) return '🟢 Con datos'
+    if (state === COLUMN_AUDIT_STATES.EMPTY) {
+      return `🟡 Columna presente pero vacía 0/${totalRows}`
+    }
+    return '🔴 Columna no incluida en este CSV'
+  }
+
+  const buildFieldEntry = ({
+    key,
+    label,
+    canonicalHeader,
+    isPresent,
+    filledCount,
+    totalRows = validRowCount,
+    metaNote = '',
+    chips = [],
+  }) => {
+    const safeFilled = Math.max(0, Math.min(totalRows, Number(filledCount || 0)))
+    const state = resolveColState(isPresent, safeFilled)
+    return {
+      key,
+      label,
+      canonicalHeader,
+      state,
+      statusBadge: formatFieldBadge(state, totalRows),
+      filledCount: isPresent ? safeFilled : 0,
+      totalRows,
+      occupancyLabel: `${isPresent ? safeFilled : 0}/${totalRows} filas con dato`,
+      occupancyPct:
+        isPresent && totalRows > 0
+          ? Math.round((safeFilled / totalRows) * 100)
+          : 0,
+      metaNote,
+      chips,
+    }
+  }
+
+  // Resúmenes estructurados de versiones, plataformas, desarrolladores y jerarquía
+  const sortedVersions = Array.from(versionCountsMap.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([ver]) => ver)
+  const detectedPlatforms = ['Android', 'iOS', 'SAE'].filter((p) =>
+    platformsSet.has(p)
+  )
+  const uniqueDeveloperNames = Array.from(uniqueDevelopersMap.values())
+  const dominantDetectedSprint =
+    options.detectedSprintName ||
+    Array.from(sprintLabelsFreq.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ||
+    ''
+
+  const extractedTagsSummary = {
+    versions: sortedVersions,
+    platforms: detectedPlatforms,
+    rowsWithTagsCount,
+    bugsWithVersionCount,
+  }
+
+  const developersSummary = {
+    uniqueCount: uniqueDeveloperNames.length,
+    names: uniqueDeveloperNames,
+    unassignedDeliverableCount,
+  }
+
+  const hierarchySummary = {
+    epicsCount: typeSummary.epicsCount,
+    parentTasksCount,
+    subtasksCount: Math.max(rowsWithParentIdCount, linkedSubtasksCount),
+    rowsWithParentIdCount,
+  }
+
+  // ==========================================================================
+  // MATRIZ COMPLETA DE 15 CAMPOS CLAVE Y OCUPACIÓN (X/Total filas con dato)
+  // ==========================================================================
+  const tagChips = [
+    ...sortedVersions.map((ver) => ({ label: ver, tone: 'lime' })),
+    ...detectedPlatforms.map((plat) => ({ label: plat, tone: 'cyan' })),
+  ]
+
+  const devChips = [
+    {
+      label: `${uniqueDeveloperNames.length} ${uniqueDeveloperNames.length === 1 ? 'desarrollador único' : 'desarrolladores únicos'}`,
+      tone: uniqueDeveloperNames.length > 0 ? 'cyan' : 'amber',
+    },
+    ...(unassignedDeliverableCount > 0
+      ? [{ label: `${unassignedDeliverableCount} sin asignar`, tone: 'amber' }]
+      : []),
+    ...uniqueDeveloperNames.slice(0, 4).map((name) => ({
+      label: name,
+      tone: 'neutral',
+    })),
+    ...(uniqueDeveloperNames.length > 4
+      ? [{ label: `+${uniqueDeveloperNames.length - 4} más`, tone: 'neutral' }]
+      : []),
+  ]
+
+  const priorityChips = Array.from(priorityValuesMap.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([prio, cnt]) => ({
+      label: `${prio} (${cnt})`,
+      tone: /urgent|urgente|high|alta/i.test(prio) ? 'coral' : 'cyan',
+    }))
+
+  const fieldInventory = [
+    buildFieldEntry({
+      key: 'taskId',
+      label: 'Task ID',
+      canonicalHeader: 'Task ID',
+      isPresent: headerMeta.presentKeys.taskId || validRowCount - missingTaskIdCount > 0,
+      filledCount: Math.max(0, validRowCount - missingTaskIdCount),
+      metaNote:
+        missingTaskIdCount === 0
+          ? 'Identificador único 1:1 para enlaces directos a ClickUp'
+          : `${missingTaskIdCount} fila(s) sin Task ID`,
+    }),
+    buildFieldEntry({
+      key: 'taskName',
+      label: 'Task Name',
+      canonicalHeader: 'Task Name',
+      isPresent: headerMeta.presentKeys.taskName || validRowCount - missingTaskNameCount > 0,
+      filledCount: Math.max(0, validRowCount - missingTaskNameCount),
+      metaNote:
+        missingTaskNameCount === 0
+          ? '100% de filas con nombre de tarea legible'
+          : `${missingTaskNameCount} fila(s) sin nombre`,
+    }),
+    buildFieldEntry({
+      key: 'taskType',
+      label: 'Task Type / Type',
+      canonicalHeader: 'Task Type',
+      isPresent: headerMeta.presentKeys.taskType,
+      filledCount: explicitTypeCount,
+      chips: [
+        {
+          label: `${explicitTypeCount} explícito${explicitTypeCount === 1 ? '' : 's'}`,
+          tone: explicitTypeCount > 0 ? 'lime' : 'neutral',
+        },
+        {
+          label: `${heuristicTypeCount} por heurística`,
+          tone: heuristicTypeCount > 0 ? 'cyan' : 'neutral',
+        },
+      ],
+      metaNote: `Detectados: ${typeSummary.bugsCount} Bugs · ${typeSummary.userStoriesCount + typeSummary.tasksCount} HUs/Tareas · ${typeSummary.epicsCount} Épicas`,
+    }),
+    buildFieldEntry({
+      key: 'status',
+      label: 'Status',
+      canonicalHeader: 'Status',
+      isPresent: headerMeta.presentKeys.status,
+      filledCount: rowsWithStatusCount,
+      chips: [
+        { label: `${mappedStatusCount} vocabulario oficial`, tone: 'lime' },
+        ...(unmappedStatusCount > 0
+          ? [{ label: `${unmappedStatusCount} no estándar`, tone: 'coral' }]
+          : []),
+      ],
+      metaNote: 'Estados de flujo para KPI 02, KPI 03 y tarjetas de equipo',
+    }),
+    buildFieldEntry({
+      key: 'assignee',
+      label: 'Assignee',
+      canonicalHeader: 'Assignee',
+      isPresent: headerMeta.presentKeys.assignee,
+      filledCount: rowsWithDirectAssigneeCount,
+      chips: devChips,
+      metaNote: 'Distribución de carga y autoría por desarrollador',
+    }),
+    buildFieldEntry({
+      key: 'tags',
+      label: 'Tags / Etiquetas',
+      canonicalHeader: 'tags',
+      isPresent: headerMeta.presentKeys.tags,
+      filledCount: rowsWithTagsCount,
+      chips: tagChips,
+      metaNote:
+        sortedVersions.length > 0 || detectedPlatforms.length > 0
+          ? `${sortedVersions.length} versión(es) extraída(s) · ${bugsWithVersionCount}/${typeSummary.bugsCount} Bugs con versión`
+          : 'Sin etiquetas de versión ni plataforma Android/iOS en el archivo',
+    }),
+    buildFieldEntry({
+      key: 'sprints',
+      label: 'Sprints',
+      canonicalHeader: 'Sprints',
+      isPresent: headerMeta.presentKeys.sprints,
+      filledCount: explicitSprintCount,
+      chips:
+        explicitSprintCount > 0 && dominantDetectedSprint
+          ? [{ label: dominantDetectedSprint, tone: 'cyan' }]
+          : [{ label: 'Nombre por respaldo / archivo', tone: 'amber' }],
+      metaNote:
+        explicitSprintCount > 0
+          ? `${explicitSprintCount} explícitas · ${Math.max(0, validRowCount - explicitSprintCount)} heredadas`
+          : 'Sin Sprints explícito en filas (usa respaldo editable)',
+    }),
+    buildFieldEntry({
+      key: 'parentId',
+      label: 'Parent ID',
+      canonicalHeader: 'Parent ID',
+      isPresent: headerMeta.presentKeys.parentId,
+      filledCount: rowsWithParentIdCount,
+      chips: [
+        {
+          label: `${hierarchySummary.epicsCount} Épicas`,
+          tone: hierarchySummary.epicsCount > 0 ? 'lime' : 'neutral',
+        },
+        {
+          label: `${hierarchySummary.parentTasksCount} Tareas Padre`,
+          tone: hierarchySummary.parentTasksCount > 0 ? 'cyan' : 'neutral',
+        },
+        {
+          label: `${hierarchySummary.subtasksCount} Subtareas vinculadas`,
+          tone: hierarchySummary.subtasksCount > 0 ? 'cyan' : 'neutral',
+        },
+      ],
+      metaNote: 'Árbol jerárquico de Épicas, historias padre y subtareas',
+    }),
+    buildFieldEntry({
+      key: 'complexity',
+      label: 'Complejidad',
+      canonicalHeader: 'Complejidad (drop down)',
+      isPresent: headerMeta.presentKeys.complexity,
+      filledCount: rowsWithComplexityCount,
+      metaNote:
+        rowsWithComplexityCount > 0
+          ? 'Ponderación activa para Valor Limpio (pts) y KPI 01'
+          : 'Sin complejidad registrada (Valor Limpio proyectará 0 pts)',
+    }),
+    buildFieldEntry({
+      key: 'priority',
+      label: 'Priority',
+      canonicalHeader: 'Priority',
+      isPresent: headerMeta.presentKeys.priority,
+      filledCount: rowsWithPriorityCount,
+      chips: priorityChips,
+      metaNote: 'Nivel de prioridad y criticidad de incidencias en KPI 02',
+    }),
+    buildFieldEntry({
+      key: 'mrApprover',
+      label: 'Aprobador MR',
+      canonicalHeader: 'Aprobador MR (users)',
+      isPresent: headerMeta.presentKeys.mrApprover,
+      filledCount: rowsWithMrApproverCount,
+      chips:
+        uniqueApproversSet.size > 0
+          ? [{ label: `${uniqueApproversSet.size} revisor(es) MR`, tone: 'cyan' }]
+          : [],
+      metaNote: 'Revisión de código y gobernanza de Pull Requests',
+    }),
+    buildFieldEntry({
+      key: 'startDate',
+      label: 'Start Date',
+      canonicalHeader: 'Start Date',
+      isPresent: headerMeta.presentKeys.startDate,
+      filledCount: rowsWithStartDateCount,
+      metaNote: 'Inicio técnico para Tiempo de Construcción (KPI 01) y MTTR (KPI 02)',
+    }),
+    buildFieldEntry({
+      key: 'devEndDate',
+      label: 'Fecha de Fin (DES)',
+      canonicalHeader: 'Fecha de Fin (DES) (date)',
+      isPresent: headerMeta.presentKeys.devEndDate,
+      filledCount: rowsWithDevEndDateCount,
+      metaNote: 'Cierre técnico de desarrollo en KPI 01 y Velocidad KPI 02',
+    }),
+    buildFieldEntry({
+      key: 'dateCreated',
+      label: 'Date Created',
+      canonicalHeader: 'Date Created',
+      isPresent: headerMeta.presentKeys.dateCreated,
+      filledCount: rowsWithDateCreatedCount,
+      metaNote: 'Fecha de creación y trazabilidad histórica del ticket',
+    }),
+    buildFieldEntry({
+      key: 'dateClosed',
+      label: 'Date Closed',
+      canonicalHeader: 'Date Closed',
+      isPresent: headerMeta.presentKeys.dateClosed,
+      filledCount: rowsWithDateClosedCount,
+      metaNote: 'Fecha de cierre final y respaldo de ciclo completado',
+    }),
+  ]
+
+  // Evaluaciones de impacto en KPIs para alertas concisas
   const usedFallbackSprintName = explicitSprintCount === 0
   const effectiveDeliverableDenom = deliverableRowsCount || validRowCount
 
@@ -880,7 +1502,7 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
       bulletAlert: col.bulletAlert,
     }))
 
-  // 3. Comparación contra el estado YA EXISTENTE del Sprint (si aplica)
+  // Comparación contra el estado YA EXISTENTE del Sprint (si aplica)
   const prevSummary = summarizePreviousSprintRows(options.previousRows)
   let previousComparison = null
   const regressionAlerts = []
@@ -963,7 +1585,7 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     }
   }
 
-  // Construir lista concisa de viñetas para el Modal Revisor Pre-Ingesta
+  // Construir lista concisa de viñetas de proyección de KPIs
   const preIngestionBullets = []
 
   if (discardedRowCount > 0) {
@@ -987,7 +1609,6 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     }
   }
 
-  // Avisos parciales concisos cuando la columna existe con datos pero tiene huecos relevantes
   if (
     taskTypeState === COLUMN_AUDIT_STATES.WITH_DATA &&
     heuristicTypeCount > 0
@@ -1032,12 +1653,21 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
   return {
     auditedAt: options.auditedAt || new Date().toISOString(),
     fileName: String(options.fileName || '').trim(),
+    detectedSprintName: dominantDetectedSprint,
     exportType: headerMeta.exportType,
     exportBadgeLabel:
       headerMeta.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
         ? 'Todas las columnas'
         : 'Solo visibles',
+    sprintCardBadgeText: formatSprintCsvBadgeText(
+      headerMeta.exportType,
+      headerMeta.rawColumnCount
+    ),
     rawColumnCount: headerMeta.rawColumnCount,
+    canonicalTotalCount: headerMeta.canonicalTotalCount,
+    canonicalMatchedCount: headerMeta.canonicalMatchedCount,
+    detectedHeaders: headerMeta.detectedHeaders,
+    missingCanonicalHeaders: headerMeta.missingCanonicalHeaders,
     rawRowCount,
     validRowCount,
     discardedRowCount,
@@ -1046,6 +1676,10 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     healthStatus,
     healthLabel: INGESTION_HEALTH_LABELS[healthStatus],
     headerMeta,
+    extractedTagsSummary,
+    developersSummary,
+    hierarchySummary,
+    fieldInventory,
     breakdown: {
       totalRows: validRowCount,
       bugsCount: typeSummary.bugsCount,
@@ -1073,10 +1707,7 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
  *
  * @param {string} rawCsvText - Contenido de texto crudo del archivo CSV
  * @param {Object} [options={}]
- * @param {Array<Object>} [options.previousRows=[]] - Filas actuales del Sprint si ya existía
- * @param {string} [options.targetSprintName=''] - Nombre de sprint objetivo opcional
- * @param {string} [options.fileName=''] - Nombre original del archivo CSV
- * @returns {Object} Objeto `ingestionAudit` listo para renderizar en `SprintModal.vue`
+ * @returns {Object} Objeto `ingestionAudit` completo listo para renderizar en el Modal
  * @throws {Error} Si el archivo CSV está vacío o corrupto según `validateCsvIntegrity`
  */
 export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
@@ -1144,5 +1775,6 @@ export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
     rawRowCount: rawData.length,
     previousRows: options.previousRows,
     fileName: options.fileName,
+    detectedSprintName,
   })
 }

@@ -28,13 +28,18 @@ import {
   BookmarkCheck,
   AlertCircle,
   GripVertical,
-  ChevronDown
+  ChevronDown,
+  FileSpreadsheet
 } from 'lucide-vue-next'
 import { usePortfolioStore } from '../stores/portfolioStore.js'
 import { useAreasStore } from '../stores/areasStore.js'
 import { useSprintsStore } from '../stores/sprintsStore.js'
 import { useUsersStore } from '../stores/usersStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
+import {
+  CSV_EXPORT_MODES,
+  formatSprintCsvBadgeText
+} from '../../infrastructure/csv/csvIngestionValidator.js'
 import Sidebar from '../components/Sidebar.vue'
 import NeonTransitionSpinner from '../components/NeonTransitionSpinner.vue'
 import SprintModal from '../components/SprintModal.vue'
@@ -316,6 +321,37 @@ function openEditSprintModal(sprint) {
   isNewSprint.value = false
   selectedSprintToEdit.value = { ...sprint }
   isSprintModalOpen.value = true
+}
+
+/**
+ * Resuelve el badge de formato y cantidad de campos CSV para cada tarjeta de Sprint
+ * (`TODAS LAS COLUMNAS • 42 campos` vs `SOLO VISIBLES • 11 campos`).
+ */
+function resolveSprintCsvFormatBadge(sprint) {
+  if (!sprint || !sprint.hasCsvDataset) return null
+
+  let exportType =
+    sprint.csvExportType || sprint.ingestionAuditSummary?.exportType || ''
+  let colCount = Number(
+    sprint.csvColumnCount || sprint.ingestionAuditSummary?.rawColumnCount || 0
+  )
+
+  if (!exportType || colCount <= 0) {
+    const cachedRecord = schemaStore.getSprintDatasetById(sprint.id)
+    const audit = cachedRecord?.ingestionAudit
+    if (audit) {
+      exportType = exportType || audit.exportType || ''
+      colCount = colCount || Number(audit.rawColumnCount || 0)
+    }
+  }
+
+  if (!exportType) return null
+
+  const isAllColumns = exportType === CSV_EXPORT_MODES.ALL_COLUMNS
+  return {
+    isAllColumns,
+    label: formatSprintCsvBadgeText(exportType, colCount)
+  }
 }
 
 async function handleSaveSprint(payload) {
@@ -784,9 +820,23 @@ function navigateToSprintMetrics(sprintId) {
                       {{ sprint.status || 'SIN ESTADO' }}
                     </span>
 
+                    <!-- Badge de Formato y Cantidad de Campos CSV (Comparativa A/B) -->
+                    <span
+                      v-if="resolveSprintCsvFormatBadge(sprint)"
+                      class="inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[10px] font-mono font-extrabold uppercase tracking-wider"
+                      :class="
+                        resolveSprintCsvFormatBadge(sprint).isAllColumns
+                          ? 'border-[#A3E635]/65 bg-[#A3E635]/15 text-[#A3E635] shadow-[0_0_12px_rgba(163,230,53,0.18)]'
+                          : 'border-[#22D3EE]/65 bg-[#22D3EE]/15 text-[#22D3EE] shadow-[0_0_12px_rgba(34,211,238,0.18)]'
+                      "
+                    >
+                      <FileSpreadsheet class="h-3 w-3 shrink-0" />
+                      <span>{{ resolveSprintCsvFormatBadge(sprint).label }}</span>
+                    </span>
+
                     <!-- Fechas Agrandadas -->
-                    <span v-if="sprint.startDate || sprint.endDate" class="inline-flex items-center gap-1.5 text-sm sm:text-base text-slate-200 font-semibold">
-                      <Calendar class="h-4.5 w-4.5 text-slate-300 shrink-0" />
+                    <span v-if="sprint.startDate || sprint.endDate" class="inline-flex items-center gap-1.5 text-sm sm:text-base text-white font-semibold">
+                      <Calendar class="h-4.5 w-4.5 text-[#22D3EE] shrink-0" />
                       <span>{{ sprint.startDate }} — {{ sprint.endDate }}</span>
                     </span>
                   </div>
@@ -795,7 +845,7 @@ function navigateToSprintMetrics(sprintId) {
                     <h3 class="text-lg sm:text-xl font-extrabold text-white tracking-tight">
                       {{ sprint.name }}
                     </h3>
-                    <p class="mt-1 text-xs text-slate-400 leading-relaxed">
+                    <p class="mt-1 text-xs text-slate-200 leading-relaxed">
                       {{ sprint.description || sprint.goal || 'Sin descripción detallada registrada para este sprint.' }}
                     </p>
                   </div>

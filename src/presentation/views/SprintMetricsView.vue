@@ -639,10 +639,32 @@ async function onCsvFileSelected(event) {
 
     // Sincronizar el Sprint en sprintsStore y Cloud Firestore si existe el documento
     const execSummary = reconciled?.executiveSummary || {}
+    const reconciledIngestAudit = reconciled?.ingestionAudit || null
     const sprintUpdates = {
       hasCsvDataset: true,
       detectedSprintName:
         reconciled?.detectedSprintName || currentSprint.value?.detectedSprintName || '',
+      csvExportType:
+        reconciledIngestAudit?.exportType || currentSprint.value?.csvExportType || '',
+      csvColumnCount: Number(
+        reconciledIngestAudit?.rawColumnCount || currentSprint.value?.csvColumnCount || 0
+      ),
+      ingestionAuditSummary: reconciledIngestAudit
+        ? {
+            exportType: reconciledIngestAudit.exportType,
+            rawColumnCount: Number(reconciledIngestAudit.rawColumnCount || 0),
+            canonicalTotalCount: Number(reconciledIngestAudit.canonicalTotalCount || 42),
+            canonicalMatchedCount: Number(reconciledIngestAudit.canonicalMatchedCount || 0),
+            detectedHeaders: Array.isArray(reconciledIngestAudit.detectedHeaders)
+              ? reconciledIngestAudit.detectedHeaders
+              : [],
+            missingCanonicalHeaders: Array.isArray(reconciledIngestAudit.missingCanonicalHeaders)
+              ? reconciledIngestAudit.missingCanonicalHeaders
+              : [],
+            validRowCount: Number(reconciledIngestAudit.validRowCount || 0),
+            rawRowCount: Number(reconciledIngestAudit.rawRowCount || 0)
+          }
+        : currentSprint.value?.ingestionAuditSummary || null,
       rowCount: Number(reconciled?.rowCount || 0),
       compressedDatasetBase64: reconciled?.compression?.firestorePayloadBase64 || null,
       csvTelemetry: reconciled?.compression?.firestoreTelemetry || null,
@@ -4089,8 +4111,7 @@ watch(
           </div>
 
           <!-- ================================================================== -->
-          <!-- 4. DROPDOWN 4 — "Auditoría de Ingesta y Log de Inconsistencias de Data" -->
-          <!--    Barra compacta siempre visible + 2 bloques concisos desplegables -->
+          <!-- 4. SECCIÓN INFERIOR — "Auditoría de Campos e Inconsistencias del CSV (Modal)" -->
           <!-- ================================================================== -->
           <SprintIngestionAuditSection
             v-model:isOpen="isIngestionAuditOpen"
@@ -4099,6 +4120,7 @@ watch(
             :has-real-data="hasRealSprintCsv"
             :is-demo-active="isDemoDataActive"
             :last-updated-at="currentSprint?.lastCsvUpdatedAt || ''"
+            :sprint-name="currentSprintName"
           />
         </section>
       </div>

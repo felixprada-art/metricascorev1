@@ -37,9 +37,14 @@ import {
 import {
   analyzeCsvPreIngestion,
   buildIngestionAuditFromRows,
+  formatSprintCsvBadgeText,
 } from './csvIngestionValidator.js'
 
-export { analyzeCsvPreIngestion, buildIngestionAuditFromRows }
+export {
+  analyzeCsvPreIngestion,
+  buildIngestionAuditFromRows,
+  formatSprintCsvBadgeText,
+}
 
 /**
  * Workspace ID oficial del equipo Epic Technology en ClickUp.
@@ -995,6 +1000,7 @@ function processParsedCsvResult(parsedResult, options = {}) {
     rawRowCount: Array.isArray(parsedResult.data) ? parsedResult.data.length : prunedRows.length,
     previousRows: options?.previousRows,
     fileName: options?.fileName,
+    detectedSprintName,
   })
 
   return {
@@ -1089,10 +1095,11 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
   })
 
   // Generar automáticamente el ingestionAudit al reprocesar filas de sprints ya guardados
+  const priorAudit = options?.previousAudit || options?.existingAudit || null
   const autoIngestionAudit = buildIngestionAuditFromRows(enrichedRows, {
-    savedHeaderMeta:
-      options?.savedHeaderMeta || options?.previousAudit?.headerMeta || null,
-    fileName: options?.fileName || options?.previousAudit?.fileName || '',
+    savedHeaderMeta: options?.savedHeaderMeta || priorAudit?.headerMeta || null,
+    fileName: options?.fileName || priorAudit?.fileName || '',
+    detectedSprintName,
   })
 
   Object.defineProperty(enrichedRows, 'ingestionAudit', {
