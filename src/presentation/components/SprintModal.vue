@@ -36,6 +36,7 @@ import {
 } from 'lucide-vue-next'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 import { resetGlobalIngestionState } from '../../infrastructure/csv/CsvIngestionAdapter.js'
+import { compressForLocalCache } from '../../infrastructure/compression/PayloadCompressionService.js'
 
 const props = defineProps({
   open: {
@@ -91,6 +92,8 @@ const uploadedCsvFileName = ref('')
 const hydratedCsvBundle = ref(null)
 /** Metadatos extraídos por expresión regular desde la columna 'Sprints' (#26) */
 const parsedSprintHeaderMeta = ref(null)
+/** Nombre de respaldo autocompletado cuando el CSV no trae columna 'Sprints', 'List' ni 'Folder' */
+const fallbackCsvSprintName = ref('')
 /** ID determinista generado al abrir el modal para enlazar 1:1 el caché del Worker con el Sprint creado */
 const draftSprintId = ref('')
 /** Bandera para saber si el Sprint finalmente se guardó y evitar purgar su caché al cerrar el modal */
@@ -346,6 +349,62 @@ function parseClickUpSprintMetadata(rawSprintColText) {
 }
 
 /**
+ * Construye un nombre limpio de respaldo para el Sprint cuando el CSV exportado
+ * no incluye las columnas 'Sprints', 'List' ni 'Folder':
+ *   1. Quita la extensión `.csv` y el prefijo de timestamp ISO de ClickUp
+ *      (ej. `2026-11-14T14_15_39.113Z Epic - Desarrollo...csv` -> `Epic - Desarrollo...`).
+ *   2. Si tras limpiar el archivo queda vacío, usa `Sprint - [Nombre del Portafolio]`.
+ *   3. Evita colisión exacta con sprints existentes en el mismo portafolio.
+ *
+ * @param {string} rawFileName
+ * @param {string} projectName
+ * @param {Array<Object>} existingSprints
+ * @param {string} [currentSprintId='']
+ * @param {boolean} [isNew=true]
+ * @returns {string}
+ */
+function buildFallbackSprintName(
+  rawFileName,
+  projectName,
+  existingSprints = [],
+  currentSprintId = '',
+  isNew = true
+) {
+  const withoutExt = String(rawFileName || '')
+    .trim()
+    .replace(/\.csv$/i, '')
+    .trim()
+
+  const cleanedFromFile = withoutExt
+    .replace(
+      /^\d{4}[-_]\d{2}[-_]\d{2}(?:[T\s_-]\d{2}[:_-]\d{2}(?:[:_-]\d{2}(?:[._]\d+)?)?Z?)?[\s_-]*/i,
+      ''
+    )
+    .replace(/^[-_\s]+|[-_\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  const cleanPortfolio = String(projectName || '').trim() || 'Portafolio'
+  const baseCandidate = cleanedFromFile || `Sprint - ${cleanPortfolio}`
+
+  const existingLowerSet = new Set(
+    (Array.isArray(existingSprints) ? existingSprints : [])
+      .filter((s) => s && (isNew || s.id !== currentSprintId) && s.name)
+      .map((s) => String(s.name).trim().toLowerCase())
+  )
+
+  if (!existingLowerSet.has(baseCandidate.toLowerCase())) {
+    return baseCandidate
+  }
+
+  let suffix = 2
+  while (existingLowerSet.has(`${baseCandidate} (${suffix})`.toLowerCase())) {
+    suffix += 1
+  }
+  return `${baseCandidate} (${suffix})`
+}
+
+/**
  * Nombre detectado desde la columna `'Sprints'` (#26) de ClickUp (fuente de verdad oficial).
  */
 const detectedClickUpSprintName = computed(() => {
@@ -433,6 +492,7 @@ function discardUnsavedDraftDataset() {
   }
   hydratedCsvBundle.value = null
   parsedSprintHeaderMeta.value = null
+  fallbackCsvSprintName.value = ''
   uploadedCsvFileName.value = ''
   csvUploadError.value = ''
   isDraggingCsv.value = false
@@ -449,6 +509,7 @@ watch(
       uploadedCsvFileName.value = ''
       hydratedCsvBundle.value = null
       parsedSprintHeaderMeta.value = null
+      fallbackCsvSprintName.value = ''
       isDraggingCsv.value = false
       isProcessingCsv.value = false
       wasSavedSuccessfully.value = false
@@ -570,6 +631,7 @@ async function processCsvFileWithWorker(file) {
     parsedSprintHeaderMeta.value = parsedMeta
 
     if (parsedMeta) {
+      fallbackCsvSprintName.value = ''
       // El nombre oficial del CSV es la cadena exacta detectada en la columna de ClickUp
       const authoritativeCsvSprintName = exactSprintsColumnString || workerResult.detectedSprintName
       if (authoritativeCsvSprintName) {
@@ -584,6 +646,25 @@ async function processCsvFileWithWorker(file) {
       if (parsedMeta.endIso) {
         formData.value.endDate = parsedMeta.endIso
       }
+    } else {
+      // El CSV no incluye columna 'Sprints', 'List' ni 'Folder': autocompletar respaldo limpio editable
+      const prevAutoFallback = fallbackCsvSprintName.value
+      const nextFallback = buildFallbackSprintName(
+        file.name,
+        props.projectName,
+        props.existingSprints,
+        props.modelValue?.id,
+        props.isNew
+      )
+      fallbackCsvSprintName.value = nextFallback
+
+      const currentTyped = formData.value.name.trim()
+      if (!currentTyped || (prevAutoFallback && currentTyped === prevAutoFallback)) {
+        formData.value.name = nextFallback
+      }
+
+      const effectiveName = formData.value.name.trim() || nextFallback
+      schemaStore.detectedSprintName = effectiveName
     }
 
     // Si es un Sprint nuevo en estado planificado, sugerir 'active' al tener carga real de ClickUp
@@ -647,14 +728,28 @@ function applyDetectedSprintName() {
 }
 
 /**
+ * Reaplica manualmente el nombre de respaldo autocompletado cuando el CSV no trae columna `'Sprints'`.
+ */
+function applyFallbackSprintName() {
+  if (!fallbackCsvSprintName.value) return
+  formData.value.name = fallbackCsvSprintName.value
+  nameError.value = ''
+}
+
+/**
  * Remueve el CSV cargado actualmente del formulario en borrador.
  */
 function removeUploadedCsv() {
+  const prevAutoFallback = fallbackCsvSprintName.value
   if (props.isNew && draftSprintId.value) {
     schemaStore.clearSchemaContext(draftSprintId.value)
   }
+  if (prevAutoFallback && formData.value.name.trim() === prevAutoFallback) {
+    formData.value.name = ''
+  }
   hydratedCsvBundle.value = null
   parsedSprintHeaderMeta.value = null
+  fallbackCsvSprintName.value = ''
   uploadedCsvFileName.value = ''
   csvUploadError.value = ''
 }
@@ -763,9 +858,38 @@ function submitSprintForm(openSprintImmediately = false) {
 
   wasSavedSuccessfully.value = true
 
+  const targetSprintId = props.isNew ? draftSprintId.value : props.modelValue?.id
+  if (hasCsv && !detectedClickUpSprintName.value && targetSprintId) {
+    schemaStore.detectedSprintName = cleanName
+    const existingRecord = schemaStore.sprintsDatasetMap?.[targetSprintId]
+    if (existingRecord) {
+      schemaStore.sprintsDatasetMap = {
+        ...schemaStore.sprintsDatasetMap,
+        [targetSprintId]: Object.freeze({
+          ...existingRecord,
+          sprintName: cleanName,
+          detectedSprintName: cleanName
+        })
+      }
+    }
+    try {
+      if (typeof localStorage !== 'undefined' && Array.isArray(csvBundle.prunedRows)) {
+        const utf16 = compressForLocalCache({
+          sprintId: targetSprintId,
+          sprintName: cleanName,
+          prunedRows: csvBundle.prunedRows,
+          newlyDetectedColumns: csvBundle.newlyDetectedColumns || []
+        })
+        if (utf16) {
+          localStorage.setItem(`epic_v1_sprint_utf16:${targetSprintId}`, utf16)
+        }
+      }
+    } catch {}
+  }
+
   emit('save', {
     ...props.modelValue,
-    id: props.isNew ? draftSprintId.value : props.modelValue?.id,
+    id: targetSprintId,
     name: cleanName,
     status: formData.value.status,
     startDate: displayStart,
@@ -951,14 +1075,18 @@ function handleDelete() {
                 </div>
               </div>
 
-              <!-- Bloque destacado: Nombre detectado en columna 'Sprints' (#26) de ClickUp -->
+              <!-- Bloque destacado: Nombre detectado en columna 'Sprints' (#26) o respaldo limpio de archivo -->
               <div class="rounded-xl border border-[#0090FF]/40 bg-[#090d14]/90 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div class="min-w-0">
                   <span class="block text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                    Sprint detectado en columna 'Sprints' (#26) de ClickUp:
+                    {{
+                      detectedClickUpSprintName
+                        ? "Sprint detectado en columna 'Sprints' (#26) de ClickUp:"
+                        : "Sin columna 'Sprints' (#26) · Respaldo autocompletado (editable):"
+                    }}
                   </span>
                   <strong class="text-xs sm:text-sm font-mono font-bold text-[#00E5FF] block truncate">
-                    {{ detectedClickUpSprintName || 'Sin etiqueta explícita en columna Sprints (#26)' }}
+                    {{ detectedClickUpSprintName || fallbackCsvSprintName || 'Sin etiqueta explícita en columna Sprints (#26)' }}
                   </strong>
                 </div>
 
@@ -975,6 +1103,20 @@ function handleDelete() {
                   class="shrink-0 rounded-lg border border-[#BBF900]/35 bg-[#BBF900]/10 px-2.5 py-1 text-[10px] font-mono font-bold text-[#BBF900]"
                 >
                   ✓ Nombre aplicado
+                </span>
+                <button
+                  v-else-if="fallbackCsvSprintName && formData.name.trim() !== fallbackCsvSprintName"
+                  type="button"
+                  class="shrink-0 cursor-pointer rounded-lg border border-[#BBF900]/50 bg-[#BBF900]/15 px-2.5 py-1 text-[11px] font-mono font-bold text-[#BBF900] hover:bg-[#BBF900] hover:text-black transition"
+                  @click="applyFallbackSprintName"
+                >
+                  Usar respaldo
+                </button>
+                <span
+                  v-else-if="fallbackCsvSprintName"
+                  class="shrink-0 rounded-lg border border-[#BBF900]/35 bg-[#BBF900]/10 px-2.5 py-1 text-[10px] font-mono font-bold text-[#BBF900]"
+                >
+                  ✓ Autocompletado
                 </span>
               </div>
             </div>
