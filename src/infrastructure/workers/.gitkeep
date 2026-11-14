@@ -1,0 +1,4 @@
+# Directorio: src/infrastructure/workers/
+# Capa: Infrastructure
+# Propósito: Web Workers y puente Comlink RPC para procesamiento pesado fuera del hilo principal.
+

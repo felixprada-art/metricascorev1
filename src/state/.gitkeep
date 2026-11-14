@@ -1,0 +1,4 @@
+# Directorio: src/state/
+# Capa: State Management
+# Propósito: Stores globales de Pinia blindados con shallowRef para rendimiento extremo y datos procesados.
+

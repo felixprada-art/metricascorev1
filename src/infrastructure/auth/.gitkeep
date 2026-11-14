@@ -1,0 +1,4 @@
+# Directorio: src/infrastructure/auth/
+# Capa: Infrastructure
+# Propósito: Implementación de autenticación de infraestructura (Firebase Auth / tokens de sesión).
+

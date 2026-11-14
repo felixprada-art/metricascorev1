@@ -1,0 +1,4 @@
+# Directorio: src/infrastructure/compression/
+# Capa: Infrastructure
+# Propósito: Adaptadores de compresión extrema LZ-String (Base64/UTF-16) para optimización de almacenamiento.
+

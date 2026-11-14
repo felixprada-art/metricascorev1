@@ -1,0 +1,19 @@
+@import "tailwindcss";
+
+/* ============================================================================
+ * Blindaje Global contra Fondo Blanco en Autocompletado (Chrome / Edge / Safari)
+ * Preserva estrictamente la paleta oscura ejecutiva EPIC (#090c10) y texto claro
+ * cuando el navegador rellena automáticamente credenciales o formularios.
+ * ============================================================================ */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px #090c10 inset !important;
+  box-shadow: 0 0 0 1000px #090c10 inset !important;
+  -webkit-text-fill-color: #f8fafc !important;
+  caret-color: #ffffff !important;
+  transition: background-color 99999s ease-in-out 0s;
+}

@@ -1,0 +1,144 @@
+/**
+ * ============================================================================
+ * Política de Dominio: corporateAuthPolicy.js
+ * Capa: Domain / Auth
+ * Descripción:
+ *   Reglas de negocio puras para autenticación corporativa, dominios permitidos
+ *   y credenciales maestras del Superusuario Invisible (Stealth Super Admin).
+ *
+ *   Reglas de Dominio:
+ *   - Dominio corporativo obligatorio: '@epicapp.io' para todos los usuarios.
+ *   - Superusuario invisible autorizado: Únicamente 'admin@epicapp.io'.
+ *   - Clave maestra por defecto: '123456' (configurable vía VITE_SUPER_ADMIN_PASS).
+ *   - El superusuario accede por el formulario estándar sin pestañas adicionales
+ *     y se oculta siempre de las listas públicas de 'Usuarios Registrados'.
+ *
+ *   Regla Arquitectónica: Javascript puro sin dependencias de frameworks ni SDKs.
+ * ============================================================================
+ */
+
+/**
+ * Dominio corporativo exclusivo y obligatorio para registro e inicio de sesión.
+ */
+export const ALLOWED_CORPORATE_DOMAIN = 'epicapp.io'
+
+/**
+ * Lista de correos con privilegios de Superusuario Invisible (Stealth Super Admin).
+ * Únicamente 'admin@epicapp.io' posee acceso maestro y se omite de listados
+ * visuales de personal/usuarios registrados.
+ */
+export const STEALTH_SUPER_ADMIN_EMAILS = Object.freeze([
+  'admin@epicapp.io',
+])
+
+/**
+ * Contraseña maestra predeterminada para el superusuario invisible ('123456').
+ * Permite sobreescritura segura mediante la variable de entorno VITE_SUPER_ADMIN_PASS.
+ */
+export const STEALTH_SUPER_ADMIN_DEFAULT_PASS =
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPER_ADMIN_PASS
+    ? String(import.meta.env.VITE_SUPER_ADMIN_PASS).trim()
+    : '123456'
+
+/**
+ * Catálogo canónico de mensajes y alertas del sistema de autenticación.
+ */
+export const AUTH_MESSAGES = Object.freeze({
+  USER_BLOCKED: 'Usuario bloqueado, ponte en contacto con el administrador.',
+  USER_NOT_FOUND_OR_DELETED:
+    'Usuario no existe, por favor, regístrese en la plataforma.',
+  UNVERIFIED_EMAIL:
+    'Tu correo @epicapp.io aún no ha sido verificado. Revisa tu bandeja de entrada o solicita un nuevo enlace.',
+})
+
+/**
+ * Determina si una dirección de correo corresponde a un Superusuario Invisible.
+ * Se utiliza tanto para otorgar permisos elevados como para filtrar y ocultar
+ * la cuenta de la vista pública de 'Usuarios Registrados'.
+ *
+ * @param {string|null|undefined} email - Dirección de correo electrónico
+ * @returns {boolean} Verdadero si es un superusuario invisible
+ */
+export function isStealthSuperAdminEmail(email) {
+  if (!email || typeof email !== 'string') {
+    return false
+  }
+
+  const cleanEmail = email.trim().toLowerCase()
+  return STEALTH_SUPER_ADMIN_EMAILS.some(
+    (adminEmail) => adminEmail.toLowerCase() === cleanEmail
+  )
+}
+
+/**
+ * Valida si un correo electrónico cumple con la política de dominio corporativo.
+ *
+ * Reglas:
+ *   1. Permite explícitamente los correos en STEALTH_SUPER_ADMIN_EMAILS.
+ *   2. Para todos los demás, exige estrictamente el dominio corporativo '@epicapp.io'.
+ *   3. Exige formato sintáctico de email válido (usuario@dominio).
+ *
+ * @param {string|null|undefined} email - Dirección de correo a validar
+ * @returns {boolean} Verdadero si el correo es corporativo válido
+ */
+export function isValidCorporateEmail(email) {
+  if (!email || typeof email !== 'string') {
+    return false
+  }
+
+  const cleanEmail = email.trim().toLowerCase()
+
+  // Validación de estructura básica de email
+  const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/
+  if (!emailRegex.test(cleanEmail)) {
+    return false
+  }
+
+  // 1. Verificación de superusuario invisible autorizado ('admin@epicapp.io')
+  if (isStealthSuperAdminEmail(cleanEmail)) {
+    return true
+  }
+
+  // 2. Regla estricta corporativa: debe pertenecer a ALLOWED_CORPORATE_DOMAIN
+  const expectedSuffix = `@${ALLOWED_CORPORATE_DOMAIN.toLowerCase()}`
+  return cleanEmail.endsWith(expectedSuffix)
+}
+
+/**
+ * Valida si las credenciales ingresadas corresponden a las del superusuario invisible.
+ *
+ * @param {string} email - Correo electrónico ingresado
+ * @param {string} password - Contraseña ingresada
+ * @returns {boolean} Verdadero si las credenciales coinciden con el superadmin maestro
+ */
+export function validateStealthSuperAdminCredentials(email, password) {
+  if (!isStealthSuperAdminEmail(email)) {
+    return false
+  }
+
+  if (typeof password !== 'string') {
+    return false
+  }
+
+  return password.trim() === STEALTH_SUPER_ADMIN_DEFAULT_PASS
+}
+
+/**
+ * Filtra una colección de usuarios excluyendo a los superusuarios invisibles.
+ * Asegura que las cuentas maestras no figuren en tablas, nóminas ni listas del sistema.
+ *
+ * @param {Array<Object>} users - Colección de entidades de usuario
+ * @returns {Array<Object>} Colección filtrada sin superusuarios invisibles
+ */
+export function filterStealthSuperAdminsFromList(users) {
+  if (!Array.isArray(users)) {
+    return []
+  }
+
+  return users.filter((user) => {
+    if (!user || typeof user !== 'object') return false
+    const userEmail = user.email || user.userEmail || ''
+    return !isStealthSuperAdminEmail(userEmail)
+  })
+}
+
