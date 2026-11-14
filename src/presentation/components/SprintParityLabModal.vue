@@ -22,7 +22,6 @@ import {
   ArrowLeftRight,
   Check,
   CheckCircle2,
-  ClipboardCopy,
   Download,
   ExternalLink,
   FileSpreadsheet,
@@ -78,9 +77,7 @@ const isDevelopersExpanded = ref(false)
 const isTasksExpanded = ref(false)
 
 const downloadedFeedback = ref(false)
-const copiedFeedback = ref(false)
 let downloadTimer = null
-let copyTimer = null
 
 const selectableSprints = computed(() => {
   const list = Array.isArray(props.allProjectSprints) ? props.allProjectSprints : []
@@ -109,7 +106,6 @@ watch(
       isDevelopersExpanded.value = false
       isTasksExpanded.value = false
       downloadedFeedback.value = false
-      copiedFeedback.value = false
       window.addEventListener('keydown', handleEscapeKey)
     } else {
       window.removeEventListener('keydown', handleEscapeKey)
@@ -121,7 +117,6 @@ watch(
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleEscapeKey)
   if (downloadTimer) clearTimeout(downloadTimer)
-  if (copyTimer) clearTimeout(copyTimer)
 })
 
 const resolvedLeftEntity = computed(() => {
@@ -296,30 +291,6 @@ function downloadSplitMarkdownFile() {
     downloadedFeedback.value = false
   }, 2500)
 }
-
-async function copySplitMarkdown() {
-  if (!splitComparison.value) return
-  const markdown = buildTwoPartSplitMarkdownReport(splitComparison.value, {
-    portfolioName: props.portfolioName,
-  })
-  try {
-    await navigator.clipboard.writeText(markdown)
-  } catch {
-    const ta = document.createElement('textarea')
-    ta.value = markdown
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    document.execCommand('copy')
-    document.body.removeChild(ta)
-  }
-  copiedFeedback.value = true
-  if (copyTimer) clearTimeout(copyTimer)
-  copyTimer = setTimeout(() => {
-    copiedFeedback.value = false
-  }, 2500)
-}
 </script>
 
 <template>
@@ -413,28 +384,6 @@ async function copySplitMarkdown() {
                       : '📥 Descargar Markdown Dividido (.md)'
                   }}
                 </span>
-              </button>
-
-              <!-- Botón Ícono Secundario Discreto: Copiar al Portapapeles -->
-              <button
-                type="button"
-                :disabled="!splitComparison"
-                class="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border transition active:scale-95 disabled:opacity-40"
-                :class="
-                  copiedFeedback
-                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
-                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-[#22D3EE] hover:text-white'
-                "
-                :title="
-                  copiedFeedback
-                    ? 'Markdown copiado al portapapeles'
-                    : 'Copiar Markdown dividido al portapapeles'
-                "
-                aria-label="Copiar Markdown dividido al portapapeles"
-                @click="copySplitMarkdown"
-              >
-                <Check v-if="copiedFeedback" class="h-4 w-4 stroke-[2.8]" />
-                <ClipboardCopy v-else class="h-4 w-4" />
               </button>
 
               <button
