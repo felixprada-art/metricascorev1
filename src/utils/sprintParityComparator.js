@@ -506,12 +506,15 @@ export function loadSprintParitySnapshotReadOnly(
   const inventory = Array.isArray(audit?.fieldInventory) ? audit.fieldInventory : []
   const presentFields = inventory
     .filter((f) => f.state === COLUMN_AUDIT_STATES.WITH_DATA)
-    .map((f) => ({
-      key: f.key,
-      label: f.label,
-      state: f.state,
-      detail: `${f.filledCount}/${f.totalCount}`,
-    }))
+    .map((f) => {
+      const totalRows = Number(f.totalRows ?? f.totalCount ?? freshRows.length)
+      return {
+        key: f.key,
+        label: f.label,
+        state: f.state,
+        detail: `${f.filledCount}/${totalRows}`,
+      }
+    })
   const emptyFields = inventory
     .filter((f) => f.state === COLUMN_AUDIT_STATES.EMPTY)
     .map((f) => ({
@@ -735,11 +738,12 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
       label: fL.label,
       state: COLUMN_AUDIT_STATES.MISSING,
       filledCount: 0,
-      totalCount: rightSnap.rowCount,
+      totalRows: rightSnap.rowCount,
     }
-    const formatStateText = (f) => {
+    const formatStateText = (f, fallbackRowCount) => {
       if (f.state === COLUMN_AUDIT_STATES.WITH_DATA) {
-        return `Presente (${f.filledCount}/${f.totalCount})`
+        const totalRows = Number(f.totalRows ?? f.totalCount ?? fallbackRowCount ?? 0)
+        return `Presente (${f.filledCount}/${totalRows})`
       }
       if (f.state === COLUMN_AUDIT_STATES.EMPTY) return 'Vacía (0 datos)'
       return 'Ausente en CSV'
@@ -748,9 +752,9 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
       key: fL.key,
       label: fL.label,
       leftState: fL.state,
-      leftText: formatStateText(fL),
+      leftText: formatStateText(fL, leftSnap.rowCount),
       rightState: fR.state,
-      rightText: formatStateText(fR),
+      rightText: formatStateText(fR, rightSnap.rowCount),
       hasDiff: fL.state !== fR.state,
     }
   })

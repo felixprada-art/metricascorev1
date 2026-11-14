@@ -24,6 +24,7 @@ import {
   Sparkles,
   Settings,
   Clock,
+  Check,
   CheckCircle2,
   BookmarkCheck,
   AlertCircle,
@@ -397,7 +398,7 @@ function handleOpenParityComparator() {
 
   triggerAlert(
     'Selecciona 2 Sprints para Comparativa',
-    'Marca 2 tarjetas de Sprint con el checkbox "[ ] Seleccionar para Comparativa" (#1 Parte 1 Izquierda y #2 Parte 2 Derecha) para abrir la comparativa lado a lado.',
+    'Marca la casilla en la esquina superior izquierda de 2 tarjetas de Sprint (#1 Izquierda y #2 Derecha) para abrir la comparativa lado a lado.',
     'warning'
   )
 }
@@ -922,6 +923,43 @@ function navigateToSprintMetrics(sprintId) {
                 <!-- Columna Izquierda: Info, Fechas, Título, Progreso -->
                 <div class="w-full lg:flex-1 space-y-3 min-w-0">
                   <div class="flex items-center gap-2.5 flex-wrap">
+                    <!-- Checkbox Compacto en Esquina Superior Izquierda para Selección A/B (#1 / #2) -->
+                    <button
+                      type="button"
+                      draggable="false"
+                      class="inline-flex h-6 items-center justify-center rounded-md transition-all duration-200 cursor-pointer shrink-0 select-none active:scale-95"
+                      :class="[
+                        getCompareSelectionOrder(sprint.id) === 1
+                          ? 'gap-1 border-2 border-[#00E5FF] bg-[#00E5FF] px-2 font-mono text-[11px] font-extrabold text-slate-950 shadow-[0_0_14px_rgba(0,229,255,0.65)] hover:bg-[#00E5FF]/90'
+                          : getCompareSelectionOrder(sprint.id) === 2
+                            ? 'gap-1 border-2 border-[#BBF900] bg-[#BBF900] px-2 font-mono text-[11px] font-extrabold text-slate-950 shadow-[0_0_14px_rgba(187,249,0,0.65)] hover:bg-[#BBF900]/90'
+                            : 'w-6 border border-white/25 bg-white/[0.04] text-transparent hover:border-[#00E5FF] hover:bg-[#00E5FF]/10 hover:shadow-[0_0_12px_rgba(0,229,255,0.4)]'
+                      ]"
+                      :title="
+                        getCompareSelectionOrder(sprint.id) === 1
+                          ? 'Seleccionado #1 (Parte 1 · Lado Izquierdo) — Clic para desmarcar'
+                          : getCompareSelectionOrder(sprint.id) === 2
+                            ? 'Seleccionado #2 (Parte 2 · Lado Derecho) — Clic para desmarcar'
+                            : 'Seleccionar Sprint para Comparativa A/B'
+                      "
+                      aria-label="Seleccionar Sprint para Comparativa A/B"
+                      @mousedown.stop
+                      @click.stop="toggleSprintForComparison(sprint)"
+                    >
+                      <template v-if="getCompareSelectionOrder(sprint.id) === 1">
+                        <Check class="h-3.5 w-3.5 stroke-[3] shrink-0" />
+                        <span>#1</span>
+                      </template>
+                      <template v-else-if="getCompareSelectionOrder(sprint.id) === 2">
+                        <Check class="h-3.5 w-3.5 stroke-[3] shrink-0" />
+                        <span>#2</span>
+                      </template>
+                      <span
+                        v-else
+                        class="h-3.5 w-3.5 rounded-[3px] border border-slate-400/80 pointer-events-none"
+                      />
+                    </button>
+
                     <!-- Botón de Arrastre en la caja del sprint -->
                     <span
                       class="inline-flex items-center justify-center h-6 w-6 rounded-md border border-white/10 bg-white/[0.04] text-slate-400 hover:text-[#00E5FF] hover:border-[#00E5FF]/60 hover:bg-[#00E5FF]/10 hover:shadow-[0_0_12px_rgba(0,229,255,0.4)] cursor-grab active:cursor-grabbing transition-all shrink-0 select-none"
@@ -983,28 +1021,8 @@ function navigateToSprintMetrics(sprintId) {
                   </div>
                 </div>
 
-                <!-- Columna Derecha: Checkbox Comparativa + Botones de Acción con Efecto Glow -->
-                <div class="flex flex-col sm:flex-row lg:flex-col items-stretch justify-center gap-2.5 w-full sm:w-auto lg:w-[252px] shrink-0">
-                  <!-- Checkbox Temporal QA: Seleccionar para Comparativa A/B -->
-                  <button
-                    type="button"
-                    draggable="false"
-                    class="w-full inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-mono transition-all duration-200 active:scale-95 text-center select-none"
-                    :class="[
-                      getCompareSelectionOrder(sprint.id) === 1
-                        ? 'border-2 border-[#00E5FF] bg-[#00E5FF]/15 font-bold text-[#00E5FF] shadow-[0_0_16px_rgba(0,229,255,0.35)] hover:bg-[#00E5FF]/25'
-                        : getCompareSelectionOrder(sprint.id) === 2
-                          ? 'border-2 border-[#BBF900] bg-[#BBF900]/15 font-bold text-[#BBF900] shadow-[0_0_16px_rgba(187,249,0,0.35)] hover:bg-[#BBF900]/25'
-                          : 'border border-white/15 bg-white/[0.04] font-medium text-slate-200 hover:border-[#00E5FF]/70 hover:text-white hover:bg-[#00E5FF]/10'
-                    ]"
-                    @mousedown.stop
-                    @click.stop="toggleSprintForComparison(sprint)"
-                  >
-                    <span v-if="getCompareSelectionOrder(sprint.id) === 1">[✓] Seleccionado #1</span>
-                    <span v-else-if="getCompareSelectionOrder(sprint.id) === 2">[✓] Seleccionado #2</span>
-                    <span v-else>[ ] Seleccionar para Comparativa</span>
-                  </button>
-
+                <!-- Columna Derecha: Botones de Acción con Efecto Glow -->
+                <div class="flex flex-col sm:flex-row lg:flex-col items-stretch justify-center gap-2.5 w-full sm:w-auto lg:w-[220px] shrink-0">
                   <!-- Botón Principal: Ir al Sprint (Nivel 3 Hidratado) con Glow Neón -->
                   <button
                     type="button"
