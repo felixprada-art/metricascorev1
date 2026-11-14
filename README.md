@@ -91,6 +91,7 @@ sistema-de-metricas/
 │   │   │   └── PayloadCompressionService.js # Compresión LZW extrema Base64 (Firestore) y UTF-16 (LocalCache) con telemetría
 │   │   ├── csv/
 │   │   │   ├── CsvIngestionAdapter.js       # Ingesta tipada PapaParse, sanitización de corchetes, enlaces a ClickUp (Workspace 90131576816), poda de Due Date y conciliación Viernes a Viernes
+│   │   │   ├── csvIngestionValidator.js     # Validador de formatos CSV (Todas las columnas vs Solo Visibles), auditoría de ocupación de 15 campos operativos e inventario canónico
 │   │   │   ├── DynamicSchemaProfiler.js     # Perfilador O(N*M) de esquema dinámico y agrupación visual de campos
 │   │   │   └── csvAdapter.js                # Parser/Serializador CSV legado
 │   │   ├── firebase/
@@ -134,7 +135,8 @@ sistema-de-metricas/
 │   │   │   ├── RegisteredUsersView.vue        # Padrón corporativo @epicapp.io protegido con PIN (bloqueo, reseteo y borrado definitivo)
 │   │   │   ├── RestrictedActionModal.vue      # Modal de seguridad para acciones críticas con PIN de admin
 │   │   │   ├── Sidebar.vue                    # Barra lateral responsiva con colapso, sesión activa e ítem "Usuarios Registrados"
-│   │   │   └── SprintModal.vue                # Modal de creación/edición de Sprints con Dropzone CSV, detección columna #26 y CTA 'Ir al Sprint'
+│   │   │   ├── SprintModal.vue                # Modal de creación/edición de Sprints con validador pre-ingesta CSV panorámico, matriz de 15 campos y acción directa
+│   │   │   └── SprintParityLabModal.vue       # Modal panorámico en ventana dividida (50%/50%) para auditoría de paridad A/B, acordeones colapsables y exportación .md
 │   │   └── views/
 │   │       ├── CorporateAuthView.vue  # Vista raíz ('/') de Login, Registro (@epicapp.io fijo + checklist verde) y Recuperar Contraseña
 │   │       ├── DashboardView.vue      # Nivel 1: Tablero principal de portafolio y áreas de ingeniería
@@ -142,6 +144,8 @@ sistema-de-metricas/
 │   │       ├── ProductSprintsView.vue # Nivel 2: Gestión de Sprints por producto con estado CSV hidratado y botón 'Ir al Sprint'
 │   │       └── SprintMetricsView.vue  # Nivel 3: Dashboard de 9 KPIs en 3 bloques colapsados por defecto, lectura fiel de bugs locales, D&D, caja de incongruencias y corte viernes
 │   │
+│   ├── utils/
+│   │   └── sprintParityComparator.js # Motor puro en memoria de solo lectura para auditoría y cruce de paridad A/B en ventana dividida
 │   ├── constants/
 │   │   └── accentConstants.js  # Paleta de colores neón y catálogo de íconos técnicos Lucide
 │   ├── assets/                 # Logotipos corporativos optimizados (PNG transparente)
@@ -1897,6 +1901,52 @@ flowchart TD
     - Sanitiza espacios redundantes y caracteres especiales (ej. `2026-11-14T14_15_39.113Z Epic - Desarrollo De...csv` ➔ `Epic - Desarrollo De...`).
   - Asigna automáticamente dicho nombre limpio a `formData.name`, o en su defecto `Sprint - [Nombre del Portafolio]`.
   - Mantiene el campo 100% editable por el usuario y habilita de forma inmediata el botón **`Ir al Sprint →`**, permitiendo crear y navegar al sprint en 0ms sin fricciones operativas.
+
+---
+
+### 7.40. Validador Pre-Ingesta CSV en Modal Independiente de Alto Contraste
+- **Detección Automática del Formato ClickUp (`csvIngestionValidator.js`)**:
+  - Clasificación de exportaciones en `TODAS LAS COLUMNAS` ($\ge 25$ columnas) vs `SOLO COLUMNAS VISIBLES` ($< 25$ columnas), contabilizando cuántas columnas brutas corresponden a las 42 canónicas del esquema oficial.
+- **Diseño Panorámico Widescreen 16:9 (`SprintModal.vue`)**:
+  - Modal superpuesto amplio (`w-[96vw] max-w-[1660px] min-h-[82vh] max-h-[92vh]`) optimizado para monitores de escritorio con arquitectura de cero scroll vertical general.
+  - Escala tipográfica agrandada de alta legibilidad (mínimo `text-sm`, erradicando tamaños diminutos como `text-[10px]` o `text-[11px]`).
+  - Banda superior compacta con KPIs preliminares (`Filas Leídas`, `Bugs Detectados`, `HUs / Tareas`, `Épicas / Hitos`), badge de formato y detección automática del nombre del Sprint limpiando corchetes `[` `]`.
+- **Matriz Funcional en 4 Columnas de Categorización**:
+  - Mapeo organizado de los 15 campos operativos clave en 4 categorías: *Identidad y Clasificación*, *Pipeline y Flujo de Estados*, *Responsables y Gobernanza*, y *Calidad, Complejidad y Fechas*.
+  - Chips semánticos de estado por campo: `🟢 Con datos`, `🟡 Columna presente pero vacía` y `🔴 Columna no incluida en este CSV`, reportando la tasa de ocupación real `(X/Total filas)`.
+- **Acción Directa de Ingesta (`✓ Aceptar y Crear/Actualizar Sprint`)**:
+  - Permite procesar el archivo, hidratar tareas, persistir el objeto `ingestionAudit` y guardar el Sprint en un solo clic sin necesidad de pasos intermedios.
+- **Homologación Visual de Badges CSV**:
+  - Estandarización de badges de formato CSV en tarjetas y modales con fondo translúcido, tipografía blanca en negrita (`font-bold font-mono text-white`) y borde blanco reforzado (`border-2 border-white bg-white/10`).
+
+---
+
+### 7.41. Laboratorio QA: Comparador de Paridad A/B en Ventana Dividida (50% / 50%)
+- **Selección Interfazada en Tarjetas de Sprint (`ProductSprintsView.vue`)**:
+  - Casilla de selección compacta ubicada en la esquina superior izquierda de cada tarjeta (`✓ #1` y `✓ #2`).
+  - Iluminación unificada en color rojo de alto contraste (`border-2 !border-rose-500 ring-2 ring-rose-500/70 bg-[#221319]/95 shadow-[0_0_34px_rgba(244,63,94,0.35)]`) para ambos Sprints seleccionados, manteniendo la columna derecha limpia para `Ir al Sprint →` y `Configurar Sprint`.
+  - Botón superior `🧪 Comparativa (X/2)` con contador reactivo y realce neón.
+  - **Atajo inteligente para 2 Sprints**: Si el portafolio tiene exactamente 2 Sprints cargados, al pulsar `🧪 Comparativa` se seleccionan automáticamente colocando `SOLO VISIBLES` a la izquierda (Parte 1) y `TODAS LAS COLUMNAS` a la derecha (Parte 2), abriendo el comparador directo.
+- **Motor Analítico Puro en Memoria de Solo Lectura (`sprintParityComparator.js`)**:
+  - Opera sobre clones en memoria (`loadSprintParitySnapshotReadOnly`) con **cero escrituras** en `localStorage` o Cloud Firestore y sin mutar stores globales.
+  - Reutiliza directamente las fórmulas analíticas del core (`reprocessStoredSprintRows`, `runAllAdvancedMetrics`, `classifyClickUpTaskType`, `resolveClickUpStatusDescriptor`, `summarizeRowsByTaskType`).
+  - Evalúa la paridad global en un semáforo de 3 estados:
+    - `🟢 100% Paridad Funcional`: Métricas y clasificaciones idénticas.
+    - `🟡 Variación Esperada`: Diferencias explicadas exclusivamente por metadatos ausentes en el CSV (ej. Tags, Fechas secundarias).
+    - `🔴 Discrepancia en KPIs / Clasificación`: Incongruencias en conteos o asignación de categorías de tareas.
+- **Modal Panorámico con Acordeones Desplegables (`SprintParityLabModal.vue`)**:
+  - Vista sincronizada 50% / 50% Lado a Lado (`Parte 1` vs. `Parte 2`).
+  - **Siempre visible arriba**: Semáforo global, cabecera de ambos Sprints y el bloque completo de los **9 KPIs Calculados** con badges de variación `Δ Delta` y filtro `"Ver Solo Diferencias"` vs `"Ver Todos"`.
+  - **Acordeones colapsables (cerrados por defecto)**:
+    1. `1. Cobertura de Campos Operativos del CSV` (mostrando conteo de diferencias y ocupación exacta `X/Total filas`).
+    2. `3. Distribución de Carga por Desarrollador` (con detalle de desarrolladores y variaciones en tareas, HUs, bugs o puntos limpios).
+    3. `4. Desglose Paralelo de Tareas por Task ID` (alineadas por ID o título normalizado de respaldo, con buscador reactivo al expandir).
+- **Exportación Directa en Archivo Markdown Dividido (`.md`)**:
+  - Botón principal de descarga `📥 Descargar Markdown Dividido (.md)` que genera y descarga el archivo directamente.
+  - Estructura del reporte en 3 partes completas para auditoría técnica:
+    - `# PARTE 1: REPORTE SPRINT 1 — [Nombre] ([Formato])`
+    - `# PARTE 2: REPORTE SPRINT 2 — [Nombre] ([Formato])`
+    - `# PARTE 3: CRUCE DE DIFERENCIAS E INCONGRUENCIAS (PARTE 1 vs. PARTE 2)` (tabla comparativa de KPIs con causas detectadas, listado de `Task ID` con discrepancia de clasificación y listado de `Task ID` con variaciones en `Status`, `Assignee`, `Parent ID`, `Complejidad`, `Fechas` o `Tags`).
 
 ---
 
