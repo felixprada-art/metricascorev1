@@ -788,15 +788,6 @@ function navigateToSprintMetrics(sprintId) {
                     <span v-if="sprint.startDate || sprint.endDate" class="inline-flex items-center gap-1.5 text-sm sm:text-base text-slate-200 font-semibold">
                       <Calendar class="h-4.5 w-4.5 text-slate-300 shrink-0" />
                       <span>{{ sprint.startDate }} — {{ sprint.endDate }}</span>
-                      <span v-if="sprint.durationText" class="text-slate-400 text-xs sm:text-sm font-normal">({{ sprint.durationText }})</span>
-                    </span>
-
-                    <!-- Indicador de Día (si está activo) -->
-                    <span
-                      v-if="sprint.dayText && sprint.status === 'active'"
-                      class="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-300"
-                    >
-                      {{ sprint.dayText }}
                     </span>
                   </div>
 
