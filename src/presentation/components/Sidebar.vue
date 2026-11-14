@@ -461,7 +461,7 @@ async function handleSidebarMasterFlush() {
       class="px-4 pt-1 pb-4 text-center text-xs text-white opacity-90"
       :class="{ 'md:hidden': isSidebarCollapsed }"
     >
-      Epic Technology Developers, C.A v 2.0.0
+      Epic Technology Developers, C.A v 1.0.0
     </div>
 
     <!-- Modal Ejecutivo de Desafío de PIN para ingresar a "Usuarios Registrados" -->

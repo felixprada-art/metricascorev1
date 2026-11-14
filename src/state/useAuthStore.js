@@ -30,7 +30,6 @@ import {
   adminToggleBlockUser,
   fetchRegisteredCorporateUsers,
   loginWithForm,
-  loginWithGoogleOAuth,
   logoutFirebaseSession,
   recoverPassword,
   registerWithForm,
@@ -204,42 +203,6 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     } catch (error) {
       const fallbackMsg =
         error?.message || 'Error inesperado al intentar iniciar sesión.'
-      authErrorMessage.value = fallbackMsg
-      throw error
-    } finally {
-      isAuthSubmitting.value = false
-    }
-  }
-
-  /**
-   * Inicia sesión corporativa determinista con Google OAuth (`@epicapp.io`).
-   *
-   * @returns {Promise<Object>} Resultado estructurado de `FirebaseAuthAdapter.loginWithGoogleOAuth`
-   */
-  async function loginCorporateUserWithGoogle() {
-    clearAuthMessages()
-    isAuthSubmitting.value = true
-
-    try {
-      const result = await loginWithGoogleOAuth()
-      lastAuthCode.value = result.code
-
-      if (!result.success) {
-        currentUser.value = null
-        isSuperAdmin.value = false
-        persistSessionSnapshot(null, false)
-        authErrorMessage.value = result.message
-        return result
-      }
-
-      currentUser.value = result.user
-      isSuperAdmin.value = Boolean(result.isSuperAdmin)
-      persistSessionSnapshot(result.user, result.isSuperAdmin)
-      authSuccessMessage.value = result.message
-      return result
-    } catch (error) {
-      const fallbackMsg =
-        error?.message || 'Error inesperado al autenticar con Google.'
       authErrorMessage.value = fallbackMsg
       throw error
     } finally {
@@ -606,7 +569,6 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     // Acciones de autenticación pública y superadmin silencioso
     clearAuthMessages,
     loginCorporateUser,
-    loginCorporateUserWithGoogle,
     registerCorporateUser,
     requestCorporatePasswordReset,
     resendCorporateVerificationEmail,

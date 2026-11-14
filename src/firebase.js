@@ -9,15 +9,12 @@
  *   Incluye:
  *   - Detección explícita de ambiente (`development` / `staging` vs `production`).
  *   - Persistencia explícita `browserLocalPersistence` en Firebase Auth.
- *   - Proveedor OAuth único y determinista `GoogleAuthProvider` con
- *     `prompt: 'select_account'` para evitar sesiones pegadas.
  * ============================================================================
  */
 
 import { initializeApp, getApps, getApp } from 'firebase/app'
 import { getAnalytics } from 'firebase/analytics'
 import {
-  GoogleAuthProvider,
   browserLocalPersistence,
   getAuth,
   setPersistence,
@@ -125,18 +122,6 @@ if (auth && typeof window !== 'undefined') {
     console.warn('[Firebase Auth] No se pudo fijar browserLocalPersistence:', err)
   })
 }
-
-/**
- * Proveedor único de Google OAuth configurado con `prompt: 'select_account'`
- * para impedir sesiones pegadas y sugerir el dominio corporativo `epicapp.io`.
- */
-export const googleAuthProvider = new GoogleAuthProvider()
-googleAuthProvider.addScope('email')
-googleAuthProvider.addScope('profile')
-googleAuthProvider.setCustomParameters({
-  prompt: 'select_account',
-  hd: 'epicapp.io',
-})
 
 const db = app ? getFirestore(app) : null
 

@@ -1171,7 +1171,7 @@ firebase deploy --only functions
     `fixed inset-y-0 left-0 z-50 transform transition-transform duration-300 flex flex-col`.
   - Homologación del fondo oscuro (overlay) en todas las vistas con cierre automático al interactuar:
     `<div v-if="isMobileMenuOpen" class="fixed inset-0 z-40 bg-black bg-opacity-50" @click="isMobileMenuOpen = false"></div>`.
-- **Identificación Corporativa y Pie de Página Global (`Epic Technology Developers, C.A v 2.0.0`)**:
+- **Identificación Corporativa y Pie de Página Global (`Epic Technology Developers, C.A v 1.0.0`)**:
   - Integración obligatoria de la firma de empresa y versión al fondo del menú lateral (`Sidebar.vue`) y en todas las vistas del sistema (`WelcomeView.vue`, `DashboardView.vue`, `UsersView.vue`, `ProductSprintsView.vue`, `SprintMetricsView.vue`).
   - Implementación con `flex flex-col` y `mt-auto` para asegurar que el pie de página permanezca empujado limpiamente hacia el fondo sin interferir con el contenido.
 - **Estandarización y Depuración de Terminología Técnica**:
@@ -1764,8 +1764,8 @@ flowchart TD
 - **Migración Integral a Entorno Oficial `metricasv2`**:
   - Transición completa y despliegue del entorno productivo oficial en Google Cloud Firestore, Firebase Authentication y Firebase Hosting bajo el identificador de proyecto `metricasv2`.
   - Configuración modular desacoplada mediante [`src/firebase.js`](file:///src/firebase.js) y [`src/infrastructure/firebase/config.js`](file:///src/infrastructure/firebase/config.js) sincronizados con el archivo de despliegue oficial [`.firebaserc`](file:///src/.firebaserc).
-- **Identificación Corporativa Global v 2.0.0**:
-  - Actualización de la firma institucional y control de versiones a **`Epic Technology Developers, C.A v 2.0.0`** en todos los pies de página globales, menú lateral colapsable (`Sidebar.vue`) y vistas principales del sistema.
+- **Identificación Corporativa Global v 1.0.0**:
+  - Actualización de la firma institucional y control de versiones a **`Epic Technology Developers, C.A v 1.0.0`** en todos los pies de página globales, menú lateral colapsable (`Sidebar.vue`) y vistas principales del sistema.
 - **Rediseño Ejecutivo del Panel Multigráfico del Sprint (`SprintChartsDropdownSection.vue`)**:
   - Reorganización visual y estructurada en 5 vistas gráficas interactivas ejecutivas: Panorama General del Sprint (Dona Principal), Carga y Participación por Desarrollador, Distribución de Complejidad y Valor, Distribución de Calidad y Bugs, y Avance Temporal frente a Épicas Contenedoras.
   - Consumo directo y optimizado de la data procesada por `MetricsEngineOrchestrator.js` sin alterar las fórmulas ni métricas base.
@@ -1952,37 +1952,83 @@ flowchart TD
 
 ---
 
+### 7.42. Separación de Ambientes Firebase, Seguridad de Firestore e Higiene de Sesión
+- **Variables de Entorno Dinámicas y Multi-Ambiente (`src/firebase.js`)**:
+  - Eliminación absoluta de credenciales fijas (*hardcoded*) en el código fuente, delegando toda la parametrización en tiempo de construcción a variables Vite (`import.meta.env.VITE_FIREBASE_*` y `VITE_APP_ENV`).
+  - Definición de plantillas y ambientes:
+    - [`.env.example`](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/.env.example): Plantilla documentada con llaves estándar.
+    - [`.env.production`](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/.env.production): Configuración del proyecto oficial `metricasv2` con `VITE_APP_ENV=production`.
+    - [`.env.development`](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/.env.development): Configuración de desarrollo/staging con `VITE_APP_ENV=development`.
+  - Configuración de alias en [`.firebaserc`](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/.firebaserc) (`prod` y `dev`).
+- **Badge Visual de Seguridad de Entorno (`EnvironmentSafetyBadge.vue`)**:
+  - Indicador flotante en la esquina superior que exhibe discretamente `ENTORNO: DESARROLLO / STAGING` únicamente cuando `VITE_APP_ENV !== 'production'`, previniendo la carga accidental de datos de prueba en la base de producción.
+- **Endurecimiento de Reglas en Cloud Firestore (`firestore.rules`)**:
+  - Clausura de accesos públicos anónimos exigiendo obligatoriamente `request.auth != null`.
+  - Colección `sprints`: Validación de esquemas y límite estricto de tamaño a nivel de documento ($\le 950\text{ KB}$) para salvaguardar la cuota de 1 MB de Firestore.
+  - Colección `epic_users_registry`: Acceso de lectura/escritura gobernado por autenticación institucional y operaciones administrativas de superusuario.
+  - Bloqueo por omisión (`allow read, write: if false;`) de cualquier colección huérfana o no reconocida.
+- **Herramienta de Mantenimiento y Compactación Segura (`scripts/firestoreCleanup.mjs` y `FirestoreMaintenanceModal.vue`)**:
+  - Modal administrativo y script CLI con modo **Dry-Run por defecto** para inspeccionar la base de datos sin riesgo destructivo.
+  - Detecta documentos de prueba obsoletos y compacta sprints históricos eliminando campos pesados residuales de ingestas anteriores (`Task Content`, `Latest Comment`, CSV bruto sin comprimir), preservando al 100% las tareas hidratadas y el objeto de auditoría `ingestionAudit`.
+- **Higiene de Sesión en el Cliente (`clientSessionHygiene.js`)**:
+  - Al ejecutar `logoutCorporateUser()`, además de `signOut(auth)`, se ejecuta la purga integral de tokens en `localStorage` y `sessionStorage`, así como la terminación limpia de workers en segundo plano.
+
+---
+
+### 7.43. Depuración de Autenticación Corporativa, Validación en Vivo de Correo en Minúsculas y Control de Versión v 1.0.0
+- **Depuración Integral de Firebase Auth (Flujo Institucional Exclusivo)**:
+  - Eliminación completa de Google OAuth (`GoogleAuthProvider`, popup y redirecciones externas).
+  - Flujo unificado y determinista: Correo Corporativo `@epicapp.io` + Contraseña con persistencia explícita en el cliente (`browserLocalPersistence`).
+- **Validación Fluida en Vivo de Correo sin Desplazamiento de Cursor (`CorporateAuthView.vue`)**:
+  - Campo único con dominio fijo `@epicapp.io` al final utilizando `type="text" inputmode="email"`.
+  - Permite escribir libremente sin saltos intempestivos del cursor hacia el final del campo ante la pulsación de teclas mayúsculas o pegado de texto.
+  - **Indicador de advertencia visual en rojo de alto contraste**: Al detectar cualquier letra mayúscula en el correo, el marco del input se ilumina en rojo (`border-red-500/80` con halo `rgba(239,68,68,0.22)`), el ícono de correo cambia a rojo y se despliega la advertencia:
+    > *"No se admiten letras mayúsculas. Ingrese su correo únicamente en minúsculas."*
+  - Bloqueo preventivo en el envío del formulario si el campo de correo contiene mayúsculas.
+- **Blindaje en Capa de Dominio y Adaptador**:
+  - En [corporateAuthPolicy.js](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/domain/auth/corporateAuthPolicy.js) y [FirebaseAuthAdapter.js](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/infrastructure/auth/FirebaseAuthAdapter.js), las funciones `isValidCorporateEmail`, `loginWithForm`, `registerWithForm` y `recoverPassword` rechazan explícitamente caracteres en mayúscula (`UPPERCASE_NOT_ALLOWED`).
+  - Preservación íntegra de las reglas estrictas de contraseñas (mínimo 8 caracteres, al menos 1 mayúscula, 1 minúscula, 1 número y confirmación coincidente).
+- **Estandarización de Identificación Institucional a Versión `v 1.0.0`**:
+  - Firma institucional actualizada a **`Epic Technology Developers, C.A v 1.0.0`** en todos los componentes globales del sistema ([Sidebar.vue](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/Sidebar.vue), [CorporateAuthView.vue](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/CorporateAuthView.vue), [DashboardView.vue](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/DashboardView.vue), [ProductSprintsView.vue](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/ProductSprintsView.vue), [SprintMetricsView.vue](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/SprintMetricsView.vue), [UsersView.vue](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/UsersView.vue)).
+  - Sincronización oficial del manifiesto [`package.json`](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/package.json) a `"version": "1.0.0"`.
+
+---
+
 ## 8. Control de Versiones y Protocolo de Despliegue
 
-### 8.1. Verificación de Compilación Local
-Antes de enviar cambios al repositorio remoto o desplegar a producción, ejecute la verificación del build de producción:
+### 8.1. Scripts de Compilación y Ejecución Local
+Antes de enviar cambios al repositorio remoto o desplegar a los ambientes cloud, ejecute los comandos oficiales parametrizados en `package.json`:
 
 ```bash
-# Comprobación de compilación limpia de Vite
+# Servidor de desarrollo local Vite
+npm run dev
+
+# Comprobación de compilación de producción
 npm run build
-```
 
-Para previsualizar exactamente cómo responderá el paquete empaquetado:
+# Compilación dirigida por ambiente
+npm run build:dev       # Modo development
+npm run build:prod      # Modo production
 
-```bash
-# Servidor local de previsualización de producción
+# Servidor local de previsualización del build
 npm run preview
+
+# Mantenimiento y auditoría de Firestore (modo Dry-Run seguro)
+npm run firestore:cleanup
+
+# Ejecución efectiva de mantenimiento en Firestore (escrituras reales)
+npm run firestore:cleanup:execute
 ```
 
-### 8.2. Comando Sugerido para Git Commit
-Para registrar todos los cambios optimizados con un estándar semántico y profesional:
+### 8.2. Protocolo de Despliegue Multi-Ambiente (Firebase Hosting)
+Despliegue automatizado por entorno con compilación en el modo respectivo:
 
 ```bash
-git add .
-git commit -m "feat(sprint-metrics): homologacion de 5 graficas svg, colapso inicial total, enlaces clickup y lectura de bugs"
-```
+# Despliegue al ambiente de desarrollo / staging (alias 'dev')
+npm run deploy:dev
 
-### 8.3. Publicación en Producción (Firebase Hosting y Cloud Functions)
-Una vez validada la compilación y commiteados los cambios:
-
-```bash
-# Publicar la SPA en Firebase Hosting
-firebase deploy --only hosting
+# Despliegue al ambiente oficial de producción (alias 'prod')
+npm run deploy:prod
 
 # (Opcional) Publicar la Cloud Function deleteCorporateAuthUser
 firebase deploy --only functions

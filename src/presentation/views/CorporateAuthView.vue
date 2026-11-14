@@ -93,28 +93,36 @@ const localValidationError = ref('')
 
 /**
  * Texto continuo mostrado dentro del único input de Correo Corporativo:
- * siempre conserva `@epicapp.io` al final (ej. `@epicapp.io` -> `felix.prada@epicapp.io`).
+ * conserva lo que escribe el usuario junto con `@epicapp.io` fijo al final
+ * para permitir validar mayúsculas en vivo sin alterar ni saltar el cursor.
  */
 const inlineEmailDisplayValue = computed(
   () => `${usernameInput.value}${FIXED_DOMAIN_SUFFIX}`
 )
 
 /**
- * Correo corporativo completo validado para enviar al store de autenticación.
+ * Detecta en tiempo real si el usuario escribió letras mayúsculas en el correo.
+ */
+const hasEmailUppercaseError = computed(() =>
+  /[A-ZÁÉÍÓÚÜÑ]/.test(usernameInput.value)
+)
+
+/**
+ * Correo corporativo completo tal como fue escrito para validación y envío al store.
  */
 const composedCorporateEmail = computed(() => {
-  const cleanUser = usernameInput.value.trim().toLowerCase()
+  const cleanUser = usernameInput.value.trim()
   if (!cleanUser) return ''
   return `${cleanUser}${FIXED_DOMAIN_SUFFIX}`
 })
 
 /**
- * Verifica que exista un identificador local válido antes del `@epicapp.io`.
+ * Verifica que exista un identificador local válido exclusivamente en minúsculas antes del `@epicapp.io`.
  */
 const isUsernameSyntaxValid = computed(() => {
   const cleanUser = usernameInput.value.trim()
-  if (!cleanUser) return false
-  return /^[a-zA-Z0-9._+-]+$/.test(cleanUser)
+  if (!cleanUser || hasEmailUppercaseError.value) return false
+  return /^[a-z0-9._+-]+$/.test(cleanUser)
 })
 
 // ============================================================================
@@ -303,18 +311,28 @@ function handleInlineEmailInput(event) {
   extractedUser = extractedUser.replace(/\s+/g, '')
   usernameInput.value = extractedUser
 
-  // Sincronizar inmediatamente el DOM con `<usuario>@epicapp.io` y posicionar cursor antes del `@`
+  // Sincronizar el DOM únicamente si cambió la estructura del sufijo `@epicapp.io`, evitando saltos de cursor
   const nextDisplay = `${extractedUser}${FIXED_DOMAIN_SUFFIX}`
-  if (el && el.value !== nextDisplay) {
+  const didRewriteDomValue = Boolean(el && el.value !== nextDisplay)
+  const nextCaret = Math.min(rawCaret, extractedUser.length)
+
+  if (didRewriteDomValue) {
     el.value = nextDisplay
+    if (typeof el.setSelectionRange === 'function') {
+      el.setSelectionRange(nextCaret, nextCaret)
+    }
   }
 
-  const nextCaret = Math.min(rawCaret, extractedUser.length)
-  nextTick(() => {
-    if (corporateEmailInputRef.value) {
-      corporateEmailInputRef.value.setSelectionRange(nextCaret, nextCaret)
-    }
-  })
+  if (didRewriteDomValue || rawCaret > extractedUser.length) {
+    nextTick(() => {
+      if (
+        corporateEmailInputRef.value &&
+        typeof corporateEmailInputRef.value.setSelectionRange === 'function'
+      ) {
+        corporateEmailInputRef.value.setSelectionRange(nextCaret, nextCaret)
+      }
+    })
+  }
 
   clearInlineAlerts()
 }
@@ -361,9 +379,19 @@ function redirectAfterLogin() {
 async function handleAuthSubmit() {
   localValidationError.value = ''
 
+  if (hasEmailUppercaseError.value) {
+    localValidationError.value =
+      'No se admiten letras mayúsculas en el correo corporativo. Escríbalo únicamente en minúsculas.'
+    nextTick(() => {
+      corporateEmailInputRef.value?.focus()
+      clampCaretBeforeDomain()
+    })
+    return
+  }
+
   if (!usernameInput.value.trim() || !isUsernameSyntaxValid.value) {
     localValidationError.value =
-      'Escriba su nombre de usuario antes de @epicapp.io (ej. felix.prada).'
+      'Escriba su nombre de usuario en minúsculas antes de @epicapp.io (ej. felix.prada).'
     nextTick(() => {
       corporateEmailInputRef.value?.focus()
       clampCaretBeforeDomain()
@@ -441,17 +469,6 @@ async function handleResendVerification() {
     composedCorporateEmail.value,
     passwordInput.value
   )
-}
-
-/**
- * Inicia sesión determinista con Google Workspace (`@epicapp.io`) vía OAuth Popup.
- */
-async function handleGoogleOAuthLogin() {
-  localValidationError.value = ''
-  const result = await authStore.loginCorporateUserWithGoogle()
-  if (result?.success) {
-    redirectAfterLogin()
-  }
 }
 </script>
 
@@ -713,7 +730,7 @@ async function handleGoogleOAuthLogin() {
                FORMULARIO CORPORATIVO ESTANDARIZADO EN AZUL (#0090FF)
                ================================================================ -->
           <form class="space-y-4" @submit.prevent="handleAuthSubmit">
-            <!-- 1. Correo Corporativo: UN SOLO CAMPO con `@epicapp.io` como texto adentro y borde Azul EPIC -->
+            <!-- 1. Correo Corporativo: UN SOLO CAMPO con `@epicapp.io` fijo y validación en vivo de minúsculas -->
             <div>
               <label
                 for="corporate-inline-email-input"
@@ -723,19 +740,23 @@ async function handleGoogleOAuthLogin() {
               </label>
 
               <div
-                class="group relative rounded-xl border bg-[#090c10] transition-all duration-200 focus-within:border-[#0090FF] focus-within:ring-1 focus-within:ring-[#0090FF]/55 focus-within:shadow-[0_0_16px_rgba(0,144,255,0.22)]"
+                class="group relative rounded-xl border bg-[#090c10] transition-all duration-200"
                 :class="
-                  isUsernameSyntaxValid
-                    ? 'border-[#0090FF]/55'
-                    : 'border-white/10'
+                  hasEmailUppercaseError
+                    ? 'border-red-500/80 focus-within:border-red-500 focus-within:ring-1 focus-within:ring-red-500/50 focus-within:shadow-[0_0_16px_rgba(239,68,68,0.22)]'
+                    : isUsernameSyntaxValid
+                      ? 'border-[#0090FF]/55 focus-within:border-[#0090FF] focus-within:ring-1 focus-within:ring-[#0090FF]/55 focus-within:shadow-[0_0_16px_rgba(0,144,255,0.22)]'
+                      : 'border-white/10 focus-within:border-[#0090FF] focus-within:ring-1 focus-within:ring-[#0090FF]/55 focus-within:shadow-[0_0_16px_rgba(0,144,255,0.22)]'
                 "
               >
                 <div
                   class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 transition-colors"
                   :class="
-                    isUsernameSyntaxValid
-                      ? 'text-[#0090FF]'
-                      : 'text-slate-500 group-focus-within:text-[#0090FF]'
+                    hasEmailUppercaseError
+                      ? 'text-red-400'
+                      : isUsernameSyntaxValid
+                        ? 'text-[#0090FF]'
+                        : 'text-slate-500 group-focus-within:text-[#0090FF]'
                   "
                 >
                   <Mail class="h-4 w-4" />
@@ -745,11 +766,13 @@ async function handleGoogleOAuthLogin() {
                   id="corporate-inline-email-input"
                   ref="corporateEmailInputRef"
                   :value="inlineEmailDisplayValue"
-                  type="email"
+                  type="text"
+                  inputmode="email"
                   required
                   autocomplete="username"
                   autocapitalize="none"
                   spellcheck="false"
+                  :aria-invalid="hasEmailUppercaseError ? 'true' : 'false'"
                   class="epic-dark-input w-full rounded-xl bg-transparent py-2.5 pl-10 pr-4 text-sm text-white placeholder-slate-500 focus:outline-none"
                   @focus="clampCaretBeforeDomain"
                   @click="clampCaretBeforeDomain"
@@ -758,6 +781,17 @@ async function handleGoogleOAuthLogin() {
                   @input="handleInlineEmailInput"
                 />
               </div>
+
+              <p
+                v-if="hasEmailUppercaseError"
+                role="alert"
+                class="mt-1.5 flex items-center gap-1.5 text-xs font-medium text-red-400"
+              >
+                <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-red-400" />
+                <span>
+                  No se admiten letras mayúsculas. Ingrese su correo únicamente en minúsculas.
+                </span>
+              </p>
             </div>
 
             <!-- 2. Campo Contraseña (visible en Iniciar Sesión y Registro) -->
@@ -977,44 +1011,6 @@ async function handleGoogleOAuthLogin() {
                 </template>
               </button>
             </div>
-
-            <!-- Acceso Corporativo Unificado con Google OAuth (@epicapp.io) -->
-            <div v-if="activeMode !== 'recover'" class="pt-2 space-y-3">
-              <div class="relative flex items-center py-0.5">
-                <div class="flex-grow border-t border-white/10" />
-                <span class="mx-3 shrink-0 text-[11px] font-medium uppercase tracking-wider text-slate-500">
-                  o acceso institucional OAuth
-                </span>
-                <div class="flex-grow border-t border-white/10" />
-              </div>
-
-              <button
-                type="button"
-                :disabled="isAuthSubmitting"
-                class="inline-flex w-full cursor-pointer items-center justify-center gap-2.5 rounded-full border border-white/15 bg-[#090c10] px-5 py-3 text-xs sm:text-sm font-medium text-slate-200 transition-all duration-200 hover:border-[#0090FF]/60 hover:bg-[#0090FF]/10 hover:text-white focus:ring-2 focus:ring-[#0090FF]/50 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-                @click="handleGoogleOAuthLogin"
-              >
-                <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#EA4335"
-                    d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.2.8 3.9 1.5l2.7-2.6C16.9 3.3 14.7 2.4 12 2.4 6.7 2.4 2.4 6.7 2.4 12S6.7 21.6 12 21.6c6.9 0 9.1-4.8 9.1-7.3 0-.5-.1-.9-.1-1.3H12z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M3.5 7.3l3.2 2.4C7.6 7.4 9.6 6 12 6c1.9 0 3.2.8 3.9 1.5l2.7-2.6C16.9 3.3 14.7 2.4 12 2.4 8.3 2.4 5.1 4.5 3.5 7.3z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M12 21.6c2.6 0 4.8-.9 6.4-2.4l-3-2.5c-.8.6-1.9 1-3.4 1-3.9 0-5.2-2.6-5.5-3.8l-3.2 2.5c1.6 3.1 4.9 5.2 8.7 5.2z"
-                  />
-                  <path
-                    fill="#4285F4"
-                    d="M21.1 14.3c0-.5-.1-.9-.1-1.3H12v3.9h5.5c-.3 1.3-1.1 2.4-2.1 3.1l3 2.5c1.8-1.7 2.7-4.2 2.7-8.2z"
-                  />
-                </svg>
-                <span>Continuar con Google (@{{ ALLOWED_CORPORATE_DOMAIN }})</span>
-              </button>
-            </div>
           </form>
         </div>
       </section>
@@ -1022,7 +1018,7 @@ async function handleGoogleOAuthLogin() {
 
     <!-- Pie institucional homologado -->
     <footer class="relative z-10 mt-auto p-2 text-center text-xs text-slate-400">
-      Epic Technology Developers, C.A v 2.0.0
+      Epic Technology Developers, C.A v 1.0.0
     </footer>
   </main>
 </template>

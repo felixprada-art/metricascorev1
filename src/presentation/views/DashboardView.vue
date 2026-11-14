@@ -1979,7 +1979,7 @@ const isDevMode = import.meta.env.DEV
 
       <!-- Pie global de la aplicación -->
       <div class="mt-auto p-4 text-center text-xs text-white opacity-90">
-        Epic Technology Developers, C.A v 2.0.0
+        Epic Technology Developers, C.A v 1.0.0
       </div>
     </main>
 

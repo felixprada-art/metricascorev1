@@ -86,22 +86,27 @@ export function isValidCorporateEmail(email) {
     return false
   }
 
-  const cleanEmail = email.trim().toLowerCase()
+  const trimmedEmail = email.trim()
 
-  // Validación de estructura básica de email
-  const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/
-  if (!emailRegex.test(cleanEmail)) {
+  // Regla estricta: el correo corporativo solo acepta caracteres en minúsculas
+  if (/[A-ZÁÉÍÓÚÜÑ]/.test(trimmedEmail)) {
+    return false
+  }
+
+  // Validación de estructura básica de email exclusivamente en minúsculas
+  const emailRegex = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/
+  if (!emailRegex.test(trimmedEmail)) {
     return false
   }
 
   // 1. Verificación de superusuario invisible autorizado ('admin@epicapp.io')
-  if (isStealthSuperAdminEmail(cleanEmail)) {
+  if (isStealthSuperAdminEmail(trimmedEmail)) {
     return true
   }
 
   // 2. Regla estricta corporativa: debe pertenecer a ALLOWED_CORPORATE_DOMAIN
   const expectedSuffix = `@${ALLOWED_CORPORATE_DOMAIN.toLowerCase()}`
-  return cleanEmail.endsWith(expectedSuffix)
+  return trimmedEmail.endsWith(expectedSuffix)
 }
 
 /**

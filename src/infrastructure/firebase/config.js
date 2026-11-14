@@ -4,7 +4,7 @@
  * Capa: Infrastructure / Firebase
  * Descripción:
  *   Re-exporta la instancia única e inmutable inicializada en `src/firebase.js`
- *   sin credenciales hardcoded ni proveedores duplicados.
+ *   sin credenciales hardcoded.
  * ============================================================================
  */
 
@@ -14,7 +14,6 @@ import {
   auth as firebaseAuth,
   db as firestoreDb,
   firebaseConfig as canonicalConfig,
-  googleAuthProvider,
   appEnv,
   isProductionEnv,
   isFirebaseConfigured,
@@ -27,7 +26,6 @@ export const auth = firebaseAuth
 
 export {
   analytics,
-  googleAuthProvider,
   appEnv,
   isProductionEnv,
   isFirebaseConfigured,
