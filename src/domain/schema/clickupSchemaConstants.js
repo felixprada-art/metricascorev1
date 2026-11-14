@@ -338,6 +338,7 @@ export {
   TASK_TYPE_KEYS,
   CLICKUP_TASK_TYPE_CATALOG,
   normalizeClickUpVocabularyKey,
+  extractRawTaskType,
   resolveClickUpStatusDescriptor,
   isProductionDeliveredStatus,
   hasExitedDevelopmentStatus,

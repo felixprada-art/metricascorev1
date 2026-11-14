@@ -41,6 +41,7 @@ import {
   parseAndPruneCsv,
   reconcileAndMergeWeeklyCsvRows,
   resetGlobalIngestionState,
+  buildIngestionAuditFromRows,
 } from '../csv/CsvIngestionAdapter.js'
 import { profileDynamicSchema } from '../csv/DynamicSchemaProfiler.js'
 
@@ -120,7 +121,10 @@ async function processRawCsvFullPipeline(
   // 1. Ingesta tipada y poda administrativa de 'Due Date' (#11) respetando targetSprintName si viene provisto
   const ingestedPayload = await parseAndPruneCsv(csvText, {
     targetSprintName: safeConfig.sprintName,
+    previousRows: safeConfig.previousRows,
+    fileName: safeConfig.fileName,
   })
+  const ingestionAudit = ingestedPayload.ingestionAudit || null
 
   // 2. Perfilado dinámico O(N * M) del catálogo de columnas para la UI
   const profiled = profileDynamicSchema(ingestedPayload)
@@ -160,6 +164,7 @@ async function processRawCsvFullPipeline(
       sprintName: metricsReport.sprintName,
       prunedRows,
       newlyDetectedColumns,
+      ingestionAudit,
     },
     safeConfig
   )
@@ -169,6 +174,7 @@ async function processRawCsvFullPipeline(
     sprintName: metricsReport.sprintName,
     detectedSprintName,
     hasTagsColumn: Boolean(ingestedPayload.hasTagsColumn),
+    ingestionAudit,
     rowCount: prunedRows.length,
     prunedRows,
     schemaCatalog,
@@ -216,7 +222,11 @@ async function reconcileWeeklyCsvUpdate(
 
   // 1. Parsear y sanitizar el nuevo CSV semanal entrante respetando targetSprintName
   const initialTargetSprintName = safeConfig.sprintName || ''
-  const incomingParsed = await parseAndPruneCsv(newCsvText, { targetSprintName: initialTargetSprintName })
+  const incomingParsed = await parseAndPruneCsv(newCsvText, {
+    targetSprintName: initialTargetSprintName,
+    previousRows: safePreviousRows,
+    fileName: safeConfig.fileName,
+  })
 
   // 2. Conciliar viernes a viernes por 'Task ID' (#13) aplicando compuerta de alcance por Sprint
   const targetSprintName = safeConfig.sprintName || incomingParsed.detectedSprintName
@@ -262,13 +272,21 @@ async function reconcileWeeklyCsvUpdate(
     safeConfig
   )
 
-  // 6. Re-comprimir el estado actualizado del Sprint
+  // 6. Construir auditoría ligera de ingesta sobre el estado conciliado y re-comprimir
+  const ingestionAudit = buildIngestionAuditFromRows(mergedRows, {
+    savedHeaderMeta: incomingParsed.ingestionAudit?.headerMeta || null,
+    rawRowCount: incomingParsed.ingestionAudit?.rawRowCount ?? mergedRows.length,
+    previousRows: safePreviousRows,
+    fileName: safeConfig.fileName,
+  })
+
   const compression = buildWorkerCompressedArtifacts(
     {
       sprintId: metricsReport.sprintId,
       sprintName: metricsReport.sprintName,
       prunedRows: mergedRows,
       newlyDetectedColumns,
+      ingestionAudit,
     },
     safeConfig
   )
@@ -293,6 +311,7 @@ async function reconcileWeeklyCsvUpdate(
     schemaCatalog,
     groupedFieldsForUi,
     newlyDetectedColumns,
+    ingestionAudit,
     reconciliationAudit,
     kpis: metricsReport.kpis,
     charts: metricsReport.charts,

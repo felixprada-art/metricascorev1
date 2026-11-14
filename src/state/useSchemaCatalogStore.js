@@ -29,6 +29,7 @@ import {
   decompressFromLocalCache,
 } from '../infrastructure/compression/PayloadCompressionService.js'
 import {
+  buildIngestionAuditFromRows,
   registerIngestionResetHook,
   reprocessStoredSprintRows,
   resetGlobalIngestionState,
@@ -113,6 +114,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
    */
   const sprintsDatasetMap = shallowRef({})
 
+  const ingestionAudit = shallowRef(null)
   const lastReconciliationAudit = shallowRef(null)
   const isIngesting = shallowRef(false)
   const ingestionError = shallowRef(null)
@@ -130,6 +132,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     schemaCatalog.value = {}
     groupedFieldsForUi.value = createEmptyGroupedFieldsForUi()
     newlyDetectedColumns.value = []
+    ingestionAudit.value = null
     lastReconciliationAudit.value = null
     ingestionError.value = null
   }
@@ -141,6 +144,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     schemaCatalog.value = {}
     groupedFieldsForUi.value = createEmptyGroupedFieldsForUi()
     newlyDetectedColumns.value = []
+    ingestionAudit.value = null
     lastReconciliationAudit.value = null
     ingestionError.value = null
   })
@@ -174,16 +178,23 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
       bundle.sprintName || bundle.detectedSprintName || 'Sprint Sin Nombre'
     ).trim()
 
+    const safeRows = Array.isArray(bundle.prunedRows) ? bundle.prunedRows : []
+    const resolvedAudit =
+      bundle.ingestionAudit ||
+      bundle.prunedRows?.ingestionAudit ||
+      (safeRows.length > 0 ? buildIngestionAuditFromRows(safeRows) : null)
+
     const datasetRecord = Object.freeze({
       sprintId: resolvedId,
       sprintName: resolvedName,
       detectedSprintName: bundle.detectedSprintName || resolvedName,
-      rowCount: Array.isArray(bundle.prunedRows) ? bundle.prunedRows.length : 0,
-      prunedRows: bundle.prunedRows || [],
+      rowCount: safeRows.length,
+      prunedRows: safeRows,
       schemaCatalog: bundle.schemaCatalog || {},
       groupedFieldsForUi:
         bundle.groupedFieldsForUi || createEmptyGroupedFieldsForUi(),
       newlyDetectedColumns: bundle.newlyDetectedColumns || [],
+      ingestionAudit: resolvedAudit,
       reconciliationAudit: bundle.reconciliationAudit || null,
       compression: bundle.compression || null,
       updatedAt: bundle.processedAt || new Date().toISOString(),
@@ -195,6 +206,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     schemaCatalog.value = datasetRecord.schemaCatalog
     groupedFieldsForUi.value = datasetRecord.groupedFieldsForUi
     newlyDetectedColumns.value = datasetRecord.newlyDetectedColumns
+    ingestionAudit.value = datasetRecord.ingestionAudit
     lastReconciliationAudit.value = datasetRecord.reconciliationAudit
 
     sprintsDatasetMap.value = {
@@ -212,6 +224,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
         sprintName: resolvedName,
         prunedRows: datasetRecord.prunedRows,
         newlyDetectedColumns: datasetRecord.newlyDetectedColumns,
+        ingestionAudit: datasetRecord.ingestionAudit,
       })
 
     safeWriteLocalStorage(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${resolvedId}`, utf16)
@@ -248,7 +261,14 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
         if (decompressed && Array.isArray(decompressed.prunedRows)) {
           const reprocessedRows = reprocessStoredSprintRows(decompressed.prunedRows, {
             targetSprintName: decompressed.sprintName,
+            previousAudit: decompressed.ingestionAudit || null,
           })
+          const resolvedAudit =
+            reprocessedRows.ingestionAudit ||
+            buildIngestionAuditFromRows(reprocessedRows, {
+              savedHeaderMeta: decompressed.ingestionAudit?.headerMeta || null,
+              fileName: decompressed.ingestionAudit?.fileName || '',
+            })
           const reprofiled = profileDynamicSchema({
             prunedRows: reprocessedRows,
             detectedSprintName: decompressed.sprintName,
@@ -259,6 +279,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
               sprintName: decompressed.sprintName || reprofiled.detectedSprintName || cleanId,
               prunedRows: reprofiled.prunedRows,
               newlyDetectedColumns: reprofiled.newlyDetectedColumns,
+              ingestionAudit: resolvedAudit,
             }) || cachedUtf16
           safeWriteLocalStorage(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${cleanId}`, refreshedUtf16)
 
@@ -272,6 +293,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
             schemaCatalog: reprofiled.schemaCatalog,
             groupedFieldsForUi: reprofiled.groupedFieldsForUi,
             newlyDetectedColumns: reprofiled.newlyDetectedColumns,
+            ingestionAudit: resolvedAudit,
             reconciliationAudit: null,
             compression: { localCacheUtf16: refreshedUtf16 },
             updatedAt: new Date().toISOString(),
@@ -382,15 +404,20 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     ingestionError.value = null
 
     try {
+      // Capturar filas previas ANTES de reiniciar cachés en memoria
+      const existingDataset = getSprintDatasetById(cleanSprintId)
+      const previousRows = Array.isArray(config?.previousRows) && config.previousRows.length > 0
+        ? config.previousRows
+        : existingDataset
+          ? existingDataset.prunedRows
+          : activeSprintId.value === cleanSprintId
+            ? prunedRows.value
+            : []
+      const fallbackSprintName =
+        config?.sprintName || existingDataset?.sprintName || detectedSprintName.value
+
       // OBLIGATORIO Y AUTOMATIZADO: Limpiar estado global previo antes de conciliar
       resetGlobalIngestionState()
-
-      const existingDataset = getSprintDatasetById(cleanSprintId)
-      const previousRows = existingDataset
-        ? existingDataset.prunedRows
-        : activeSprintId.value === cleanSprintId
-          ? prunedRows.value
-          : []
 
       const metricsStore = useDynamicMetricsStore()
       const activeRecipes = metricsStore.getEffectiveRecipesForSprint(cleanSprintId)
@@ -402,8 +429,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
         {
           ...config,
           sprintId: cleanSprintId,
-          sprintName:
-            config?.sprintName || existingDataset?.sprintName || detectedSprintName.value,
+          sprintName: fallbackSprintName,
         },
         activeRecipes
       )
@@ -444,6 +470,11 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     schemaCatalog.value = dataset.schemaCatalog
     groupedFieldsForUi.value = dataset.groupedFieldsForUi
     newlyDetectedColumns.value = dataset.newlyDetectedColumns
+    ingestionAudit.value =
+      dataset.ingestionAudit ||
+      (Array.isArray(dataset.prunedRows) && dataset.prunedRows.length > 0
+        ? buildIngestionAuditFromRows(dataset.prunedRows)
+        : null)
     lastReconciliationAudit.value = dataset.reconciliationAudit
 
     const metricsStore = useDynamicMetricsStore()
@@ -479,6 +510,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     const targetSprintName = config?.sprintName || unpacked.sprintName
     const reprocessedRows = reprocessStoredSprintRows(unpacked.prunedRows, {
       targetSprintName,
+      previousAudit: unpacked.ingestionAudit || null,
     })
 
     const profiled = profileDynamicSchema({
@@ -489,6 +521,8 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     const record = commitDatasetBundleToState({
       sprintId: sprintId || unpacked.sprintId,
       sprintName: config?.sprintName || unpacked.sprintName || profiled.detectedSprintName,
+      ingestionAudit:
+        reprocessedRows.ingestionAudit || unpacked.ingestionAudit || null,
       ...profiled,
     })
 
@@ -521,6 +555,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
         schemaCatalog.value = {}
         groupedFieldsForUi.value = createEmptyGroupedFieldsForUi()
         newlyDetectedColumns.value = []
+        ingestionAudit.value = null
         lastReconciliationAudit.value = null
       }
       return
@@ -534,6 +569,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     groupedFieldsForUi.value = createEmptyGroupedFieldsForUi()
     newlyDetectedColumns.value = []
     sprintsDatasetMap.value = {}
+    ingestionAudit.value = null
     lastReconciliationAudit.value = null
     ingestionError.value = null
   }
@@ -547,6 +583,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     groupedFieldsForUi,
     newlyDetectedColumns,
     sprintsDatasetMap,
+    ingestionAudit,
     lastReconciliationAudit,
     isIngesting,
     ingestionError,

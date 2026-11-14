@@ -578,7 +578,7 @@ function extractRawStatus(statusOrRow) {
  * @param {unknown} typeOrRow - Cadena del tipo o fila de ClickUp (`row['Task Type']`, `row['Tipo']`, etc.)
  * @returns {string}
  */
-function extractRawTaskType(typeOrRow) {
+export function extractRawTaskType(typeOrRow) {
   if (typeOrRow && typeof typeOrRow === 'object') {
     for (const candidateKey of DIRECT_TASK_TYPE_COLUMN_KEYS) {
       const candidateVal = typeOrRow[candidateKey]

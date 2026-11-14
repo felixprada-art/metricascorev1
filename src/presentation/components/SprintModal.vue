@@ -32,11 +32,24 @@ import {
   FileSpreadsheet,
   ArrowRight,
   Loader2,
-  Database
+  Database,
+  ShieldCheck,
+  AlertTriangle,
+  Check
 } from 'lucide-vue-next'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
-import { resetGlobalIngestionState } from '../../infrastructure/csv/CsvIngestionAdapter.js'
-import { compressForLocalCache } from '../../infrastructure/compression/PayloadCompressionService.js'
+import {
+  analyzeCsvPreIngestion,
+  resetGlobalIngestionState
+} from '../../infrastructure/csv/CsvIngestionAdapter.js'
+import {
+  CSV_EXPORT_MODES,
+  INGESTION_HEALTH_STATUS
+} from '../../infrastructure/csv/csvIngestionValidator.js'
+import {
+  compressForLocalCache,
+  decompressFromFirestore
+} from '../../infrastructure/compression/PayloadCompressionService.js'
 
 const props = defineProps({
   open: {
@@ -96,6 +109,8 @@ const parsedSprintHeaderMeta = ref(null)
 const fallbackCsvSprintName = ref('')
 /** Indica si el CSV cargado no incluye la columna 'tags' (nota informativa no bloqueante) */
 const csvMissingTagsColumn = ref(false)
+/** Estado temporal de Revisión Pre-Ingesta antes de hidratar definitivamente con el Worker */
+const pendingPreIngestionReview = ref(null)
 /** ID determinista generado al abrir el modal para enlazar 1:1 el caché del Worker con el Sprint creado */
 const draftSprintId = ref('')
 /** Bandera para saber si el Sprint finalmente se guardó y evitar purgar su caché al cerrar el modal */
@@ -492,6 +507,7 @@ function discardUnsavedDraftDataset() {
   if (props.isNew && !wasSavedSuccessfully.value && draftSprintId.value && hydratedCsvBundle.value) {
     schemaStore.clearSchemaContext(draftSprintId.value)
   }
+  pendingPreIngestionReview.value = null
   hydratedCsvBundle.value = null
   parsedSprintHeaderMeta.value = null
   fallbackCsvSprintName.value = ''
@@ -510,6 +526,7 @@ watch(
       nameError.value = ''
       csvUploadError.value = ''
       uploadedCsvFileName.value = ''
+      pendingPreIngestionReview.value = null
       hydratedCsvBundle.value = null
       parsedSprintHeaderMeta.value = null
       fallbackCsvSprintName.value = ''
@@ -581,21 +598,113 @@ function triggerCsvSelector() {
 }
 
 /**
- * Procesa el archivo CSV seleccionado o arrastrado mediante el Web Worker dedicado
- * (`useSchemaCatalogStore.ingestCsvForSprintCreation`), extrae el nombre del Sprint
- * de la columna `'Sprints'` (#26) de ClickUp y deja el Sprint pre-hidratado en memoria.
+ * Obtiene las filas existentes del Sprint (si ya estaba hidratado en memoria, caché local o Firestore)
+ * para comparar regresiones de columnas y delta de volumen en la Revisión Pre-Ingesta.
  *
- * @param {File|null} file - Archivo `.csv` exportado desde ClickUp
+ * @returns {Array<Object>}
  */
-async function processCsvFileWithWorker(file) {
+function resolveExistingSprintRowsForComparison() {
+  if (
+    hydratedCsvBundle.value &&
+    Array.isArray(hydratedCsvBundle.value.prunedRows) &&
+    hydratedCsvBundle.value.prunedRows.length > 0
+  ) {
+    return hydratedCsvBundle.value.prunedRows
+  }
+
+  if (!props.isNew && props.modelValue?.id) {
+    const existingDataset = schemaStore.getSprintDatasetById(props.modelValue.id)
+    if (existingDataset && Array.isArray(existingDataset.prunedRows) && existingDataset.prunedRows.length > 0) {
+      return existingDataset.prunedRows
+    }
+
+    if (props.modelValue?.compressedDatasetBase64) {
+      try {
+        const unpacked = decompressFromFirestore(props.modelValue.compressedDatasetBase64)
+        if (unpacked && Array.isArray(unpacked.prunedRows) && unpacked.prunedRows.length > 0) {
+          return unpacked.prunedRows
+        }
+      } catch {
+        // Ignorar si no es posible descomprimir en memoria previa
+      }
+    }
+  }
+
+  return []
+}
+
+/**
+ * Paso 1 (Intercepción Pre-Ingesta):
+ * Lee el archivo CSV en memoria temporal sin mutar ningún store y genera el `ingestionAudit`
+ * para que el usuario revise el formato (`Todas las columnas` vs. `Solo visibles`), el semáforo
+ * de salud, el desglose numérico y las alertas de proyección antes de confirmar.
+ *
+ * @param {File|null} file - Archivo `.csv` seleccionado o arrastrado
+ */
+async function stageCsvFileForPreIngestion(file) {
   if (!file) return
 
   const fileNameLower = String(file.name || '').toLowerCase()
   if (!fileNameLower.endsWith('.csv') && file.type !== 'text/csv') {
     csvUploadError.value = 'Formato no válido. Selecciona o arrastra un archivo .csv exportado desde ClickUp.'
+    if (csvDropInputRef.value) csvDropInputRef.value.value = ''
     return
   }
 
+  csvUploadError.value = ''
+  nameError.value = ''
+
+  try {
+    const rawCsvText = await file.text()
+    if (!rawCsvText || !rawCsvText.trim()) {
+      throw new Error('El archivo CSV seleccionado está vacío.')
+    }
+
+    const previousRows = resolveExistingSprintRowsForComparison()
+    const audit = analyzeCsvPreIngestion(rawCsvText, {
+      fileName: file.name,
+      previousRows,
+      targetSprintName: formData.value.name.trim() || undefined
+    })
+
+    pendingPreIngestionReview.value = {
+      fileName: file.name,
+      rawCsvText,
+      previousRows,
+      audit
+    }
+  } catch (err) {
+    pendingPreIngestionReview.value = null
+    csvUploadError.value =
+      err?.message || 'Error al analizar la estructura del archivo CSV.'
+  } finally {
+    if (csvDropInputRef.value) {
+      csvDropInputRef.value.value = ''
+    }
+  }
+}
+
+/**
+ * Cancela el archivo CSV en revisión pre-ingesta sin alterar el estado actual del Sprint.
+ */
+function cancelStagedCsv() {
+  pendingPreIngestionReview.value = null
+  csvUploadError.value = ''
+  if (csvDropInputRef.value) {
+    csvDropInputRef.value.value = ''
+  }
+}
+
+/**
+ * Paso 2 (`✓ Confirmar y Procesar CSV`):
+ * Ejecuta la hidratación definitiva en el Web Worker (`useSchemaCatalogStore.ingestCsvForSprintCreation`),
+ * guarda el `ingestionAudit` ligero en el store/caché del Sprint y autocompleta título y fechas.
+ */
+async function confirmAndProcessStagedCsv() {
+  const staged = pendingPreIngestionReview.value
+  if (!staged || !staged.rawCsvText) return
+
+  const { rawCsvText, fileName, previousRows, audit: preAudit } = staged
   csvUploadError.value = ''
   nameError.value = ''
   isProcessingCsv.value = true
@@ -604,18 +713,15 @@ async function processCsvFileWithWorker(file) {
   resetGlobalIngestionState()
 
   try {
-    const rawCsvText = await file.text()
-    if (!rawCsvText || !rawCsvText.trim()) {
-      throw new Error('El archivo CSV seleccionado está vacío.')
-    }
-
     const targetId = draftSprintId.value || `sprint-${Date.now().toString(36)}`
     draftSprintId.value = targetId
 
-    // Ejecutar el pipeline completo en el Web Worker (poda #11, perfilado dinámico, 8 KPIs y LZW)
+    // Ejecutar el pipeline completo en el Web Worker (poda #11, perfilado dinámico, KPIs, LZW e ingestionAudit)
     const workerResult = await schemaStore.ingestCsvForSprintCreation(rawCsvText, {
       sprintId: targetId,
-      sprintName: formData.value.name.trim() || undefined
+      sprintName: formData.value.name.trim() || undefined,
+      previousRows,
+      fileName
     })
 
     if (!workerResult || Number(workerResult.rowCount) === 0) {
@@ -623,21 +729,22 @@ async function processCsvFileWithWorker(file) {
       throw new Error('No se encontraron filas de tareas válidas en el archivo CSV.')
     }
 
-    hydratedCsvBundle.value = workerResult
-    uploadedCsvFileName.value = file.name
+    // Preservar cualquier alerta comparativa calculada frente al estado anterior
+    const effectiveAudit = workerResult.ingestionAudit || preAudit || null
+    hydratedCsvBundle.value = {
+      ...workerResult,
+      ingestionAudit: effectiveAudit
+    }
+    uploadedCsvFileName.value = fileName
+    pendingPreIngestionReview.value = null
 
     // Detectar si el CSV cargado incluye o no la columna 'tags' (#24) para nota informativa no bloqueante
     if (typeof workerResult.hasTagsColumn === 'boolean') {
       csvMissingTagsColumn.value = !workerResult.hasTagsColumn
+    } else if (effectiveAudit?.headerMeta?.presentKeys) {
+      csvMissingTagsColumn.value = !effectiveAudit.headerMeta.presentKeys.tags
     } else {
-      try {
-        const headerPreview = Papa.parse(rawCsvText, { header: true, preview: 1 })
-        const rawFields = Array.isArray(headerPreview?.meta?.fields) ? headerPreview.meta.fields : []
-        const foundTagsCol = rawFields.some((f) => String(f).trim().toLowerCase() === 'tags')
-        csvMissingTagsColumn.value = !foundTagsCol
-      } catch {
-        csvMissingTagsColumn.value = false
-      }
+      csvMissingTagsColumn.value = false
     }
 
     // Extracción directa de Título y Fechas desde el string exacto de la columna 'Sprints' (#26)
@@ -668,7 +775,7 @@ async function processCsvFileWithWorker(file) {
       // El CSV no incluye columna 'Sprints', 'List' ni 'Folder': autocompletar respaldo limpio editable
       const prevAutoFallback = fallbackCsvSprintName.value
       const nextFallback = buildFallbackSprintName(
-        file.name,
+        fileName,
         props.projectName,
         props.existingSprints,
         props.modelValue?.id,
@@ -703,7 +810,7 @@ async function processCsvFileWithWorker(file) {
 function onCsvInputChange(event) {
   const file = event.target?.files?.[0]
   if (file) {
-    processCsvFileWithWorker(file)
+    stageCsvFileForPreIngestion(file)
   }
 }
 
@@ -725,7 +832,7 @@ function onCsvDrop(event) {
   if (isProcessingCsv.value) return
   const file = event.dataTransfer?.files?.[0]
   if (file) {
-    processCsvFileWithWorker(file)
+    stageCsvFileForPreIngestion(file)
   }
 }
 
@@ -765,6 +872,7 @@ function removeUploadedCsv() {
   if (prevAutoFallback && formData.value.name.trim() === prevAutoFallback) {
     formData.value.name = ''
   }
+  pendingPreIngestionReview.value = null
   hydratedCsvBundle.value = null
   parsedSprintHeaderMeta.value = null
   fallbackCsvSprintName.value = ''
@@ -897,7 +1005,8 @@ function submitSprintForm(openSprintImmediately = false) {
           sprintId: targetSprintId,
           sprintName: cleanName,
           prunedRows: csvBundle.prunedRows,
-          newlyDetectedColumns: csvBundle.newlyDetectedColumns || []
+          newlyDetectedColumns: csvBundle.newlyDetectedColumns || [],
+          ingestionAudit: csvBundle.ingestionAudit || schemaStore.ingestionAudit || null
         })
         if (utf16) {
           localStorage.setItem(`epic_v1_sprint_utf16:${targetSprintId}`, utf16)
@@ -1055,6 +1164,150 @@ function handleDelete() {
               </p>
             </div>
 
+            <!-- Estado 1.5: Panel Revisor Pre-Ingesta (Comparador Pre-Carga antes de Hidratar) -->
+            <div
+              v-else-if="pendingPreIngestionReview?.audit"
+              class="rounded-2xl border bg-[#090d14]/95 p-4 space-y-3 shadow-[0_0_28px_rgba(0,0,0,0.65)]"
+              :class="
+                pendingPreIngestionReview.audit.healthStatus === INGESTION_HEALTH_STATUS.RISK
+                  ? 'border-[#FF2E54]/60'
+                  : pendingPreIngestionReview.audit.healthStatus === INGESTION_HEALTH_STATUS.WARNING
+                    ? 'border-amber-400/55'
+                    : 'border-[#BBF900]/55'
+              "
+            >
+              <!-- Cabecera: Título + Formato Detectado + Semáforo de Salud -->
+              <div class="flex flex-wrap items-start justify-between gap-2 border-b border-white/10 pb-2.5">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5">
+                    <ShieldCheck class="h-4 w-4 shrink-0 text-[#00E5FF]" />
+                    <span class="text-xs font-bold text-white tracking-tight">
+                      Revisión Pre-Ingesta CSV
+                    </span>
+                  </div>
+                  <p
+                    class="text-[11px] font-mono text-slate-400 truncate max-w-[260px] mt-0.5"
+                    :title="pendingPreIngestionReview.fileName"
+                  >
+                    {{ pendingPreIngestionReview.fileName }}
+                  </p>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <!-- Badge Formato Detectado -->
+                  <span
+                    class="inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-mono font-bold uppercase tracking-wide"
+                    :class="
+                      pendingPreIngestionReview.audit.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
+                        ? 'border-[#00E5FF]/45 bg-[#00E5FF]/10 text-[#00E5FF]'
+                        : 'border-[#0090FF]/45 bg-[#0090FF]/15 text-sky-300'
+                    "
+                  >
+                    {{ pendingPreIngestionReview.audit.exportBadgeLabel }} · {{ pendingPreIngestionReview.audit.rawColumnCount }} cols
+                  </span>
+
+                  <!-- Semáforo de Salud -->
+                  <span
+                    class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-mono font-bold"
+                    :class="
+                      pendingPreIngestionReview.audit.healthStatus === INGESTION_HEALTH_STATUS.RISK
+                        ? 'border-[#FF2E54]/50 bg-[#FF2E54]/15 text-[#FF2E54]'
+                        : pendingPreIngestionReview.audit.healthStatus === INGESTION_HEALTH_STATUS.WARNING
+                          ? 'border-amber-400/50 bg-amber-500/15 text-amber-300'
+                          : 'border-[#BBF900]/50 bg-[#BBF900]/15 text-[#BBF900]'
+                    "
+                  >
+                    <span class="h-1.5 w-1.5 rounded-full bg-current" />
+                    <span>{{ pendingPreIngestionReview.audit.healthLabel }}</span>
+                  </span>
+                </div>
+              </div>
+
+              <!-- Resumen numérico: Filas leídas, Desglose y Delta vs. Carga Previa -->
+              <div class="space-y-2">
+                <div class="grid grid-cols-4 gap-1.5 text-center">
+                  <div class="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5">
+                    <span class="block text-[9px] font-mono uppercase text-slate-400">Filas</span>
+                    <strong class="text-xs font-mono font-bold text-white">
+                      {{ pendingPreIngestionReview.audit.validRowCount }}/{{ pendingPreIngestionReview.audit.rawRowCount }}
+                    </strong>
+                  </div>
+                  <div class="rounded-lg border border-[#FF2E54]/25 bg-[#FF2E54]/[0.06] px-2 py-1.5">
+                    <span class="block text-[9px] font-mono uppercase text-rose-300/90">Bugs</span>
+                    <strong class="text-xs font-mono font-bold text-rose-300">
+                      {{ pendingPreIngestionReview.audit.breakdown.bugsCount }}
+                    </strong>
+                  </div>
+                  <div class="rounded-lg border border-[#00E5FF]/25 bg-[#00E5FF]/[0.06] px-2 py-1.5">
+                    <span class="block text-[9px] font-mono uppercase text-cyan-300/90">HUs/Tareas</span>
+                    <strong class="text-xs font-mono font-bold text-[#00E5FF]">
+                      {{ pendingPreIngestionReview.audit.breakdown.husAndTasksCount }}
+                    </strong>
+                  </div>
+                  <div class="rounded-lg border border-[#BBF900]/25 bg-[#BBF900]/[0.06] px-2 py-1.5">
+                    <span class="block text-[9px] font-mono uppercase text-[#BBF900]/90">Épicas</span>
+                    <strong class="text-xs font-mono font-bold text-[#BBF900]">
+                      {{ pendingPreIngestionReview.audit.breakdown.epicsCount }}
+                    </strong>
+                  </div>
+                </div>
+
+                <!-- Delta frente a la carga previa si el Sprint ya tenía datos -->
+                <div
+                  v-if="pendingPreIngestionReview.audit.previousComparison?.hasPrevious"
+                  class="rounded-lg border border-[#0090FF]/35 bg-[#0090FF]/10 px-3 py-1.5 text-[11px] font-mono text-sky-200 flex items-center justify-between gap-2"
+                >
+                  <span>{{ pendingPreIngestionReview.audit.previousComparison.summaryText }}</span>
+                </div>
+              </div>
+
+              <!-- Lista concisa de Alertas / Campos faltantes e impacto en KPIs -->
+              <div
+                v-if="pendingPreIngestionReview.audit.preIngestionBullets.length > 0"
+                class="rounded-xl border border-white/10 bg-black/35 px-3 py-2.5 max-h-36 overflow-y-auto space-y-1.5"
+              >
+                <p class="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">
+                  Alertas de Esquema y Proyección de KPIs ({{ pendingPreIngestionReview.audit.preIngestionBullets.length }})
+                </p>
+                <ul class="space-y-1 text-[11px] leading-snug">
+                  <li
+                    v-for="(bullet, bIdx) in pendingPreIngestionReview.audit.preIngestionBullets"
+                    :key="bIdx"
+                    class="flex items-start gap-1.5"
+                    :class="bullet.startsWith('⚠️') ? 'text-rose-300 font-semibold' : 'text-amber-200/95'"
+                  >
+                    <span class="mt-0.5 shrink-0 text-[10px]">•</span>
+                    <span>{{ bullet }}</span>
+                  </li>
+                </ul>
+              </div>
+              <div
+                v-else
+                class="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-300 flex items-center gap-2"
+              >
+                <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <span>Todas las columnas clave contienen datos válidos para proyectar los KPIs sin advertencias.</span>
+              </div>
+
+              <!-- Acciones de Confirmación o Cancelación -->
+              <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-xl border border-white/15 bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-rose-500/15 hover:border-rose-500/40 hover:text-rose-200 transition"
+                  @click="cancelStagedCsv"
+                >
+                  ✕ Cancelar Archivo
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-xl bg-[#BBF900] px-3.5 py-1.5 text-xs font-bold text-black shadow-[0_0_16px_rgba(187,249,0,0.35)] hover:bg-[#c8ff1a] transition"
+                  @click="confirmAndProcessStagedCsv"
+                >
+                  ✓ Confirmar y Procesar CSV
+                </button>
+              </div>
+            </div>
+
             <!-- Estado 2: CSV Hidratado con Detección de Columna 'Sprints' (#26) -->
             <div
               v-else-if="hasHydratedCsvReady"
@@ -1066,9 +1319,17 @@ function handleDelete() {
                     <Database class="h-4 w-4" />
                   </div>
                   <div class="min-w-0">
-                    <p class="text-xs font-bold text-[#BBF900] truncate">
-                      ✓ CSV procesado e hidratado en memoria
-                    </p>
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <p class="text-xs font-bold text-[#BBF900] truncate">
+                        ✓ CSV procesado e hidratado en memoria
+                      </p>
+                      <span
+                        v-if="hydratedCsvBundle?.ingestionAudit?.exportBadgeLabel"
+                        class="rounded-full border border-[#00E5FF]/35 bg-[#00E5FF]/10 px-2 py-0.5 text-[10px] font-mono font-bold text-[#00E5FF]"
+                      >
+                        {{ hydratedCsvBundle.ingestionAudit.exportBadgeLabel }}
+                      </span>
+                    </div>
                     <p class="text-[11px] font-mono text-slate-300 truncate" :title="uploadedCsvFileName">
                       {{ uploadedCsvFileName }}
                     </p>
@@ -1313,7 +1574,7 @@ function handleDelete() {
               <button
                 v-if="hasHydratedCsvReady"
                 type="submit"
-                :disabled="isSaving || isProcessingCsv || !formData.name.trim()"
+                :disabled="isSaving || isProcessingCsv || Boolean(pendingPreIngestionReview) || !formData.name.trim()"
                 class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#0090FF]/50 bg-[#0090FF]/15 px-4 py-2.5 text-xs font-bold text-[#00E5FF] transition-all hover:bg-[#0090FF]/25 hover:border-[#00E5FF] disabled:opacity-50"
               >
                 <span>{{ isSaving ? 'Guardando...' : (isNew ? 'Crear y Quedar Aquí' : 'Guardar Cambios') }}</span>
@@ -1323,7 +1584,7 @@ function handleDelete() {
               <button
                 v-if="hasHydratedCsvReady"
                 type="button"
-                :disabled="isSaving || isProcessingCsv || !formData.name.trim()"
+                :disabled="isSaving || isProcessingCsv || Boolean(pendingPreIngestionReview) || !formData.name.trim()"
                 class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-transparent bg-[#BBF900] px-5 py-2.5 text-xs font-bold text-black shadow-[0_0_20px_rgba(0,229,255,0.4),0_0_16px_rgba(187,249,0,0.4)] transition-all hover:bg-[#c8ff1a] hover:shadow-[0_0_28px_rgba(0,229,255,0.85)] active:scale-95 disabled:opacity-50"
                 @click="handleSaveAndGoToSprint"
               >
@@ -1334,7 +1595,7 @@ function handleDelete() {
               <button
                 v-else
                 type="submit"
-                :disabled="isSaving || isProcessingCsv || !formData.name.trim()"
+                :disabled="isSaving || isProcessingCsv || Boolean(pendingPreIngestionReview) || !formData.name.trim()"
                 class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#BBF900] px-5 py-2.5 text-xs font-bold text-black shadow-[0_0_18px_rgba(187,249,0,0.35)] transition-all hover:bg-[#a6df00] active:scale-95 disabled:opacity-50"
               >
                 <span>{{ isSaving ? 'Guardando...' : (isNew ? '+ Crear Sprint' : 'Guardar Cambios') }}</span>

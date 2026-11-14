@@ -72,6 +72,7 @@ import NeonTransitionSpinner from '../components/NeonTransitionSpinner.vue'
 import SprintChartsDropdownSection from '../components/sprints/SprintChartsDropdownSection.vue'
 import SprintDeveloperCardsSection from '../components/sprints/SprintDeveloperCardsSection.vue'
 import SprintTraceabilityTableSection from '../components/sprints/SprintTraceabilityTableSection.vue'
+import SprintIngestionAuditSection from '../components/sprints/SprintIngestionAuditSection.vue'
 import epicLogo from '@/assets/epic-logo.png'
 
 const route = useRoute()
@@ -98,6 +99,8 @@ const isChartsDropdownOpen = ref(false)
 const isDevelopersDropdownOpen = ref(false)
 // 3. Dropdown 3: Detalle de Lista de Historias de ClickUp Asociadas - Plegado por defecto
 const isTasksDropdownOpen = ref(false)
+// 4. Dropdown 4: Auditoría de Ingesta y Log de Inconsistencias de Data - Plegado por defecto
+const isIngestionAuditOpen = ref(false)
 
 function toggleDevelopersDropdown() {
   isDevelopersDropdownOpen.value = !isDevelopersDropdownOpen.value
@@ -395,6 +398,12 @@ const hasRealSprintCsv = computed(() => {
   )
 })
 
+// Auditoría ligera de ingesta del Sprint activo (hidrata desde store o genera al vuelo si viene de caché previa)
+const activeSprintIngestionAudit = computed(() => {
+  if (!hasRealSprintCsv.value) return null
+  return schemaStore.ingestionAudit || null
+})
+
 // Filas sanitizadas del Sprint activo considerando inclusiones y exclusiones reactivas del equipo
 const activeSprintRows = computed(() => {
   if (!hasRealSprintCsv.value) return []
@@ -567,6 +576,12 @@ async function onCsvFileSelected(event) {
   csvUpdateError.value = ''
   isUpdatingFridayCsv.value = true
 
+  // Capturar instantánea de filas y columnas previas ANTES de limpiar cachés en memoria
+  const previousRowsSnapshot = hasRealSprintCsv.value ? [...(schemaStore.prunedRows || [])] : []
+  const previousKnownCustomCols = new Set(
+    hasRealSprintCsv.value ? schemaStore.newlyDetectedColumns || [] : []
+  )
+
   // Aislamiento total: purgar estado global, diccionarios de usuarios y cachés antes de leer nuevo CSV
   resetGlobalIngestionState()
   schemaStore.resetAllIngestionCaches()
@@ -578,11 +593,6 @@ async function onCsvFileSelected(event) {
       throw new Error('El archivo CSV seleccionado está vacío.')
     }
 
-    // Capturar columnas dinámicas ya conocidas antes del corte para distinguir columnas genuinamente nuevas
-    const previousKnownCustomCols = new Set(
-      hasRealSprintCsv.value ? schemaStore.newlyDetectedColumns || [] : []
-    )
-
     // Invalidar caché previa de métricas en localStorage para garantizar cálculo fresco
     metricsStore.invalidateSprintCaches(sprintId.value)
 
@@ -590,7 +600,11 @@ async function onCsvFileSelected(event) {
     const reconciled = await schemaStore.updateActiveSprintCsvMidSprint(
       sprintId.value,
       rawCsvText,
-      { sprintName: currentSprintName.value }
+      {
+        sprintName: currentSprintName.value,
+        previousRows: previousRowsSnapshot,
+        fileName: file.name
+      }
     )
 
     const audit = reconciled?.reconciliationAudit || {}
@@ -1562,6 +1576,7 @@ watch(
     isChartsDropdownOpen.value = false
     isDevelopersDropdownOpen.value = false
     isTasksDropdownOpen.value = false
+    isIngestionAuditOpen.value = false
     isIncongruencesBoxOpen.value = false
 
     const routeSprintId = String(route.params.sprintId || '').trim()
@@ -4072,6 +4087,19 @@ watch(
               />
             </div>
           </div>
+
+          <!-- ================================================================== -->
+          <!-- 4. DROPDOWN 4 — "Auditoría de Ingesta y Log de Inconsistencias de Data" -->
+          <!--    Barra compacta siempre visible + 2 bloques concisos desplegables -->
+          <!-- ================================================================== -->
+          <SprintIngestionAuditSection
+            v-model:isOpen="isIngestionAuditOpen"
+            :audit="activeSprintIngestionAudit"
+            :rows="hasRealSprintCsv ? schemaStore.prunedRows : (isDemoDataActive ? DEMO_TASKS_POOL : [])"
+            :has-real-data="hasRealSprintCsv"
+            :is-demo-active="isDemoDataActive"
+            :last-updated-at="currentSprint?.lastCsvUpdatedAt || ''"
+          />
         </section>
       </div>
 

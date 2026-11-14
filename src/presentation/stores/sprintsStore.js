@@ -38,6 +38,7 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
 
   try {
     let rawRows = null
+    let savedAudit = null
     let sprintLabel = sprint.detectedSprintName || sprint.name || sprint.id
 
     if (typeof localStorage !== 'undefined') {
@@ -46,6 +47,7 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
         const decompressed = decompressFromLocalCache(cachedUtf16)
         if (decompressed && Array.isArray(decompressed.prunedRows) && decompressed.prunedRows.length > 0) {
           rawRows = decompressed.prunedRows
+          savedAudit = decompressed.ingestionAudit || null
           sprintLabel = decompressed.sprintName || sprintLabel
         }
       }
@@ -55,6 +57,7 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
       const unpacked = decompressFromFirestore(sprint.compressedDatasetBase64)
       if (unpacked && Array.isArray(unpacked.prunedRows) && unpacked.prunedRows.length > 0) {
         rawRows = unpacked.prunedRows
+        savedAudit = unpacked.ingestionAudit || null
         sprintLabel = unpacked.sprintName || sprintLabel
       }
     }
@@ -62,7 +65,8 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
     if (!rawRows || rawRows.length === 0) return false
 
     const freshRows = reprocessStoredSprintRows(rawRows, {
-      targetSprintName: sprintLabel
+      targetSprintName: sprintLabel,
+      previousAudit: savedAudit
     })
     if (freshRows.length === 0) return false
 
@@ -72,7 +76,8 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
         const utf16 = compressForLocalCache({
           sprintId: sprint.id,
           sprintName: sprintLabel,
-          prunedRows: freshRows
+          prunedRows: freshRows,
+          ingestionAudit: freshRows.ingestionAudit || savedAudit || null
         })
         if (utf16) {
           localStorage.setItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${sprint.id}`, utf16)

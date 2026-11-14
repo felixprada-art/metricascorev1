@@ -34,6 +34,12 @@ import {
   normalizeTaskId,
   splitNormalizedIds,
 } from '../../domain/schema/taskHierarchy.js'
+import {
+  analyzeCsvPreIngestion,
+  buildIngestionAuditFromRows,
+} from './csvIngestionValidator.js'
+
+export { analyzeCsvPreIngestion, buildIngestionAuditFromRows }
 
 /**
  * Workspace ID oficial del equipo Epic Technology en ClickUp.
@@ -983,11 +989,20 @@ function processParsedCsvResult(parsedResult, options = {}) {
     new Set(cleanColumns.map((col) => (col.toLowerCase() === 'tags' ? 'tags' : col)))
   )
 
+  // 6. Generar auditoría ligera de ingesta contrastada contra el diccionario del sistema
+  const ingestionAudit = buildIngestionAuditFromRows(prunedRows, {
+    rawColumns: integrity.columns,
+    rawRowCount: Array.isArray(parsedResult.data) ? parsedResult.data.length : prunedRows.length,
+    previousRows: options?.previousRows,
+    fileName: options?.fileName,
+  })
+
   return {
     prunedRows,
     detectedSprintName,
     columns: normalizedColumns,
     hasTagsColumn,
+    ingestionAudit,
     rowCount: prunedRows.length,
   }
 }
@@ -1069,7 +1084,24 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
       extractSprintNameFromClickUpRows(cleanedRows)
     : extractSprintNameFromClickUpRows(cleanedRows)
 
-  return enrichRowsWithHierarchy(cleanedRows, { targetSprintName: detectedSprintName })
+  const enrichedRows = enrichRowsWithHierarchy(cleanedRows, {
+    targetSprintName: detectedSprintName,
+  })
+
+  // Generar automáticamente el ingestionAudit al reprocesar filas de sprints ya guardados
+  const autoIngestionAudit = buildIngestionAuditFromRows(enrichedRows, {
+    savedHeaderMeta:
+      options?.savedHeaderMeta || options?.previousAudit?.headerMeta || null,
+    fileName: options?.fileName || options?.previousAudit?.fileName || '',
+  })
+
+  Object.defineProperty(enrichedRows, 'ingestionAudit', {
+    value: autoIngestionAudit,
+    enumerable: false,
+    configurable: true,
+  })
+
+  return enrichedRows
 }
 
 /**
@@ -1277,6 +1309,8 @@ export function reconcileAndMergeWeeklyCsvRows(
 
 export const CsvIngestionAdapter = Object.freeze({
   parseAndPruneCsv,
+  analyzeCsvPreIngestion,
+  buildIngestionAuditFromRows,
   reprocessStoredSprintRows,
   reconcileAndMergeWeeklyCsvRows,
   sanitizeAndPruneClickUpRow,
