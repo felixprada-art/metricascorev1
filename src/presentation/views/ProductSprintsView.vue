@@ -798,14 +798,6 @@ function navigateToSprintMetrics(sprintId) {
                     >
                       {{ sprint.dayText }}
                     </span>
-
-                    <!-- Indicador de Dataset CSV Hidratado -->
-                    <span
-                      v-if="sprint.hasCsvDataset"
-                      class="inline-flex items-center gap-1 rounded-full border border-[#00E5FF]/40 bg-[#00E5FF]/10 px-2.5 py-0.5 text-[10px] font-mono font-semibold text-[#00E5FF]"
-                    >
-                      ● CSV HIDRATADO ({{ sprint.rowCount || sprint.metrics?.total || 0 }})
-                    </span>
                   </div>
 
                   <div>

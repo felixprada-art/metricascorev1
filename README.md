@@ -242,7 +242,7 @@ sistema-de-metricas/
       - Efecto visual de arrastre: opacidad atenuada en la tarjeta en movimiento y marco iluminado `ring-2 ring-[#00E5FF] shadow-[0_0_30px_rgba(0,229,255,0.4)]` sobre la posición destino.
       - El nuevo orden se persiste atómicamente mediante `sprintsStore.reorderSprints` tanto en `localStorage` como en Cloud Firestore con su campo `sortIndex`.
     - **Tarjetas Ejecutivas de Sprint Limpias y Despejadas**:
-      - Se eliminaron las 3 cajas intermedias de métricas preliminares (`TAREAS CSV`, `BUGS QA`, `VALOR LIMPIO`) para evitar redundancia con el Nivel 3. La tarjeta ofrece ahora máxima amplitud visual para el nombre del sprint, descripción/objetivo, fechas, badges de estado homologados y el distintivo `● CSV HIDRATADO (N)`.
+      - Se eliminaron las 3 cajas intermedias de métricas preliminares (`TAREAS CSV`, `BUGS QA`, `VALOR LIMPIO`) y la etiqueta accesoria `● CSV HIDRATADO (N)` para evitar redundancia y mantener una interfaz completamente despejada. La tarjeta ofrece ahora máxima amplitud visual para el nombre del sprint, descripción/objetivo, fechas y badges de estado homologados.
       - **Distribución Ejecutiva Optimizada**: Arquitectura de 2 bloques limpios (`flex flex-col lg:flex-row items-center justify-between gap-6 lg:gap-8`), con la información completa a la izquierda (`flex-1`) y los botones de acción directos a la derecha (`w-[220px]` con `Ir al Sprint` y `Configurar Sprint`).
     - **Paginación Homologada a la Pantalla 3**:
       - Pie de paginación numérico con indicador `Mostrando X-Y de Z sprints`.
