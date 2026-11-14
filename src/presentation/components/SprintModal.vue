@@ -559,8 +559,9 @@ function formatCompactDevChip(fullName) {
 }
 
 /**
- * Modelo de vista estructurado para el Modal Widescreen Pre-Ingesta (16:9, Zero-Scroll, 4 Categorías).
- * Conserva 100% intacto `ingestionAudit` y solo proyecta su presentación visual.
+ * Modelo de vista estructurado para el Modal Widescreen Pre-Ingesta (max-w-[1660px], Zero-Scroll, 4 Categorías).
+ * Conserva 100% intacto `ingestionAudit` en memoria (incluyendo `detectedHeaders` y `missingCanonicalHeaders`
+ * para el comparador A/B) y proyecta únicamente textos legibles y resúmenes ejecutivos sin ruido visual.
  */
 const preIngestionWidescreenModel = computed(() => {
   const audit = pendingPreIngestionReview.value?.audit
@@ -569,17 +570,84 @@ const preIngestionWidescreenModel = computed(() => {
   const isAllColumns = audit.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
   const validRows = Number(audit.validRowCount || 0)
   const rawRows = Number(audit.rawRowCount || 0)
-  const canonicalTotalCount = Number(audit.canonicalTotalCount || 42)
-  const canonicalMatchedCount = Number(
-    audit.canonicalMatchedCount ?? audit.rawColumnCount ?? 0
+  const rawColumnCount = Number(
+    audit.rawColumnCount || audit.detectedHeaders?.length || 0
   )
 
+  const fieldInventoryList = Array.isArray(audit.fieldInventory)
+    ? audit.fieldInventory
+    : []
   const fieldMap = new Map()
-  for (const item of Array.isArray(audit.fieldInventory) ? audit.fieldInventory : []) {
+  for (const item of fieldInventoryList) {
     if (item?.key) fieldMap.set(item.key, item)
   }
 
-  const buildRow = (key, fallbackLabel, pills = [], customOverride = null) => {
+  // Mapa de nombres cortos ejecutivos para el resumen de los 15 Campos Operativos Clave
+  const SHORT_BUSINESS_LABELS = {
+    taskId: 'Task ID',
+    taskName: 'Task Name',
+    taskType: 'Task Type',
+    priority: 'Priority',
+    sprints: 'Sprints',
+    parentId: 'Parent ID',
+    tags: 'Tags',
+    status: 'Status',
+    assignee: 'Assignee',
+    complexity: 'Complejidad',
+    mrApprover: 'Aprobador MR',
+    startDate: 'Start Date',
+    devEndDate: 'Fecha de Fin (DES)',
+    dateCreated: 'Date Created',
+    dateClosed: 'Date Closed'
+  }
+
+  const orderedOperationalKeys = [
+    'taskId',
+    'taskName',
+    'taskType',
+    'priority',
+    'sprints',
+    'parentId',
+    'tags',
+    'status',
+    'assignee',
+    'complexity',
+    'mrApprover',
+    'startDate',
+    'devEndDate',
+    'dateCreated',
+    'dateClosed'
+  ]
+
+  const missingOperationalFields = []
+  let includedOperationalCount = 0
+
+  for (const key of orderedOperationalKeys) {
+    const f = fieldMap.get(key)
+    const state = f?.state || COLUMN_AUDIT_STATES.MISSING
+    if (state === COLUMN_AUDIT_STATES.MISSING) {
+      missingOperationalFields.push(SHORT_BUSINESS_LABELS[key] || f?.label || key)
+    } else {
+      includedOperationalCount += 1
+    }
+  }
+
+  const totalOperationalCount = orderedOperationalKeys.length
+
+  /**
+   * Limita pastillas suaves sin borde a un máximo de 3 elementos visibles + `+N` si hay más.
+   */
+  const capSoftPills = (items = []) => {
+    const clean = items.filter(Boolean)
+    if (clean.length <= 3) return clean
+    return [...clean.slice(0, 3), `+${clean.length - 3}`]
+  }
+
+  const buildRow = (
+    key,
+    fallbackLabel,
+    { subText = '', softPills = [], customOverride = null } = {}
+  ) => {
     const f = fieldMap.get(key)
     const state = f?.state || COLUMN_AUDIT_STATES.MISSING
     const filled = Number(f?.filledCount || 0)
@@ -592,7 +660,8 @@ const preIngestionWidescreenModel = computed(() => {
         dotClass: customOverride.dotClass,
         badgeText: customOverride.badgeText,
         badgeClass: customOverride.badgeClass,
-        pills
+        subText,
+        softPills: capSoftPills(softPills)
       }
     }
 
@@ -602,8 +671,12 @@ const preIngestionWidescreenModel = computed(() => {
         label: f?.label || fallbackLabel,
         dotClass: 'bg-emerald-400',
         badgeText: `${filled}/${total}`,
-        badgeClass: 'text-slate-100 font-semibold',
-        pills
+        badgeClass:
+          filled === total && total > 0
+            ? 'text-emerald-300 font-semibold'
+            : 'text-white font-semibold',
+        subText,
+        softPills: capSoftPills(softPills)
       }
     }
 
@@ -612,9 +685,10 @@ const preIngestionWidescreenModel = computed(() => {
         key,
         label: f?.label || fallbackLabel,
         dotClass: 'bg-amber-400',
-        badgeText: `Vacía 0/${total}`,
-        badgeClass: 'text-amber-300/95 font-medium',
-        pills
+        badgeText: 'Vacía',
+        badgeClass: 'text-amber-300 font-semibold',
+        subText,
+        softPills: capSoftPills(softPills)
       }
     }
 
@@ -623,23 +697,16 @@ const preIngestionWidescreenModel = computed(() => {
       label: f?.label || fallbackLabel,
       dotClass: 'bg-rose-500',
       badgeText: 'No incluida',
-      badgeClass: 'text-rose-400/95 font-medium',
-      pills
+      badgeClass: 'text-rose-400 font-semibold',
+      subText,
+      softPills: capSoftPills(softPills)
     }
   }
 
-  // Pills Columna 1: Task Type / Type & Priority
+  // Columna 1: Task Type / Type (línea limpia) & Priority (pastillas suaves máx 3 + +N)
   const explicitCount = Number(audit.breakdown?.explicitTypeCount || 0)
   const heuristicCount = Number(audit.breakdown?.heuristicTypeCount || 0)
-  const taskTypePills = [
-    {
-      label: `${explicitCount} explícitos · ${heuristicCount} heurística`,
-      cls:
-        explicitCount > 0 && heuristicCount === 0
-          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-          : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
-    }
-  ]
+  const taskTypeSubText = `${explicitCount} explícitos · ${heuristicCount} heurística`
 
   const rawPriorities = Array.isArray(audit.prioritySummary)
     ? audit.prioritySummary
@@ -651,21 +718,12 @@ const preIngestionWidescreenModel = computed(() => {
         count: null
       }))
 
-  const priorityPills = rawPriorities.slice(0, 4).map((p) => {
+  const prioritySoftPills = rawPriorities.map((p) => {
     const code = String(p.code || '').toUpperCase()
-    const isUrgent = /URGENT|URGENTE|CRITIC/.test(code)
-    const isHigh = /HIGH|ALTA/.test(code)
-    return {
-      label: p.count ? `${code} · ${p.count}` : code,
-      cls: isUrgent
-        ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
-        : isHigh
-          ? 'border-amber-400/40 bg-amber-400/15 text-amber-200'
-          : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
-    }
+    return p.count ? `${code} (${p.count})` : code
   })
 
-  // Pills Columna 2: Parent ID (nunca rojo si el árbol se resolvió por estructura) & Tags
+  // Columna 2: Parent ID (línea limpia + nunca rojo si el árbol se resolvió por estructura) & Tags (pastillas suaves máx 3 + +N)
   const epicsCount = Number(audit.hierarchySummary?.epicsCount || 0)
   const parentsCount = Number(audit.hierarchySummary?.parentTasksCount || 0)
   const subtasksCount = Number(audit.hierarchySummary?.subtasksCount || 0)
@@ -678,33 +736,11 @@ const preIngestionWidescreenModel = computed(() => {
     parentCustomOverride = {
       dotClass: hasLinks ? 'bg-cyan-400' : 'bg-amber-400',
       badgeText: 'Estructura',
-      badgeClass: hasLinks ? 'text-cyan-300 font-medium' : 'text-amber-300 font-medium'
+      badgeClass: hasLinks ? 'text-cyan-300 font-semibold' : 'text-amber-300 font-semibold'
     }
   }
 
-  const parentIdPills = [
-    {
-      label: `${epicsCount} Épicas`,
-      cls:
-        epicsCount > 0
-          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-          : 'border-slate-700 bg-slate-800/80 text-slate-400'
-    },
-    {
-      label: `${parentsCount} Padres`,
-      cls:
-        parentsCount > 0
-          ? 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
-          : 'border-slate-700 bg-slate-800/80 text-slate-400'
-    },
-    {
-      label: `${subtasksCount} Subtareas`,
-      cls:
-        subtasksCount > 0
-          ? 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
-          : 'border-slate-700 bg-slate-800/80 text-slate-400'
-    }
-  ]
+  const parentSubText = `${epicsCount} Épicas · ${parentsCount} Padres · ${subtasksCount} Subtareas`
 
   const versionsList = Array.isArray(audit.extractedTagsSummary?.versions)
     ? audit.extractedTagsSummary.versions
@@ -712,50 +748,20 @@ const preIngestionWidescreenModel = computed(() => {
   const platformsList = Array.isArray(audit.extractedTagsSummary?.platforms)
     ? audit.extractedTagsSummary.platforms
     : []
+  const tagsSoftPills = [...versionsList, ...platformsList]
 
-  const tagsPills = [
-    ...versionsList.slice(0, 3).map((v) => ({
-      label: v,
-      cls: 'border-[#A3E635]/40 bg-[#A3E635]/10 text-[#A3E635]'
-    })),
-    ...(versionsList.length > 3
-      ? [
-          {
-            label: `+${versionsList.length - 3} vers.`,
-            cls: 'border-slate-700 bg-slate-800 text-slate-300'
-          }
-        ]
-      : []),
-    ...platformsList.map((plat) => ({
-      label: plat,
-      cls: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200'
-    }))
-  ]
-
-  // Pills Columna 3: Status & Assignee & Aprobador MR
+  // Columna 3: Status (línea limpia) & Assignee (pastillas suaves máx 3 + +N) & Aprobador MR
   const uniqueStatuses = Number(
     audit.statusSummary?.uniqueCount ||
       (Number(fieldMap.get('status')?.filledCount || 0) > 0 ? 1 : 0)
   )
   const unmappedStatuses = Number(audit.statusSummary?.unmappedCount || 0)
-  const statusPills = [
-    ...(uniqueStatuses > 0
-      ? [
-          {
-            label: `${uniqueStatuses} ${uniqueStatuses === 1 ? 'estado' : 'estados'}`,
-            cls: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-          }
-        ]
-      : []),
-    ...(unmappedStatuses > 0
-      ? [
-          {
-            label: `${unmappedStatuses} no estándar`,
-            cls: 'border-rose-500/40 bg-rose-500/15 text-rose-300'
-          }
-        ]
-      : [])
-  ]
+  const statusSubText =
+    uniqueStatuses > 0
+      ? unmappedStatuses > 0
+        ? `${uniqueStatuses} ${uniqueStatuses === 1 ? 'estado' : 'estados'} · ${unmappedStatuses} no estándar`
+        : `${uniqueStatuses} ${uniqueStatuses === 1 ? 'estado oficial' : 'estados oficiales'}`
+      : ''
 
   const devNames = Array.isArray(audit.developersSummary?.names)
     ? audit.developersSummary.names
@@ -763,40 +769,28 @@ const preIngestionWidescreenModel = computed(() => {
   const unassignedCount = Number(
     audit.developersSummary?.unassignedDeliverableCount || 0
   )
-  const assigneePills = [
-    ...devNames.slice(0, 4).map((name) => ({
-      label: formatCompactDevChip(name),
-      cls: 'border-slate-700 bg-slate-800/90 text-slate-200'
-    })),
-    ...(devNames.length > 4
-      ? [
-          {
-            label: `+${devNames.length - 4}`,
-            cls: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
-          }
-        ]
-      : []),
-    ...(unassignedCount > 0
-      ? [
-          {
-            label: `${unassignedCount} sin asignar`,
-            cls: 'border-amber-400/35 bg-amber-400/10 text-amber-300'
-          }
-        ]
-      : [])
-  ]
+  const assigneeSoftPills = devNames.map((name) => formatCompactDevChip(name))
+  const assigneeSubText =
+    devNames.length === 0 && unassignedCount > 0
+      ? `${unassignedCount} entregables sin asignar`
+      : ''
 
   const mrChipsRaw = fieldMap.get('mrApprover')?.chips || []
-  const mrPills = mrChipsRaw.map((c) => ({
-    label: c.label,
-    cls: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
-  }))
+  const mrSubText = mrChipsRaw[0]?.label || ''
+
+  const allWarnings = Array.isArray(audit.preIngestionBullets)
+    ? audit.preIngestionBullets
+    : []
+  const visibleWarnings = allWarnings.slice(0, 4)
+  const hiddenWarningsCount = Math.max(0, allWarnings.length - visibleWarnings.length)
 
   return {
     isAllColumns,
     formatBadgeLabel: isAllColumns ? 'TODAS LAS COLUMNAS' : 'SOLO VISIBLES',
-    canonicalMatchedCount,
-    canonicalTotalCount,
+    rawColumnCount,
+    includedOperationalCount,
+    totalOperationalCount,
+    missingOperationalFields,
     kpis: [
       {
         label: 'Filas Leídas',
@@ -804,7 +798,7 @@ const preIngestionWidescreenModel = computed(() => {
         accentClass: 'text-white'
       },
       {
-        label: 'Bugs Detectados',
+        label: 'Bugs',
         value: String(audit.breakdown?.bugsCount ?? 0),
         accentClass: 'text-[#FF2E54]'
       },
@@ -814,7 +808,7 @@ const preIngestionWidescreenModel = computed(() => {
         accentClass: 'text-[#22D3EE]'
       },
       {
-        label: 'Épicas / Hitos',
+        label: 'Épicas',
         value: String(audit.breakdown?.epicsCount ?? 0),
         accentClass: 'text-[#A3E635]'
       }
@@ -826,8 +820,8 @@ const preIngestionWidescreenModel = computed(() => {
         rows: [
           buildRow('taskId', 'Task ID'),
           buildRow('taskName', 'Task Name'),
-          buildRow('taskType', 'Task Type / Type', taskTypePills),
-          buildRow('priority', 'Priority', priorityPills)
+          buildRow('taskType', 'Task Type / Type', { subText: taskTypeSubText }),
+          buildRow('priority', 'Priority', { softPills: prioritySoftPills })
         ]
       },
       {
@@ -835,18 +829,24 @@ const preIngestionWidescreenModel = computed(() => {
         title: 'Estructura y Contexto Ágil',
         rows: [
           buildRow('sprints', 'Sprints'),
-          buildRow('parentId', 'Parent ID', parentIdPills, parentCustomOverride),
-          buildRow('tags', 'Tags / Etiquetas', tagsPills)
+          buildRow('parentId', 'Parent ID', {
+            subText: parentSubText,
+            customOverride: parentCustomOverride
+          }),
+          buildRow('tags', 'Tags / Etiquetas', { softPills: tagsSoftPills })
         ]
       },
       {
         id: 'governance',
         title: 'Ejecución y Gobernanza',
         rows: [
-          buildRow('status', 'Status', statusPills),
-          buildRow('assignee', 'Assignee', assigneePills),
+          buildRow('status', 'Status', { subText: statusSubText }),
+          buildRow('assignee', 'Assignee', {
+            softPills: assigneeSoftPills,
+            subText: assigneeSubText
+          }),
           buildRow('complexity', 'Complejidad'),
-          buildRow('mrApprover', 'Aprobador MR', mrPills)
+          buildRow('mrApprover', 'Aprobador MR', { subText: mrSubText })
         ]
       },
       {
@@ -860,12 +860,10 @@ const preIngestionWidescreenModel = computed(() => {
         ]
       }
     ],
-    warnings: Array.isArray(audit.preIngestionBullets) ? audit.preIngestionBullets : [],
-    previousComparison: audit.previousComparison || null,
-    detectedHeaders: Array.isArray(audit.detectedHeaders) ? audit.detectedHeaders : [],
-    missingCanonicalHeaders: Array.isArray(audit.missingCanonicalHeaders)
-      ? audit.missingCanonicalHeaders
-      : []
+    totalWarningsCount: allWarnings.length,
+    visibleWarnings,
+    hiddenWarningsCount,
+    previousComparison: audit.previousComparison || null
   }
 })
 
@@ -1766,104 +1764,102 @@ function handleDelete() {
   </Teleport>
 
   <!-- ====================================================================== -->
-  <!-- MODAL PRE-INGESTA WIDESCREEN 16:9 ZERO-SCROLL (`max-w-[1480px]`)       -->
+  <!-- MODAL PRE-INGESTA FULL-MONITOR (`max-w-[1660px]`, CERO SCROLL INTERNO) -->
   <!-- ====================================================================== -->
   <Teleport to="body">
     <div
       v-if="open && pendingPreIngestionReview?.audit && preIngestionWidescreenModel"
-      class="fixed inset-0 z-[65] flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md animate-fade-in"
+      class="fixed inset-0 z-[65] flex items-center justify-center p-3 xl:p-5 bg-black/85 backdrop-blur-md animate-fade-in"
       @mousedown.self="cancelStagedCsv"
     >
       <div
-        class="relative w-[96vw] max-w-[1480px] max-h-[90vh] flex flex-col overflow-hidden rounded-2xl border border-slate-800 bg-[#090d16] shadow-[0_0_70px_rgba(0,0,0,0.95)] text-white"
+        class="relative w-[96vw] max-w-[1660px] min-h-[82vh] max-h-[92vh] p-6 xl:p-8 flex flex-col justify-between gap-5 rounded-2xl overflow-hidden border border-slate-800 bg-[#090d16] shadow-[0_0_80px_rgba(0,0,0,0.95)] text-white"
         role="dialog"
         aria-modal="true"
       >
         <!-- ================================================================ -->
-        <!-- 1. BANDA SUPERIOR COMPACTA: CONTEXTO + KPIs EN 1 SOLA FRANJA     -->
+        <!-- 1. CABECERA SUPERIOR AMPLIA Y ORDENADA (`grid-cols-12 gap-6`)    -->
         <!-- ================================================================ -->
-        <div class="grid grid-cols-12 items-center gap-4 border-b border-slate-800 bg-[#0b101b] px-4 py-2.5 shrink-0">
-          <!-- Izquierda (col-span-5): Título, Portafolio, Formato, X/42, Fechas + Input Editable Sprint -->
-          <div class="col-span-12 lg:col-span-5 space-y-1.5 min-w-0">
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-white tracking-tight">
-                <ShieldCheck class="h-4 w-4 shrink-0 text-[#22D3EE]" />
-                <span>Validador Pre-Ingesta</span>
-              </span>
+        <div class="grid grid-cols-12 items-center gap-6 shrink-0">
+          <!-- Izquierda (col-span-6): Título, Badges legibles, Fechas e Input Amplio de Sprint -->
+          <div class="col-span-12 lg:col-span-6 space-y-3 min-w-0">
+            <div class="flex items-center gap-3 flex-wrap">
+              <h3 class="inline-flex items-center gap-2.5 text-xl xl:text-2xl font-bold text-white tracking-tight">
+                <ShieldCheck class="h-6 w-6 shrink-0 text-[#22D3EE]" />
+                <span>Validador Pre-Ingesta CSV</span>
+              </h3>
 
-              <span class="rounded-md border border-[#A3E635]/45 bg-[#A3E635]/10 px-2 py-0.5 text-[10px] font-mono font-bold text-[#A3E635]">
+              <span class="rounded-lg border border-[#A3E635]/40 bg-[#A3E635]/15 text-sm px-3 py-1 font-semibold text-[#A3E635]">
                 {{ projectName }}
               </span>
 
               <span
-                class="rounded-md border px-2 py-0.5 text-[10px] font-mono font-extrabold uppercase tracking-wide"
+                class="rounded-lg border text-sm px-3 py-1 font-semibold tracking-wide"
                 :class="
                   preIngestionWidescreenModel.isAllColumns
-                    ? 'border-[#A3E635]/50 bg-[#A3E635]/15 text-[#A3E635]'
-                    : 'border-[#22D3EE]/50 bg-[#22D3EE]/15 text-[#22D3EE]'
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
                 "
               >
                 {{ preIngestionWidescreenModel.formatBadgeLabel }}
               </span>
 
-              <span class="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-mono font-bold text-slate-200">
-                {{ preIngestionWidescreenModel.canonicalMatchedCount }}/{{ preIngestionWidescreenModel.canonicalTotalCount }} canónicas
-              </span>
-
               <span
                 v-if="pendingPreIngestionReview.stagedStartIso || pendingPreIngestionReview.stagedEndIso"
-                class="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-mono text-slate-300"
+                class="inline-flex items-center gap-1.5 text-sm text-slate-300 font-medium"
               >
-                <Calendar class="h-3 w-3 text-[#A3E635]" />
+                <Calendar class="h-4 w-4 text-[#A3E635]" />
                 <span>
                   {{ formatToDisplay(pendingPreIngestionReview.stagedStartIso) }} — {{ formatToDisplay(pendingPreIngestionReview.stagedEndIso) }}
                 </span>
               </span>
             </div>
 
-            <!-- Input editable de Nombre del Sprint (sin corchetes [ ]) -->
-            <div class="flex items-center gap-2">
-              <label class="text-[10px] font-mono font-extrabold uppercase tracking-wider text-slate-300 shrink-0">
-                Sprint <span class="text-[#A3E635]">*</span>
-              </label>
-              <input
-                v-model="stagedSprintName"
-                type="text"
-                :disabled="isProcessingCsv"
-                placeholder="Nombre del Sprint..."
-                class="flex-1 min-w-0 rounded-lg border bg-slate-950 px-2.5 py-1.5 text-xs font-bold text-white placeholder-slate-500 transition focus:outline-none focus:ring-1"
-                :class="
-                  stagedNameError
-                    ? 'border-rose-500 focus:border-rose-500 focus:ring-rose-500/35'
-                    : 'border-slate-700 focus:border-[#22D3EE] focus:ring-[#22D3EE]/30'
-                "
-                @input="stagedNameError = ''"
-                @keydown.enter.prevent="acceptPreIngestionAndSaveSprint"
-              />
-            </div>
+            <!-- Input amplio y cómodo de Nombre del Sprint -->
+            <div class="space-y-1.5">
+              <div class="flex items-center gap-3">
+                <label class="text-xs xl:text-sm font-semibold uppercase tracking-wider text-slate-300 shrink-0">
+                  Nombre del Sprint <span class="text-[#A3E635]">*</span>
+                </label>
+                <input
+                  v-model="stagedSprintName"
+                  type="text"
+                  :disabled="isProcessingCsv"
+                  placeholder="Ingresa o edita el nombre del Sprint..."
+                  class="flex-1 min-w-0 h-11 rounded-xl border bg-slate-950 px-4 text-base font-medium text-white placeholder-slate-500 transition focus:outline-none focus:ring-2"
+                  :class="
+                    stagedNameError
+                      ? 'border-rose-500 focus:border-rose-500 focus:ring-rose-500/35'
+                      : 'border-slate-700/90 focus:border-[#22D3EE] focus:ring-[#22D3EE]/30'
+                  "
+                  @input="stagedNameError = ''"
+                  @keydown.enter.prevent="acceptPreIngestionAndSaveSprint"
+                />
+              </div>
 
-            <p
-              v-if="stagedNameError"
-              class="text-[11px] font-semibold text-rose-400 flex items-center gap-1.5 leading-tight"
-            >
-              <AlertCircle class="h-3.5 w-3.5 shrink-0 text-rose-400" />
-              <span>{{ stagedNameError }}</span>
-            </p>
+              <p
+                v-if="stagedNameError"
+                class="text-xs font-semibold text-rose-400 flex items-center gap-1.5"
+              >
+                <AlertCircle class="h-4 w-4 shrink-0 text-rose-400" />
+                <span>{{ stagedNameError }}</span>
+              </p>
+            </div>
           </div>
 
-          <!-- Derecha (col-span-7): 4 Métricas Principales Ultra-Compactas + Cerrar -->
-          <div class="col-span-12 lg:col-span-7 flex items-center gap-2.5">
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 flex-1">
+          <!-- Derecha (col-span-6): 4 Tarjetas de Conteo Grandes + Botón Cerrar -->
+          <div class="col-span-12 lg:col-span-6 flex items-start gap-3">
+            <div class="grid grid-cols-4 gap-3.5 flex-1">
               <div
                 v-for="kpi in preIngestionWidescreenModel.kpis"
                 :key="kpi.label"
-                class="py-2 px-3 bg-slate-900 border border-slate-800 rounded-xl flex items-center justify-between gap-2"
+                class="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-1.5"
               >
-                <span class="text-[11px] font-semibold text-slate-300 leading-tight">
+                <span class="text-xs xl:text-sm font-medium text-slate-300 leading-snug">
                   {{ kpi.label }}
                 </span>
                 <strong
-                  class="text-base sm:text-lg font-mono font-extrabold shrink-0"
+                  class="text-2xl xl:text-3xl font-bold font-mono leading-none tracking-tight"
                   :class="kpi.accentClass"
                 >
                   {{ kpi.value }}
@@ -1874,160 +1870,170 @@ function handleDelete() {
             <button
               type="button"
               :disabled="isProcessingCsv"
-              class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-800 bg-slate-900 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-40"
+              class="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-40"
               title="Cerrar revisión pre-ingesta"
               @click="cancelStagedCsv"
             >
-              <X class="h-4 w-4" />
+              <X class="h-5 w-5" />
             </button>
           </div>
         </div>
 
         <!-- ================================================================ -->
-        <!-- CUERPO CENTRAL + BANDA INFERIOR (ZERO-SCROLL EN ESCRITORIO 16:9) -->
+        <!-- 2. LAS 4 COLUMNAS DE CATEGORÍA (`grid-cols-4 gap-5 flex-1`)      -->
         <!-- ================================================================ -->
-        <div class="flex-1 min-h-0 flex flex-col justify-between gap-3 px-4 py-3 overflow-y-auto lg:overflow-hidden bg-[#090d16]">
-          <!-- 2. BANDA CENTRAL: 4 COLUMNAS AGRUPADAS POR CATEGORÍA FUNCIONAL -->
-          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div
-              v-for="(category, cIdx) in preIngestionWidescreenModel.categories"
-              :key="category.id"
-              class="bg-slate-900/60 border border-slate-800 rounded-xl p-3.5 flex flex-col"
-            >
-              <div class="flex items-center justify-between gap-2 pb-2 mb-0.5 border-b border-slate-800">
-                <h4 class="text-[11px] font-mono font-extrabold uppercase tracking-wider text-slate-200">
-                  {{ cIdx + 1 }}. {{ category.title }}
-                </h4>
-              </div>
+        <div class="grid grid-cols-4 gap-5 flex-1 min-h-0">
+          <div
+            v-for="(category, cIdx) in preIngestionWidescreenModel.categories"
+            :key="category.id"
+            class="p-5 rounded-2xl bg-slate-900/50 border border-slate-800/80 flex flex-col justify-between min-h-0"
+          >
+            <h4 class="text-xs xl:text-sm font-bold uppercase tracking-wider text-slate-300 pb-2 border-b border-slate-800 shrink-0">
+              {{ cIdx + 1 }}. {{ category.title }}
+            </h4>
 
-              <div class="flex flex-col">
-                <div
-                  v-for="row in category.rows"
-                  :key="row.key"
-                  class="py-2 border-b border-slate-800/60 last:border-0"
+            <div class="flex-1 flex flex-col justify-around divide-y divide-slate-800/60 pt-1">
+              <div
+                v-for="row in category.rows"
+                :key="row.key"
+                class="py-2.5 first:pt-2 last:pb-0"
+              >
+                <div class="flex items-center justify-between gap-3">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="w-2.5 h-2.5 rounded-full shrink-0" :class="row.dotClass" />
+                    <span class="text-[15px] font-medium text-white truncate">
+                      {{ row.label }}
+                    </span>
+                  </div>
+
+                  <span class="shrink-0 text-sm font-mono" :class="row.badgeClass">
+                    {{ row.badgeText }}
+                  </span>
+                </div>
+
+                <!-- Sub-etiqueta en una sola línea limpia -->
+                <p
+                  v-if="row.subText"
+                  class="mt-1 pl-5 text-xs xl:text-[13px] text-slate-400 truncate"
                 >
-                  <div class="flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2 min-w-0">
-                      <span class="w-2 h-2 rounded-full shrink-0" :class="row.dotClass" />
-                      <span class="text-xs font-semibold text-slate-100 truncate">
-                        {{ row.label }}
-                      </span>
-                    </div>
+                  {{ row.subText }}
+                </p>
 
-                    <span class="shrink-0 font-mono text-[11px]" :class="row.badgeClass">
-                      {{ row.badgeText }}
-                    </span>
-                  </div>
-
-                  <!-- Pills compactos por campo (sin barras ni textos de relleno) -->
-                  <div
-                    v-if="row.pills && row.pills.length > 0"
-                    class="mt-1.5 pl-4 flex flex-wrap gap-1"
+                <!-- Pastillas suaves sin borde (máximo 3 visibles + +N) -->
+                <div
+                  v-if="row.softPills && row.softPills.length > 0"
+                  class="mt-1.5 pl-5 flex flex-wrap items-center gap-1.5"
+                >
+                  <span
+                    v-for="(pillText, pIdx) in row.softPills"
+                    :key="`${row.key}-soft-${pIdx}`"
+                    class="bg-slate-800/80 text-slate-200 px-2 py-0.5 rounded text-xs font-medium leading-snug"
                   >
-                    <span
-                      v-for="(pill, pIdx) in row.pills"
-                      :key="`${row.key}-pill-${pIdx}`"
-                      class="inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-mono font-semibold leading-none"
-                      :class="pill.cls"
-                    >
-                      {{ pill.label }}
-                    </span>
-                  </div>
+                    {{ pillText }}
+                  </span>
                 </div>
               </div>
             </div>
           </div>
+        </div>
 
-          <!-- 3. BANDA INFERIOR DIVIDIDA EN 2 BLOQUES ABIERTOS (CERO DROPDOWNS) -->
-          <div class="grid grid-cols-12 gap-4 shrink-0">
-            <!-- Izquierda (col-span-5): Impacto en Proyección de KPIs -->
-            <div class="col-span-12 lg:col-span-5 rounded-r-xl rounded-l-sm border-y border-r border-y-slate-800 border-r-slate-800 border-l-2 border-l-amber-400 bg-slate-900/70 p-3 flex flex-col justify-center gap-1.5">
-              <div class="flex items-center justify-between gap-2 flex-wrap">
-                <span class="inline-flex items-center gap-1.5 text-[11px] font-mono font-extrabold uppercase tracking-wider text-amber-300">
-                  <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                  <span>Impacto en Proyección de KPIs ({{ preIngestionWidescreenModel.warnings.length }})</span>
-                </span>
+        <!-- ================================================================ -->
+        <!-- 3. BANDA INFERIOR LIMPIA Y SIN SCROLLBARS (`grid-cols-12 gap-5`) -->
+        <!-- ================================================================ -->
+        <div class="grid grid-cols-12 gap-5 shrink-0">
+          <!-- Izquierda (col-span-7): Impacto en Proyección de KPIs -->
+          <div class="col-span-12 lg:col-span-7 p-4 rounded-xl bg-slate-900/70 border border-slate-800/80 border-l-4 border-l-amber-400 flex flex-col justify-center gap-2">
+            <div class="flex items-center justify-between gap-3 flex-wrap">
+              <span class="inline-flex items-center gap-2 text-sm font-bold text-amber-300">
+                <AlertTriangle class="h-4 w-4 shrink-0 text-amber-400" />
+                <span>Impacto en Proyección de KPIs ({{ preIngestionWidescreenModel.totalWarningsCount }})</span>
+              </span>
 
-                <span
-                  v-if="preIngestionWidescreenModel.previousComparison?.hasPrevious"
-                  class="rounded border border-cyan-500/35 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-cyan-200"
-                >
-                  {{ preIngestionWidescreenModel.previousComparison.summaryText }}
-                </span>
-              </div>
+              <span
+                v-if="preIngestionWidescreenModel.previousComparison?.hasPrevious"
+                class="bg-slate-800/90 text-cyan-200 px-2.5 py-0.5 rounded-lg text-xs font-medium"
+              >
+                {{ preIngestionWidescreenModel.previousComparison.summaryText }}
+              </span>
+            </div>
 
+            <div v-if="preIngestionWidescreenModel.visibleWarnings.length > 0" class="space-y-1.5">
               <ul
-                v-if="preIngestionWidescreenModel.warnings.length > 0"
-                class="space-y-1 max-h-[82px] overflow-y-auto pr-1 text-[11px] leading-snug"
+                class="gap-x-6 gap-y-1"
+                :class="
+                  preIngestionWidescreenModel.visibleWarnings.length > 2
+                    ? 'grid grid-cols-1 xl:grid-cols-2'
+                    : 'space-y-1'
+                "
               >
                 <li
-                  v-for="(bullet, bIdx) in preIngestionWidescreenModel.warnings"
+                  v-for="(bullet, bIdx) in preIngestionWidescreenModel.visibleWarnings"
                   :key="`warn-${bIdx}`"
-                  class="flex items-start gap-1.5"
-                  :class="bullet.startsWith('⚠️') ? 'text-rose-300 font-semibold' : 'text-slate-200'"
+                  class="flex items-start gap-2 text-sm text-slate-100 leading-relaxed"
                 >
                   <span class="text-amber-400 font-bold shrink-0">•</span>
-                  <span>{{ bullet }}</span>
+                  <span :class="bullet.startsWith('⚠️') ? 'text-rose-200 font-medium' : ''">
+                    {{ bullet }}
+                  </span>
                 </li>
               </ul>
+
               <p
-                v-else
-                class="text-[11px] text-emerald-300 font-medium flex items-center gap-1.5"
+                v-if="preIngestionWidescreenModel.hiddenWarningsCount > 0"
+                class="text-xs text-slate-400 pl-3.5"
               >
-                <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                <span>Cobertura óptima: todas las columnas clave contienen datos para proyectar KPIs sin advertencias.</span>
+                +{{ preIngestionWidescreenModel.hiddenWarningsCount }} aviso(s) adicional(es) derivados de los campos no incluidos listados a la derecha.
               </p>
             </div>
 
-            <!-- Derecha (col-span-7): Cobertura de Encabezados CSV (Comparativa A/B) -->
-            <div class="col-span-12 lg:col-span-7 rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col justify-center gap-2">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] font-mono font-extrabold uppercase tracking-wider text-slate-200">
-                  Cobertura de Encabezados CSV (Comparativa A/B)
-                </span>
-                <span class="text-[10px] font-mono text-slate-400 truncate max-w-[260px]" :title="pendingPreIngestionReview.fileName">
-                  {{ pendingPreIngestionReview.fileName }}
-                </span>
-              </div>
+            <p
+              v-else
+              class="text-sm text-emerald-300 font-medium flex items-center gap-2 leading-relaxed"
+            >
+              <CheckCircle2 class="h-4 w-4 shrink-0 text-emerald-400" />
+              <span>Todas las columnas clave contienen datos completos para proyectar los KPIs sin advertencias.</span>
+            </p>
+          </div>
 
-              <!-- Línea 1: Detectadas (X) -->
-              <div class="flex items-start gap-2">
-                <span class="shrink-0 pt-0.5 text-[10px] font-mono font-bold text-emerald-400 min-w-[110px]">
-                  Detectadas ({{ preIngestionWidescreenModel.detectedHeaders.length }})
-                </span>
-                <div class="flex flex-wrap gap-1 max-h-[42px] overflow-y-auto pr-1">
-                  <span
-                    v-for="(hdr, hIdx) in preIngestionWidescreenModel.detectedHeaders"
-                    :key="`det-hdr-${hIdx}`"
-                    class="inline-flex items-center rounded border border-emerald-500/25 bg-slate-950/90 px-1.5 py-0.5 text-[10px] font-mono text-slate-200 leading-none"
-                  >
-                    {{ hdr }}
-                  </span>
-                </div>
-              </div>
+          <!-- Derecha (col-span-5): Resumen Ejecutivo de Cobertura CSV (Sin alias crudos) -->
+          <div class="col-span-12 lg:col-span-5 p-4 rounded-xl bg-slate-900/60 border border-slate-800/80 flex flex-col justify-between gap-2.5">
+            <div class="flex items-center justify-between gap-3 flex-wrap">
+              <span class="text-sm xl:text-base font-semibold text-white">
+                {{ preIngestionWidescreenModel.rawColumnCount }} columnas leídas
+              </span>
 
-              <!-- Línea 2: Faltantes del diccionario (Y) -->
-              <div class="flex items-start gap-2">
-                <span class="shrink-0 pt-0.5 text-[10px] font-mono font-bold text-rose-400 min-w-[170px]">
-                  Faltantes del diccionario ({{ preIngestionWidescreenModel.missingCanonicalHeaders.length }})
-                </span>
-                <div
-                  v-if="preIngestionWidescreenModel.missingCanonicalHeaders.length > 0"
-                  class="flex flex-wrap gap-1 max-h-[42px] overflow-y-auto pr-1"
-                >
-                  <span
-                    v-for="(missHdr, mIdx) in preIngestionWidescreenModel.missingCanonicalHeaders"
-                    :key="`miss-hdr-${mIdx}`"
-                    class="inline-flex items-center rounded border border-rose-500/25 bg-slate-950/90 px-1.5 py-0.5 text-[10px] font-mono text-rose-300/90 leading-none"
-                  >
-                    {{ missHdr }}
-                  </span>
-                </div>
+              <span
+                class="text-sm xl:text-base font-bold"
+                :class="
+                  preIngestionWidescreenModel.missingOperationalFields.length === 0
+                    ? 'text-emerald-300'
+                    : 'text-cyan-300'
+                "
+              >
+                {{ preIngestionWidescreenModel.includedOperationalCount }}/{{ preIngestionWidescreenModel.totalOperationalCount }} campos clave incluidos
+              </span>
+            </div>
+
+            <!-- Caso 15/15 incluidos -->
+            <div
+              v-if="preIngestionWidescreenModel.missingOperationalFields.length === 0"
+              class="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-4 py-2.5 text-sm font-medium text-emerald-300"
+            >
+              ✓ Todos los campos operativos clave están presentes en este CSV
+            </div>
+
+            <!-- Caso con campos operativos faltantes -->
+            <div v-else class="space-y-1.5">
+              <p class="text-xs font-medium text-slate-400">
+                Campos operativos no incluidos en este CSV:
+              </p>
+              <div class="flex flex-wrap gap-2">
                 <span
-                  v-else
-                  class="inline-flex items-center rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-mono font-semibold text-emerald-300 leading-none"
+                  v-for="(missingLabel, mIdx) in preIngestionWidescreenModel.missingOperationalFields"
+                  :key="`missing-op-${mIdx}`"
+                  class="rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-200 text-sm font-medium px-3 py-1"
                 >
-                  0 faltantes ({{ preIngestionWidescreenModel.canonicalTotalCount }}/{{ preIngestionWidescreenModel.canonicalTotalCount }} cubiertas)
+                  {{ missingLabel }}
                 </span>
               </div>
             </div>
@@ -2035,18 +2041,18 @@ function handleDelete() {
         </div>
 
         <!-- ================================================================ -->
-        <!-- 4. PIE DE MODAL COMPACTO CON ACCIÓN PRIMARIA SIN DOBLE CHECK     -->
+        <!-- 4. PIE DE MODAL CON ESCALA LEGIBLE                               -->
         <!-- ================================================================ -->
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-t border-slate-800 bg-[#0b101b] px-4 py-2.5 shrink-0">
-          <p class="text-[11px] font-mono text-slate-300">
-            El inventario completo de campos quedará persistido en el Sprint para comparativas A/B.
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-t border-slate-800 pt-4 shrink-0">
+          <p class="text-sm text-slate-400 truncate" :title="pendingPreIngestionReview.fileName">
+            Archivo <strong class="text-slate-200 font-medium">{{ pendingPreIngestionReview.fileName }}</strong> · El inventario completo se conserva en memoria para comparativas A/B.
           </p>
 
-          <div class="flex flex-wrap items-center justify-end gap-2.5">
+          <div class="flex flex-wrap items-center justify-end gap-3 shrink-0">
             <button
               type="button"
               :disabled="isProcessingCsv || isSaving"
-              class="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-bold text-slate-200 hover:border-rose-500/60 hover:bg-rose-500/15 hover:text-white transition disabled:opacity-40"
+              class="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 px-5 py-2.5 text-sm font-semibold text-slate-200 hover:border-rose-500/60 hover:bg-rose-500/15 hover:text-white transition disabled:opacity-40"
               @click="cancelAndChooseAnotherCsv"
             >
               ✕ Cancelar / Elegir otro CSV
@@ -2055,7 +2061,7 @@ function handleDelete() {
             <button
               type="button"
               :disabled="isProcessingCsv || isSaving"
-              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#A3E635] px-5 py-2 text-xs sm:text-sm font-extrabold text-black shadow-[0_0_20px_rgba(163,230,53,0.35)] hover:bg-[#bef264] active:scale-95 transition disabled:opacity-50"
+              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#A3E635] px-5 py-2.5 text-sm font-semibold text-black shadow-[0_0_22px_rgba(163,230,53,0.35)] hover:bg-[#bef264] active:scale-95 transition disabled:opacity-50"
               @click="acceptPreIngestionAndSaveSprint"
             >
               <Loader2 v-if="isProcessingCsv || isSaving" class="h-4 w-4 animate-spin text-black" />
