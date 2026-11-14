@@ -43,8 +43,10 @@ import {
 import Sidebar from '../components/Sidebar.vue'
 import NeonTransitionSpinner from '../components/NeonTransitionSpinner.vue'
 import SprintModal from '../components/SprintModal.vue'
+import SprintParityLabModal from '../components/SprintParityLabModal.vue'
 import AreaAlertModal from '../components/AreaAlertModal.vue'
 import RestrictedActionModal from '../components/RestrictedActionModal.vue'
+import { orderPairSoloVisiblesFirst } from '../../utils/sprintParityComparator.js'
 import epicLogo from '@/assets/epic-logo.png'
 
 const route = useRoute()
@@ -291,6 +293,113 @@ function triggerAlert(title, message, type = 'success') {
     message,
     type
   }
+}
+
+// ============================================================================
+// LABORATORIO TEMPORAL QA: COMPARATIVA A/B DE 2 SPRINTS EN VENTANA DIVIDIDA
+// (100% lectura pura en memoria — cero escrituras en localStorage / Firestore)
+// ============================================================================
+const selectedCompareSprintIds = ref([])
+const isParityComparatorOpen = ref(false)
+const parityLeftSprint = ref(null)
+const parityRightSprint = ref(null)
+
+watch(productId, () => {
+  selectedCompareSprintIds.value = []
+  isParityComparatorOpen.value = false
+  parityLeftSprint.value = null
+  parityRightSprint.value = null
+})
+
+watch(productSprints, (list) => {
+  const validIds = new Set((list || []).map((item) => item.id))
+  const next = selectedCompareSprintIds.value.filter((id) => validIds.has(id))
+  if (next.length !== selectedCompareSprintIds.value.length) {
+    selectedCompareSprintIds.value = next
+  }
+})
+
+function getCompareSelectionOrder(sprintId) {
+  const idx = selectedCompareSprintIds.value.indexOf(sprintId)
+  return idx === -1 ? 0 : idx + 1
+}
+
+function toggleSprintForComparison(sprint) {
+  if (!sprint || !sprint.id) return
+  const current = [...selectedCompareSprintIds.value]
+  const existingIdx = current.indexOf(sprint.id)
+
+  if (existingIdx !== -1) {
+    current.splice(existingIdx, 1)
+    selectedCompareSprintIds.value = current
+    return
+  }
+
+  if (current.length < 2) {
+    current.push(sprint.id)
+    selectedCompareSprintIds.value = current
+    return
+  }
+
+  // Si ya hay 2 seleccionados, reemplaza el #2 para selección ágil sin bloqueo
+  selectedCompareSprintIds.value = [current[0], sprint.id]
+}
+
+function handleOpenParityComparator() {
+  const all = productSprints.value || []
+
+  if (all.length < 2) {
+    triggerAlert(
+      'Comparativa A/B requiere 2 Sprints',
+      'Debes tener al menos 2 Sprints registrados en este portafolio para abrir la ventana dividida de comparación.',
+      'warning'
+    )
+    return
+  }
+
+  // Caso 1: Hay 2 Sprints marcados explícitamente con checkbox (#1 Izquierda, #2 Derecha)
+  if (selectedCompareSprintIds.value.length === 2) {
+    const left = all.find((s) => s.id === selectedCompareSprintIds.value[0])
+    const right = all.find((s) => s.id === selectedCompareSprintIds.value[1])
+    if (left && right) {
+      parityLeftSprint.value = left
+      parityRightSprint.value = right
+      isParityComparatorOpen.value = true
+      return
+    }
+  }
+
+  // Caso 2: Atajo inteligente cuando el portafolio tiene exactamente 2 Sprints cargados
+  if (all.length === 2) {
+    if (selectedCompareSprintIds.value.length === 0) {
+      const [orderedLeft, orderedRight] = orderPairSoloVisiblesFirst(
+        all[0],
+        all[1],
+        { schemaStore }
+      )
+      selectedCompareSprintIds.value = [orderedLeft.id, orderedRight.id]
+      parityLeftSprint.value = orderedLeft
+      parityRightSprint.value = orderedRight
+      isParityComparatorOpen.value = true
+      return
+    }
+
+    if (selectedCompareSprintIds.value.length === 1) {
+      const first = all.find((s) => s.id === selectedCompareSprintIds.value[0]) || all[0]
+      const second = all.find((s) => s.id !== first.id) || all[1]
+      selectedCompareSprintIds.value = [first.id, second.id]
+      parityLeftSprint.value = first
+      parityRightSprint.value = second
+      isParityComparatorOpen.value = true
+      return
+    }
+  }
+
+  triggerAlert(
+    'Selecciona 2 Sprints para Comparativa',
+    'Marca 2 tarjetas de Sprint con el checkbox "[ ] Seleccionar para Comparativa" (#1 Parte 1 Izquierda y #2 Parte 2 Derecha) para abrir la comparativa lado a lado.',
+    'warning'
+  )
 }
 
 function openCreateSprintModal() {
@@ -735,8 +844,8 @@ function navigateToSprintMetrics(sprintId) {
               </button>
             </div>
 
-            <!-- Buscador y Botón Nuevo Sprint con Doble Glow Neón -->
-            <div class="flex items-center gap-3">
+            <!-- Buscador, Comparativa QA A/B y Botón Nuevo Sprint con Doble Glow Neón -->
+            <div class="flex items-center gap-3 flex-wrap sm:flex-nowrap">
               <div class="relative flex-1 sm:w-64">
                 <Search class="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <input
@@ -746,6 +855,30 @@ function navigateToSprintMetrics(sprintId) {
                   class="w-full rounded-xl border border-white/10 bg-[#0e1117] py-2 pr-3 pl-8 text-xs text-white placeholder-slate-500 transition focus:border-[#00E5FF] focus:shadow-[0_0_15px_rgba(0,229,255,0.35)] focus:outline-none"
                 />
               </div>
+
+              <!-- Botón Temporal QA: Comparativa A/B en Ventana Dividida -->
+              <button
+                v-if="sprints.length > 0"
+                type="button"
+                class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs transition-all duration-200 active:scale-95 shrink-0"
+                :class="[
+                  selectedCompareSprintIds.length === 2
+                    ? 'border border-[#00E5FF] bg-[#00E5FF] font-extrabold text-slate-950 shadow-[0_0_22px_rgba(0,229,255,0.7)] hover:bg-[#BBF900] hover:border-[#BBF900] hover:shadow-[0_0_24px_rgba(187,249,0,0.8)]'
+                    : sprints.length === 2
+                      ? 'border border-[#00E5FF]/60 bg-[#00E5FF]/12 font-bold text-[#00E5FF] shadow-[0_0_14px_rgba(0,229,255,0.22)] hover:bg-[#00E5FF] hover:text-slate-950 hover:shadow-[0_0_22px_rgba(0,229,255,0.65)]'
+                      : 'border border-white/15 bg-[#121723] font-semibold text-slate-200 hover:border-[#00E5FF]/70 hover:text-[#00E5FF] hover:shadow-[0_0_16px_rgba(0,229,255,0.35)]'
+                ]"
+                :title="
+                  selectedCompareSprintIds.length === 2
+                    ? 'Abrir ventana dividida comparando los 2 Sprints seleccionados (#1 Izquierda vs. #2 Derecha)'
+                    : sprints.length === 2
+                      ? 'Atajo directo: clic para comparar automáticamente ambos Sprints (Solo Visibles vs. Todas las Columnas)'
+                      : 'Selecciona 2 Sprints en las tarjetas para abrir la comparativa A/B en ventana dividida'
+                "
+                @click="handleOpenParityComparator"
+              >
+                <span>🧪 Comparativa ({{ selectedCompareSprintIds.length }}/2)</span>
+              </button>
 
               <button
                 v-if="sprints.length > 0"
@@ -769,11 +902,15 @@ function navigateToSprintMetrics(sprintId) {
               :class="[
                 draggedSprintId === sprint.id ? 'opacity-40 scale-[0.98]' : '',
                 dragOverSprintId === sprint.id ? 'ring-2 ring-[#00E5FF] shadow-[0_0_30px_rgba(0,229,255,0.4)] border-[#00E5FF]' : '',
-                sprint.status === 'active'
-                  ? 'border-2 border-[#BBF900] bg-[#171a22]/95 shadow-[0_0_35px_rgba(187,249,0,0.15)]'
-                  : sprint.status === 'closed'
-                    ? 'border-2 border-rose-500/80 bg-[#171a22]/95 shadow-[0_0_30px_rgba(244,63,94,0.18)]'
-                    : 'border-2 border-dashed border-amber-400/50 bg-[#171a22]/70 shadow-[0_0_25px_rgba(251,191,36,0.12)]'
+                getCompareSelectionOrder(sprint.id) === 1
+                  ? 'border-2 !border-[#00E5FF] ring-2 ring-[#00E5FF]/70 bg-[#141d2b]/95 shadow-[0_0_34px_rgba(0,229,255,0.32)]'
+                  : getCompareSelectionOrder(sprint.id) === 2
+                    ? 'border-2 !border-[#BBF900] ring-2 ring-[#BBF900]/70 bg-[#192118]/95 shadow-[0_0_34px_rgba(187,249,0,0.32)]'
+                    : sprint.status === 'active'
+                      ? 'border-2 border-[#BBF900] bg-[#171a22]/95 shadow-[0_0_35px_rgba(187,249,0,0.15)]'
+                      : sprint.status === 'closed'
+                        ? 'border-2 border-rose-500/80 bg-[#171a22]/95 shadow-[0_0_30px_rgba(244,63,94,0.18)]'
+                        : 'border-2 border-dashed border-amber-400/50 bg-[#171a22]/70 shadow-[0_0_25px_rgba(251,191,36,0.12)]'
               ]"
               @dragstart="onSprintDragStart($event, sprint.id)"
               @dragover.prevent="onSprintDragOver(sprint.id)"
@@ -846,8 +983,28 @@ function navigateToSprintMetrics(sprintId) {
                   </div>
                 </div>
 
-                <!-- Columna Derecha: Botones de Acción con Efecto Glow -->
-                <div class="flex flex-col sm:flex-row lg:flex-col items-stretch justify-center gap-2.5 w-full sm:w-auto lg:w-[220px] shrink-0">
+                <!-- Columna Derecha: Checkbox Comparativa + Botones de Acción con Efecto Glow -->
+                <div class="flex flex-col sm:flex-row lg:flex-col items-stretch justify-center gap-2.5 w-full sm:w-auto lg:w-[252px] shrink-0">
+                  <!-- Checkbox Temporal QA: Seleccionar para Comparativa A/B -->
+                  <button
+                    type="button"
+                    draggable="false"
+                    class="w-full inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-mono transition-all duration-200 active:scale-95 text-center select-none"
+                    :class="[
+                      getCompareSelectionOrder(sprint.id) === 1
+                        ? 'border-2 border-[#00E5FF] bg-[#00E5FF]/15 font-bold text-[#00E5FF] shadow-[0_0_16px_rgba(0,229,255,0.35)] hover:bg-[#00E5FF]/25'
+                        : getCompareSelectionOrder(sprint.id) === 2
+                          ? 'border-2 border-[#BBF900] bg-[#BBF900]/15 font-bold text-[#BBF900] shadow-[0_0_16px_rgba(187,249,0,0.35)] hover:bg-[#BBF900]/25'
+                          : 'border border-white/15 bg-white/[0.04] font-medium text-slate-200 hover:border-[#00E5FF]/70 hover:text-white hover:bg-[#00E5FF]/10'
+                    ]"
+                    @mousedown.stop
+                    @click.stop="toggleSprintForComparison(sprint)"
+                  >
+                    <span v-if="getCompareSelectionOrder(sprint.id) === 1">[✓] Seleccionado #1</span>
+                    <span v-else-if="getCompareSelectionOrder(sprint.id) === 2">[✓] Seleccionado #2</span>
+                    <span v-else>[ ] Seleccionar para Comparativa</span>
+                  </button>
+
                   <!-- Botón Principal: Ir al Sprint (Nivel 3 Hidratado) con Glow Neón -->
                   <button
                     type="button"
@@ -1009,6 +1166,16 @@ function navigateToSprintMetrics(sprintId) {
       :message="alertModalState.message"
       :type="alertModalState.type"
       @update:open="alertModalState.open = $event"
+    />
+
+    <!-- Modal Temporal QA: Comparador A/B en Ventana Dividida (100% Lectura en Memoria) -->
+    <SprintParityLabModal
+      :open="isParityComparatorOpen"
+      :sprint-left="parityLeftSprint"
+      :sprint-right="parityRightSprint"
+      :all-project-sprints="productSprints"
+      :portfolio-name="currentProject.name"
+      @close="isParityComparatorOpen = false"
     />
   </div>
 </template>
