@@ -719,6 +719,7 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
   const versionCountsMap = new Map()
   const platformsSet = new Set()
   const priorityValuesMap = new Map()
+  const uniqueStatusesSet = new Set()
   const referencedParentIds = new Set()
   const sprintLabelsFreq = new Map()
 
@@ -875,6 +876,11 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     const rawStatusStr = String(row['Status'] ?? row.status ?? '').trim()
     if (rawStatusStr) rowsWithStatusCount += 1
     const statusDesc = resolveClickUpStatusDescriptor(row)
+    if (rawStatusStr) {
+      uniqueStatusesSet.add(
+        String(statusDesc?.key || statusDesc?.label || rawStatusStr).toLowerCase()
+      )
+    }
     if (statusDesc.isUnmapped) {
       unmappedStatusCount += 1
     } else {
@@ -1679,6 +1685,17 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     extractedTagsSummary,
     developersSummary,
     hierarchySummary,
+    statusSummary: {
+      uniqueCount: uniqueStatusesSet.size,
+      mappedCount: mappedStatusCount,
+      unmappedCount: unmappedStatusCount,
+    },
+    prioritySummary: Array.from(priorityValuesMap.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([prio, count]) => ({
+        code: String(prio || '').trim().toUpperCase(),
+        count,
+      })),
     fieldInventory,
     breakdown: {
       totalRows: validRowCount,

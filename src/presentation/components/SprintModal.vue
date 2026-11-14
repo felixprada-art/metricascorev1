@@ -27,6 +27,7 @@ import {
   Sparkles,
   Trash2,
   AlertCircle,
+  AlertTriangle,
   Upload,
   FileSpreadsheet,
   ArrowRight,
@@ -40,12 +41,14 @@ import {
   analyzeCsvPreIngestion,
   resetGlobalIngestionState
 } from '../../infrastructure/csv/CsvIngestionAdapter.js'
-import { CSV_EXPORT_MODES } from '../../infrastructure/csv/csvIngestionValidator.js'
+import {
+  CSV_EXPORT_MODES,
+  COLUMN_AUDIT_STATES
+} from '../../infrastructure/csv/csvIngestionValidator.js'
 import {
   compressForLocalCache,
   decompressFromFirestore
 } from '../../infrastructure/compression/PayloadCompressionService.js'
-import CsvAuditMatrixView from './sprints/CsvAuditMatrixView.vue'
 
 const props = defineProps({
   open: {
@@ -377,11 +380,21 @@ function buildFallbackSprintName(
   )
 }
 
+/**
+ * Elimina corchetes `[` y `]` residuales provenientes de celdas nativas de ClickUp (`Sprints`).
+ */
+function stripSprintBrackets(rawText) {
+  return String(rawText || '')
+    .replace(/[\[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 const detectedClickUpSprintName = computed(() => {
-  const rawDetected = String(hydratedCsvBundle.value?.detectedSprintName || '').trim()
+  const rawDetected = stripSprintBrackets(hydratedCsvBundle.value?.detectedSprintName)
   if (rawDetected) return rawDetected
   if (parsedSprintHeaderMeta.value?.formattedName) {
-    return parsedSprintHeaderMeta.value.formattedName
+    return stripSprintBrackets(parsedSprintHeaderMeta.value.formattedName)
   }
   return ''
 })
@@ -532,6 +545,330 @@ function triggerCsvSelector() {
   csvDropInputRef.value?.click()
 }
 
+/**
+ * Abrevia nombres largos de desarrolladores ("Nombre Apellido Segundo") a formato compacto ("Nombre A.")
+ * para mantener pills limpios sin desbordar las filas de la categoría Ejecución y Gobernanza.
+ */
+function formatCompactDevChip(fullName) {
+  const parts = String(fullName || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+  if (parts.length <= 1) return parts[0] || ''
+  return `${parts[0]} ${parts[1][0]?.toUpperCase() || ''}.`
+}
+
+/**
+ * Modelo de vista estructurado para el Modal Widescreen Pre-Ingesta (16:9, Zero-Scroll, 4 Categorías).
+ * Conserva 100% intacto `ingestionAudit` y solo proyecta su presentación visual.
+ */
+const preIngestionWidescreenModel = computed(() => {
+  const audit = pendingPreIngestionReview.value?.audit
+  if (!audit) return null
+
+  const isAllColumns = audit.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
+  const validRows = Number(audit.validRowCount || 0)
+  const rawRows = Number(audit.rawRowCount || 0)
+  const canonicalTotalCount = Number(audit.canonicalTotalCount || 42)
+  const canonicalMatchedCount = Number(
+    audit.canonicalMatchedCount ?? audit.rawColumnCount ?? 0
+  )
+
+  const fieldMap = new Map()
+  for (const item of Array.isArray(audit.fieldInventory) ? audit.fieldInventory : []) {
+    if (item?.key) fieldMap.set(item.key, item)
+  }
+
+  const buildRow = (key, fallbackLabel, pills = [], customOverride = null) => {
+    const f = fieldMap.get(key)
+    const state = f?.state || COLUMN_AUDIT_STATES.MISSING
+    const filled = Number(f?.filledCount || 0)
+    const total = Number(f?.totalRows ?? validRows)
+
+    if (customOverride) {
+      return {
+        key,
+        label: f?.label || fallbackLabel,
+        dotClass: customOverride.dotClass,
+        badgeText: customOverride.badgeText,
+        badgeClass: customOverride.badgeClass,
+        pills
+      }
+    }
+
+    if (state === COLUMN_AUDIT_STATES.WITH_DATA) {
+      return {
+        key,
+        label: f?.label || fallbackLabel,
+        dotClass: 'bg-emerald-400',
+        badgeText: `${filled}/${total}`,
+        badgeClass: 'text-slate-100 font-semibold',
+        pills
+      }
+    }
+
+    if (state === COLUMN_AUDIT_STATES.EMPTY) {
+      return {
+        key,
+        label: f?.label || fallbackLabel,
+        dotClass: 'bg-amber-400',
+        badgeText: `Vacía 0/${total}`,
+        badgeClass: 'text-amber-300/95 font-medium',
+        pills
+      }
+    }
+
+    return {
+      key,
+      label: f?.label || fallbackLabel,
+      dotClass: 'bg-rose-500',
+      badgeText: 'No incluida',
+      badgeClass: 'text-rose-400/95 font-medium',
+      pills
+    }
+  }
+
+  // Pills Columna 1: Task Type / Type & Priority
+  const explicitCount = Number(audit.breakdown?.explicitTypeCount || 0)
+  const heuristicCount = Number(audit.breakdown?.heuristicTypeCount || 0)
+  const taskTypePills = [
+    {
+      label: `${explicitCount} explícitos · ${heuristicCount} heurística`,
+      cls:
+        explicitCount > 0 && heuristicCount === 0
+          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+          : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
+    }
+  ]
+
+  const rawPriorities = Array.isArray(audit.prioritySummary)
+    ? audit.prioritySummary
+    : (fieldMap.get('priority')?.chips || []).map((c) => ({
+        code: String(c.label || '')
+          .replace(/\s*\(\d+\)\s*$/, '')
+          .trim()
+          .toUpperCase(),
+        count: null
+      }))
+
+  const priorityPills = rawPriorities.slice(0, 4).map((p) => {
+    const code = String(p.code || '').toUpperCase()
+    const isUrgent = /URGENT|URGENTE|CRITIC/.test(code)
+    const isHigh = /HIGH|ALTA/.test(code)
+    return {
+      label: p.count ? `${code} · ${p.count}` : code,
+      cls: isUrgent
+        ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+        : isHigh
+          ? 'border-amber-400/40 bg-amber-400/15 text-amber-200'
+          : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
+    }
+  })
+
+  // Pills Columna 2: Parent ID (nunca rojo si el árbol se resolvió por estructura) & Tags
+  const epicsCount = Number(audit.hierarchySummary?.epicsCount || 0)
+  const parentsCount = Number(audit.hierarchySummary?.parentTasksCount || 0)
+  const subtasksCount = Number(audit.hierarchySummary?.subtasksCount || 0)
+  const parentField = fieldMap.get('parentId')
+  const hasStructuralTree = epicsCount + parentsCount + subtasksCount > 0
+
+  let parentCustomOverride = null
+  if (parentField?.state !== COLUMN_AUDIT_STATES.WITH_DATA && hasStructuralTree) {
+    const hasLinks = parentsCount > 0 || subtasksCount > 0
+    parentCustomOverride = {
+      dotClass: hasLinks ? 'bg-cyan-400' : 'bg-amber-400',
+      badgeText: 'Estructura',
+      badgeClass: hasLinks ? 'text-cyan-300 font-medium' : 'text-amber-300 font-medium'
+    }
+  }
+
+  const parentIdPills = [
+    {
+      label: `${epicsCount} Épicas`,
+      cls:
+        epicsCount > 0
+          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+          : 'border-slate-700 bg-slate-800/80 text-slate-400'
+    },
+    {
+      label: `${parentsCount} Padres`,
+      cls:
+        parentsCount > 0
+          ? 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
+          : 'border-slate-700 bg-slate-800/80 text-slate-400'
+    },
+    {
+      label: `${subtasksCount} Subtareas`,
+      cls:
+        subtasksCount > 0
+          ? 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
+          : 'border-slate-700 bg-slate-800/80 text-slate-400'
+    }
+  ]
+
+  const versionsList = Array.isArray(audit.extractedTagsSummary?.versions)
+    ? audit.extractedTagsSummary.versions
+    : []
+  const platformsList = Array.isArray(audit.extractedTagsSummary?.platforms)
+    ? audit.extractedTagsSummary.platforms
+    : []
+
+  const tagsPills = [
+    ...versionsList.slice(0, 3).map((v) => ({
+      label: v,
+      cls: 'border-[#A3E635]/40 bg-[#A3E635]/10 text-[#A3E635]'
+    })),
+    ...(versionsList.length > 3
+      ? [
+          {
+            label: `+${versionsList.length - 3} vers.`,
+            cls: 'border-slate-700 bg-slate-800 text-slate-300'
+          }
+        ]
+      : []),
+    ...platformsList.map((plat) => ({
+      label: plat,
+      cls: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200'
+    }))
+  ]
+
+  // Pills Columna 3: Status & Assignee & Aprobador MR
+  const uniqueStatuses = Number(
+    audit.statusSummary?.uniqueCount ||
+      (Number(fieldMap.get('status')?.filledCount || 0) > 0 ? 1 : 0)
+  )
+  const unmappedStatuses = Number(audit.statusSummary?.unmappedCount || 0)
+  const statusPills = [
+    ...(uniqueStatuses > 0
+      ? [
+          {
+            label: `${uniqueStatuses} ${uniqueStatuses === 1 ? 'estado' : 'estados'}`,
+            cls: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+          }
+        ]
+      : []),
+    ...(unmappedStatuses > 0
+      ? [
+          {
+            label: `${unmappedStatuses} no estándar`,
+            cls: 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+          }
+        ]
+      : [])
+  ]
+
+  const devNames = Array.isArray(audit.developersSummary?.names)
+    ? audit.developersSummary.names
+    : []
+  const unassignedCount = Number(
+    audit.developersSummary?.unassignedDeliverableCount || 0
+  )
+  const assigneePills = [
+    ...devNames.slice(0, 4).map((name) => ({
+      label: formatCompactDevChip(name),
+      cls: 'border-slate-700 bg-slate-800/90 text-slate-200'
+    })),
+    ...(devNames.length > 4
+      ? [
+          {
+            label: `+${devNames.length - 4}`,
+            cls: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
+          }
+        ]
+      : []),
+    ...(unassignedCount > 0
+      ? [
+          {
+            label: `${unassignedCount} sin asignar`,
+            cls: 'border-amber-400/35 bg-amber-400/10 text-amber-300'
+          }
+        ]
+      : [])
+  ]
+
+  const mrChipsRaw = fieldMap.get('mrApprover')?.chips || []
+  const mrPills = mrChipsRaw.map((c) => ({
+    label: c.label,
+    cls: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
+  }))
+
+  return {
+    isAllColumns,
+    formatBadgeLabel: isAllColumns ? 'TODAS LAS COLUMNAS' : 'SOLO VISIBLES',
+    canonicalMatchedCount,
+    canonicalTotalCount,
+    kpis: [
+      {
+        label: 'Filas Leídas',
+        value: `${validRows}/${rawRows}`,
+        accentClass: 'text-white'
+      },
+      {
+        label: 'Bugs Detectados',
+        value: String(audit.breakdown?.bugsCount ?? 0),
+        accentClass: 'text-[#FF2E54]'
+      },
+      {
+        label: 'HUs / Tareas',
+        value: String(audit.breakdown?.husAndTasksCount ?? 0),
+        accentClass: 'text-[#22D3EE]'
+      },
+      {
+        label: 'Épicas / Hitos',
+        value: String(audit.breakdown?.epicsCount ?? 0),
+        accentClass: 'text-[#A3E635]'
+      }
+    ],
+    categories: [
+      {
+        id: 'identity',
+        title: 'Identidad y Clasificación',
+        rows: [
+          buildRow('taskId', 'Task ID'),
+          buildRow('taskName', 'Task Name'),
+          buildRow('taskType', 'Task Type / Type', taskTypePills),
+          buildRow('priority', 'Priority', priorityPills)
+        ]
+      },
+      {
+        id: 'agile-structure',
+        title: 'Estructura y Contexto Ágil',
+        rows: [
+          buildRow('sprints', 'Sprints'),
+          buildRow('parentId', 'Parent ID', parentIdPills, parentCustomOverride),
+          buildRow('tags', 'Tags / Etiquetas', tagsPills)
+        ]
+      },
+      {
+        id: 'governance',
+        title: 'Ejecución y Gobernanza',
+        rows: [
+          buildRow('status', 'Status', statusPills),
+          buildRow('assignee', 'Assignee', assigneePills),
+          buildRow('complexity', 'Complejidad'),
+          buildRow('mrApprover', 'Aprobador MR', mrPills)
+        ]
+      },
+      {
+        id: 'timeline',
+        title: 'Cronograma y Trazabilidad',
+        rows: [
+          buildRow('startDate', 'Start Date'),
+          buildRow('devEndDate', 'Fecha de Fin (DES)'),
+          buildRow('dateCreated', 'Date Created'),
+          buildRow('dateClosed', 'Date Closed')
+        ]
+      }
+    ],
+    warnings: Array.isArray(audit.preIngestionBullets) ? audit.preIngestionBullets : [],
+    previousComparison: audit.previousComparison || null,
+    detectedHeaders: Array.isArray(audit.detectedHeaders) ? audit.detectedHeaders : [],
+    missingCanonicalHeaders: Array.isArray(audit.missingCanonicalHeaders)
+      ? audit.missingCanonicalHeaders
+      : []
+  }
+})
+
 function resolveExistingSprintRowsForComparison() {
   if (
     hydratedCsvBundle.value &&
@@ -614,11 +951,12 @@ async function stageCsvFileForPreIngestion(file) {
     let originLabel = ''
 
     if (currentTypedName && (!fallbackCsvSprintName.value || currentTypedName !== fallbackCsvSprintName.value)) {
-      resolvedModalName = currentTypedName
+      resolvedModalName = stripSprintBrackets(currentTypedName)
       originLabel = 'Definido en el formulario'
     } else if (exactSprintsColumnString || parsedMeta?.formattedName || audit.detectedSprintName) {
-      const candidateFromSprintCol =
+      const candidateFromSprintCol = stripSprintBrackets(
         exactSprintsColumnString || parsedMeta?.formattedName || audit.detectedSprintName
+      )
       resolvedModalName = ensureUniqueSprintCandidate(
         candidateFromSprintCol,
         props.existingSprints,
@@ -702,7 +1040,8 @@ async function acceptPreIngestionAndSaveSprint() {
   stagedNameError.value = ''
   csvUploadError.value = ''
 
-  const cleanChosenName = stagedSprintName.value.trim()
+  const cleanChosenName = stripSprintBrackets(stagedSprintName.value)
+  stagedSprintName.value = cleanChosenName
   if (!cleanChosenName) {
     stagedNameError.value = 'Debes indicar un nombre para el Sprint antes de continuar.'
     return
@@ -1427,69 +1766,53 @@ function handleDelete() {
   </Teleport>
 
   <!-- ====================================================================== -->
-  <!-- MODAL INDEPENDIENTE SUPERPUESTO DE PRE-INGESTA CSV (`max-w-4xl`)       -->
+  <!-- MODAL PRE-INGESTA WIDESCREEN 16:9 ZERO-SCROLL (`max-w-[1480px]`)       -->
   <!-- ====================================================================== -->
   <Teleport to="body">
     <div
-      v-if="open && pendingPreIngestionReview?.audit"
-      class="fixed inset-0 z-[65] flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md animate-fade-in"
+      v-if="open && pendingPreIngestionReview?.audit && preIngestionWidescreenModel"
+      class="fixed inset-0 z-[65] flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md animate-fade-in"
       @mousedown.self="cancelStagedCsv"
     >
       <div
-        class="relative w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl border border-white/25 bg-[#090d16] shadow-[0_0_65px_rgba(0,0,0,0.95)] text-white overflow-hidden"
+        class="relative w-[96vw] max-w-[1480px] max-h-[90vh] flex flex-col overflow-hidden rounded-2xl border border-slate-800 bg-[#090d16] shadow-[0_0_70px_rgba(0,0,0,0.95)] text-white"
         role="dialog"
         aria-modal="true"
       >
-        <!-- Cabecera Fija del Modal Pre-Ingesta -->
-        <div class="flex items-start justify-between gap-4 border-b border-white/15 bg-[#0e1422] px-5 py-4 shrink-0">
-          <div class="flex items-center gap-3 min-w-0">
-            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#22D3EE]/55 bg-[#22D3EE]/15 text-[#22D3EE]">
-              <ShieldCheck class="h-5 w-5 stroke-[2.2]" />
-            </span>
-            <div class="min-w-0">
-              <div class="flex items-center gap-2 flex-wrap">
-                <h3 class="text-base sm:text-lg font-extrabold text-white tracking-tight">
-                  Validador Pre-Ingesta e Inventario de Campos CSV
-                </h3>
-                <span class="rounded-full border border-[#A3E635]/50 bg-[#A3E635]/15 px-2.5 py-0.5 text-[11px] font-mono font-bold text-[#A3E635]">
-                  {{ projectName }}
-                </span>
-              </div>
-              <p class="text-xs font-mono text-slate-200 truncate mt-0.5" :title="pendingPreIngestionReview.fileName">
-                Archivo: <strong class="text-white">{{ pendingPreIngestionReview.fileName }}</strong>
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            :disabled="isProcessingCsv"
-            class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/20 bg-white/[0.06] text-white transition hover:bg-white/15 disabled:opacity-40"
-            title="Cerrar revisión pre-ingesta"
-            @click="cancelStagedCsv"
-          >
-            <X class="h-4 w-4" />
-          </button>
-        </div>
-
-        <!-- Barra Editable del Nombre del Sprint (Autodetectado desde Sprints o Archivo) -->
-        <div class="border-b border-white/15 bg-[#0b101b] px-5 py-3.5 space-y-2 shrink-0">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-            <label class="text-xs font-mono font-extrabold uppercase tracking-wider text-white flex items-center gap-1.5">
-              <span>Nombre del Sprint a {{ isNew ? 'Crear' : 'Actualizar' }}</span>
-              <span class="text-[#A3E635]">*</span>
-            </label>
-
-            <div class="flex flex-wrap items-center gap-2">
-              <span
-                v-if="stagedNameOrigin"
-                class="rounded-md border border-[#22D3EE]/45 bg-[#22D3EE]/15 px-2 py-0.5 text-[10px] font-mono font-bold text-[#22D3EE]"
-              >
-                {{ stagedNameOrigin }}
+        <!-- ================================================================ -->
+        <!-- 1. BANDA SUPERIOR COMPACTA: CONTEXTO + KPIs EN 1 SOLA FRANJA     -->
+        <!-- ================================================================ -->
+        <div class="grid grid-cols-12 items-center gap-4 border-b border-slate-800 bg-[#0b101b] px-4 py-2.5 shrink-0">
+          <!-- Izquierda (col-span-5): Título, Portafolio, Formato, X/42, Fechas + Input Editable Sprint -->
+          <div class="col-span-12 lg:col-span-5 space-y-1.5 min-w-0">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-white tracking-tight">
+                <ShieldCheck class="h-4 w-4 shrink-0 text-[#22D3EE]" />
+                <span>Validador Pre-Ingesta</span>
               </span>
+
+              <span class="rounded-md border border-[#A3E635]/45 bg-[#A3E635]/10 px-2 py-0.5 text-[10px] font-mono font-bold text-[#A3E635]">
+                {{ projectName }}
+              </span>
+
+              <span
+                class="rounded-md border px-2 py-0.5 text-[10px] font-mono font-extrabold uppercase tracking-wide"
+                :class="
+                  preIngestionWidescreenModel.isAllColumns
+                    ? 'border-[#A3E635]/50 bg-[#A3E635]/15 text-[#A3E635]'
+                    : 'border-[#22D3EE]/50 bg-[#22D3EE]/15 text-[#22D3EE]'
+                "
+              >
+                {{ preIngestionWidescreenModel.formatBadgeLabel }}
+              </span>
+
+              <span class="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-mono font-bold text-slate-200">
+                {{ preIngestionWidescreenModel.canonicalMatchedCount }}/{{ preIngestionWidescreenModel.canonicalTotalCount }} canónicas
+              </span>
+
               <span
                 v-if="pendingPreIngestionReview.stagedStartIso || pendingPreIngestionReview.stagedEndIso"
-                class="inline-flex items-center gap-1 rounded-md border border-white/20 bg-white/[0.06] px-2 py-0.5 text-[11px] font-mono font-semibold text-slate-200"
+                class="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-mono text-slate-300"
               >
                 <Calendar class="h-3 w-3 text-[#A3E635]" />
                 <span>
@@ -1497,52 +1820,233 @@ function handleDelete() {
                 </span>
               </span>
             </div>
+
+            <!-- Input editable de Nombre del Sprint (sin corchetes [ ]) -->
+            <div class="flex items-center gap-2">
+              <label class="text-[10px] font-mono font-extrabold uppercase tracking-wider text-slate-300 shrink-0">
+                Sprint <span class="text-[#A3E635]">*</span>
+              </label>
+              <input
+                v-model="stagedSprintName"
+                type="text"
+                :disabled="isProcessingCsv"
+                placeholder="Nombre del Sprint..."
+                class="flex-1 min-w-0 rounded-lg border bg-slate-950 px-2.5 py-1.5 text-xs font-bold text-white placeholder-slate-500 transition focus:outline-none focus:ring-1"
+                :class="
+                  stagedNameError
+                    ? 'border-rose-500 focus:border-rose-500 focus:ring-rose-500/35'
+                    : 'border-slate-700 focus:border-[#22D3EE] focus:ring-[#22D3EE]/30'
+                "
+                @input="stagedNameError = ''"
+                @keydown.enter.prevent="acceptPreIngestionAndSaveSprint"
+              />
+            </div>
+
+            <p
+              v-if="stagedNameError"
+              class="text-[11px] font-semibold text-rose-400 flex items-center gap-1.5 leading-tight"
+            >
+              <AlertCircle class="h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <span>{{ stagedNameError }}</span>
+            </p>
           </div>
 
-          <input
-            v-model="stagedSprintName"
-            type="text"
-            :disabled="isProcessingCsv"
-            placeholder="Ingresa o ajusta el nombre del Sprint..."
-            class="w-full rounded-xl border bg-[#06090f] px-3.5 py-2.5 text-sm font-bold text-white placeholder-slate-400 transition focus:outline-none focus:ring-2"
-            :class="
-              stagedNameError
-                ? 'border-[#FF2E54] focus:border-[#FF2E54] focus:ring-[#FF2E54]/35'
-                : 'border-[#22D3EE]/55 focus:border-[#A3E635] focus:ring-[#A3E635]/30'
-            "
-            @input="stagedNameError = ''"
-            @keydown.enter.prevent="acceptPreIngestionAndSaveSprint"
-          />
+          <!-- Derecha (col-span-7): 4 Métricas Principales Ultra-Compactas + Cerrar -->
+          <div class="col-span-12 lg:col-span-7 flex items-center gap-2.5">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 flex-1">
+              <div
+                v-for="kpi in preIngestionWidescreenModel.kpis"
+                :key="kpi.label"
+                class="py-2 px-3 bg-slate-900 border border-slate-800 rounded-xl flex items-center justify-between gap-2"
+              >
+                <span class="text-[11px] font-semibold text-slate-300 leading-tight">
+                  {{ kpi.label }}
+                </span>
+                <strong
+                  class="text-base sm:text-lg font-mono font-extrabold shrink-0"
+                  :class="kpi.accentClass"
+                >
+                  {{ kpi.value }}
+                </strong>
+              </div>
+            </div>
 
-          <div
-            v-if="stagedNameError"
-            class="rounded-xl border border-[#FF2E54]/60 bg-[#FF2E54]/15 px-3 py-2 text-xs font-semibold text-white flex items-center gap-2"
-          >
-            <AlertCircle class="h-4 w-4 shrink-0 text-[#FF2E54]" />
-            <span>{{ stagedNameError }}</span>
+            <button
+              type="button"
+              :disabled="isProcessingCsv"
+              class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-800 bg-slate-900 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-40"
+              title="Cerrar revisión pre-ingesta"
+              @click="cancelStagedCsv"
+            >
+              <X class="h-4 w-4" />
+            </button>
           </div>
         </div>
 
-        <!-- Cuerpo Desplazable con Inventario Completo y Matriz de 15 Campos -->
-        <div class="flex-1 overflow-y-auto p-5 bg-[#090d16]">
-          <CsvAuditMatrixView
-            :audit="pendingPreIngestionReview.audit"
-            :default-headers-expanded="false"
-            :default-alerts-expanded="true"
-          />
+        <!-- ================================================================ -->
+        <!-- CUERPO CENTRAL + BANDA INFERIOR (ZERO-SCROLL EN ESCRITORIO 16:9) -->
+        <!-- ================================================================ -->
+        <div class="flex-1 min-h-0 flex flex-col justify-between gap-3 px-4 py-3 overflow-y-auto lg:overflow-hidden bg-[#090d16]">
+          <!-- 2. BANDA CENTRAL: 4 COLUMNAS AGRUPADAS POR CATEGORÍA FUNCIONAL -->
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div
+              v-for="(category, cIdx) in preIngestionWidescreenModel.categories"
+              :key="category.id"
+              class="bg-slate-900/60 border border-slate-800 rounded-xl p-3.5 flex flex-col"
+            >
+              <div class="flex items-center justify-between gap-2 pb-2 mb-0.5 border-b border-slate-800">
+                <h4 class="text-[11px] font-mono font-extrabold uppercase tracking-wider text-slate-200">
+                  {{ cIdx + 1 }}. {{ category.title }}
+                </h4>
+              </div>
+
+              <div class="flex flex-col">
+                <div
+                  v-for="row in category.rows"
+                  :key="row.key"
+                  class="py-2 border-b border-slate-800/60 last:border-0"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="w-2 h-2 rounded-full shrink-0" :class="row.dotClass" />
+                      <span class="text-xs font-semibold text-slate-100 truncate">
+                        {{ row.label }}
+                      </span>
+                    </div>
+
+                    <span class="shrink-0 font-mono text-[11px]" :class="row.badgeClass">
+                      {{ row.badgeText }}
+                    </span>
+                  </div>
+
+                  <!-- Pills compactos por campo (sin barras ni textos de relleno) -->
+                  <div
+                    v-if="row.pills && row.pills.length > 0"
+                    class="mt-1.5 pl-4 flex flex-wrap gap-1"
+                  >
+                    <span
+                      v-for="(pill, pIdx) in row.pills"
+                      :key="`${row.key}-pill-${pIdx}`"
+                      class="inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-mono font-semibold leading-none"
+                      :class="pill.cls"
+                    >
+                      {{ pill.label }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. BANDA INFERIOR DIVIDIDA EN 2 BLOQUES ABIERTOS (CERO DROPDOWNS) -->
+          <div class="grid grid-cols-12 gap-4 shrink-0">
+            <!-- Izquierda (col-span-5): Impacto en Proyección de KPIs -->
+            <div class="col-span-12 lg:col-span-5 rounded-r-xl rounded-l-sm border-y border-r border-y-slate-800 border-r-slate-800 border-l-2 border-l-amber-400 bg-slate-900/70 p-3 flex flex-col justify-center gap-1.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-mono font-extrabold uppercase tracking-wider text-amber-300">
+                  <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  <span>Impacto en Proyección de KPIs ({{ preIngestionWidescreenModel.warnings.length }})</span>
+                </span>
+
+                <span
+                  v-if="preIngestionWidescreenModel.previousComparison?.hasPrevious"
+                  class="rounded border border-cyan-500/35 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-cyan-200"
+                >
+                  {{ preIngestionWidescreenModel.previousComparison.summaryText }}
+                </span>
+              </div>
+
+              <ul
+                v-if="preIngestionWidescreenModel.warnings.length > 0"
+                class="space-y-1 max-h-[82px] overflow-y-auto pr-1 text-[11px] leading-snug"
+              >
+                <li
+                  v-for="(bullet, bIdx) in preIngestionWidescreenModel.warnings"
+                  :key="`warn-${bIdx}`"
+                  class="flex items-start gap-1.5"
+                  :class="bullet.startsWith('⚠️') ? 'text-rose-300 font-semibold' : 'text-slate-200'"
+                >
+                  <span class="text-amber-400 font-bold shrink-0">•</span>
+                  <span>{{ bullet }}</span>
+                </li>
+              </ul>
+              <p
+                v-else
+                class="text-[11px] text-emerald-300 font-medium flex items-center gap-1.5"
+              >
+                <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <span>Cobertura óptima: todas las columnas clave contienen datos para proyectar KPIs sin advertencias.</span>
+              </p>
+            </div>
+
+            <!-- Derecha (col-span-7): Cobertura de Encabezados CSV (Comparativa A/B) -->
+            <div class="col-span-12 lg:col-span-7 rounded-xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col justify-center gap-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-mono font-extrabold uppercase tracking-wider text-slate-200">
+                  Cobertura de Encabezados CSV (Comparativa A/B)
+                </span>
+                <span class="text-[10px] font-mono text-slate-400 truncate max-w-[260px]" :title="pendingPreIngestionReview.fileName">
+                  {{ pendingPreIngestionReview.fileName }}
+                </span>
+              </div>
+
+              <!-- Línea 1: Detectadas (X) -->
+              <div class="flex items-start gap-2">
+                <span class="shrink-0 pt-0.5 text-[10px] font-mono font-bold text-emerald-400 min-w-[110px]">
+                  Detectadas ({{ preIngestionWidescreenModel.detectedHeaders.length }})
+                </span>
+                <div class="flex flex-wrap gap-1 max-h-[42px] overflow-y-auto pr-1">
+                  <span
+                    v-for="(hdr, hIdx) in preIngestionWidescreenModel.detectedHeaders"
+                    :key="`det-hdr-${hIdx}`"
+                    class="inline-flex items-center rounded border border-emerald-500/25 bg-slate-950/90 px-1.5 py-0.5 text-[10px] font-mono text-slate-200 leading-none"
+                  >
+                    {{ hdr }}
+                  </span>
+                </div>
+              </div>
+
+              <!-- Línea 2: Faltantes del diccionario (Y) -->
+              <div class="flex items-start gap-2">
+                <span class="shrink-0 pt-0.5 text-[10px] font-mono font-bold text-rose-400 min-w-[170px]">
+                  Faltantes del diccionario ({{ preIngestionWidescreenModel.missingCanonicalHeaders.length }})
+                </span>
+                <div
+                  v-if="preIngestionWidescreenModel.missingCanonicalHeaders.length > 0"
+                  class="flex flex-wrap gap-1 max-h-[42px] overflow-y-auto pr-1"
+                >
+                  <span
+                    v-for="(missHdr, mIdx) in preIngestionWidescreenModel.missingCanonicalHeaders"
+                    :key="`miss-hdr-${mIdx}`"
+                    class="inline-flex items-center rounded border border-rose-500/25 bg-slate-950/90 px-1.5 py-0.5 text-[10px] font-mono text-rose-300/90 leading-none"
+                  >
+                    {{ missHdr }}
+                  </span>
+                </div>
+                <span
+                  v-else
+                  class="inline-flex items-center rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-mono font-semibold text-emerald-300 leading-none"
+                >
+                  0 faltantes ({{ preIngestionWidescreenModel.canonicalTotalCount }}/{{ preIngestionWidescreenModel.canonicalTotalCount }} cubiertas)
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <!-- Pie Fijo con Botones de Acción Directa en 1 Paso -->
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-white/15 bg-[#0e1422] px-5 py-4 shrink-0">
-          <p class="text-xs font-mono text-slate-200">
-            El inventario de campos quedará guardado en el Sprint para comparativas A/B.
+        <!-- ================================================================ -->
+        <!-- 4. PIE DE MODAL COMPACTO CON ACCIÓN PRIMARIA SIN DOBLE CHECK     -->
+        <!-- ================================================================ -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-t border-slate-800 bg-[#0b101b] px-4 py-2.5 shrink-0">
+          <p class="text-[11px] font-mono text-slate-300">
+            El inventario completo de campos quedará persistido en el Sprint para comparativas A/B.
           </p>
 
           <div class="flex flex-wrap items-center justify-end gap-2.5">
             <button
               type="button"
               :disabled="isProcessingCsv || isSaving"
-              class="cursor-pointer rounded-xl border border-white/25 bg-white/[0.06] px-4 py-2.5 text-xs font-bold text-white hover:border-[#FF2E54]/65 hover:bg-[#FF2E54]/20 hover:text-white transition disabled:opacity-40"
+              class="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-bold text-slate-200 hover:border-rose-500/60 hover:bg-rose-500/15 hover:text-white transition disabled:opacity-40"
               @click="cancelAndChooseAnotherCsv"
             >
               ✕ Cancelar / Elegir otro CSV
@@ -1551,7 +2055,7 @@ function handleDelete() {
             <button
               type="button"
               :disabled="isProcessingCsv || isSaving"
-              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#A3E635] px-5 py-2.5 text-xs sm:text-sm font-extrabold text-black shadow-[0_0_24px_rgba(163,230,53,0.4)] hover:bg-[#bef264] active:scale-95 transition disabled:opacity-50"
+              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#A3E635] px-5 py-2 text-xs sm:text-sm font-extrabold text-black shadow-[0_0_20px_rgba(163,230,53,0.35)] hover:bg-[#bef264] active:scale-95 transition disabled:opacity-50"
               @click="acceptPreIngestionAndSaveSprint"
             >
               <Loader2 v-if="isProcessingCsv || isSaving" class="h-4 w-4 animate-spin text-black" />
@@ -1561,8 +2065,8 @@ function handleDelete() {
                   isProcessingCsv || isSaving
                     ? 'Procesando y Guardando Sprint...'
                     : isNew
-                      ? '✓ Aceptar y Crear Sprint'
-                      : '✓ Aceptar y Actualizar Sprint'
+                      ? 'Aceptar y Crear Sprint'
+                      : 'Aceptar y Actualizar Sprint'
                 }}
               </span>
             </button>
