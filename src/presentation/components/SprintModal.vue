@@ -1794,12 +1794,7 @@ function handleDelete() {
               </span>
 
               <span
-                class="rounded-lg border text-sm px-3 py-1 font-semibold tracking-wide"
-                :class="
-                  preIngestionWidescreenModel.isAllColumns
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-                "
+                class="rounded-lg border-2 border-white bg-white/10 text-sm px-3 py-1 font-bold text-white tracking-wide shadow-[0_0_10px_rgba(255,255,255,0.12)]"
               >
                 {{ preIngestionWidescreenModel.formatBadgeLabel }}
               </span>

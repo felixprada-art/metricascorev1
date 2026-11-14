@@ -820,17 +820,12 @@ function navigateToSprintMetrics(sprintId) {
                       {{ sprint.status || 'SIN ESTADO' }}
                     </span>
 
-                    <!-- Badge de Formato y Cantidad de Campos CSV (Comparativa A/B) -->
+                    <!-- Badge de Formato y Cantidad de Campos CSV (Homologado: Letra blanca en negrita y borde blanco más grueso) -->
                     <span
                       v-if="resolveSprintCsvFormatBadge(sprint)"
-                      class="inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[10px] font-mono font-extrabold uppercase tracking-wider"
-                      :class="
-                        resolveSprintCsvFormatBadge(sprint).isAllColumns
-                          ? 'border-[#A3E635]/65 bg-[#A3E635]/15 text-[#A3E635] shadow-[0_0_12px_rgba(163,230,53,0.18)]'
-                          : 'border-[#22D3EE]/65 bg-[#22D3EE]/15 text-[#22D3EE] shadow-[0_0_12px_rgba(34,211,238,0.18)]'
-                      "
+                      class="inline-flex items-center gap-1.5 rounded-full border-2 border-white bg-white/10 px-3 py-0.5 text-[10px] font-mono font-bold text-white uppercase tracking-wider shadow-[0_0_10px_rgba(255,255,255,0.12)]"
                     >
-                      <FileSpreadsheet class="h-3 w-3 shrink-0" />
+                      <FileSpreadsheet class="h-3 w-3 shrink-0 text-white" />
                       <span>{{ resolveSprintCsvFormatBadge(sprint).label }}</span>
                     </span>
 

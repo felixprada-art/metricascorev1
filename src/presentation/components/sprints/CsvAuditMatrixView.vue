@@ -156,14 +156,9 @@ function getChipClass(tone) {
         <!-- Formato de Exportación + Conteo de Columnas sobre 42 Canónicas -->
         <div class="flex flex-wrap items-center gap-2.5">
           <span
-            class="inline-flex items-center gap-2 rounded-xl border px-3.5 py-1.5 text-xs font-mono font-extrabold uppercase tracking-wider"
-            :class="
-              isAllColumnsMode
-                ? 'border-[#A3E635]/65 bg-[#A3E635]/15 text-[#A3E635] shadow-[0_0_16px_rgba(163,230,53,0.18)]'
-                : 'border-[#22D3EE]/65 bg-[#22D3EE]/15 text-[#22D3EE] shadow-[0_0_16px_rgba(34,211,238,0.18)]'
-            "
+            class="inline-flex items-center gap-2 rounded-xl border-2 border-white bg-white/10 px-3.5 py-1.5 text-xs font-mono font-bold text-white uppercase tracking-wider shadow-[0_0_12px_rgba(255,255,255,0.12)]"
           >
-            <FileSpreadsheet class="h-4 w-4 shrink-0" />
+            <FileSpreadsheet class="h-4 w-4 shrink-0 text-white" />
             <span>{{ audit.exportType }}</span>
           </span>
 

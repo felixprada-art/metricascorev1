@@ -300,14 +300,9 @@ function getIssueBadgeClass(issueText) {
 
           <span
             v-if="effectiveAudit"
-            class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-mono font-extrabold uppercase tracking-wide"
-            :class="
-              effectiveAudit.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
-                ? 'border-[#A3E635]/60 bg-[#A3E635]/15 text-[#A3E635]'
-                : 'border-[#22D3EE]/60 bg-[#22D3EE]/15 text-[#22D3EE]'
-            "
+            class="inline-flex items-center gap-1.5 rounded-full border-2 border-white bg-white/10 px-2.5 py-0.5 text-[11px] font-mono font-bold text-white uppercase tracking-wide shadow-[0_0_10px_rgba(255,255,255,0.12)]"
           >
-            <FileSpreadsheet class="h-3 w-3 shrink-0" />
+            <FileSpreadsheet class="h-3 w-3 shrink-0 text-white" />
             <span>{{ sprintFormatBadgeText }}</span>
           </span>
         </div>
@@ -373,14 +368,10 @@ function getIssueBadgeClass(issueText) {
                 Auditoría de Campos e Inconsistencias de Data
               </h3>
               <span
-                class="inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-mono font-extrabold uppercase"
-                :class="
-                  effectiveAudit.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
-                    ? 'border-[#A3E635]/65 bg-[#A3E635]/15 text-[#A3E635]'
-                    : 'border-[#22D3EE]/65 bg-[#22D3EE]/15 text-[#22D3EE]'
-                "
+                class="inline-flex items-center gap-1.5 rounded-full border-2 border-white bg-white/10 px-3 py-0.5 text-[11px] font-mono font-bold text-white uppercase tracking-wide shadow-[0_0_10px_rgba(255,255,255,0.12)]"
               >
-                {{ sprintFormatBadgeText }}
+                <FileSpreadsheet class="h-3.5 w-3.5 shrink-0 text-white" />
+                <span>{{ sprintFormatBadgeText }}</span>
               </span>
             </div>
 

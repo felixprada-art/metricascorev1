@@ -21,7 +21,7 @@
  * Versión de las cachés derivadas. INCREMENTAR al modificar reglas de clasificación,
  * KPIs, ordenamiento de desarrolladores o cualquier cálculo derivado.
  */
-export const CACHE_VERSION = '2026-11-14.7'
+export const CACHE_VERSION = '2026-11-14.8'
 
 /**
  * Clave en `localStorage` con la última versión de caché aplicada en este navegador.
