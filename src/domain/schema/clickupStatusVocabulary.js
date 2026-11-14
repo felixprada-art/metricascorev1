@@ -779,15 +779,28 @@ const USER_STORY_TASK_TYPE_VALUES = new Set([
   'user stories',
   'hu',
 ])
+const GENERAL_TASK_TYPE_VALUES = new Set(['task', 'tasks', 'tarea', 'tareas'])
 
 /**
- * Palabras iniciales (sin tildes) de títulos que describen trabajo de revisión, análisis,
- * definición o documentación. Evita falsos positivos de Bug por heurística de título
- * cuando el título solo menciona "error"/"incidencia" como objeto de estudio.
+ * Salvaguarda de NO-Bug (Nivel 2):
+ * Verbos y sustantivos iniciales de análisis o desarrollo que jamás deben clasificarse
+ * como Bug por heurística de título cuando `Task Type` / `Type` viene vacío.
  * Admite prefijo numérico opcional (ej. "05 - Revisión de ...").
  */
-const NON_DEFECT_TITLE_LEADING_WORD_RE =
-  /^\s*(?:\[?\d+\]?\s*[-–—:.]\s*)?(?:revision|analisis|definicion|documentacion|investigacion|diagnostico|auditoria|estandarizacion|evaluacion)\b/i
+const NON_DEFECT_LEADING_VERB_RE =
+  /^(?:\[?\d+\]?\s*[-–—:.]\s*)?(revisi[oó]n|revisar|an[aá]lisis|analizar|definici[oó]n|definir|documentaci[oó]n|documentar|investigaci[oó]n|investigar|diagn[oó]stico|auditor[ií]a|estandarizaci[oó]n|evaluaci[oó]n|agregar|a[nñ]adir|crear|implementar|actualizar|desarrollar|integrar|configurar|dise[nñ]ar|construir|migrar|habilitar|incluir|incorporar|optimizar|refactorizar|mejorar|maquetar)\b/i
+
+/**
+ * Prefijos compuestos de módulos funcionales reportados por QA seguidos de `-` o `:`.
+ */
+const QA_MODULE_PREFIX_RE =
+  /^(perfil(?:\s+de\s+usuario)?|mi\s+perfil|trade|retiros?|seguridad|registro(?:\s+(?:de\s+)?usuario)?|notificaciones|env[ií]os(?:\s+de\s+epic)?|historial|dashboard|m[eé]todos?\s+de\s+pago|autenticaci[oó]n|ingreso(?:\s+cripto)?|login|home|billetera|wallet|kyc|transferencias?|recargas?)\s*[-–—:]+\s*(.+)$/i
+
+/**
+ * Síntomas negativos característicos de incidencias reportadas por QA cuando `Type` viene vacío.
+ */
+const NEGATIVE_BUG_SYMPTOM_RE =
+  /\b(?:desbord(?:e|ad[oa]s?)\b|incomplet[oa]s?\b|duplicad[oa]s?\b|permite\s+duplicar\b|bloqueo\b|bloquead[oa]s?\b|no\s+(?:se\s+)?(?:visualiza\w*|muestra\w*|indica\w*|permite\w*|env[ií]a\w*|llega\w*|carga\w*|funciona\w*)|solo\s+(?:visualiza|muestra)\b|se\s+refleja\s+pendiente\b|queda\s+pre\s*registrad[oa]s?\b|url\s+inactiva\b)/i
 
 export function classifyClickUpTaskType(typeOrRow) {
   let rowObj = null
@@ -802,11 +815,12 @@ export function classifyClickUpTaskType(typeOrRow) {
   const normalized = normalizeClickUpVocabularyKey(rawType)
 
   // ==========================================================================
-  // NIVEL 1: Columna explícita de Tipo de Tarea (`Task Type` no vacía)
-  // Orden estricto: 1° Bugs -> 2° Épicas -> 3° Historias de Usuario
+  // NIVEL 1: Columna explícita de Tipo de Tarea (`Task Type` / `Type` no vacía)
+  // Respeta estrictamente el valor oficial de ClickUp (`Error`, `Bug`, `Milestone`,
+  // `Historia de Usuario`, `Task`).
   // ==========================================================================
   if (normalized) {
-    // 1.1 Primero Bugs / Errores (evita intercepción por heurísticas de título)
+    // 1.1 Bugs / Errores explícitos
     if (
       BUG_TASK_TYPE_VALUES.has(normalized) ||
       /\b(?:error|errores|bug|bugs|defecto|defectos|fallo|fallos|incidencia|incidencias)\b/i.test(
@@ -816,21 +830,26 @@ export function classifyClickUpTaskType(typeOrRow) {
       return CLICKUP_TASK_TYPE_CATALOG[TASK_TYPE_KEYS.BUG]
     }
 
-    // 1.2 Segundo Épicas / Contenedores estructurales
+    // 1.2 Épicas / Milestones estructurales
     if (EPIC_TASK_TYPE_VALUES.has(normalized)) {
       return CLICKUP_TASK_TYPE_CATALOG[TASK_TYPE_KEYS.EPIC]
     }
 
-    // 1.3 Tercero Historias de Usuario (HUs)
+    // 1.3 Historias de Usuario (HUs)
     if (USER_STORY_TASK_TYPE_VALUES.has(normalized) || normalized.startsWith('historia de usu')) {
       return CLICKUP_TASK_TYPE_CATALOG[TASK_TYPE_KEYS.USER_STORY]
+    }
+
+    // 1.4 Tarea general explícita (`Task` / `Tarea`)
+    if (GENERAL_TASK_TYPE_VALUES.has(normalized)) {
+      return CLICKUP_TASK_TYPE_CATALOG[TASK_TYPE_KEYS.TASK]
     }
   }
 
   // ==========================================================================
   // NIVEL 2: Heurísticas de respaldo por `Task Name` y `tags`
-  // (cuando la columna `Task Type` viene vacía o con valor genérico no tipificado)
-  // Orden estricto: 1° Épica -> 2° Historia de Usuario -> 3° Bug (explícito o patrón QA)
+  // (cuando `Type` viene vacío en exportaciones de "Solo columnas visibles")
+  // Orden estricto: 1° Épica -> 2° Historia de Usuario -> 3° Bug (con salvaguarda NO-Bug)
   // ==========================================================================
   if (rowObj) {
     const taskTitle = String(
@@ -847,29 +866,33 @@ export function classifyClickUpTaskType(typeOrRow) {
       return CLICKUP_TASK_TYPE_CATALOG[TASK_TYPE_KEYS.USER_STORY]
     }
 
-    // 2.3 Tercero Heurística de Bug (palabras explícitas de defecto o patrón QA de módulo/síntoma)
-    // Salvaguarda: títulos que ARRANCAN con un verbo de revisión/análisis/definición describen
-    // trabajo de investigación o estandarización (ej. "Revisión de error en formateo de montos"),
-    // no un defecto reportado; la mención de "error" en ellos no los convierte en Bug.
-    // (Un Task Type explícito 'Error'/'Bug' o una etiqueta de defecto siguen prevaleciendo.)
-    const normalizedTitle = taskTitle.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    const isNonDefectWorkTitle = NON_DEFECT_TITLE_LEADING_WORD_RE.test(normalizedTitle)
+    // 2.3 Tercero Heurística de Bug con Salvaguarda de NO-Bug:
+    // Ninguna tarea que inicie con verbos de análisis o desarrollo (ni directamente ni
+    // inmediatamente después de un prefijo de módulo) se clasifica como Bug por título.
+    const qaModuleMatch = taskTitle.match(QA_MODULE_PREFIX_RE)
+    let unwrappedAfterModule = qaModuleMatch ? qaModuleMatch[2].trim() : ''
+    while (unwrappedAfterModule) {
+      const nestedMatch = unwrappedAfterModule.match(QA_MODULE_PREFIX_RE)
+      if (!nestedMatch) break
+      unwrappedAfterModule = nestedMatch[2].trim()
+    }
+
+    const startsWithNonDefectVerb = NON_DEFECT_LEADING_VERB_RE.test(taskTitle)
+    const afterModuleStartsWithNonDefectVerb = Boolean(
+      qaModuleMatch &&
+        (NON_DEFECT_LEADING_VERB_RE.test(qaModuleMatch[2].trim()) ||
+          (unwrappedAfterModule && NON_DEFECT_LEADING_VERB_RE.test(unwrappedAfterModule)))
+    )
+    const isNonDefectWorkTitle = startsWithNonDefectVerb || afterModuleStartsWithNonDefectVerb
 
     const hasExplicitDefectWord =
       !isNonDefectWorkTitle &&
       /\b(?:bug|bugs|error|errores|defecto|defectos|falla|fallas|fallo|fallos|incidencia|incidencias|hotfix)\b/i.test(
         taskTitle
       )
-    const hasQaModulePrefix =
-      !isNonDefectWorkTitle &&
-      /^(?:perfil|trade|retiro|seguridad|registro\s+usuario|notificaciones|env[ií]os\s+de\s+epic)\s*[-–—:]/i.test(
-        taskTitle
-      )
+    const hasQaModulePrefix = Boolean(qaModuleMatch) && !isNonDefectWorkTitle
     const hasNegativeBugSymptom =
-      !isNonDefectWorkTitle &&
-      /\b(?:no\s+se\s+visualiza[n]?|no\s+permite|no\s+env[ií]a|no\s+llega|url\s+inactiva)\b/i.test(
-        taskTitle
-      )
+      !isNonDefectWorkTitle && NEGATIVE_BUG_SYMPTOM_RE.test(taskTitle)
 
     if (hasExplicitDefectWord || hasQaModulePrefix || hasNegativeBugSymptom) {
       return CLICKUP_TASK_TYPE_CATALOG[TASK_TYPE_KEYS.BUG]

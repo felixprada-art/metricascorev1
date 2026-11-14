@@ -424,7 +424,16 @@ export function enrichRowsWithHierarchy(rows, options = {}) {
   // ==========================================================================
   // DIAGNÓSTICO E HIGIENE DE ALCANCE POR SPRINT (SIN DESCARTAR NINGUNA FILA)
   // ==========================================================================
-  const targetSprint = options.targetSprintName || options.sprintName || ''
+  const rawTargetSprint = options.targetSprintName || options.sprintName || ''
+  const datasetHasSprintOrContainerCols = out.some(
+    (r) =>
+      r &&
+      typeof r === 'object' &&
+      (hasMeaningfulValue(r['Sprints'] ?? r.sprints) ||
+        hasMeaningfulValue(r['List'] ?? r.list) ||
+        hasMeaningfulValue(r['Folder'] ?? r.folder))
+  )
+  const targetSprint = datasetHasSprintOrContainerCols ? rawTargetSprint : ''
 
   for (const row of out) {
     if (!row || typeof row !== 'object') continue

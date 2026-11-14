@@ -94,6 +94,8 @@ const hydratedCsvBundle = ref(null)
 const parsedSprintHeaderMeta = ref(null)
 /** Nombre de respaldo autocompletado cuando el CSV no trae columna 'Sprints', 'List' ni 'Folder' */
 const fallbackCsvSprintName = ref('')
+/** Indica si el CSV cargado no incluye la columna 'tags' (nota informativa no bloqueante) */
+const csvMissingTagsColumn = ref(false)
 /** ID determinista generado al abrir el modal para enlazar 1:1 el caché del Worker con el Sprint creado */
 const draftSprintId = ref('')
 /** Bandera para saber si el Sprint finalmente se guardó y evitar purgar su caché al cerrar el modal */
@@ -493,6 +495,7 @@ function discardUnsavedDraftDataset() {
   hydratedCsvBundle.value = null
   parsedSprintHeaderMeta.value = null
   fallbackCsvSprintName.value = ''
+  csvMissingTagsColumn.value = false
   uploadedCsvFileName.value = ''
   csvUploadError.value = ''
   isDraggingCsv.value = false
@@ -510,6 +513,7 @@ watch(
       hydratedCsvBundle.value = null
       parsedSprintHeaderMeta.value = null
       fallbackCsvSprintName.value = ''
+      csvMissingTagsColumn.value = false
       isDraggingCsv.value = false
       isProcessingCsv.value = false
       wasSavedSuccessfully.value = false
@@ -621,6 +625,20 @@ async function processCsvFileWithWorker(file) {
 
     hydratedCsvBundle.value = workerResult
     uploadedCsvFileName.value = file.name
+
+    // Detectar si el CSV cargado incluye o no la columna 'tags' (#24) para nota informativa no bloqueante
+    if (typeof workerResult.hasTagsColumn === 'boolean') {
+      csvMissingTagsColumn.value = !workerResult.hasTagsColumn
+    } else {
+      try {
+        const headerPreview = Papa.parse(rawCsvText, { header: true, preview: 1 })
+        const rawFields = Array.isArray(headerPreview?.meta?.fields) ? headerPreview.meta.fields : []
+        const foundTagsCol = rawFields.some((f) => String(f).trim().toLowerCase() === 'tags')
+        csvMissingTagsColumn.value = !foundTagsCol
+      } catch {
+        csvMissingTagsColumn.value = false
+      }
+    }
 
     // Extracción directa de Título y Fechas desde el string exacto de la columna 'Sprints' (#26)
     const exactSprintsColumnString = extractExactSprintsColumnString(
@@ -750,6 +768,7 @@ function removeUploadedCsv() {
   hydratedCsvBundle.value = null
   parsedSprintHeaderMeta.value = null
   fallbackCsvSprintName.value = ''
+  csvMissingTagsColumn.value = false
   uploadedCsvFileName.value = ''
   csvUploadError.value = ''
 }
@@ -1117,6 +1136,17 @@ function handleDelete() {
                   class="shrink-0 rounded-lg border border-[#BBF900]/35 bg-[#BBF900]/10 px-2.5 py-1 text-[10px] font-mono font-bold text-[#BBF900]"
                 >
                   ✓ Autocompletado
+                </span>
+              </div>
+
+              <!-- Nota informativa no bloqueante si el CSV no incluye columna 'tags' -->
+              <div
+                v-if="csvMissingTagsColumn"
+                class="rounded-xl border border-slate-700/80 bg-[#090d14]/75 px-3.5 py-2 flex items-center gap-2 text-[11px] text-slate-300"
+              >
+                <AlertCircle class="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" />
+                <span>
+                  Nota informativa: Este archivo no incluye la columna <strong class="font-mono text-[#00E5FF]">tags</strong>, por lo que no trae etiquetas de versión.
                 </span>
               </div>
             </div>

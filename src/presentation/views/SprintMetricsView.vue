@@ -782,12 +782,29 @@ const k02 = computed(() => {
           : { label: '▲ ATENCIÓN', cls: 'bg-amber-400/15 border-amber-400/40 text-amber-300' }
 
     const pipe = d.bugsPipeline || {}
+    const taskBuckets = pipe.tasks || pipe.tasksByStage || {}
     const approvedBugs = pipe.approvedCount ?? pipe.approved ?? d.resolvedBugsCount ?? 0
     const qaQueueBugs = pipe.qaQueueCount ?? pipe.qaQueue ?? 0
+    const prApprovedBugs = pipe.prApprovedCount ?? 0
+    const codeReviewBugs = pipe.codeReviewCount ?? 0
+    const qaReviewBugs = qaQueueBugs + prApprovedBugs + codeReviewBugs
+    const inProgressBugs = pipe.inProgressCount ?? 0
     const rejectedBugs = pipe.rejectedCount ?? pipe.rejected ?? 0
+    const blockedBugs = pipe.blockedCount ?? 0
+    const pausedBugs = pipe.pausedCount ?? 0
     const backlogBugs = pipe.backlogCount ?? pipe.backlog ?? 0
-    const taskBuckets = pipe.tasks || pipe.tasksByStage || {}
+    const pausedColaBugs = pausedBugs + backlogBugs
     const byVersion = Array.isArray(pipe.byVersion) ? pipe.byVersion : []
+
+    const qaReviewTasks = [
+      ...(taskBuckets.qaQueue || []),
+      ...(taskBuckets.prApproved || []),
+      ...(taskBuckets.codeReview || [])
+    ]
+    const pausedColaTasks = [
+      ...(taskBuckets.paused || []),
+      ...(taskBuckets.backlog || [])
+    ]
 
     return {
       badgeLabel: sem.label,
@@ -808,10 +825,19 @@ const k02 = computed(() => {
       allTasks: taskBuckets.all || [],
       approvedCount: approvedBugs,
       approvedTasks: taskBuckets.approved || [],
+      qaReviewCount: qaReviewBugs,
+      qaReviewTasks,
       qaQueueCount: qaQueueBugs,
       qaQueueTasks: taskBuckets.qaQueue || [],
+      inProgressCount: inProgressBugs,
+      inProgressTasks: taskBuckets.inProgress || [],
       rejectedCount: rejectedBugs,
       rejectedTasks: taskBuckets.rejected || [],
+      blockedCount: blockedBugs,
+      blockedTasks: taskBuckets.blocked || [],
+      pausedColaCount: pausedColaBugs,
+      pausedColaTasks,
+      pausedCount: pausedBugs,
       backlogCount: backlogBugs,
       backlogTasks: taskBuckets.backlog || [],
       byVersion
@@ -837,10 +863,19 @@ const k02 = computed(() => {
     allTasks: [],
     approvedCount: 0,
     approvedTasks: [],
+    qaReviewCount: 0,
+    qaReviewTasks: [],
     qaQueueCount: 0,
     qaQueueTasks: [],
+    inProgressCount: 0,
+    inProgressTasks: [],
     rejectedCount: 0,
     rejectedTasks: [],
+    blockedCount: 0,
+    blockedTasks: [],
+    pausedColaCount: 0,
+    pausedColaTasks: [],
+    pausedCount: 0,
     backlogCount: 0,
     backlogTasks: [],
     byVersion: []
@@ -2151,8 +2186,8 @@ watch(
                   </div>
                 </div>
 
-                <!-- Desglose Clickeable por Estados Reales de Bugs -->
-                <div class="grid grid-cols-4 gap-2 text-center text-xs pt-1">
+                <!-- Desglose Clickeable por Estados Reales de Bugs (6 Cajas = 100% de Total Bugs) -->
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-center text-xs pt-1">
                   <button
                     type="button"
                     @click="openTaskModal({
@@ -2175,20 +2210,39 @@ watch(
                   <button
                     type="button"
                     @click="openTaskModal({
-                      title: 'Bugs en Cola / En QA',
-                      subtitle: `${k02.qaQueueCount} bugs en validación por QA`,
-                      badge: 'Bugs en QA',
-                      tasks: k02.qaQueueTasks
+                      title: 'Bugs en QA y Revisión Técnica',
+                      subtitle: `${k02.qaReviewCount} bugs en validación QA, PR aprobado o revisión de código`,
+                      badge: 'Bugs en QA / Rev.',
+                      tasks: k02.qaReviewTasks
                     })"
                     class="group rounded-xl bg-slate-900/90 border border-cyan-500/30 bg-cyan-500/5 p-2 text-center cursor-pointer hover:border-cyan-400 hover:bg-cyan-500/10 transition"
-                    title="Ver bugs en validación en ClickUp"
+                    title="Ver bugs en QA / Revisión en ClickUp"
                   >
                     <div class="flex items-center justify-center gap-0.5">
-                      <span class="text-[9px] sm:text-[10px] text-cyan-300 block font-bold uppercase tracking-wider whitespace-nowrap">EN QA</span>
+                      <span class="text-[9px] sm:text-[10px] text-cyan-300 block font-bold uppercase tracking-wider whitespace-nowrap">EN QA / REV.</span>
                       <ArrowUpRight class="h-2.5 w-2.5 text-[#00E5FF] opacity-60 group-hover:opacity-100" />
                     </div>
-                    <strong class="font-mono text-base text-[#00E5FF] block my-0.5">{{ k02.qaQueueCount }}</strong>
-                    <span class="text-[10px] text-cyan-300/80 block whitespace-nowrap">En pruebas</span>
+                    <strong class="font-mono text-base text-[#00E5FF] block my-0.5">{{ k02.qaReviewCount }}</strong>
+                    <span class="text-[10px] text-cyan-300/80 block whitespace-nowrap">En validación</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    @click="openTaskModal({
+                      title: 'Bugs en Progreso (En Desarrollo)',
+                      subtitle: `${k02.inProgressCount} bugs actualmente en corrección por desarrollo`,
+                      badge: 'Bugs en Progreso',
+                      tasks: k02.inProgressTasks
+                    })"
+                    class="group rounded-xl bg-slate-900/90 border border-[#0090FF]/35 bg-[#0090FF]/[0.07] p-2 text-center cursor-pointer hover:border-[#0090FF] hover:bg-[#0090FF]/15 transition"
+                    title="Ver bugs en progreso en ClickUp"
+                  >
+                    <div class="flex items-center justify-center gap-0.5">
+                      <span class="text-[9px] sm:text-[10px] text-sky-300 block font-bold uppercase tracking-wider whitespace-nowrap">EN PROGRESO</span>
+                      <ArrowUpRight class="h-2.5 w-2.5 text-[#38BDF8] opacity-60 group-hover:opacity-100" />
+                    </div>
+                    <strong class="font-mono text-base text-[#38BDF8] block my-0.5">{{ k02.inProgressCount }}</strong>
+                    <span class="text-[10px] text-sky-300/80 block whitespace-nowrap">En corrección</span>
                   </button>
 
                   <button
@@ -2213,20 +2267,39 @@ watch(
                   <button
                     type="button"
                     @click="openTaskModal({
-                      title: 'Bugs en Backlog / Por Hacer',
-                      subtitle: `${k02.backlogCount} bugs pendientes de atención`,
-                      badge: 'Bugs Backlog',
-                      tasks: k02.backlogTasks
+                      title: 'Bugs Bloqueados',
+                      subtitle: `${k02.blockedCount} bugs con impedimento activo reportado`,
+                      badge: 'Bugs Bloqueados',
+                      tasks: k02.blockedTasks
                     })"
-                    class="group rounded-xl bg-slate-900/90 border border-slate-800 p-2 text-center cursor-pointer hover:border-slate-700 hover:bg-slate-800/50 transition"
-                    title="Ver bugs en backlog en ClickUp"
+                    class="group rounded-xl bg-slate-900/90 border border-[#FF2E54]/40 bg-[#FF2E54]/[0.07] p-2 text-center cursor-pointer hover:border-[#FF2E54] hover:bg-[#FF2E54]/15 transition"
+                    title="Ver bugs bloqueados en ClickUp"
                   >
                     <div class="flex items-center justify-center gap-0.5">
-                      <span class="text-[9px] sm:text-[10px] text-slate-400 block font-bold uppercase tracking-wider whitespace-nowrap">POR HACER</span>
+                      <span class="text-[9px] sm:text-[10px] text-[#FF2E54] block font-bold uppercase tracking-wider whitespace-nowrap">BLOQUEADOS</span>
+                      <ArrowUpRight class="h-2.5 w-2.5 text-[#FF2E54] opacity-60 group-hover:opacity-100" />
+                    </div>
+                    <strong class="font-mono text-base text-[#FF2E54] block my-0.5">{{ k02.blockedCount }}</strong>
+                    <span class="text-[10px] text-rose-300/80 block whitespace-nowrap">Con bloqueo</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    @click="openTaskModal({
+                      title: 'Bugs Pausados y En Cola (Por Hacer)',
+                      subtitle: `${k02.pausedColaCount} bugs en pausa o pendientes de atención (${k02.pausedCount} pausados · ${k02.backlogCount} en cola)`,
+                      badge: 'Pausados / Cola',
+                      tasks: k02.pausedColaTasks
+                    })"
+                    class="group rounded-xl bg-slate-900/90 border border-slate-700/80 p-2 text-center cursor-pointer hover:border-slate-500 hover:bg-slate-800/60 transition"
+                    title="Ver bugs pausados o en cola en ClickUp"
+                  >
+                    <div class="flex items-center justify-center gap-0.5">
+                      <span class="text-[9px] sm:text-[10px] text-slate-300 block font-bold uppercase tracking-wider whitespace-nowrap">PAUSADOS / COLA</span>
                       <ArrowUpRight class="h-2.5 w-2.5 text-slate-400 opacity-60 group-hover:opacity-100" />
                     </div>
-                    <strong class="font-mono text-base text-slate-300 block my-0.5">{{ k02.backlogCount }}</strong>
-                    <span class="text-[10px] text-slate-400 block whitespace-nowrap">En cola</span>
+                    <strong class="font-mono text-base text-slate-200 block my-0.5">{{ k02.pausedColaCount }}</strong>
+                    <span class="text-[10px] text-slate-400 block whitespace-nowrap">En espera</span>
                   </button>
                 </div>
 
@@ -2239,7 +2312,7 @@ watch(
                     </span>
                     <span class="font-mono text-cyan-300 text-[10px]">{{ k02.byVersion.length }} {{ k02.byVersion.length === 1 ? 'Versión' : 'Versiones' }}</span>
                   </div>
-                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-[145px] overflow-y-auto pr-1 select-none">
+                  <div class="grid grid-cols-1 gap-1.5 max-h-[165px] overflow-y-auto pr-1 select-none">
                     <button
                       v-for="v in k02.byVersion"
                       :key="v.version"
@@ -2250,10 +2323,10 @@ watch(
                         badge: 'Versión App',
                         tasks: v.tasks
                       })"
-                      class="group flex items-center justify-between rounded-lg border border-[#00E5FF]/25 bg-[#00E5FF]/[0.06] hover:bg-[#00E5FF]/15 hover:border-[#00E5FF] px-2.5 py-1.5 text-[11px] font-mono transition cursor-pointer text-left"
+                      class="group flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#00E5FF]/25 bg-[#00E5FF]/[0.06] hover:bg-[#00E5FF]/15 hover:border-[#00E5FF] px-2.5 py-1.5 text-[11px] font-mono transition cursor-pointer text-left"
                       :title="`Ver ${v.total} ${v.total === 1 ? 'bug' : 'bugs'} de ${v.version} en ClickUp`"
                     >
-                      <div class="flex items-center gap-1.5 min-w-0 pr-1">
+                      <div class="flex flex-wrap items-center gap-1.5 min-w-0 pr-1">
                         <!-- Mini Badge de Plataforma -->
                         <span
                           v-if="v.platform === 'Android' || v.platform === 'Android & iOS'"
@@ -2279,7 +2352,7 @@ watch(
                           <span class="h-1 w-1 rounded-full bg-amber-400" />
                           SAE
                         </span>
-                        <span class="font-bold text-[#00E5FF] truncate" :title="v.version">{{ v.version }}</span>
+                        <span class="font-bold text-[#00E5FF] whitespace-normal break-words" :title="v.version">{{ v.version }}</span>
                       </div>
                       <div class="flex items-center gap-1 shrink-0 text-[10px]">
                         <span class="text-slate-300 font-semibold">{{ v.total }} {{ v.total === 1 ? 'bug' : 'bugs' }}</span>

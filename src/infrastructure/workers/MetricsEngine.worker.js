@@ -168,6 +168,7 @@ async function processRawCsvFullPipeline(
     sprintId: metricsReport.sprintId,
     sprintName: metricsReport.sprintName,
     detectedSprintName,
+    hasTagsColumn: Boolean(ingestedPayload.hasTagsColumn),
     rowCount: prunedRows.length,
     prunedRows,
     schemaCatalog,

@@ -406,11 +406,30 @@ export function sanitizeAndPruneClickUpRow(rawRow) {
   sanitizedRow.clickupUrl =
     sanitizedRow.clickupUrl || buildClickUpTaskUrl(taskId)
 
-  // Extracción de Versión de la Aplicación (para Bugs / Errores y tickets del Sprint)
+  // Extracción de Versión de la Aplicación y Plataforma (antes de podar textos pesados)
   const versionInfo = extractAppVersions(sanitizedRow)
-  sanitizedRow.appVersions = versionInfo.appVersions
-  sanitizedRow.versionLabel = versionInfo.versionLabel
-  sanitizedRow.platform = extractTaskPlatform(sanitizedRow)
+  const preservedVersions = Array.isArray(rawRow.appVersions)
+    ? rawRow.appVersions.filter(Boolean)
+    : []
+  sanitizedRow.appVersions =
+    versionInfo.appVersions.length > 0 ? versionInfo.appVersions : preservedVersions
+  sanitizedRow.versionLabel =
+    versionInfo.versionLabel || rawRow.versionLabel || sanitizedRow.appVersions[0] || null
+  sanitizedRow.platform = extractTaskPlatform(sanitizedRow) || rawRow.platform || null
+
+  // Eliminar textos pesados ('Task Content' / 'content' y 'Latest Comment' / 'comment')
+  // tras extraer versión y plataforma para no inflar localStorage ni Firestore
+  for (const existingKey of Object.keys(sanitizedRow)) {
+    const lowerKey = existingKey.toLowerCase()
+    if (
+      lowerKey === 'task content' ||
+      lowerKey === 'content' ||
+      lowerKey === 'latest comment' ||
+      lowerKey === 'comment'
+    ) {
+      delete sanitizedRow[existingKey]
+    }
+  }
 
   return sanitizedRow
 }
@@ -944,10 +963,20 @@ function processParsedCsvResult(parsedResult, options = {}) {
   const hierarchyRows = enrichRowsWithHierarchy(prunedRows, { targetSprintName: detectedSprintName })
   prunedRows.splice(0, prunedRows.length, ...hierarchyRows)
 
-  // 5. Filtrar columnas excluidas de los metadatos de cabecera
-  const cleanColumns = integrity.columns.filter(
-    (col) => col && !EXCLUDED_DOMAIN_COLUMNS.includes(col)
+  // 5. Filtrar columnas excluidas y textos pesados podados de los metadatos de cabecera
+  const hasTagsColumn = integrity.columns.some(
+    (col) => col && sanitizeCsvHeaderName(col).toLowerCase() === 'tags'
   )
+  const cleanColumns = integrity.columns.filter((col) => {
+    if (!col || EXCLUDED_DOMAIN_COLUMNS.includes(col)) return false
+    const lower = sanitizeCsvHeaderName(col).toLowerCase()
+    return (
+      lower !== 'task content' &&
+      lower !== 'content' &&
+      lower !== 'latest comment' &&
+      lower !== 'comment'
+    )
+  })
 
   // Ensure canonical 'tags' column name is reflected if present in lowercase/uppercase variant
   const normalizedColumns = Array.from(
@@ -958,6 +987,7 @@ function processParsedCsvResult(parsedResult, options = {}) {
     prunedRows,
     detectedSprintName,
     columns: normalizedColumns,
+    hasTagsColumn,
     rowCount: prunedRows.length,
   }
 }
@@ -966,6 +996,9 @@ function processParsedCsvResult(parsedResult, options = {}) {
  * Re-procesa en caliente las filas de un Sprint ya existente en localStorage o Firestore,
  * limpiando propiedades sintéticas congeladas y re-ejecutando la sanitización,
  * inyección de Sprint y jerarquía de 2 fases con las reglas vigentes de código.
+ * Preserva intactos `appVersions`, `versionLabel`, `platform` y todas las columnas
+ * operativas (`Task Type`, `tags`, `Complejidad`, `Aprobador MR`, `Fecha de Fin (DES)`,
+ * `Sprints`, `Status`, `Assignee`).
  *
  * @param {Array<Object>} storedRows - Filas previamente almacenadas del Sprint
  * @param {Object} [options={}] - Opciones (`targetSprintName`, `sprintName`)
@@ -1003,17 +1036,38 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
     delete clone.clickupPath
 
     const sanitized = sanitizeAndPruneClickUpRow(clone)
+
+    // Garantizar preservación explícita de metadatos extraídos si provenían de textos ya podados
+    if (
+      (!Array.isArray(sanitized.appVersions) || sanitized.appVersions.length === 0) &&
+      Array.isArray(raw.appVersions) &&
+      raw.appVersions.length > 0
+    ) {
+      sanitized.appVersions = [...raw.appVersions]
+    }
+    if (!sanitized.versionLabel && raw.versionLabel) {
+      sanitized.versionLabel = raw.versionLabel
+    }
+    if (!sanitized.platform && raw.platform) {
+      sanitized.platform = raw.platform
+    }
+
     cleanedRows.push(sanitized)
   }
 
   if (cleanedRows.length === 0) return []
 
-  const injectionResult = injectSprintIntoEmptyRows(cleanedRows, options)
-  const detectedSprintName =
-    options?.targetSprintName ||
-    options?.sprintName ||
-    injectionResult.dominantSprintName ||
-    extractSprintNameFromClickUpRows(cleanedRows)
+  const hasExplicitSprintValues = cleanedRows.some(
+    (r) => !isSprintValueEmpty(r['Sprints'] ?? r['Sprint'] ?? r['sprints'])
+  )
+  const sprintOptions = hasExplicitSprintValues ? options : {}
+  const injectionResult = injectSprintIntoEmptyRows(cleanedRows, sprintOptions)
+  const detectedSprintName = hasExplicitSprintValues
+    ? options?.targetSprintName ||
+      options?.sprintName ||
+      injectionResult.dominantSprintName ||
+      extractSprintNameFromClickUpRows(cleanedRows)
+    : extractSprintNameFromClickUpRows(cleanedRows)
 
   return enrichRowsWithHierarchy(cleanedRows, { targetSprintName: detectedSprintName })
 }
@@ -1177,6 +1231,17 @@ export function reconcileAndMergeWeeklyCsvRows(
       const mergedTask = {
         ...existingTask,
         ...cleanIncoming,
+        'Task Type': cleanIncoming['Task Type'] || existingTask['Task Type'] || '',
+        tags:
+          Array.isArray(cleanIncoming.tags) && cleanIncoming.tags.length > 0
+            ? cleanIncoming.tags
+            : existingTask.tags || [],
+        appVersions:
+          Array.isArray(cleanIncoming.appVersions) && cleanIncoming.appVersions.length > 0
+            ? cleanIncoming.appVersions
+            : existingTask.appVersions || [],
+        versionLabel: cleanIncoming.versionLabel || existingTask.versionLabel || null,
+        platform: cleanIncoming.platform || existingTask.platform || null,
         clickupUrl: cleanIncoming.clickupUrl || existingTask.clickupUrl || buildClickUpTaskUrl(cleanIncoming['Task ID'] || existingTask['Task ID']),
         previousStatus: baselineStatus || null,
         statusChangedOnUpdate: hasStatusChanged,
@@ -1212,8 +1277,11 @@ export function reconcileAndMergeWeeklyCsvRows(
 
 export const CsvIngestionAdapter = Object.freeze({
   parseAndPruneCsv,
+  reprocessStoredSprintRows,
   reconcileAndMergeWeeklyCsvRows,
   sanitizeAndPruneClickUpRow,
+  extractAppVersions,
+  extractTaskPlatform,
   normalizeTagsToTokenArray,
   cleanBracketedClickUpText,
   buildClickUpTaskUrl,

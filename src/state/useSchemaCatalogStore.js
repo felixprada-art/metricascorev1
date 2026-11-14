@@ -253,6 +253,15 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
             prunedRows: reprocessedRows,
             detectedSprintName: decompressed.sprintName,
           })
+          const refreshedUtf16 =
+            compressForLocalCache({
+              sprintId: cleanId,
+              sprintName: decompressed.sprintName || reprofiled.detectedSprintName || cleanId,
+              prunedRows: reprofiled.prunedRows,
+              newlyDetectedColumns: reprofiled.newlyDetectedColumns,
+            }) || cachedUtf16
+          safeWriteLocalStorage(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${cleanId}`, refreshedUtf16)
+
           const hydratedRecord = Object.freeze({
             sprintId: cleanId,
             sprintName:
@@ -264,7 +273,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
             groupedFieldsForUi: reprofiled.groupedFieldsForUi,
             newlyDetectedColumns: reprofiled.newlyDetectedColumns,
             reconciliationAudit: null,
-            compression: { localCacheUtf16: cachedUtf16 },
+            compression: { localCacheUtf16: refreshedUtf16 },
             updatedAt: new Date().toISOString(),
           })
 
