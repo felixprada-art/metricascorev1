@@ -237,6 +237,12 @@ export class FirestorePortfolioRepository {
    * @returns {Function} Función para cancelar la suscripción (unsubscribe)
    */
   subscribeToAreas(onUpdate, onError) {
+    if (!db) {
+      if (typeof onError === 'function') {
+        onError(new Error('Firestore no está configurado en el ambiente actual.'))
+      }
+      return () => {}
+    }
     const colRef = collection(db, AREAS_COLLECTION)
 
     return onSnapshot(
@@ -502,6 +508,12 @@ export class FirestorePortfolioRepository {
    * @returns {Function} Función para cancelar la suscripción (unsubscribe)
    */
   subscribeToProjects(onUpdate, onError) {
+    if (!db) {
+      if (typeof onError === 'function') {
+        onError(new Error('Firestore no está configurado en el ambiente actual.'))
+      }
+      return () => {}
+    }
     const colRef = collection(db, SQUADS_COLLECTION)
 
     return onSnapshot(
@@ -743,6 +755,10 @@ export class FirestorePortfolioRepository {
    * @returns {Function} Unsubscribe
    */
   subscribeToUsers(onUpdate, onError) {
+    if (!db) {
+      if (typeof onError === 'function') onError(new Error('Firestore no configurado.'))
+      return () => {}
+    }
     const colRef = collection(db, USERS_COLLECTION)
     return onSnapshot(
       colRef,
@@ -840,6 +856,10 @@ export class FirestorePortfolioRepository {
    * Suscripción en tiempo real a la colección de roles/especialidades.
    */
   subscribeToRoles(onUpdate, onError) {
+    if (!db) {
+      if (typeof onError === 'function') onError(new Error('Firestore no configurado.'))
+      return () => {}
+    }
     const colRef = collection(db, ROLES_COLLECTION)
     return onSnapshot(
       colRef,
@@ -901,6 +921,10 @@ export class FirestorePortfolioRepository {
   // ==========================================================================
 
   subscribeToSprints(onUpdate, onError) {
+    if (!db) {
+      if (typeof onError === 'function') onError(new Error('Firestore no configurado.'))
+      return () => {}
+    }
     const colRef = collection(db, SPRINTS_COLLECTION)
     return onSnapshot(
       colRef,

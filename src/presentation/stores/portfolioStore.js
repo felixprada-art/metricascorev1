@@ -299,6 +299,7 @@ export const usePortfolioStore = defineStore('portfolio', () => {
       },
       (err) => {
         console.warn('Error en listener en tiempo real de proyectos:', err)
+        unsubscribeProjects = null
         loading.value = false
         if (!projects.value || projects.value.length === 0) {
           error.value = 'Error al sincronizar proyectos en tiempo real.'

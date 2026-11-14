@@ -1,5 +1,7 @@
 {
   "projects": {
-    "default": "metricasv2"
+    "default": "metricasv2",
+    "prod": "metricasv2",
+    "dev": "metricasv2-dev"
   }
 }

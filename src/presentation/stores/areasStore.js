@@ -375,6 +375,7 @@ export const useAreasStore = defineStore('areas', () => {
       },
       (err) => {
         console.warn('Error en listener en tiempo real de áreas:', err)
+        unsubscribeAreas = null
         loading.value = false
         if (!areas.value || areas.value.length === 0) {
           error.value = 'Error al sincronizar con Firebase en tiempo real.'

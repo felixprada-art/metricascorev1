@@ -1,16 +1,35 @@
 // Decompress and inspect rows for the 3 Backend sprints
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, doc, getDoc } from 'firebase/firestore';
 import LZString from 'lz-string';
 
-const firebaseConfig = {
-  apiKey: "AIzaSyDpIobSilYVvlVYvZ4bG9yyIlY_xpCjy8M",
-  authDomain: "metricasv2.firebaseapp.com",
-  projectId: "metricasv2",
-  storageBucket: "metricasv2.firebasestorage.app",
-  messagingSenderId: "307909653801",
-  appId: "1:307909653801:web:4b436ca5db3bfd9f217338"
-};
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+function loadEnvConfig() {
+  const envVars = { ...process.env };
+  for (const file of ['.env', '.env.production', '.env.local']) {
+    const full = path.resolve(__dirname, '..', file);
+    if (!fs.existsSync(full)) continue;
+    for (const line of fs.readFileSync(full, 'utf8').split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t || t.startsWith('#') || !t.includes('=')) continue;
+      const idx = t.indexOf('=');
+      envVars[t.slice(0, idx).trim()] = t.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '');
+    }
+  }
+  return {
+    apiKey: envVars.VITE_FIREBASE_API_KEY,
+    authDomain: envVars.VITE_FIREBASE_AUTH_DOMAIN,
+    projectId: envVars.VITE_FIREBASE_PROJECT_ID,
+    storageBucket: envVars.VITE_FIREBASE_STORAGE_BUCKET,
+    messagingSenderId: envVars.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    appId: envVars.VITE_FIREBASE_APP_ID
+  };
+}
+
+const firebaseConfig = loadEnvConfig();
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);

@@ -289,6 +289,7 @@ export const useSprintsStore = defineStore('sprints', () => {
         },
         (err) => {
           console.warn('Firestore sprints fallback to local:', err)
+          unsubscribeSprints = null
         }
       )
     } catch (e) {

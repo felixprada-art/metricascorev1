@@ -3,14 +3,17 @@
  * Servicio de Infraestructura: clientSessionHygiene.js
  * Capa: Infrastructure / Storage & Environment Hygiene
  * Descripción:
- *   Garantiza que ningún navegador herede sesiones de desarrollo, tokens
- *   caducados ni datos transaccionales residuales (`localStorage` /
- *   `sessionStorage`) cuando:
- *     1. Cambia el entorno de ejecución (`development` <-> `production`), el
- *        origen (`localhost` <-> Firebase Hosting), el `projectId` de Firebase
- *        o la época de despliegue (`PROD_RELEASE_EPOCH`).
- *     2. Ocurre un cierre de sesión manual o un cierre de sesión forzado
- *        (cuenta bloqueada, eliminada de `epic_users_registry` o sesión inválida).
+ *   Garantiza higiene estricta de sesión y separación de ambientes (`development` /
+ *   `staging` vs `production`):
+ *     1. En el arranque (`enforceEnvironmentHygieneOnBoot`): si cambia `VITE_APP_ENV`,
+ *        el `projectId` de Firebase, el origen HTTP o `PROD_RELEASE_EPOCH`, purga
+ *        cachés heredadas para impedir contaminación entre ambientes.
+ *     2. En cierre de sesión ordinario (`purgeAuthSessionResidualsOnLogout`):
+ *        limpia únicamente tokens/estados residuales de sesión y OAuth en
+ *        `sessionStorage` y `localStorage`, preservando configuraciones globales
+ *        y sprints válidos almacenados.
+ *     3. En invalidación forzada (`purgeClientSessionAndTransactionalCache`):
+ *        ejecuta barrido completo cuando una cuenta es bloqueada o revocada.
  * ============================================================================
  */
 
@@ -32,29 +35,47 @@ export const PROD_RELEASE_EPOCH =
 export const ACTIVE_CORPORATE_SESSION_KEY = 'epic_v1_active_corporate_session'
 
 /**
- * Prefijos de claves de la aplicación y de Firebase Auth en almacenamiento web.
+ * Prefijos completos de almacenamiento de EPIC y Firebase (usados solo al cambiar de ambiente
+ * o invalidar forzosamente una cuenta bloqueada/revocada).
  */
 const EPIC_STORAGE_PREFIXES = Object.freeze([
   'epic_',
   'firebase:authUser:',
   'firebase:host:',
+  'firebase:pendingRedirect:',
+  'firebase:redirectUser:',
+  'firebase:persistence:',
 ])
 
 /**
- * Claves de preferencias puramente visuales de interfaz que pueden preservarse
- * durante un cierre de sesión ordinario (ej. ancho colapsado del sidebar), pero
- * que SÍ se purgan ante un cambio completo de entorno.
+ * Prefijos exclusivos de tokens/sesión de Firebase Auth y OAuth que deben limpiarse
+ * en un `logout` limpio sin corromper configuraciones globales ni sprints válidos.
+ */
+const AUTH_RESIDUAL_STORAGE_PREFIXES = Object.freeze([
+  'firebase:authUser:',
+  'firebase:pendingRedirect:',
+  'firebase:redirectUser:',
+  'firebase:persistence:',
+  'firebase:previous_websocket_failure',
+  'epic_auth_',
+  'oauth_',
+])
+
+/**
+ * Claves de preferencias puramente visuales de interfaz que se preservan.
  */
 const UI_PREFERENCE_KEYS = new Set(['epic_sidebar_collapsed_v1'])
 
 /**
- * Construye la huella determinista del entorno activo combinando modo de Vite,
- * proyecto de Firebase, origen HTTP y época de release.
+ * Construye la huella determinista del entorno activo combinando `VITE_APP_ENV`
+ * (con fallback a `import.meta.env.MODE`), `projectId` de Firebase, origen HTTP y época.
  *
  * @returns {string} Huella única del entorno actual
  */
 export function computeEnvironmentFingerprint() {
-  const mode = String(import.meta.env.MODE || 'production').trim()
+  const mode = String(
+    import.meta.env.VITE_APP_ENV || import.meta.env.MODE || 'production'
+  ).trim()
   const projectId = String(
     import.meta.env.VITE_FIREBASE_PROJECT_ID || 'metricas-default'
   ).trim()
@@ -67,17 +88,16 @@ export function computeEnvironmentFingerprint() {
 }
 
 /**
- * Elimina de un objeto `Storage` (`localStorage` o `sessionStorage`) todas las
- * entradas pertenecientes a EPIC o credenciales locales de Firebase.
+ * Elimina de un objeto `Storage` entradas que coincidan con una lista de prefijos.
  *
- * @param {Storage|undefined} storage - Almacenamiento objetivo
- * @param {Object} [options={}] - Opciones de filtrado
- * @param {boolean} [options.keepUiPreferences=false] - Conservar colapso del sidebar
- * @param {boolean} [options.keepEnvFingerprint=false] - Conservar huella de entorno
- * @returns {number} Cantidad de claves eliminadas
+ * @param {Storage|undefined} storage
+ * @param {ReadonlyArray<string>} prefixes
+ * @param {Object} [options={}]
+ * @returns {number}
  */
-function sweepEpicKeysFromStorage(
+function sweepPrefixesFromStorage(
   storage,
+  prefixes,
   { keepUiPreferences = false, keepEnvFingerprint = false } = {}
 ) {
   if (!storage) return 0
@@ -90,9 +110,7 @@ function sweepEpicKeysFromStorage(
     if (keepEnvFingerprint && key === ENV_FINGERPRINT_STORAGE_KEY) continue
     if (keepUiPreferences && UI_PREFERENCE_KEYS.has(key)) continue
 
-    const matchesPrefix = EPIC_STORAGE_PREFIXES.some((prefix) =>
-      key.startsWith(prefix)
-    )
+    const matchesPrefix = prefixes.some((prefix) => key.startsWith(prefix))
     if (matchesPrefix) {
       keysToRemove.push(key)
     }
@@ -107,9 +125,7 @@ function sweepEpicKeysFromStorage(
 
 /**
  * Verifica al arrancar la SPA (antes de montar Pinia y Vue Router) si el entorno,
- * origen o versión productiva cambió respecto a la última sesión del navegador.
- * Si detecta discrepancia (p. ej. paso de desarrollo a producción), purga
- * `localStorage` y `sessionStorage` para evitar heredar sesiones o cachés fake.
+ * `projectId`, origen o versión productiva cambió respecto a la última sesión.
  *
  * @returns {{ purged: boolean, previousFingerprint: string|null, currentFingerprint: string }}
  */
@@ -135,15 +151,13 @@ export function enforceEnvironmentHygieneOnBoot() {
       }
     }
 
-    // Cambio de entorno detectado (o primer arranque productivo limpio):
-    // barrer absolutamente todas las claves locales y de sesión de desarrollo.
-    sweepEpicKeysFromStorage(localStorage, {
+    sweepPrefixesFromStorage(localStorage, EPIC_STORAGE_PREFIXES, {
       keepUiPreferences: false,
       keepEnvFingerprint: false,
     })
 
     if (typeof sessionStorage !== 'undefined') {
-      sweepEpicKeysFromStorage(sessionStorage, {
+      sweepPrefixesFromStorage(sessionStorage, EPIC_STORAGE_PREFIXES, {
         keepUiPreferences: false,
         keepEnvFingerprint: false,
       })
@@ -167,12 +181,40 @@ export function enforceEnvironmentHygieneOnBoot() {
 }
 
 /**
- * Purga de forma inmediata la sesión corporativa activa y todas las cachés
- * transaccionales en `sessionStorage` y `localStorage` durante un cierre de
- * sesión manual o forzado.
+ * Limpieza quirúrgica para cierre de sesión (`logout`):
+ *   - Elimina `ACTIVE_CORPORATE_SESSION_KEY` y cualquier token residual de Firebase Auth /
+ *     OAuth en `sessionStorage` y `localStorage`.
+ *   - NO corrompe configuraciones globales (`epic_portfolio_*`, `epic_engineering_areas_*`,
+ *     `epic_sidebar_collapsed_v1`, `epic_v1_env_fingerprint`) ni borra sprints válidos.
+ */
+export function purgeAuthSessionResidualsOnLogout() {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(ACTIVE_CORPORATE_SESSION_KEY)
+      sweepPrefixesFromStorage(sessionStorage, AUTH_RESIDUAL_STORAGE_PREFIXES, {
+        keepUiPreferences: true,
+        keepEnvFingerprint: true,
+      })
+    }
+
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(ACTIVE_CORPORATE_SESSION_KEY)
+      sweepPrefixesFromStorage(localStorage, AUTH_RESIDUAL_STORAGE_PREFIXES, {
+        keepUiPreferences: true,
+        keepEnvFingerprint: true,
+      })
+    }
+  } catch {
+    // Tolerar navegadores con almacenamiento restringido
+  }
+}
+
+/**
+ * Purga completa de sesión y cachés transaccionales durante una invalidación forzada
+ * (cuenta bloqueada o revocada administrativamente).
  *
- * @param {Object} [options={}] - Configuración de limpieza
- * @param {boolean} [options.keepUiPreferences=true] - Conservar estado visual del sidebar
+ * @param {Object} [options={}]
+ * @param {boolean} [options.keepUiPreferences=true]
  */
 export function purgeClientSessionAndTransactionalCache({
   keepUiPreferences = true,
@@ -180,14 +222,14 @@ export function purgeClientSessionAndTransactionalCache({
   try {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(ACTIVE_CORPORATE_SESSION_KEY)
-      sweepEpicKeysFromStorage(sessionStorage, {
+      sweepPrefixesFromStorage(sessionStorage, EPIC_STORAGE_PREFIXES, {
         keepUiPreferences: false,
         keepEnvFingerprint: false,
       })
     }
 
     if (typeof localStorage !== 'undefined') {
-      sweepEpicKeysFromStorage(localStorage, {
+      sweepPrefixesFromStorage(localStorage, EPIC_STORAGE_PREFIXES, {
         keepUiPreferences,
         keepEnvFingerprint: true,
       })
@@ -196,4 +238,3 @@ export function purgeClientSessionAndTransactionalCache({
     // Tolerar navegadores con almacenamiento bloqueado
   }
 }
-

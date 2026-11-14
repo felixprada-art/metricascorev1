@@ -442,6 +442,17 @@ async function handleResendVerification() {
     passwordInput.value
   )
 }
+
+/**
+ * Inicia sesión determinista con Google Workspace (`@epicapp.io`) vía OAuth Popup.
+ */
+async function handleGoogleOAuthLogin() {
+  localValidationError.value = ''
+  const result = await authStore.loginCorporateUserWithGoogle()
+  if (result?.success) {
+    redirectAfterLogin()
+  }
+}
 </script>
 
 <template>
@@ -964,6 +975,44 @@ async function handleResendVerification() {
                     class="h-4 w-4 transition-transform duration-300 ease-in-out group-hover:translate-x-1"
                   />
                 </template>
+              </button>
+            </div>
+
+            <!-- Acceso Corporativo Unificado con Google OAuth (@epicapp.io) -->
+            <div v-if="activeMode !== 'recover'" class="pt-2 space-y-3">
+              <div class="relative flex items-center py-0.5">
+                <div class="flex-grow border-t border-white/10" />
+                <span class="mx-3 shrink-0 text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                  o acceso institucional OAuth
+                </span>
+                <div class="flex-grow border-t border-white/10" />
+              </div>
+
+              <button
+                type="button"
+                :disabled="isAuthSubmitting"
+                class="inline-flex w-full cursor-pointer items-center justify-center gap-2.5 rounded-full border border-white/15 bg-[#090c10] px-5 py-3 text-xs sm:text-sm font-medium text-slate-200 transition-all duration-200 hover:border-[#0090FF]/60 hover:bg-[#0090FF]/10 hover:text-white focus:ring-2 focus:ring-[#0090FF]/50 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                @click="handleGoogleOAuthLogin"
+              >
+                <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#EA4335"
+                    d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.2.8 3.9 1.5l2.7-2.6C16.9 3.3 14.7 2.4 12 2.4 6.7 2.4 2.4 6.7 2.4 12S6.7 21.6 12 21.6c6.9 0 9.1-4.8 9.1-7.3 0-.5-.1-.9-.1-1.3H12z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M3.5 7.3l3.2 2.4C7.6 7.4 9.6 6 12 6c1.9 0 3.2.8 3.9 1.5l2.7-2.6C16.9 3.3 14.7 2.4 12 2.4 8.3 2.4 5.1 4.5 3.5 7.3z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M12 21.6c2.6 0 4.8-.9 6.4-2.4l-3-2.5c-.8.6-1.9 1-3.4 1-3.9 0-5.2-2.6-5.5-3.8l-3.2 2.5c1.6 3.1 4.9 5.2 8.7 5.2z"
+                  />
+                  <path
+                    fill="#4285F4"
+                    d="M21.1 14.3c0-.5-.1-.9-.1-1.3H12v3.9h5.5c-.3 1.3-1.1 2.4-2.1 3.1l3 2.5c1.8-1.7 2.7-4.2 2.7-8.2z"
+                  />
+                </svg>
+                <span>Continuar con Google (@{{ ALLOWED_CORPORATE_DOMAIN }})</span>
               </button>
             </div>
           </form>

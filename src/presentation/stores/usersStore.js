@@ -298,6 +298,7 @@ export const useUsersStore = defineStore('users', () => {
         },
         (err) => {
           console.warn('Error en listener de usuarios:', err)
+          unsubscribeUsers = null
           loading.value = false
         }
       )
@@ -329,6 +330,7 @@ export const useUsersStore = defineStore('users', () => {
         },
         (err) => {
           console.warn('Error en listener de roles:', err)
+          unsubscribeRoles = null
         }
       )
     }

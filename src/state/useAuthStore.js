@@ -30,6 +30,7 @@ import {
   adminToggleBlockUser,
   fetchRegisteredCorporateUsers,
   loginWithForm,
+  loginWithGoogleOAuth,
   logoutFirebaseSession,
   recoverPassword,
   registerWithForm,
@@ -38,6 +39,7 @@ import {
 } from '../infrastructure/auth/FirebaseAuthAdapter.js'
 import {
   ACTIVE_CORPORATE_SESSION_KEY,
+  purgeAuthSessionResidualsOnLogout,
   purgeClientSessionAndTransactionalCache,
 } from '../infrastructure/storage/clientSessionHygiene.js'
 import { terminateMetricsWorker } from '../infrastructure/workers/MetricsWorkerClient.js'
@@ -210,6 +212,42 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
   }
 
   /**
+   * Inicia sesión corporativa determinista con Google OAuth (`@epicapp.io`).
+   *
+   * @returns {Promise<Object>} Resultado estructurado de `FirebaseAuthAdapter.loginWithGoogleOAuth`
+   */
+  async function loginCorporateUserWithGoogle() {
+    clearAuthMessages()
+    isAuthSubmitting.value = true
+
+    try {
+      const result = await loginWithGoogleOAuth()
+      lastAuthCode.value = result.code
+
+      if (!result.success) {
+        currentUser.value = null
+        isSuperAdmin.value = false
+        persistSessionSnapshot(null, false)
+        authErrorMessage.value = result.message
+        return result
+      }
+
+      currentUser.value = result.user
+      isSuperAdmin.value = Boolean(result.isSuperAdmin)
+      persistSessionSnapshot(result.user, result.isSuperAdmin)
+      authSuccessMessage.value = result.message
+      return result
+    } catch (error) {
+      const fallbackMsg =
+        error?.message || 'Error inesperado al autenticar con Google.'
+      authErrorMessage.value = fallbackMsg
+      throw error
+    } finally {
+      isAuthSubmitting.value = false
+    }
+  }
+
+  /**
    * Registra una nueva cuenta corporativa exclusiva `@epicapp.io` y despacha el
    * enlace oficial de verificación de correo.
    *
@@ -321,13 +359,22 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
   }
 
   /**
-   * Cierra la sesión activa tanto en Firebase Auth como en `localStorage`,
-   * `sessionStorage` y los stores de Pinia, liberando el Web Worker.
+   * Cierra la sesión activa ejecutando `await signOut(auth)` y limpiando
+   * tokens/estados residuales de sesión en `sessionStorage` y `localStorage`
+   * sin corromper configuraciones globales ni borrar sprints válidos.
    */
   async function logoutCorporateUser() {
     clearAuthMessages()
+    hasVerifiedBootSession = false
     await logoutFirebaseSession()
-    resetAllClientStoresAndStorage(true)
+
+    currentUser.value = null
+    isSuperAdmin.value = false
+    registeredUsers.value = []
+    isRegistryPinUnlocked.value = false
+    persistSessionSnapshot(null, false)
+    purgeAuthSessionResidualsOnLogout()
+    terminateMetricsWorker()
   }
 
   /**
@@ -559,6 +606,7 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     // Acciones de autenticación pública y superadmin silencioso
     clearAuthMessages,
     loginCorporateUser,
+    loginCorporateUserWithGoogle,
     registerCorporateUser,
     requestCorporatePasswordReset,
     resendCorporateVerificationEmail,

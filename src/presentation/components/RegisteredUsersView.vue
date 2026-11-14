@@ -34,6 +34,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
+  Database,
   Eye,
   EyeOff,
   KeyRound,
@@ -54,6 +55,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import Sidebar from './Sidebar.vue'
+import FirestoreMaintenanceModal from './FirestoreMaintenanceModal.vue'
 import epicLogo from '@/assets/epic-logo.png'
 import { useAuthStore } from '../../state/useAuthStore.js'
 import { useAreasStore } from '../stores/areasStore.js'
@@ -102,6 +104,7 @@ const selectedUserUid = ref(null)
 const isConfirmingPermanentDelete = ref(false)
 const activeAdminOperation = ref(null) // 'reset' | 'block' | 'delete' | null
 const modalFeedback = ref({ type: '', text: '' })
+const isFirestoreMaintenanceOpen = ref(false)
 
 /**
  * Lista blindada de cuentas corporativas: garantiza en capa de presentación que
@@ -490,6 +493,15 @@ function computeEmailInitials(email) {
 
         <!-- Controles Superiores cuando el panel está desbloqueado -->
         <div v-if="isRegistryPinUnlocked" class="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 transition-all hover:bg-emerald-500/20 hover:text-emerald-200"
+            @click="isFirestoreMaintenanceOpen = true"
+          >
+            <Database class="h-3.5 w-3.5" />
+            <span>Mantenimiento Firestore</span>
+          </button>
+
           <button
             type="button"
             :disabled="isRegistryLoading"
@@ -1145,5 +1157,11 @@ function computeEmailInitials(email) {
         </div>
       </Transition>
     </Teleport>
+
+    <!-- Modal Administrativo de Mantenimiento y Compactación Segura de Firestore (Dry-Run por defecto) -->
+    <FirestoreMaintenanceModal
+      v-if="isRegistryPinUnlocked"
+      v-model="isFirestoreMaintenanceOpen"
+    />
   </div>
 </template>

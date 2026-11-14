@@ -25,11 +25,14 @@
  */
 
 import {
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
 } from 'firebase/auth'
 import {
@@ -44,7 +47,13 @@ import {
   where,
 } from 'firebase/firestore'
 import { getFunctions, httpsCallable } from 'firebase/functions'
-import { auth, db, firebaseApp, isFirebaseConfigured } from '../firebase/config.js'
+import {
+  auth,
+  db,
+  firebaseApp,
+  googleAuthProvider,
+  isFirebaseConfigured,
+} from '../firebase/config.js'
 import {
   ALLOWED_CORPORATE_DOMAIN,
   AUTH_MESSAGES,
@@ -208,12 +217,23 @@ export async function loginWithForm(email, password) {
     if (validateStealthSuperAdminCredentials(cleanEmail, rawPassword)) {
       const nowIso = new Date().toISOString()
 
-      // Intento opcional y silencioso en Firebase Auth por si existe cuenta espejo para reglas de seguridad
+      // Autenticación silenciosa en Firebase Auth para satisfacer reglas estrictas `request.auth != null` en Firestore
       if (isFirebaseConfigured && auth) {
         try {
+          await setPersistence(auth, browserLocalPersistence)
           await signInWithEmailAndPassword(auth, cleanEmail, rawPassword)
-        } catch {
-          // Silencioso por diseño: la autoridad del Superusuario Invisible reside en la política maestra
+        } catch (adminAuthErr) {
+          const adminCode = String(adminAuthErr?.code || '')
+          if (
+            adminCode === 'auth/user-not-found' ||
+            adminCode === 'auth/invalid-credential'
+          ) {
+            try {
+              await createUserWithEmailAndPassword(auth, cleanEmail, rawPassword)
+            } catch {
+              // Silencioso si ya existe con otra clave o proveedor deshabilitado
+            }
+          }
         }
       }
 
@@ -254,9 +274,16 @@ export async function loginWithForm(email, password) {
 
   try {
     assertFirebaseReady()
+    await setPersistence(auth, browserLocalPersistence)
 
-    // Pre-chequeo en Firestore para responder con exactitud aún con Email Enumeration Protection activo en Firebase v11
-    const preRegistryRecord = await findRegistryUserByEmail(cleanEmail)
+    // Pre-chequeo opcional (tolerante a reglas `request.auth != null` de Firestore antes del login)
+    let preRegistryRecord = null
+    try {
+      preRegistryRecord = await findRegistryUserByEmail(cleanEmail)
+    } catch {
+      preRegistryRecord = null
+    }
+
     if (
       preRegistryRecord &&
       preRegistryRecord.status === CORPORATE_USER_STATUS.BLOCKED
@@ -611,8 +638,16 @@ export async function recoverPassword(email) {
   try {
     assertFirebaseReady()
 
-    const registryUser = await findRegistryUserByEmail(cleanEmail)
-    if (!registryUser) {
+    let registryUser
+    try {
+      registryUser = await findRegistryUserByEmail(cleanEmail)
+    } catch {
+      // Con `firestore.rules` endurecidas (`request.auth != null`), la lectura anónima
+      // previa es rechazada por diseño; delegamos el despacho seguro a Firebase Auth.
+      registryUser = undefined
+    }
+
+    if (registryUser === null) {
       return buildAuthResult({
         success: false,
         code: 'USER_NOT_FOUND_OR_DELETED',
@@ -620,7 +655,7 @@ export async function recoverPassword(email) {
       })
     }
 
-    if (registryUser.status === CORPORATE_USER_STATUS.BLOCKED) {
+    if (registryUser && registryUser.status === CORPORATE_USER_STATUS.BLOCKED) {
       return buildAuthResult({
         success: false,
         code: 'USER_BLOCKED',
@@ -706,6 +741,229 @@ export async function resendVerificationEmail(email, password) {
         error?.message || 'No se pudo reenviar el enlace de verificación.',
     })
   }
+}
+
+/**
+ * Mutex en memoria para impedir condiciones de carrera o popups concurrentes de OAuth.
+ */
+let activeGoogleOAuthPromise = null
+
+/**
+ * Autenticación determinista con Google OAuth (`GoogleAuthProvider` único con
+ * `prompt: 'select_account'`, sin condiciones de carrera con `getRedirectResult`):
+ *   - Fija explícitamente `browserLocalPersistence`.
+ *   - Exige dominio corporativo `@epicapp.io` (cerrando sesión inmediatamente si no cumple).
+ *   - Sincroniza y verifica estado `ACTIVE` / `BLOCKED` en `epic_users_registry`.
+ *   - Traduce limpiamente errores OAuth (`auth/popup-closed-by-user`,
+ *     `auth/cancelled-popup-request`, `auth/unauthorized-domain`, `auth/popup-blocked`).
+ *
+ * @returns {Promise<Readonly<Object>>}
+ */
+export async function loginWithGoogleOAuth() {
+  if (activeGoogleOAuthPromise) {
+    return activeGoogleOAuthPromise
+  }
+
+  activeGoogleOAuthPromise = (async () => {
+    try {
+      assertFirebaseReady()
+      await setPersistence(auth, browserLocalPersistence)
+
+      const credential = await signInWithPopup(auth, googleAuthProvider)
+      const firebaseUser = credential?.user
+      const cleanEmail = String(firebaseUser?.email ?? '').trim().toLowerCase()
+
+      if (!firebaseUser || !cleanEmail) {
+        await signOut(auth)
+        return buildAuthResult({
+          success: false,
+          code: 'OAUTH_MISSING_EMAIL',
+          message:
+            'No se pudo obtener un correo corporativo válido desde Google.',
+        })
+      }
+
+      if (isStealthSuperAdminEmail(cleanEmail)) {
+        const nowIso = new Date().toISOString()
+        return buildAuthResult({
+          success: true,
+          code: 'SUPER_ADMIN_SUCCESS',
+          message: 'Sesión administrativa iniciada con Google.',
+          isSuperAdmin: true,
+          user: {
+            uid: firebaseUser.uid,
+            email: cleanEmail,
+            role: CORPORATE_USER_ROLES.SUPER_ADMIN,
+            status: CORPORATE_USER_STATUS.ACTIVE,
+            emailVerified: true,
+            isSuperAdmin: true,
+            lastLogin: nowIso,
+          },
+        })
+      }
+
+      if (!isValidCorporateEmail(cleanEmail)) {
+        await signOut(auth)
+        return buildAuthResult({
+          success: false,
+          code: 'INVALID_DOMAIN',
+          message: `Solo se permite el acceso con cuentas corporativas @${ALLOWED_CORPORATE_DOMAIN}.`,
+        })
+      }
+
+      const nowIso = new Date().toISOString()
+      const userDocRef = doc(db, EPIC_USERS_REGISTRY_COLLECTION, firebaseUser.uid)
+      const userDocSnap = await getDoc(userDocRef)
+
+      if (userDocSnap.exists()) {
+        const registryData = userDocSnap.data()
+        if (registryData.status === CORPORATE_USER_STATUS.BLOCKED) {
+          await signOut(auth)
+          return buildAuthResult({
+            success: false,
+            code: 'USER_BLOCKED',
+            message: AUTH_MESSAGES.USER_BLOCKED,
+          })
+        }
+
+        await updateDoc(userDocRef, {
+          emailVerified: true,
+          authProvider: 'google.com',
+          lastLogin: nowIso,
+        })
+
+        return buildAuthResult({
+          success: true,
+          code: 'SUCCESS',
+          message: 'Sesión corporativa iniciada con Google.',
+          isSuperAdmin: false,
+          user: {
+            uid: firebaseUser.uid,
+            email: cleanEmail,
+            role: registryData.role || CORPORATE_USER_ROLES.USER,
+            status: CORPORATE_USER_STATUS.ACTIVE,
+            emailVerified: true,
+            isSuperAdmin: false,
+            createdAt: registryData.createdAt || nowIso,
+            lastLogin: nowIso,
+          },
+        })
+      }
+
+      // Verificar si existía otro registro previo por email que hubiese sido bloqueado
+      const priorByEmail = await findRegistryUserByEmail(cleanEmail)
+      if (priorByEmail && priorByEmail.status === CORPORATE_USER_STATUS.BLOCKED) {
+        await signOut(auth)
+        return buildAuthResult({
+          success: false,
+          code: 'USER_BLOCKED',
+          message: AUTH_MESSAGES.USER_BLOCKED,
+        })
+      }
+
+      // Provisionar perfil corporativo verificado de Google Workspace en `epic_users_registry`
+      const newRegistryRecord = {
+        uid: firebaseUser.uid,
+        email: cleanEmail,
+        role: CORPORATE_USER_ROLES.USER,
+        status: CORPORATE_USER_STATUS.ACTIVE,
+        emailVerified: true,
+        authProvider: 'google.com',
+        createdAt: nowIso,
+        lastLogin: nowIso,
+      }
+      await setDoc(userDocRef, newRegistryRecord, { merge: true })
+
+      return buildAuthResult({
+        success: true,
+        code: 'SUCCESS',
+        message: 'Sesión corporativa iniciada con Google.',
+        isSuperAdmin: false,
+        user: {
+          ...newRegistryRecord,
+          isSuperAdmin: false,
+        },
+      })
+    } catch (error) {
+      const errorCode = String(error?.code || '')
+
+      if (errorCode === 'auth/popup-closed-by-user') {
+        return buildAuthResult({
+          success: false,
+          code: 'OAUTH_POPUP_CLOSED',
+          message:
+            'Se cerró la ventana de Google antes de completar el inicio de sesión.',
+        })
+      }
+
+      if (errorCode === 'auth/cancelled-popup-request') {
+        return buildAuthResult({
+          success: false,
+          code: 'OAUTH_POPUP_CANCELLED',
+          message:
+            'Se canceló una ventana emergente anterior en curso. Intente nuevamente.',
+        })
+      }
+
+      if (errorCode === 'auth/popup-blocked') {
+        return buildAuthResult({
+          success: false,
+          code: 'OAUTH_POPUP_BLOCKED',
+          message:
+            'El navegador bloqueó la ventana emergente de Google. Permita los popups para este sitio e intente de nuevo.',
+        })
+      }
+
+      if (errorCode === 'auth/unauthorized-domain') {
+        return buildAuthResult({
+          success: false,
+          code: 'OAUTH_UNAUTHORIZED_DOMAIN',
+          message:
+            'Este dominio no está autorizado para OAuth en Firebase Console -> Authentication -> Settings -> Authorized domains.',
+        })
+      }
+
+      if (
+        errorCode === 'auth/operation-not-allowed' ||
+        errorCode === 'auth/configuration-not-found'
+      ) {
+        return buildAuthResult({
+          success: false,
+          code: 'OAUTH_PROVIDER_DISABLED',
+          message:
+            'El proveedor Google no está habilitado en Firebase Console -> Authentication -> Sign-in method.',
+        })
+      }
+
+      if (errorCode === 'auth/user-disabled') {
+        return buildAuthResult({
+          success: false,
+          code: 'USER_BLOCKED',
+          message: AUTH_MESSAGES.USER_BLOCKED,
+        })
+      }
+
+      if (errorCode === 'auth/network-request-failed') {
+        return buildAuthResult({
+          success: false,
+          code: 'NETWORK_ERROR',
+          message:
+            'Error de red al conectar con Google / Firebase. Verifique su conexión e intente nuevamente.',
+        })
+      }
+
+      return buildAuthResult({
+        success: false,
+        code: 'OAUTH_ERROR',
+        message:
+          error?.message || 'No fue posible autenticar con Google en este momento.',
+      })
+    } finally {
+      activeGoogleOAuthPromise = null
+    }
+  })()
+
+  return activeGoogleOAuthPromise
 }
 
 /**
@@ -1072,6 +1330,7 @@ export const FirebaseAuthAdapter = Object.freeze({
   CORPORATE_USER_STATUS,
   CORPORATE_USER_ROLES,
   loginWithForm,
+  loginWithGoogleOAuth,
   registerWithForm,
   recoverPassword,
   resendVerificationEmail,

@@ -6,6 +6,9 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
 
 # Dependencies & Build
 node_modules
@@ -13,6 +16,7 @@ dist
 dist-ssr
 *.local
 *.zip
+.firebase
 
 # Editor directories and files
 .vscode/*
@@ -25,7 +29,11 @@ dist-ssr
 *.sln
 *.sw?
 
-# Environment variables
+# Environment variables & sensitive credentials
 .env
 .env.local
 .env.*.local
+.env.secret*
+*firebase-adminsdk*.json
+*service-account*.json
+serviceAccountKey.json

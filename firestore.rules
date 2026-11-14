@@ -1,0 +1,192 @@
+rules_version = '2';
+
+// ============================================================================
+// REGLAS DE SEGURIDAD ENDURECIDAS — EPIC MÉTRICAS V2 (`firestore.rules`)
+// ============================================================================
+// Políticas aplicadas:
+//   1. Bloqueo absoluto de lecturas/escrituras abiertas (`if true` prohibido).
+//   2. Autenticación obligatoria (`request.auth != null`) + lista blanca de
+//      dominio corporativo `@epicapp.io` y SuperAdmin (`admin@epicapp.io`).
+//   3. Verificación activa contra cuentas bloqueadas en `epic_users_registry`.
+//   4. Control estricto de tamaño y estructura en `sprints/{sprintId}`:
+//      - `compressedDatasetBase64` <= 900 KB (921,600 bytes).
+//      - Prohibición de almacenar CSV crudo o campos pesados sin podar
+//        (`rawCsv`, `Task Content`, `Latest Comment`, `rawRows`) en raíz.
+//   5. Colecciones obsoletas/prueba bloqueadas contra escritura y denegación
+//      por defecto (`allow read, write: if false;`) en rutas no mapeadas.
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------------
+    // FUNCIONES AUXILIARES DE AUTENTICACIÓN Y AUTORIZACIÓN CORPORATIVA
+    // ------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function authEmail() {
+      return isSignedIn() && request.auth.token.email != null
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    // Lista blanca explícita de SuperAdministradores / UIDs autorizados de raíz
+    function isWhitelistedAdmin() {
+      return isSignedIn() && (
+        authEmail() in ['admin@epicapp.io'] ||
+        request.auth.token.admin == true
+      );
+    }
+
+    function isCorporateDomainUser() {
+      return isSignedIn() && (
+        isWhitelistedAdmin() ||
+        authEmail().matches('^[^@\\s]+@epicapp\\.io$')
+      );
+    }
+
+    function isNotBlockedInRegistry() {
+      return isWhitelistedAdmin() ||
+        !exists(/databases/$(database)/documents/epic_users_registry/$(request.auth.uid)) ||
+        get(/databases/$(database)/documents/epic_users_registry/$(request.auth.uid)).data.status != 'BLOCKED';
+    }
+
+    function isAuthorizedUser() {
+      return isCorporateDomainUser() && isNotBlockedInRegistry();
+    }
+
+    // ------------------------------------------------------------------------
+    // VALIDACIÓN DE TAMAÑO E HIGIENE DE PAYLOAD EN SPRINTS
+    // ------------------------------------------------------------------------
+    function isValidSprintDocument() {
+      let data = request.resource.data;
+      let hasValidMeta =
+        data.keys().size() <= 40 &&
+        (!('productId' in data) || (data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128)) &&
+        (!('name' in data) || (data.name is string && data.name.size() > 0 && data.name.size() <= 240));
+
+      // Límite preventivo de 900 KB (921,600 bytes) para payload comprimido LZW Base64
+      let hasSafeCompressedPayload =
+        !('compressedDatasetBase64' in data) ||
+        data.compressedDatasetBase64 == null ||
+        (data.compressedDatasetBase64 is string && data.compressedDatasetBase64.size() <= 921600);
+
+      // Impedir persistencia de CSV crudo o columnas pesadas sin compactar en raíz
+      let hasNoForbiddenHeavyRootFields =
+        !data.keys().hasAny([
+          'rawCsv',
+          'csvRaw',
+          'rawCsvText',
+          'Task Content',
+          'Latest Comment',
+          'rawRows'
+        ]);
+
+      return hasValidMeta && hasSafeCompressedPayload && hasNoForbiddenHeavyRootFields;
+    }
+
+    // ========================================================================
+    // 1. COLECCIONES ACTIVAS MAPEADAS EN `src/`
+    // ========================================================================
+
+    // Padrón de cuentas corporativas (@epicapp.io)
+    match /epic_users_registry/{userId} {
+      allow read: if isAuthorizedUser();
+      allow create: if isCorporateDomainUser() &&
+        (request.auth.uid == userId || isWhitelistedAdmin()) &&
+        request.resource.data.keys().size() <= 20 &&
+        request.resource.data.email is string &&
+        request.resource.data.email.size() <= 180;
+      allow update: if isAuthorizedUser() &&
+        request.resource.data.keys().size() <= 20 &&
+        !(resource.data.email in ['admin@epicapp.io']);
+      allow delete: if isAuthorizedUser() &&
+        !(resource.data.email in ['admin@epicapp.io']);
+    }
+
+    // Sprints y datasets comprimidos LZW Base64 por producto
+    match /sprints/{sprintId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() && isValidSprintDocument();
+      allow delete: if isAuthorizedUser();
+    }
+
+    // Proyectos del Portafolio Corporativo
+    match /squads/{squadId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() &&
+        request.resource.data.keys().size() <= 25;
+      allow delete: if isAuthorizedUser();
+    }
+
+    // Células Técnicas de Ingeniería
+    match /areas/{areaId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() &&
+        request.resource.data.keys().size() <= 25;
+      allow delete: if isAuthorizedUser();
+    }
+
+    // Directorio de Desarrolladores, Líderes Técnicos y Analistas QA
+    match /users/{memberId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() &&
+        request.resource.data.keys().size() <= 30;
+      allow delete: if isAuthorizedUser();
+    }
+
+    // Catálogo homologado de Roles y Especialidades
+    match /user_roles/{roleId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() &&
+        request.resource.data.keys().size() <= 15;
+      allow delete: if isAuthorizedUser();
+    }
+
+    // Configuraciones globales acotadas (`header`, `areas_kpis`, `specialties_catalog`)
+    match /portfolio_settings/{settingId} {
+      allow read, write: if isAuthorizedUser() &&
+        settingId in ['header', 'areas_kpis', 'specialties_catalog'] &&
+        (request.method == 'delete' || request.resource.data.keys().size() <= 20);
+    }
+
+    // Tarjetas ejecutivas de KPIs del Portafolio
+    match /portfolio_kpis/{kpiId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() &&
+        request.resource.data.keys().size() <= 20;
+      allow delete: if isAuthorizedUser();
+    }
+
+    // ========================================================================
+    // 2. COLECCIONES OBSOLETAS / PRUEBA (ESCRITURA BLOQUEADA, PURGA SOLO ADMIN)
+    // ========================================================================
+    match /{legacyCollection}/{docId} {
+      allow read, delete: if isWhitelistedAdmin() &&
+        legacyCollection in [
+          'test',
+          'tests',
+          'tmp',
+          'temp',
+          'debug',
+          'demo',
+          'sandbox',
+          'tasks',
+          'sprint_tasks',
+          'sprint_datasets',
+          'custom_recipes',
+          'metrics'
+        ];
+      allow create, update: if false;
+    }
+
+    // ========================================================================
+    // 3. REGLA GLOBAL POR DEFECTO: DENEGACIÓN ABSOLUTA
+    // ========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
