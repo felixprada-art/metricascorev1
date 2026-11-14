@@ -903,15 +903,13 @@ function navigateToSprintMetrics(sprintId) {
               :class="[
                 draggedSprintId === sprint.id ? 'opacity-40 scale-[0.98]' : '',
                 dragOverSprintId === sprint.id ? 'ring-2 ring-[#00E5FF] shadow-[0_0_30px_rgba(0,229,255,0.4)] border-[#00E5FF]' : '',
-                getCompareSelectionOrder(sprint.id) === 1
-                  ? 'border-2 !border-[#00E5FF] ring-2 ring-[#00E5FF]/70 bg-[#141d2b]/95 shadow-[0_0_34px_rgba(0,229,255,0.32)]'
-                  : getCompareSelectionOrder(sprint.id) === 2
-                    ? 'border-2 !border-[#BBF900] ring-2 ring-[#BBF900]/70 bg-[#192118]/95 shadow-[0_0_34px_rgba(187,249,0,0.32)]'
-                    : sprint.status === 'active'
-                      ? 'border-2 border-[#BBF900] bg-[#171a22]/95 shadow-[0_0_35px_rgba(187,249,0,0.15)]'
-                      : sprint.status === 'closed'
-                        ? 'border-2 border-rose-500/80 bg-[#171a22]/95 shadow-[0_0_30px_rgba(244,63,94,0.18)]'
-                        : 'border-2 border-dashed border-amber-400/50 bg-[#171a22]/70 shadow-[0_0_25px_rgba(251,191,36,0.12)]'
+                getCompareSelectionOrder(sprint.id) > 0
+                  ? 'border-2 !border-rose-500 ring-2 ring-rose-500/70 bg-[#221319]/95 shadow-[0_0_34px_rgba(244,63,94,0.35)]'
+                  : sprint.status === 'active'
+                    ? 'border-2 border-[#BBF900] bg-[#171a22]/95 shadow-[0_0_35px_rgba(187,249,0,0.15)]'
+                    : sprint.status === 'closed'
+                      ? 'border-2 border-rose-500/80 bg-[#171a22]/95 shadow-[0_0_30px_rgba(244,63,94,0.18)]'
+                      : 'border-2 border-dashed border-amber-400/50 bg-[#171a22]/70 shadow-[0_0_25px_rgba(251,191,36,0.12)]'
               ]"
               @dragstart="onSprintDragStart($event, sprint.id)"
               @dragover.prevent="onSprintDragOver(sprint.id)"
@@ -929,11 +927,9 @@ function navigateToSprintMetrics(sprintId) {
                       draggable="false"
                       class="inline-flex h-6 items-center justify-center rounded-md transition-all duration-200 cursor-pointer shrink-0 select-none active:scale-95"
                       :class="[
-                        getCompareSelectionOrder(sprint.id) === 1
-                          ? 'gap-1 border-2 border-[#00E5FF] bg-[#00E5FF] px-2 font-mono text-[11px] font-extrabold text-slate-950 shadow-[0_0_14px_rgba(0,229,255,0.65)] hover:bg-[#00E5FF]/90'
-                          : getCompareSelectionOrder(sprint.id) === 2
-                            ? 'gap-1 border-2 border-[#BBF900] bg-[#BBF900] px-2 font-mono text-[11px] font-extrabold text-slate-950 shadow-[0_0_14px_rgba(187,249,0,0.65)] hover:bg-[#BBF900]/90'
-                            : 'w-6 border border-white/25 bg-white/[0.04] text-transparent hover:border-[#00E5FF] hover:bg-[#00E5FF]/10 hover:shadow-[0_0_12px_rgba(0,229,255,0.4)]'
+                        getCompareSelectionOrder(sprint.id) > 0
+                          ? 'gap-1 border-2 border-rose-500 bg-rose-500 px-2 font-mono text-[11px] font-extrabold text-white shadow-[0_0_14px_rgba(244,63,94,0.65)] hover:bg-rose-600'
+                          : 'w-6 border border-white/25 bg-white/[0.04] text-transparent hover:border-rose-500 hover:bg-rose-500/10 hover:shadow-[0_0_12px_rgba(244,63,94,0.4)]'
                       ]"
                       :title="
                         getCompareSelectionOrder(sprint.id) === 1
