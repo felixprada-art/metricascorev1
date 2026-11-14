@@ -317,14 +317,14 @@ function downloadSplitMarkdownFile() {
               </div>
               <div class="min-w-0">
                 <div class="flex items-center gap-2.5 flex-wrap">
-                  <h2 class="text-lg sm:text-xl font-extrabold tracking-tight text-white">
+                  <h2 class="text-lg sm:text-xl font-medium tracking-tight text-slate-100">
                     Comparativa A/B de Sprints · Ventana Dividida
                   </h2>
-                  <span class="rounded-lg border border-[#A3E635]/40 bg-[#A3E635]/15 px-3 py-0.5 text-sm font-semibold text-[#A3E635]">
+                  <span class="rounded-lg border border-[#A3E635]/40 bg-[#A3E635]/15 px-3 py-0.5 text-sm font-medium text-[#A3E635]">
                     {{ portfolioName }}
                   </span>
                 </div>
-                <p class="text-sm text-slate-300">
+                <p class="text-sm font-normal text-slate-400">
                   Auditoría paralela 50% / 50% en memoria de solo lectura (Parte 1 vs. Parte 2).
                 </p>
               </div>
@@ -335,11 +335,11 @@ function downloadSplitMarkdownFile() {
               <button
                 type="button"
                 :disabled="!splitComparison"
-                class="inline-flex cursor-pointer items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-bold transition active:scale-95 disabled:opacity-40"
+                class="inline-flex cursor-pointer items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-medium transition active:scale-95 disabled:opacity-40"
                 :class="
                   onlyDifferencesMode
                     ? 'border-amber-400 bg-amber-400 text-black shadow-[0_0_16px_rgba(251,191,36,0.35)]'
-                    : 'border-slate-700 bg-slate-900 text-slate-100 hover:border-[#22D3EE] hover:text-white'
+                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-[#22D3EE] hover:text-white'
                 "
                 @click="toggleDifferencesMode"
               >
@@ -356,7 +356,7 @@ function downloadSplitMarkdownFile() {
               <button
                 type="button"
                 :disabled="!splitComparison"
-                class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm font-bold text-slate-100 transition hover:border-[#22D3EE] hover:bg-slate-800 hover:text-white active:scale-95 disabled:opacity-40"
+                class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm font-medium text-slate-300 transition hover:border-[#22D3EE] hover:bg-slate-800 hover:text-white active:scale-95 disabled:opacity-40"
                 @click="invertSides"
               >
                 <ArrowLeftRight class="h-4 w-4 text-[#22D3EE] shrink-0" />
@@ -367,7 +367,7 @@ function downloadSplitMarkdownFile() {
               <button
                 type="button"
                 :disabled="!splitComparison"
-                class="inline-flex cursor-pointer items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-extrabold transition active:scale-95 disabled:opacity-40"
+                class="inline-flex cursor-pointer items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition active:scale-95 disabled:opacity-40"
                 :class="
                   downloadedFeedback
                     ? 'bg-emerald-400 text-black shadow-[0_0_20px_rgba(52,211,153,0.45)]'
@@ -375,8 +375,8 @@ function downloadSplitMarkdownFile() {
                 "
                 @click="downloadSplitMarkdownFile"
               >
-                <Check v-if="downloadedFeedback" class="h-4 w-4 stroke-[2.8] shrink-0" />
-                <Download v-else class="h-4 w-4 stroke-[2.5] shrink-0" />
+                <Check v-if="downloadedFeedback" class="h-4 w-4 stroke-[2.2] shrink-0" />
+                <Download v-else class="h-4 w-4 stroke-[2] shrink-0" />
                 <span>
                   {{
                     downloadedFeedback
@@ -403,10 +403,10 @@ function downloadSplitMarkdownFile() {
             class="rounded-xl border px-4 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2"
             :class="semaphoreStyle"
           >
-            <span class="text-base font-extrabold tracking-tight text-white">
+            <span class="text-base font-medium tracking-tight text-slate-100">
               {{ splitComparison.semaphore.label }}
             </span>
-            <span class="text-sm text-slate-100">
+            <span class="text-sm font-normal text-slate-300">
               {{ splitComparison.semaphore.reason }}
             </span>
           </div>
@@ -421,18 +421,18 @@ function downloadSplitMarkdownFile() {
             v-if="!splitComparison"
             class="mt-6 rounded-2xl border border-amber-400/40 bg-amber-500/10 p-8 text-center space-y-2"
           >
-            <p class="text-base font-bold text-white">
+            <p class="text-base font-medium text-slate-200">
               Uno o ambos Sprints seleccionados no cuentan con tareas CSV hidratadas en memoria.
             </p>
-            <p class="text-sm text-slate-200">
+            <p class="text-sm font-normal text-slate-400">
               Verifica que ambos Sprints tengan un archivo CSV cargado desde Configurar Sprint o selecciona otro par en los selectores inferiores.
             </p>
             <div class="pt-3 grid grid-cols-1 md:grid-cols-2 gap-4 max-w-3xl mx-auto text-left">
               <div>
-                <label class="block text-sm font-semibold text-slate-200 mb-1">Sprint Parte 1 (Izquierda):</label>
+                <label class="block text-sm font-normal text-slate-300 mb-1">Sprint Parte 1 (Izquierda):</label>
                 <select
                   v-model="leftSprintId"
-                  class="w-full h-11 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm font-semibold text-white"
+                  class="w-full h-11 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm font-normal text-slate-200"
                 >
                   <option v-for="sp in selectableSprints" :key="`empty-l-${sp.id}`" :value="sp.id">
                     {{ sp.name }}
@@ -440,10 +440,10 @@ function downloadSplitMarkdownFile() {
                 </select>
               </div>
               <div>
-                <label class="block text-sm font-semibold text-slate-200 mb-1">Sprint Parte 2 (Derecha):</label>
+                <label class="block text-sm font-normal text-slate-300 mb-1">Sprint Parte 2 (Derecha):</label>
                 <select
                   v-model="rightSprintId"
-                  class="w-full h-11 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm font-semibold text-white"
+                  class="w-full h-11 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm font-normal text-slate-200"
                 >
                   <option v-for="sp in selectableSprints" :key="`empty-r-${sp.id}`" :value="sp.id">
                     {{ sp.name }}
@@ -462,15 +462,15 @@ function downloadSplitMarkdownFile() {
                 <!-- Identidad Columna Izquierda — PARTE 1 -->
                 <div class="rounded-2xl border-2 border-[#22D3EE]/65 bg-[#0e1525] p-3.5 space-y-2 shadow-[0_0_24px_rgba(34,211,238,0.12)]">
                   <div class="flex items-center justify-between gap-2 flex-wrap">
-                    <span class="rounded-lg bg-[#22D3EE] px-3 py-0.5 text-sm font-extrabold text-black">
+                    <span class="rounded-lg bg-[#22D3EE] px-3 py-0.5 text-sm font-medium text-black">
                       PARTE 1 · LADO IZQUIERDO
                     </span>
                     <div class="flex items-center gap-2 flex-wrap">
-                      <span class="inline-flex items-center gap-1.5 rounded-full border-2 border-white bg-white/10 px-3 py-0.5 text-sm font-mono font-bold text-white uppercase">
-                        <FileSpreadsheet class="h-4 w-4 shrink-0 text-white" />
+                      <span class="inline-flex items-center gap-1.5 rounded-full border border-slate-400/70 bg-white/10 px-3 py-0.5 text-sm font-mono font-normal text-slate-200 uppercase">
+                        <FileSpreadsheet class="h-4 w-4 shrink-0 text-slate-300" />
                         <span>{{ splitComparison.left.shortFormat }}</span>
                       </span>
-                      <span class="rounded-lg bg-slate-800 px-3 py-0.5 text-sm font-mono font-bold text-white">
+                      <span class="rounded-lg bg-slate-800 px-3 py-0.5 text-sm font-mono font-normal text-slate-300">
                         {{ splitComparison.left.rawColumnCount }} cols · {{ splitComparison.left.rowCount }} filas
                       </span>
                     </div>
@@ -479,13 +479,13 @@ function downloadSplitMarkdownFile() {
                   <select
                     v-if="selectableSprints.length > 2"
                     v-model="leftSprintId"
-                    class="w-full h-10 rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm font-bold text-white focus:border-[#22D3EE] focus:outline-none"
+                    class="w-full h-10 rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm font-medium text-slate-200 focus:border-[#22D3EE] focus:outline-none"
                   >
                     <option v-for="sp in selectableSprints" :key="`sel-l-${sp.id}`" :value="sp.id">
                       {{ sp.name }}
                     </option>
                   </select>
-                  <h3 v-else class="text-base sm:text-lg font-extrabold text-white truncate">
+                  <h3 v-else class="text-base sm:text-lg font-medium text-slate-200 truncate">
                     {{ splitComparison.left.name }}
                   </h3>
                 </div>
@@ -493,20 +493,20 @@ function downloadSplitMarkdownFile() {
                 <!-- Identidad Columna Derecha — PARTE 2 -->
                 <div class="rounded-2xl border-2 border-[#BBF900]/70 bg-[#10181f] p-3.5 space-y-2 shadow-[0_0_24px_rgba(187,249,0,0.12)]">
                   <div class="flex items-center justify-between gap-2 flex-wrap">
-                    <span class="rounded-lg bg-[#BBF900] px-3 py-0.5 text-sm font-extrabold text-black">
+                    <span class="rounded-lg bg-[#BBF900] px-3 py-0.5 text-sm font-medium text-black">
                       PARTE 2 · LADO DERECHO
                     </span>
                     <div class="flex items-center gap-2 flex-wrap">
-                      <span class="inline-flex items-center gap-1.5 rounded-full border-2 border-white bg-white/10 px-3 py-0.5 text-sm font-mono font-bold text-white uppercase">
-                        <FileSpreadsheet class="h-4 w-4 shrink-0 text-white" />
+                      <span class="inline-flex items-center gap-1.5 rounded-full border border-slate-400/70 bg-white/10 px-3 py-0.5 text-sm font-mono font-normal text-slate-200 uppercase">
+                        <FileSpreadsheet class="h-4 w-4 shrink-0 text-slate-300" />
                         <span>{{ splitComparison.right.shortFormat }}</span>
                       </span>
-                      <span class="rounded-lg bg-slate-800 px-3 py-0.5 text-sm font-mono font-bold text-white">
+                      <span class="rounded-lg bg-slate-800 px-3 py-0.5 text-sm font-mono font-normal text-slate-300">
                         {{ splitComparison.right.rawColumnCount }} cols · {{ splitComparison.right.rowCount }} filas
                       </span>
                       <span
                         v-if="splitComparison.right.rowCount !== splitComparison.left.rowCount"
-                        class="rounded-lg border border-rose-500/60 bg-rose-500/20 px-2.5 py-0.5 text-sm font-mono font-bold text-rose-200"
+                        class="rounded-lg border border-rose-500/60 bg-rose-500/20 px-2.5 py-0.5 text-sm font-mono font-medium text-rose-200"
                       >
                         Δ {{ splitComparison.right.rowCount - splitComparison.left.rowCount > 0 ? '+' : '' }}{{ splitComparison.right.rowCount - splitComparison.left.rowCount }} filas
                       </span>
@@ -516,13 +516,13 @@ function downloadSplitMarkdownFile() {
                   <select
                     v-if="selectableSprints.length > 2"
                     v-model="rightSprintId"
-                    class="w-full h-10 rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm font-bold text-white focus:border-[#BBF900] focus:outline-none"
+                    class="w-full h-10 rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm font-medium text-slate-200 focus:border-[#BBF900] focus:outline-none"
                   >
                     <option v-for="sp in selectableSprints" :key="`sel-r-${sp.id}`" :value="sp.id">
                       {{ sp.name }}
                     </option>
                   </select>
-                  <h3 v-else class="text-base sm:text-lg font-extrabold text-white truncate">
+                  <h3 v-else class="text-base sm:text-lg font-medium text-slate-200 truncate">
                     {{ splitComparison.right.name }}
                   </h3>
                 </div>
@@ -534,17 +534,17 @@ function downloadSplitMarkdownFile() {
             <!-- ============================================================ -->
             <section class="space-y-2.5">
               <div class="flex items-center justify-between gap-2 flex-wrap">
-                <h4 class="text-base font-extrabold uppercase tracking-wider text-white">
+                <h4 class="text-base font-medium uppercase tracking-wider text-slate-300">
                   2. KPIs Calculados y Conteos del Sprint ({{ visibleKpiRows.length }}/{{ splitComparison.alignedKpiRows.length }})
                 </h4>
-                <span class="text-sm text-slate-300">
+                <span class="text-sm font-normal text-slate-400">
                   Alineación directa fila por fila · Badge Δ en Parte 2 indica variación respecto a Parte 1
                 </span>
               </div>
 
               <div
                 v-if="visibleKpiRows.length === 0"
-                class="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-sm font-semibold text-emerald-300 flex items-center gap-2"
+                class="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-sm font-normal text-emerald-300 flex items-center gap-2"
               >
                 <CheckCircle2 class="h-4 w-4 shrink-0" />
                 <span>Todos los KPIs calculados son 100% idénticos entre Parte 1 y Parte 2.</span>
@@ -559,12 +559,12 @@ function downloadSplitMarkdownFile() {
                   <!-- KPI Parte 1 (Izquierda) -->
                   <div class="rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-2.5 flex items-center justify-between gap-4">
                     <div class="min-w-0">
-                      <div class="text-sm font-bold text-white">{{ kpi.label }}</div>
-                      <div class="text-sm text-slate-400 truncate">{{ kpi.leftSub }}</div>
+                      <div class="text-sm font-medium text-slate-300">{{ kpi.label }}</div>
+                      <div class="text-sm font-normal text-slate-400 truncate">{{ kpi.leftSub }}</div>
                     </div>
-                    <strong class="text-lg font-mono font-extrabold text-white shrink-0">
+                    <span class="text-lg font-mono font-normal text-slate-300 shrink-0">
                       {{ kpi.leftDisplay }}
-                    </strong>
+                    </span>
                   </div>
 
                   <!-- KPI Parte 2 (Derecha + Badge Δ Delta) -->
@@ -580,20 +580,20 @@ function downloadSplitMarkdownFile() {
                   >
                     <div class="min-w-0">
                       <div class="flex items-center gap-2 flex-wrap">
-                        <span class="text-sm font-bold text-white">{{ kpi.label }}</span>
+                        <span class="text-sm font-medium text-slate-300">{{ kpi.label }}</span>
                         <span
                           v-if="kpi.hasDiff"
-                          class="rounded-lg border px-2.5 py-0.5 text-sm font-mono font-bold"
+                          class="rounded-lg border px-2.5 py-0.5 text-sm font-mono font-medium"
                           :class="getDeltaBadgeClass(kpi.deltaTone)"
                         >
                           {{ kpi.deltaText }}
                         </span>
                       </div>
-                      <div class="text-sm text-slate-400 truncate">{{ kpi.rightSub }}</div>
+                      <div class="text-sm font-normal text-slate-400 truncate">{{ kpi.rightSub }}</div>
                     </div>
-                    <strong class="text-lg font-mono font-extrabold text-white shrink-0">
+                    <span class="text-lg font-mono font-normal text-slate-300 shrink-0">
                       {{ kpi.rightDisplay }}
-                    </strong>
+                    </span>
                   </div>
                 </div>
               </div>
@@ -609,20 +609,20 @@ function downloadSplitMarkdownFile() {
                 @click="isFieldsExpanded = !isFieldsExpanded"
               >
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="font-mono text-sm font-extrabold text-[#22D3EE] w-4 shrink-0">
+                  <span class="font-mono text-sm font-medium text-[#22D3EE] w-4 shrink-0">
                     {{ isFieldsExpanded ? '▼' : '▶' }}
                   </span>
-                  <h4 class="text-base font-extrabold uppercase tracking-wider text-white">
+                  <h4 class="text-base font-medium uppercase tracking-wider text-slate-300">
                     1. Cobertura de Campos Operativos del CSV
                   </h4>
                 </div>
 
                 <div class="flex items-center gap-2.5 flex-wrap">
-                  <span class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-mono font-semibold text-slate-200">
+                  <span class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-mono font-normal text-slate-300">
                     Parte 1: {{ splitComparison.left.presentFields.length }}/15 · Parte 2: {{ splitComparison.right.presentFields.length }}/15
                   </span>
                   <span
-                    class="rounded-lg border px-3 py-1 text-sm font-mono font-bold"
+                    class="rounded-lg border px-3 py-1 text-sm font-mono font-medium"
                     :class="
                       totalFieldDiffsCount > 0
                         ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
@@ -637,7 +637,7 @@ function downloadSplitMarkdownFile() {
               <div v-if="isFieldsExpanded" class="border-t border-slate-800 p-4 space-y-2">
                 <div
                   v-if="visibleFieldRows.length === 0"
-                  class="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-sm font-semibold text-emerald-300 flex items-center gap-2"
+                  class="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-sm font-normal text-emerald-300 flex items-center gap-2"
                 >
                   <CheckCircle2 class="h-4 w-4 shrink-0" />
                   <span>Sin diferencias en la cobertura de campos operativos entre Parte 1 y Parte 2.</span>
@@ -651,9 +651,9 @@ function downloadSplitMarkdownFile() {
                   >
                     <!-- Izquierda (Parte 1) -->
                     <div class="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-2.5">
-                      <span class="text-sm font-semibold text-white">{{ fieldRow.label }}</span>
+                      <span class="text-sm font-normal text-slate-300">{{ fieldRow.label }}</span>
                       <span
-                        class="rounded-lg border px-3 py-0.5 text-sm font-mono font-semibold"
+                        class="rounded-lg border px-3 py-0.5 text-sm font-mono font-normal"
                         :class="getFieldStateBadgeClass(fieldRow.leftState)"
                       >
                         {{ formatSafeFieldOccupancyText(fieldRow.leftText, splitComparison.left.rowCount) }}
@@ -670,16 +670,16 @@ function downloadSplitMarkdownFile() {
                       "
                     >
                       <div class="flex items-center gap-2 min-w-0">
-                        <span class="text-sm font-semibold text-white truncate">{{ fieldRow.label }}</span>
+                        <span class="text-sm font-normal text-slate-300 truncate">{{ fieldRow.label }}</span>
                         <span
                           v-if="fieldRow.hasDiff"
-                          class="rounded-md border border-amber-400/55 bg-amber-500/20 px-2 py-0.5 text-sm font-mono font-bold text-amber-200 shrink-0"
+                          class="rounded-md border border-amber-400/55 bg-amber-500/20 px-2 py-0.5 text-sm font-mono font-medium text-amber-200 shrink-0"
                         >
                           Δ Cobertura
                         </span>
                       </div>
                       <span
-                        class="rounded-lg border px-3 py-0.5 text-sm font-mono font-semibold shrink-0"
+                        class="rounded-lg border px-3 py-0.5 text-sm font-mono font-normal shrink-0"
                         :class="getFieldStateBadgeClass(fieldRow.rightState)"
                       >
                         {{ formatSafeFieldOccupancyText(fieldRow.rightText, splitComparison.right.rowCount) }}
@@ -700,20 +700,20 @@ function downloadSplitMarkdownFile() {
                 @click="isDevelopersExpanded = !isDevelopersExpanded"
               >
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="font-mono text-sm font-extrabold text-[#22D3EE] w-4 shrink-0">
+                  <span class="font-mono text-sm font-medium text-[#22D3EE] w-4 shrink-0">
                     {{ isDevelopersExpanded ? '▼' : '▶' }}
                   </span>
-                  <h4 class="text-base font-extrabold uppercase tracking-wider text-white">
+                  <h4 class="text-base font-medium uppercase tracking-wider text-slate-300">
                     3. Distribución de Carga por Desarrollador
                   </h4>
                 </div>
 
                 <div class="flex items-center gap-2.5 flex-wrap">
-                  <span class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-mono font-semibold text-slate-200">
+                  <span class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-mono font-normal text-slate-300">
                     {{ totalDevelopersCount }} desarrolladores
                   </span>
                   <span
-                    class="rounded-lg border px-3 py-1 text-sm font-mono font-bold"
+                    class="rounded-lg border px-3 py-1 text-sm font-mono font-medium"
                     :class="
                       totalDeveloperDiffsCount > 0
                         ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
@@ -728,7 +728,7 @@ function downloadSplitMarkdownFile() {
               <div v-if="isDevelopersExpanded" class="border-t border-slate-800 p-4 space-y-2">
                 <div
                   v-if="visibleDeveloperRows.length === 0"
-                  class="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-sm font-semibold text-emerald-300 flex items-center gap-2"
+                  class="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-sm font-normal text-emerald-300 flex items-center gap-2"
                 >
                   <CheckCircle2 class="h-4 w-4 shrink-0" />
                   <span>Sin variaciones en la distribución por desarrollador entre Parte 1 y Parte 2.</span>
@@ -742,15 +742,15 @@ function downloadSplitMarkdownFile() {
                   >
                     <!-- Dev Parte 1 -->
                     <div class="rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
-                      <span class="text-sm font-bold text-white">{{ devRow.developer }}</span>
-                      <div class="flex items-center gap-2.5 text-sm font-mono text-slate-200 flex-wrap">
-                        <span><strong>{{ devRow.left.totalTasks }}</strong> tareas</span>
-                        <span class="text-slate-500">·</span>
+                      <span class="text-sm font-medium text-slate-300">{{ devRow.developer }}</span>
+                      <div class="flex items-center gap-2.5 text-sm font-mono font-normal text-slate-400 flex-wrap">
+                        <span><span class="font-medium text-slate-300">{{ devRow.left.totalTasks }}</span> tareas</span>
+                        <span class="text-slate-600">·</span>
                         <span>{{ devRow.left.storiesCount }} HUs</span>
-                        <span class="text-slate-500">·</span>
+                        <span class="text-slate-600">·</span>
                         <span class="text-rose-300">{{ devRow.left.bugsCount }} Bugs</span>
-                        <span class="text-slate-500">·</span>
-                        <span class="text-[#A3E635] font-bold">{{ devRow.left.netCleanPoints }} pts</span>
+                        <span class="text-slate-600">·</span>
+                        <span class="text-[#A3E635] font-medium">{{ devRow.left.netCleanPoints }} pts</span>
                       </div>
                     </div>
 
@@ -766,23 +766,23 @@ function downloadSplitMarkdownFile() {
                       "
                     >
                       <div class="flex items-center gap-2 flex-wrap">
-                        <span class="text-sm font-bold text-white">{{ devRow.developer }}</span>
+                        <span class="text-sm font-medium text-slate-300">{{ devRow.developer }}</span>
                         <span
                           v-if="devRow.hasDiff"
-                          class="rounded-lg border px-2.5 py-0.5 text-sm font-mono font-bold"
+                          class="rounded-lg border px-2.5 py-0.5 text-sm font-mono font-medium"
                           :class="getDeltaBadgeClass(devRow.deltaTone)"
                         >
                           {{ devRow.deltaSummary }}
                         </span>
                       </div>
-                      <div class="flex items-center gap-2.5 text-sm font-mono text-slate-200 flex-wrap">
-                        <span><strong>{{ devRow.right.totalTasks }}</strong> tareas</span>
-                        <span class="text-slate-500">·</span>
+                      <div class="flex items-center gap-2.5 text-sm font-mono font-normal text-slate-400 flex-wrap">
+                        <span><span class="font-medium text-slate-300">{{ devRow.right.totalTasks }}</span> tareas</span>
+                        <span class="text-slate-600">·</span>
                         <span>{{ devRow.right.storiesCount }} HUs</span>
-                        <span class="text-slate-500">·</span>
+                        <span class="text-slate-600">·</span>
                         <span class="text-rose-300">{{ devRow.right.bugsCount }} Bugs</span>
-                        <span class="text-slate-500">·</span>
-                        <span class="text-[#A3E635] font-bold">{{ devRow.right.netCleanPoints }} pts</span>
+                        <span class="text-slate-600">·</span>
+                        <span class="text-[#A3E635] font-medium">{{ devRow.right.netCleanPoints }} pts</span>
                       </div>
                     </div>
                   </div>
@@ -800,20 +800,20 @@ function downloadSplitMarkdownFile() {
                 @click="isTasksExpanded = !isTasksExpanded"
               >
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="font-mono text-sm font-extrabold text-[#22D3EE] w-4 shrink-0">
+                  <span class="font-mono text-sm font-medium text-[#22D3EE] w-4 shrink-0">
                     {{ isTasksExpanded ? '▼' : '▶' }}
                   </span>
-                  <h4 class="text-base font-extrabold uppercase tracking-wider text-white">
+                  <h4 class="text-base font-medium uppercase tracking-wider text-slate-300">
                     4. Desglose Paralelo de Tareas por Task ID
                   </h4>
                 </div>
 
                 <div class="flex items-center gap-2.5 flex-wrap">
-                  <span class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-mono font-semibold text-slate-200">
+                  <span class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-mono font-normal text-slate-300">
                     {{ splitComparison.counts.totalAlignedTasks }} tareas totales
                   </span>
                   <span
-                    class="rounded-lg border px-3 py-1 text-sm font-mono font-bold"
+                    class="rounded-lg border px-3 py-1 text-sm font-mono font-medium"
                     :class="
                       splitComparison.counts.diffTasksCount > 0
                         ? 'border-rose-500/55 bg-rose-500/15 text-rose-200'
@@ -827,7 +827,7 @@ function downloadSplitMarkdownFile() {
 
               <div v-if="isTasksExpanded" class="border-t border-slate-800 p-4 space-y-3.5">
                 <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                  <p class="text-sm text-slate-300">
+                  <p class="text-sm font-normal text-slate-400">
                     Mostrando {{ visibleTaskRows.length }} de {{ splitComparison.counts.totalAlignedTasks }} tareas · Tipo asignado (`Task`, `Bug`, `HU`, `Épica`), Status homologado, Assignee, Parent ID, Complejidad, Fechas y Tags.
                   </p>
 
@@ -837,14 +837,14 @@ function downloadSplitMarkdownFile() {
                       v-model="taskSearchQuery"
                       type="text"
                       placeholder="Filtrar por Task ID o título..."
-                      class="w-full h-10 rounded-xl border border-slate-700 bg-slate-950 pl-10 pr-4 text-sm text-white placeholder-slate-500 focus:border-[#22D3EE] focus:outline-none"
+                      class="w-full h-10 rounded-xl border border-slate-700 bg-slate-950 pl-10 pr-4 text-sm font-normal text-slate-200 placeholder-slate-500 focus:border-[#22D3EE] focus:outline-none"
                     />
                   </div>
                 </div>
 
                 <div
                   v-if="visibleTaskRows.length === 0"
-                  class="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-4 text-sm font-semibold text-emerald-300 flex items-center gap-2"
+                  class="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-4 text-sm font-normal text-emerald-300 flex items-center gap-2"
                 >
                   <CheckCircle2 class="h-4 w-4 shrink-0" />
                   <span>No se encontraron tareas con diferencias para el filtro seleccionado.</span>
@@ -868,41 +868,41 @@ function downloadSplitMarkdownFile() {
                             :href="tRow.left.clickupUrl"
                             target="_blank"
                             rel="noopener noreferrer"
-                            class="inline-flex items-center gap-1 font-mono text-sm font-bold text-[#22D3EE] hover:underline mr-2"
+                            class="inline-flex items-center gap-1 font-mono text-sm font-medium text-[#22D3EE] hover:underline mr-2"
                           >
                             <span>#{{ tRow.left.taskId }}</span>
                             <ExternalLink class="h-3.5 w-3.5" />
                           </a>
-                          <span v-else class="font-mono text-sm font-bold text-[#22D3EE] mr-2">
+                          <span v-else class="font-mono text-sm font-medium text-[#22D3EE] mr-2">
                             #{{ tRow.left.taskId }}
                           </span>
-                          <span class="text-sm font-bold text-white">
+                          <span class="text-sm font-medium text-slate-300">
                             {{ tRow.left.title }}
                           </span>
                         </div>
 
                         <span
-                          class="rounded-lg border px-2.5 py-0.5 text-sm font-bold shrink-0"
+                          class="rounded-lg border px-2.5 py-0.5 text-sm font-medium shrink-0"
                           :class="getTaskTypePillClass(tRow.left.shortType)"
                         >
                           {{ tRow.left.shortType }}
                         </span>
                       </div>
 
-                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-sm text-slate-300">
-                        <div><span class="text-slate-400">Fuente Tipo:</span> <strong class="text-slate-100">{{ tRow.left.classificationSource }}</strong></div>
-                        <div><span class="text-slate-400">Status:</span> <strong class="text-white">{{ tRow.left.statusLabel }}</strong></div>
-                        <div><span class="text-slate-400">Assignee:</span> <strong class="text-slate-100">{{ tRow.left.assigneeSummary }}</strong></div>
-                        <div><span class="text-slate-400">Parent ID:</span> <strong class="text-slate-100">{{ tRow.left.parentSummary }}</strong></div>
-                        <div><span class="text-slate-400">Complejidad:</span> <strong class="text-slate-100">{{ tRow.left.complexity }} ({{ tRow.left.points }} pts)</strong></div>
-                        <div><span class="text-slate-400">Fechas:</span> <strong class="text-slate-100">{{ tRow.left.datesSummary }}</strong></div>
-                        <div class="sm:col-span-2"><span class="text-slate-400">Tags:</span> <strong class="text-slate-100">{{ tRow.left.tagsSummary }}</strong></div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-sm font-normal text-slate-400">
+                        <div><span>Fuente Tipo:</span> <span class="text-slate-300">{{ tRow.left.classificationSource }}</span></div>
+                        <div><span>Status:</span> <span class="text-slate-300">{{ tRow.left.statusLabel }}</span></div>
+                        <div><span>Assignee:</span> <span class="text-slate-300">{{ tRow.left.assigneeSummary }}</span></div>
+                        <div><span>Parent ID:</span> <span class="text-slate-300">{{ tRow.left.parentSummary }}</span></div>
+                        <div><span>Complejidad:</span> <span class="text-slate-300">{{ tRow.left.complexity }} ({{ tRow.left.points }} pts)</span></div>
+                        <div><span>Fechas:</span> <span class="text-slate-300">{{ tRow.left.datesSummary }}</span></div>
+                        <div class="sm:col-span-2"><span>Tags:</span> <span class="text-slate-300">{{ tRow.left.tagsSummary }}</span></div>
                       </div>
                     </div>
 
                     <div
                       v-else
-                      class="rounded-xl border border-dashed border-rose-500/50 bg-rose-500/10 p-4 flex items-center justify-center text-sm font-bold text-rose-200"
+                      class="rounded-xl border border-dashed border-rose-500/50 bg-rose-500/10 p-4 flex items-center justify-center text-sm font-medium text-rose-200"
                     >
                       — Tarea #{{ tRow.taskId }} ausente en Parte 1 (Solo existe en Parte 2) —
                     </div>
@@ -926,21 +926,21 @@ function downloadSplitMarkdownFile() {
                             :href="tRow.right.clickupUrl"
                             target="_blank"
                             rel="noopener noreferrer"
-                            class="inline-flex items-center gap-1 font-mono text-sm font-bold text-[#BBF900] hover:underline mr-2"
+                            class="inline-flex items-center gap-1 font-mono text-sm font-medium text-[#BBF900] hover:underline mr-2"
                           >
                             <span>#{{ tRow.right.taskId }}</span>
                             <ExternalLink class="h-3.5 w-3.5" />
                           </a>
-                          <span v-else class="font-mono text-sm font-bold text-[#BBF900] mr-2">
+                          <span v-else class="font-mono text-sm font-medium text-[#BBF900] mr-2">
                             #{{ tRow.right.taskId }}
                           </span>
-                          <span class="text-sm font-bold text-white">
+                          <span class="text-sm font-medium text-slate-300">
                             {{ tRow.right.title }}
                           </span>
                         </div>
 
                         <span
-                          class="rounded-lg border px-2.5 py-0.5 text-sm font-bold shrink-0"
+                          class="rounded-lg border px-2.5 py-0.5 text-sm font-medium shrink-0"
                           :class="getTaskTypePillClass(tRow.right.shortType)"
                         >
                           {{ tRow.right.shortType }}
@@ -952,27 +952,27 @@ function downloadSplitMarkdownFile() {
                         <span
                           v-for="(badge, bIdx) in tRow.diffBadges"
                           :key="`${tRow.rowKey}-b-${bIdx}`"
-                          class="rounded-lg border px-2.5 py-0.5 text-sm font-mono font-bold"
+                          class="rounded-lg border px-2.5 py-0.5 text-sm font-mono font-medium"
                           :class="getDeltaBadgeClass(badge.tone)"
                         >
                           {{ badge.label }}
                         </span>
                       </div>
 
-                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-sm text-slate-300">
-                        <div><span class="text-slate-400">Fuente Tipo:</span> <strong class="text-slate-100">{{ tRow.right.classificationSource }}</strong></div>
-                        <div><span class="text-slate-400">Status:</span> <strong class="text-white">{{ tRow.right.statusLabel }}</strong></div>
-                        <div><span class="text-slate-400">Assignee:</span> <strong class="text-slate-100">{{ tRow.right.assigneeSummary }}</strong></div>
-                        <div><span class="text-slate-400">Parent ID:</span> <strong class="text-slate-100">{{ tRow.right.parentSummary }}</strong></div>
-                        <div><span class="text-slate-400">Complejidad:</span> <strong class="text-slate-100">{{ tRow.right.complexity }} ({{ tRow.right.points }} pts)</strong></div>
-                        <div><span class="text-slate-400">Fechas:</span> <strong class="text-slate-100">{{ tRow.right.datesSummary }}</strong></div>
-                        <div class="sm:col-span-2"><span class="text-slate-400">Tags:</span> <strong class="text-slate-100">{{ tRow.right.tagsSummary }}</strong></div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-sm font-normal text-slate-400">
+                        <div><span>Fuente Tipo:</span> <span class="text-slate-300">{{ tRow.right.classificationSource }}</span></div>
+                        <div><span>Status:</span> <span class="text-slate-300">{{ tRow.right.statusLabel }}</span></div>
+                        <div><span>Assignee:</span> <span class="text-slate-300">{{ tRow.right.assigneeSummary }}</span></div>
+                        <div><span>Parent ID:</span> <span class="text-slate-300">{{ tRow.right.parentSummary }}</span></div>
+                        <div><span>Complejidad:</span> <span class="text-slate-300">{{ tRow.right.complexity }} ({{ tRow.right.points }} pts)</span></div>
+                        <div><span>Fechas:</span> <span class="text-slate-300">{{ tRow.right.datesSummary }}</span></div>
+                        <div class="sm:col-span-2"><span>Tags:</span> <span class="text-slate-300">{{ tRow.right.tagsSummary }}</span></div>
                       </div>
                     </div>
 
                     <div
                       v-else
-                      class="rounded-xl border border-dashed border-rose-500/50 bg-rose-500/10 p-4 flex items-center justify-center text-sm font-bold text-rose-200"
+                      class="rounded-xl border border-dashed border-rose-500/50 bg-rose-500/10 p-4 flex items-center justify-center text-sm font-medium text-rose-200"
                     >
                       — Tarea #{{ tRow.taskId }} ausente en Parte 2 (Solo existe en Parte 1) —
                     </div>
