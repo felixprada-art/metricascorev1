@@ -818,70 +818,8 @@ function navigateToSprintMetrics(sprintId) {
                   </div>
                 </div>
 
-                <!-- Columna Central: Cajas Oscuras de Métricas (Hidratadas con CSV real o en 0 si aún no hay CSV) -->
-                <div class="w-full lg:w-auto shrink-0 flex justify-center items-center">
-                  <div class="grid grid-cols-3 gap-2.5 sm:gap-3 w-full sm:w-[350px] md:w-[380px]">
-                    <!-- Caja 1: Tareas CSV o POR DEFINIR -->
-                    <div class="rounded-xl border border-white/10 bg-[#0d0f14]/80 p-3 text-center flex flex-col justify-center items-center min-h-[76px]">
-                      <p
-                        class="text-[10px] font-bold uppercase tracking-wider"
-                        :class="
-                          sprint.status === 'active'
-                            ? 'text-[#BBF900]'
-                            : sprint.status === 'closed'
-                              ? 'text-rose-400'
-                              : 'text-amber-400'
-                        "
-                      >
-                        {{ sprint.hasCsvDataset ? 'TAREAS CSV' : 'POR DEFINIR' }}
-                      </p>
-                      <p class="font-mono text-xl sm:text-2xl font-extrabold text-white mt-1">
-                        {{ sprint.hasCsvDataset ? (sprint.rowCount || sprint.metrics?.total || 0) : 0 }}
-                      </p>
-                    </div>
-
-                    <!-- Caja 2: Bugs QA o POR DEFINIR -->
-                    <div class="rounded-xl border border-white/10 bg-[#0d0f14]/80 p-3 text-center flex flex-col justify-center items-center min-h-[76px]">
-                      <p
-                        class="text-[10px] font-bold uppercase tracking-wider"
-                        :class="
-                          sprint.status === 'active'
-                            ? 'text-[#BBF900]'
-                            : sprint.status === 'closed'
-                              ? 'text-rose-400'
-                              : 'text-amber-400'
-                        "
-                      >
-                        {{ sprint.hasCsvDataset ? 'BUGS QA' : 'POR DEFINIR' }}
-                      </p>
-                      <p class="font-mono text-xl sm:text-2xl font-extrabold text-slate-300 mt-1">
-                        {{ sprint.hasCsvDataset ? (sprint.metrics?.qa ?? 0) : 0 }}
-                      </p>
-                    </div>
-
-                    <!-- Caja 3: Valor Limpio o POR DEFINIR -->
-                    <div class="rounded-xl border border-white/10 bg-[#0d0f14]/80 p-3 text-center flex flex-col justify-center items-center min-h-[76px]">
-                      <p
-                        class="text-[10px] font-bold uppercase tracking-wider"
-                        :class="
-                          sprint.status === 'active'
-                            ? 'text-[#BBF900]'
-                            : sprint.status === 'closed'
-                              ? 'text-rose-400'
-                              : 'text-amber-400'
-                        "
-                      >
-                        {{ sprint.hasCsvDataset ? 'VALOR LIMPIO' : 'POR DEFINIR' }}
-                      </p>
-                      <p class="font-mono text-lg sm:text-xl font-extrabold text-[#BBF900] mt-1">
-                        {{ sprint.hasCsvDataset ? (sprint.metrics?.gitFlow || '0 pts') : 0 }}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
                 <!-- Columna Derecha: Botones de Acción con Efecto Glow -->
-                <div class="flex flex-col items-stretch justify-center gap-2.5 w-full sm:w-[210px] md:w-[220px] shrink-0">
+                <div class="flex flex-col sm:flex-row lg:flex-col items-stretch justify-center gap-2.5 w-full sm:w-auto lg:w-[220px] shrink-0">
                   <!-- Botón Principal: Ir al Sprint (Nivel 3 Hidratado) con Glow Neón -->
                   <button
                     type="button"

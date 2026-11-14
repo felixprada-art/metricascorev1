@@ -241,9 +241,9 @@ sistema-de-metricas/
       - Cada tarjeta de sprint es arrastrable (`draggable="true"`) mediante el tirador `GripVertical`.
       - Efecto visual de arrastre: opacidad atenuada en la tarjeta en movimiento y marco iluminado `ring-2 ring-[#00E5FF] shadow-[0_0_30px_rgba(0,229,255,0.4)]` sobre la posición destino.
       - El nuevo orden se persiste atómicamente mediante `sprintsStore.reorderSprints` tanto en `localStorage` como en Cloud Firestore con su campo `sortIndex`.
-    - **Cajas de Métricas Conectadas a CSV Real y Simetría 1:1**:
-      - Las 3 cajas métricas de cada tarjeta inician estrictamente en `0` cuando el ciclo aún no tiene dataset, y al cargar un CSV se alimentan en tiempo real (`TAREAS CSV`, `BUGS QA`, `VALOR LIMPIO`), acompañadas del distintivo `● CSV HIDRATADO (N)` y el botón primario **`Ir al Sprint`** (`Ir al Sprint (Histórico)` si está cerrado).
-      - **Distribución Simétrica Equidistante (`lg:gap-8`)**: Se optimizó la tarjeta a una arquitectura de 3 bloques independientes (`flex flex-col lg:flex-row items-center justify-between gap-6 lg:gap-8`), manteniendo una separación armónica y simétrica de 32px a ambos lados de la columna central de métricas.
+    - **Tarjetas Ejecutivas de Sprint Limpias y Despejadas**:
+      - Se eliminaron las 3 cajas intermedias de métricas preliminares (`TAREAS CSV`, `BUGS QA`, `VALOR LIMPIO`) para evitar redundancia con el Nivel 3. La tarjeta ofrece ahora máxima amplitud visual para el nombre del sprint, descripción/objetivo, fechas, badges de estado homologados y el distintivo `● CSV HIDRATADO (N)`.
+      - **Distribución Ejecutiva Optimizada**: Arquitectura de 2 bloques limpios (`flex flex-col lg:flex-row items-center justify-between gap-6 lg:gap-8`), con la información completa a la izquierda (`flex-1`) y los botones de acción directos a la derecha (`w-[220px]` con `Ir al Sprint` y `Configurar Sprint`).
     - **Paginación Homologada a la Pantalla 3**:
       - Pie de paginación numérico con indicador `Mostrando X-Y de Z sprints`.
       - Botonera `← Anterior`, números de página con estado activo en cian `#00E5FF` con shadow neón y `Siguiente →`.
@@ -973,7 +973,7 @@ firebase deploy --only functions
   - Banner superior visible y estilizado en gradiente oscuro y borde reflectante neón:
     `⚠️ DATA DEMO — PANTALLAS EN CONSTRUCCIÓN (VISUALIZACIÓN DE ESTRUCTURA Y FLUJO DINÁMICO)`.
 - **Estructura Estricta de Filas y Columnas**:
-  - **Nivel 2 (`ProductSprintsView.vue`)**: Tarjetas de sprint organizadas en 3 bloques horizontales simétricos y equidistantes (`flex-1` Metadatos/Progreso, `w-auto` Cajas de métricas centradas, `w-[220px]` Botones de acción, con separación uniforme `lg:gap-8` = 32px a ambos lados).
+  - **Nivel 2 (`ProductSprintsView.vue`)**: Tarjetas de sprint con arquitectura amplia y despejada (`flex-1` Metadatos, Título, Fechas y Badge CSV a la izquierda, `w-[220px]` Botones de acción directos a la derecha con separación fluida `lg:gap-8`).
   - **Nivel 3 (`SprintMetricsView.vue`)**: 8 filas de ancho completo (`w-full`), cada una dividida internamente en 3 columnas horizontales (`4/12` Configuración/Metadatos, `4/12` Métricas principales y barras/alertas, `4/12` Desgloses y matrices analíticas).
 - **Layout Oficial Unificado**:
   - Integración estricta y exclusiva con `Sidebar.vue` del sistema, preservando la barra lateral colapsable corporativa y eliminando cualquier cabecera o sidebar foráneo.
