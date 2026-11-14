@@ -38,6 +38,7 @@ import {
   ChevronDown,
   GripVertical,
   FlaskConical,
+  AlertTriangle,
   Check,
   Trash2
 } from 'lucide-vue-next'
@@ -47,6 +48,16 @@ import {
   isContainerEpicTask
 } from '../../../domain/schema/clickupStatusVocabulary.js'
 import { enrichRowsWithHierarchy } from '../../../domain/schema/taskHierarchy.js'
+import {
+  compareDevelopersByWorkload,
+  computeMaxDeveloperTasks,
+  isUnassignedAlert,
+  resolveBarHeightPct
+} from '../../../domain/schema/developerOrdering.js'
+import {
+  distributeRowsToDevelopers,
+  resolveEffectiveDeliverables
+} from '../../../application/metrics/developerWorkload.js'
 import {
   extractAppVersions,
   buildClickUpTaskUrl
@@ -162,29 +173,38 @@ const customDevOrder = ref([])
 const draggedDevId = ref(null)
 const dragOverDevId = ref(null)
 
-const LOCAL_STORAGE_ORDER_KEY = 'epic_workload_cards_order_v1'
+// Orden manual (Drag & Drop): SOLO en memoria de la sesión actual. La regla maestra es el orden
+// descendente por carga de trabajo ("Sin asignar" al final). Nada se persiste entre recargas ni
+// se arrastra entre sprints: al recargar o cambiar de sprint se vuelve al orden por carga.
+const LEGACY_ORDER_KEY_PREFIX = 'epic_workload_cards_order_v'
 
-function loadSavedOrder() {
+// Limpia las claves viejas de orden guardadas (v1 global, v2 por sprint) que ignoraban la regla
+function purgeLegacyOrderKeys() {
   try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_ORDER_KEY)
-    if (raw) {
-      const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed)) {
-        customDevOrder.value = parsed
-      }
+    const staleKeys = []
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (key && key.startsWith(LEGACY_ORDER_KEY_PREFIX)) staleKeys.push(key)
     }
+    staleKeys.forEach((key) => localStorage.removeItem(key))
   } catch {}
 }
 
-function saveOrder(orderList) {
-  try {
-    localStorage.setItem(LOCAL_STORAGE_ORDER_KEY, JSON.stringify(orderList))
-  } catch {}
+function resetToWorkloadOrder() {
+  customDevOrder.value = []
 }
 
 onMounted(() => {
-  loadSavedOrder()
+  purgeLegacyOrderKeys()
+  resetToWorkloadOrder()
 })
+
+watch(
+  () => [props.sprintId, effectiveSprintKey.value],
+  () => {
+    resetToWorkloadOrder()
+  }
+)
 
 // Paleta determinista para avatares (100% libre de morados)
 const AVATAR_PALETTE = [
@@ -492,75 +512,22 @@ const processedData = computed(() => {
     }
   }
 
-  for (const row of sourceRows) {
-    const isEpic = isEpicMilestoneTask(row)
-    // Una épica es huérfana / ejecutable directa si ClickUp no exportó subtareas hijas en el CSV
-    const isOrphanEpic = isEpic && !isContainerEpicTask(row)
-    const assignees = splitAssignees(row['Assignee'] || row.assignee || row['Personas asignadas'])
-
-    // Extraer Aprobador MR oficial de la fila para descartar revisores en tareas co-asignadas
-    const rawApproverCell = row['Aprobador MR (users)'] || row['Aprobador MR'] || row['Aprobador'] || row.approver || ''
-    const rowApprovers = splitAssignees(rawApproverCell).map((a) => normalizePersonName(a)).filter((a) => a && a !== 'sin asignar')
-
-    for (const devName of assignees) {
-      // 1. Manejo de 'Sin asignar'
-      if (!devName || devName === 'Sin asignar') {
-        if (usersStore.isDeveloperExcludedFromSprint('Sin asignar', targetSprintName, props.sprintId)) {
-          continue
-        }
-        const bucket = getOrCreateDevBucket('Sin asignar')
-        if (isEpic) {
-          bucket.epicRows.push(row)
-          // Si es épica huérfana, computarla también como entregable medible
-          if (isOrphanEpic) {
-            bucket.deliverableRows.push(row)
-          }
-        } else {
-          bucket.deliverableRows.push(row)
-        }
-        continue
-      }
-
-      // Si la tarea tiene múltiples asignados y devName es el Aprobador MR registrado en la fila,
-      // no crear tarjeta de dev para el aprobador (su rol en esta tarea fue de revisor del MR, no de ejecutor)
-      const normDev = normalizePersonName(devName)
-      if (assignees.length > 1 && rowApprovers.includes(normDev)) {
-        continue
-      }
-
-      // 2. Regla Transversal de Exclusión: si fue desvinculado de este sprint (desde papelera o desde Usuarios)
-      if (usersStore.isDeveloperExcludedFromSprint(devName, targetSprintName, props.sprintId)) {
-        continue
-      }
-
-      let matchedUser = registeredUserMap.get(normDev) || null
-      if (!matchedUser) {
-        for (const [rNorm, rObj] of registeredUserMap.entries()) {
-          if (rNorm.length > 5 && (rNorm.includes(normDev) || normDev.includes(rNorm))) {
-            matchedUser = rObj
-            break
-          }
-        }
-      }
-
-      const bucketName = matchedUser ? matchedUser.name : devName
-      const bucket = getOrCreateDevBucket(bucketName, matchedUser)
-      if (isEpic) {
-        bucket.epicRows.push(row)
-        // Si la épica no tiene subtareas en el CSV, computarla como entregable directo para sus KPIs
-        if (isOrphanEpic) {
-          bucket.deliverableRows.push(row)
-        }
-      } else {
-        bucket.deliverableRows.push(row)
-      }
-    }
-  }
+  // Reparto de filas por integrante: lógica COMPARTIDA con "Carga y Rendimiento por Desarrollador"
+  // (SprintChartsDropdownSection) para que ambos ordenen con exactamente el mismo conteo.
+  distributeRowsToDevelopers(sourceRows, {
+    registeredUserMap,
+    isDeveloperExcluded: (name) =>
+      usersStore.isDeveloperExcludedFromSprint(name, targetSprintName, props.sprintId),
+    getOrCreateBucket: getOrCreateDevBucket
+  })
 
   // Si no hay buckets generados (sprint sin tareas y sin usuarios asignados)
   if (devBuckets.size === 0) {
     return {
       developers: [],
+      isManualOrder: false,
+      maxDeveloperTasks: 1,
+      chartDevelopers: [],
       maxDeliverables: 1,
       totalSprintDeliverables: 0,
       totalSprintEpics: 0
@@ -592,8 +559,8 @@ const processedData = computed(() => {
       ...bucket.epicRows.filter((r) => r.isOfficialSprintTask === false)
     ]
 
-    // Las métricas del sprint se computan sobre las tareas oficiales
-    const effectiveDeliverables = officialDeliverables.length > 0 ? officialDeliverables : bucket.deliverableRows
+    // Las métricas del sprint se computan sobre las tareas oficiales (lógica compartida con el gráfico de rendimiento)
+    const effectiveDeliverables = resolveEffectiveDeliverables(bucket)
 
     const enrichedDeliverables = effectiveDeliverables.map((r) => {
       const flowState = resolveTaskFlowState(r['Status'] || r.status)
@@ -786,27 +753,43 @@ const processedData = computed(() => {
     }
   })
 
-  // Orden inicial natural
-  const unassigned = developersBuilt.filter((d) => d.isUnassigned)
-  const assigned = developersBuilt
-    .filter((d) => !d.isUnassigned)
-    .sort((a, b) => b.totalDeliverables - a.totalDeliverables || a.name.localeCompare(b.name))
+  // REGLA MAESTRA (todos los sprints y portafolios, existentes y nuevos):
+  //   1. Integrantes reales de MAYOR a MENOR carga de trabajo (total de entregables HU + Bugs + tareas,
+  //      sin contar épicas contenedoras).
+  //   2. Desempate: mayor % terminado y luego alfabético.
+  //   3. Integrantes con 0 tareas después de los que tienen carga (consecuencia del orden descendente).
+  //   4. "Sin asignar" SIEMPRE al final, sin importar cuántas tareas tenga.
+  // Se recalcula con cada sprint/CSV (nada está fijado a un sprint específico).
+  const baseList = [...developersBuilt].sort((a, b) =>
+    compareDevelopersByWorkload(
+      { name: a.name, total: a.totalDeliverables, completionPct: a.percentage },
+      { name: b.name, total: b.totalDeliverables, completionPct: b.percentage }
+    )
+  )
 
-  const baseList = [...unassigned, ...assigned]
-
-  // Aplicar orden personalizado por Drag & Drop si existe
+  // Orden manual por Drag & Drop (solo sesión actual): se respeta únicamente si cubre a TODOS los
+  // integrantes actuales; en caso contrario rige siempre el orden descendente por carga.
   let finalDevelopers = baseList
-  if (customDevOrder.value.length > 0) {
-    const orderMap = new Map(customDevOrder.value.map((id, index) => [id, index]))
-    finalDevelopers = [...baseList].sort((a, b) => {
-      const idxA = orderMap.has(a.id) ? orderMap.get(a.id) : 999
-      const idxB = orderMap.has(b.id) ? orderMap.get(b.id) : 999
-      return idxA - idxB
-    })
+  const savedOrder = customDevOrder.value
+  const savedCoversAll = savedOrder.length > 0 && baseList.every((d) => savedOrder.includes(d.id))
+  if (savedCoversAll) {
+    const orderMap = new Map(savedOrder.map((id, index) => [id, index]))
+    finalDevelopers = [...baseList].sort((a, b) => orderMap.get(a.id) - orderMap.get(b.id))
   }
+
+  // Escala de altura de las barras: `maxDeveloperTasks` se calcula ÚNICAMENTE entre integrantes
+  // reales (se excluye "Sin asignar") para que un bucket huérfano enorme no aplaste al equipo.
+  const maxDeveloperTasks = computeMaxDeveloperTasks(
+    baseList.map((d) => ({ total: d.totalDeliverables, isUnassigned: d.isUnassigned }))
+  )
 
   return {
     developers: finalDevelopers,
+    isManualOrder: savedCoversAll,
+    maxDeveloperTasks,
+    // La gráfica de barras SIEMPRE se pinta de mayor a menor carga ("Sin asignar" al final),
+    // independiente del orden manual de las tarjetas
+    chartDevelopers: baseList,
     maxDeliverables,
     totalSprintDeliverables,
     totalSprintEpics
@@ -814,6 +797,27 @@ const processedData = computed(() => {
 })
 
 const developers = computed(() => processedData.value.developers)
+const isManualOrder = computed(() => Boolean(processedData.value.isManualOrder))
+const maxDeveloperTasks = computed(() => processedData.value.maxDeveloperTasks || 1)
+
+/**
+ * "Sin asignar" con tareas se presenta como Alerta de Gestión amarilla (gráfica y tarjeta).
+ */
+function isAlertDev(dev) {
+  return isUnassignedAlert({ isUnassigned: dev?.isUnassigned, total: dev?.totalDeliverables })
+}
+
+/**
+ * Altura (%) de la cápsula gris de un integrante: proporcional a su total de tareas respecto
+ * al integrante REAL con más carga (100%). "Sin asignar" usa una altura fija controlada.
+ */
+function barHeightPct(dev) {
+  return resolveBarHeightPct(
+    { isUnassigned: dev?.isUnassigned, total: dev?.totalDeliverables },
+    maxDeveloperTasks.value
+  )
+}
+const chartDevelopers = computed(() => processedData.value.chartDevelopers)
 const maxDeliverables = computed(() => processedData.value.maxDeliverables)
 
 // ============================================================================
@@ -858,7 +862,6 @@ function onCardDrop(event, targetDevId) {
   currentList.splice(targetIndex, 0, sourceId)
 
   customDevOrder.value = currentList
-  saveOrder(currentList)
 }
 
 function onCardDragEnd() {
@@ -932,12 +935,20 @@ const modalFilteredDeliverables = computed(() => {
             Carga de Trabajo por Desarrollador
           </h3>
           <p class="text-[11px] font-mono text-slate-400">
-            Estilo nativo ClickUp · 100% data real del CSV · Arrastra las tarjetas para ordenar · Exclusión de épicas en KPI
+            Estilo nativo ClickUp · 100% data real del CSV · Orden por carga (mayor a menor, "Sin asignar" al final) · Arrastra las tarjetas para reordenar solo esta sesión · Exclusión de épicas en KPI
           </p>
         </div>
       </div>
 
       <div class="flex items-center gap-2 text-xs font-mono text-slate-400">
+        <button
+          v-if="isManualOrder"
+          type="button"
+          class="px-2.5 py-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 font-semibold transition hover:bg-emerald-500/20 hover:border-emerald-400/60"
+          @click="resetToWorkloadOrder"
+        >
+          Restaurar orden por carga
+        </button>
         <span class="px-2.5 py-1 rounded-full border border-white/10 bg-white/5 text-slate-300">
           {{ developers.length }} integrantes
         </span>
@@ -977,46 +988,85 @@ const modalFilteredDeliverables = computed(() => {
           </p>
         </div>
 
-        <!-- Barras verticales amplias con porcentaje arriba, tooltip enriquecido y avatar abajo -->
-        <div class="flex-1 flex items-end justify-between sm:justify-around gap-2 sm:gap-3 h-52 sm:h-56 pt-6 pb-2 px-2 sm:px-4">
+        <!-- Barras verticales: TOTAL de tareas (grande) + % terminado arriba de cada cápsula, escala real y avatar abajo -->
+        <div class="flex-1 flex items-stretch justify-between sm:justify-around gap-2 sm:gap-3 h-60 sm:h-64 pt-1 pb-2 px-2 sm:px-4">
           <div
-            v-for="dev in (developers || [])"
+            v-for="dev in (chartDevelopers || [])"
             :key="`bar-${dev?.id || Math.random()}`"
             role="button"
             tabindex="0"
             @click="openDevModal(dev)"
             @keydown.enter="openDevModal(dev)"
-            class="flex flex-col items-center justify-end h-full gap-2 cursor-pointer group/bar relative flex-1 max-w-[50px]"
+            class="flex flex-col items-center h-full gap-2 cursor-pointer group/bar relative flex-1"
+            :class="isAlertDev(dev) ? 'max-w-[92px] ml-1 border-l border-dashed border-amber-500/30 pl-4' : 'max-w-[56px]'"
           >
-            <!-- Porcentaje (%) visible arriba de cada barra -->
-            <span
-              class="text-[10px] sm:text-[11px] font-mono font-bold transition-colors select-none"
-              :class="(dev?.percentage || 0) > 0 ? 'text-emerald-400 group-hover/bar:text-emerald-300' : 'text-slate-500'"
-            >
-              {{ dev?.percentage || 0 }}%
-            </span>
-
-            <!-- Barra vertical tipo píldora -->
-            <div
-              class="w-2.5 sm:w-3.5 rounded-full bg-[#323642] overflow-hidden flex flex-col justify-end transition-all duration-300 group-hover/bar:ring-2 group-hover/bar:ring-emerald-400/50"
-              :style="{
-                height: `${Math.max(14, Math.round((dev.totalDeliverables / maxDeliverables) * 100))}%`
-              }"
-            >
-              <!-- Relleno inferior verde (#22C55E) proporcional a Terminado -->
+            <!-- Pista de la barra: la altura de la cápsula es proporcional al total de tareas del integrante -->
+            <div class="relative flex-1 w-full min-h-0 mt-10">
+              <!-- Alerta de Gestión: "Sin asignar" con tareas huérfanas (badge amarillo con el total) -->
               <div
-                class="w-full bg-[#22C55E] rounded-full transition-all duration-500"
-                :style="{ height: `${dev.percentage}%` }"
-              />
+                v-if="isAlertDev(dev)"
+                class="absolute left-1/2 -translate-x-1/2 flex flex-col items-center leading-none whitespace-nowrap select-none"
+                :style="{ bottom: `calc(${barHeightPct(dev)}% + 6px)` }"
+              >
+                <span
+                  class="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 px-1.5 py-1 text-xs sm:text-sm font-bold tabular-nums text-amber-400 shadow-[0_0_10px_rgba(245,158,11,0.2)]"
+                >
+                  <AlertTriangle class="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                  {{ dev.totalDeliverables }}
+                </span>
+              </div>
+
+              <!-- Integrante real: total de tareas (blanco/negrita) y debajo el % terminado (verde) -->
+              <div
+                v-else
+                class="absolute left-1/2 -translate-x-1/2 flex flex-col items-center leading-none whitespace-nowrap select-none"
+                :style="{ bottom: `calc(${barHeightPct(dev)}% + 6px)` }"
+              >
+                <span
+                  class="text-sm sm:text-base font-black tabular-nums transition-colors"
+                  :class="(dev?.totalDeliverables || 0) > 0 ? 'text-white' : 'text-slate-500'"
+                >
+                  {{ dev?.totalDeliverables || 0 }}t
+                </span>
+                <span
+                  class="mt-1 text-[10px] sm:text-[11px] font-mono font-bold transition-colors"
+                  :class="(dev?.percentage || 0) > 0 ? 'text-emerald-400 group-hover/bar:text-emerald-300' : 'text-slate-500'"
+                >
+                  {{ dev?.percentage || 0 }}%
+                </span>
+              </div>
+
+              <!-- Cápsula: alerta amarilla punteada para "Sin asignar"; gris + relleno verde para el equipo -->
+              <div
+                class="absolute bottom-0 left-1/2 -translate-x-1/2 w-2.5 sm:w-3.5 rounded-full overflow-hidden flex flex-col justify-end transition-all duration-500 group-hover/bar:ring-2"
+                :class="
+                  isAlertDev(dev)
+                    ? 'bg-amber-500/15 border border-dashed border-amber-400/60 group-hover/bar:ring-amber-400/50'
+                    : 'bg-[#323642] group-hover/bar:ring-emerald-400/50'
+                "
+                :style="{ height: `${barHeightPct(dev)}%` }"
+              >
+                <!-- Relleno inferior verde (#22C55E) proporcional a Terminado (no aplica a la alerta) -->
+                <div
+                  v-if="!isAlertDev(dev)"
+                  class="w-full bg-[#22C55E] rounded-full transition-all duration-500"
+                  :style="{ height: `${dev.percentage}%` }"
+                />
+              </div>
             </div>
 
-            <!-- Avatar con Iniciales / Icono abajo -->
+            <!-- Avatar con Iniciales / Icono abajo (Alerta amarilla para "Sin asignar" con tareas) -->
             <div
               class="h-7 w-7 sm:h-8 sm:w-8 rounded-full flex items-center justify-center text-xs font-bold font-mono border shrink-0 transition-transform duration-200 group-hover/bar:scale-110 shadow-md relative overflow-hidden"
-              :class="dev.avatarColor"
+              :class="
+                isAlertDev(dev)
+                  ? 'bg-amber-500/20 border-amber-400 text-amber-300 shadow-[0_0_12px_rgba(245,158,11,0.35)]'
+                  : dev.avatarColor
+              "
             >
+              <AlertTriangle v-if="isAlertDev(dev)" class="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               <img
-                v-if="dev.avatarUrl"
+                v-else-if="dev.avatarUrl"
                 :src="dev.avatarUrl"
                 :alt="dev.name"
                 class="absolute inset-0 h-full w-full object-cover"
@@ -1089,13 +1139,18 @@ const modalFilteredDeliverables = computed(() => {
         tabindex="0"
         @click="openDevModal(dev)"
         @keydown.enter="openDevModal(dev)"
-        class="group rounded-2xl border bg-[#171a22]/95 p-4 sm:p-5 flex flex-col justify-between shadow-xl backdrop-blur-xl transition-all duration-300 hover:-translate-y-1 hover:border-white/20 hover:shadow-2xl cursor-pointer select-none"
+        class="group rounded-2xl border p-4 sm:p-5 flex flex-col justify-between shadow-xl backdrop-blur-xl transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl cursor-pointer select-none"
         :class="[
+          isAlertDev(dev)
+            ? 'bg-amber-950/10 hover:border-amber-400/60'
+            : 'bg-[#171a22]/95 hover:border-white/20',
           draggedDevId === dev?.id
             ? 'opacity-40 scale-95 ring-2 ring-emerald-500/50 border-emerald-500/40'
             : dragOverDevId === dev?.id
               ? 'border-emerald-400 ring-2 ring-emerald-500/60 scale-[1.02] bg-[#1a202c]'
-              : 'border-white/10'
+              : isAlertDev(dev)
+                ? 'border-amber-500/40'
+                : 'border-white/10'
         ]"
       >
         <div>
@@ -1104,10 +1159,11 @@ const modalFilteredDeliverables = computed(() => {
             <div class="flex items-center gap-2.5 min-w-0">
               <div
                 class="h-7 w-7 rounded-full flex items-center justify-center text-xs font-bold font-mono border shrink-0 relative overflow-hidden"
-                :class="dev?.avatarColor"
+                :class="isAlertDev(dev) ? 'text-amber-400 bg-amber-500/15 border-amber-400/50' : dev?.avatarColor"
               >
+                <AlertTriangle v-if="isAlertDev(dev)" class="h-3.5 w-3.5" />
                 <img
-                  v-if="dev?.avatarUrl"
+                  v-else-if="dev?.avatarUrl"
                   :src="dev.avatarUrl"
                   :alt="dev?.name"
                   class="absolute inset-0 h-full w-full object-cover"
@@ -1121,6 +1177,13 @@ const modalFilteredDeliverables = computed(() => {
                   <h4 class="text-sm font-bold text-white tracking-tight truncate group-hover:text-emerald-400 transition-colors">
                     {{ dev?.name }}
                   </h4>
+                  <span
+                    v-if="isAlertDev(dev)"
+                    class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-mono font-semibold border border-amber-400/40 bg-amber-500/15 text-amber-300 shrink-0"
+                  >
+                    <AlertTriangle class="h-3 w-3" />
+                    Requiere asignación
+                  </span>
                   <span
                     v-if="dev?.isApprover"
                     class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-mono font-semibold border border-amber-400/40 bg-amber-400/10 text-amber-300 shrink-0"

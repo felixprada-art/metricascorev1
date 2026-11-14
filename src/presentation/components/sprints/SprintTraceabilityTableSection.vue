@@ -248,16 +248,20 @@ const sourceRows = computed(() => {
 })
 
 const developerFilterOptions = computed(() => {
-  const set = new Set()
+  // Mismo criterio que el resto del dashboard: integrantes de MAYOR a MENOR cantidad de tareas
+  // (desempate alfabético). "Sin asignar" no es opción de filtro por integrante.
+  const counts = new Map()
   for (const r of sourceRows.value) {
     if (r.dev && !r.dev.includes('Sin asignar')) {
       for (const token of r.dev.split(',')) {
         const clean = token.trim()
-        if (clean) set.add(clean)
+        if (clean) counts.set(clean, (counts.get(clean) || 0) + 1)
       }
     }
   }
-  return Array.from(set).sort()
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'es'))
+    .map(([name]) => name)
 })
 
 const officialCount = computed(() => sourceRows.value.filter((r) => r.isOfficialSprintTask !== false).length)

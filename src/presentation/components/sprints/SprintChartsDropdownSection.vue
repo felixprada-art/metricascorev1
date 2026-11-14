@@ -4,39 +4,39 @@
  * Subcomponente: SprintChartsDropdownSection.vue
  * Capa: Presentation / Components / Sprints
  * Descripción:
- *   Panel Ejecutivo de 5 Gráficas Globales del Sprint (100% Nativo SVG + Tailwind).
- *   Consume exactamente la data ya procesada del Sprint, incluyendo soporte
- *   para épicas directas/huérfanas medidas en KPI y discriminando épicas contenedoras.
+ *   Sección colapsable "Detalles en Gráficos" convertida en un Dashboard
+ *   Ejecutivo Bento Grid oscuro con `vue3-apexcharts`.
  *
- *   Las 5 Vistas Gráficas Principales:
- *     1. 🍩 Gráfica 1: Panorama General del Sprint (Dona Principal con tooltips interactivos hover)
- *     2. 👥 Gráfica 2: Carga y Participación por Desarrollador (alineada en paralelo con Gráfica 1)
- *     3. ⚖️ Gráfica 3: Distribución de Complejidad y Esfuerzo de Valor (con leyenda analítica inferior)
- *     4. 🛡️ Gráfica 4: Distribución de Bugs y Calidad (Segunda Torta de Soporte con ratio de resolución)
- *     5. 🏁 Gráfica 5: Avance Temporal y Estado de Cierre del Sprint (Entregables vs. Épicas Contenedoras)
+ *   Estructura:
+ *     - Cabecera minimalista con icono TrendingUp en pulso neón y acordeón
+ *       CSS Grid (`grid-template-rows: 0fr -> 1fr`) sin saltos de layout.
+ *     - Barra superior: indicador de origen de datos, pestañas de vista y
+ *       selector de paletas neón persistido en `localStorage`
+ *       (`epic_charts_theme_v1`).
+ *     - Fila de 4 tarjetas KPI de impacto rápido.
+ *     - Grilla de 3 bloques gráficos interactivos (Barras | Área | Torta):
+ *         Bloque 1: Carga y Rendimiento por Desarrollador.
+ *         Bloque 2: Complejidad vs. Calidad (Esfuerzo y Bugs).
+ *         Bloque 3: Salud del Sprint y Progreso Global.
  *
- *   Paleta Oscura Ejecutiva EPIC (Cian #00E5FF, Azul #0090FF, Lima #BBF900,
- *   Esmeralda #10B981, Ámbar #F59E0B, Rosa #F43F5E, Slate). Cero tonos morados.
+ *   Reglas de negocio:
+ *     - Tipos de tarea exclusivamente vía `classifyClickUpTaskType(row)`
+ *       (`.isBug`, `.isEpic`, `.isUserStory`).
+ *     - Estados vía `resolveClickUpStatusDescriptor(row)` (vocabulario canónico).
+ *     - No modifica ingesta, jerarquía ni configuración de Firebase.
  * ============================================================================
  */
 
-import { ref, computed } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, defineComponent, defineAsyncComponent, h } from 'vue'
 import {
-  PieChart as PieIcon,
-  BarChart3,
-  Users,
-  ShieldCheck,
-  CheckCircle2,
-  AlertTriangle,
-  Layers,
-  Flame,
-  Check,
   TrendingUp,
-  Folder,
-  ArrowRight,
+  ChevronDown,
+  Check,
+  CheckCircle2,
   GitFork,
-  Grid3X3,
-  Info
+  ShieldCheck,
+  AlertTriangle,
+  Users
 } from 'lucide-vue-next'
 import {
   normalizeComplexityLevel,
@@ -44,10 +44,21 @@ import {
 } from '../../../application/metrics/CoreAgileMetricsCalculatorPart1.js'
 import {
   classifyClickUpTaskType,
-  isProductionDeliveredStatus,
-  isContainerEpicTask,
-  resolveClickUpStatusDescriptor
+  resolveClickUpStatusDescriptor,
+  FLOW_STAGE_KEYS
 } from '../../../domain/schema/clickupStatusVocabulary.js'
+import { compareDevelopersByWorkload } from '../../../domain/schema/developerOrdering.js'
+import { enrichRowsWithHierarchy } from '../../../domain/schema/taskHierarchy.js'
+import { normalizePersonName } from '../../../domain/entities/User.js'
+import {
+  distributeRowsToDevelopers,
+  resolveEffectiveDeliverables
+} from '../../../application/metrics/developerWorkload.js'
+import { useUsersStore } from '../../stores/usersStore.js'
+
+// Registro local diferido de ApexCharts (`<apexchart>`): el chunk solo se descarga
+// cuando el usuario abre la sección por primera vez.
+const apexchart = defineAsyncComponent(() => import('vue3-apexcharts'))
 
 const props = defineProps({
   rows: {
@@ -65,1653 +76,1685 @@ const props = defineProps({
   squadLabel: {
     type: String,
     default: 'Squad'
+  },
+  sprintName: {
+    type: String,
+    default: ''
+  },
+  sprintId: {
+    type: String,
+    default: ''
+  },
+  isOpen: {
+    type: Boolean,
+    default: false
   }
 })
 
-// Filtro de vista ejecutiva: 'all' (Panel Completo 5 Gráficas) | 'panorama' | 'complexity' | 'quality' | 'closure'
-const activeFilterView = ref('all')
+const emit = defineEmits(['update:isOpen'])
 
-// Toggle para herramientas de auditoría profunda complementaria (Pipeline y Matriz)
-const showDeepAuditTools = ref(false)
-const deepAuditMode = ref('pipeline') // 'pipeline' | 'matrix'
-
-// Estados hover interactivos para tooltips avanzados en las donas SVG
-const hoveredHealthSlice = ref(null)
-const hoveredDevSlice = ref(null)
-const hoveredQualitySlice = ref(null)
-const hoveredComplexityLevel = ref(null)
+const usersStore = useUsersStore()
 
 // ============================================================================
-// FILTRADO Y TRATAMIENTO DE ENTREGABLES (HUs y Épicas Huérfanas en KPI)
+// 1. ACORDEÓN (CSS GRID) — APERTURA PROGRESIVA SIN SALTOS
 // ============================================================================
-const deliverableRows = computed(() => {
-  if (!Array.isArray(props.rows) || props.rows.length === 0) return []
-  return props.rows.filter((r) => {
-    if (!r || typeof r !== 'object') return false
-    const isEpic = classifyClickUpTaskType(r).isEpic
-    if (!isEpic) return true
-    // Si la épica no tiene subtareas en el CSV (huérfana), se incluye como entregable medible en KPI
-    const hasDescendants = Number.isFinite(r.descendantCount) && r.descendantCount > 0
-    return !hasDescendants
-  })
-})
+const ACCORDION_DURATION_MS = 500
+const isFullyOpen = ref(props.isOpen)
+let accordionTimer = null
 
-// Épicas contenedoras puramente estructurales (tienen subtareas en el CSV)
-const containerEpicRows = computed(() => {
-  if (!Array.isArray(props.rows) || props.rows.length === 0) return []
-  return props.rows.filter((r) => {
-    if (!r || typeof r !== 'object') return false
-    const typeMeta = classifyClickUpTaskType(r)
-    return typeMeta.isEpic && isContainerEpicTask(r)
-  })
-})
+function toggleOpen() {
+  emit('update:isOpen', !props.isOpen)
+}
 
-// ============================================================================
-// 1. GRÁFICA 1: PANORAMA GENERAL DEL SPRINT (DONA PRINCIPAL)
-// ============================================================================
-const sprintHealthStats = computed(() => {
-  const tasks = deliverableRows.value
-  const total = tasks.length
-
-  if (total === 0 && props.isDemoActive) {
-    return {
-      total: 15,
-      completedCount: 10,
-      completedPct: 67,
-      pendingCount: 5,
-      pendingPct: 33,
-      items: [
-        {
-          key: 'completed',
-          label: 'Aprobado / Entregado',
-          count: 10,
-          pct: 67,
-          color: '#10B981',
-          bg: 'bg-emerald-500',
-          desc: 'Entregables verificados en producción'
-        },
-        {
-          key: 'validation',
-          label: 'En QA / Revisión MR',
-          count: 2,
-          pct: 13,
-          color: '#00E5FF',
-          bg: 'bg-[#00E5FF]',
-          desc: 'Esperando validación funcional o merge'
-        },
-        {
-          key: 'in_progress',
-          label: 'En Desarrollo Activo',
-          count: 2,
-          pct: 13,
-          color: '#F59E0B',
-          bg: 'bg-amber-400',
-          desc: 'En construcción por los desarrolladores'
-        },
-        {
-          key: 'todo',
-          label: 'Por Hacer / Backlog',
-          count: 1,
-          pct: 7,
-          color: '#64748B',
-          bg: 'bg-slate-500',
-          desc: 'Pendiente de inicio en el ciclo'
-        }
-      ]
-    }
-  }
-
-  let completed = 0
-  let inValidation = 0
-  let inProgress = 0
-  let blocked = 0
-  let todo = 0
-
-  tasks.forEach((t) => {
-    const rawSt = String(t['Status'] || t.status || '').trim().toLowerCase()
-    if (isProductionDeliveredStatus(t) || (rawSt.includes('aprobado') && !rawSt.includes('pr'))) {
-      completed++
-    } else if (rawSt.includes('pr') || rawSt.includes('revis') || rawSt.includes('qa')) {
-      inValidation++
-    } else if (rawSt.includes('pausado') || rawSt.includes('bloqueado') || rawSt.includes('rechazado')) {
-      blocked++
-    } else if (rawSt.includes('progreso') || rawSt.includes('activo')) {
-      inProgress++
+watch(
+  () => props.isOpen,
+  (open) => {
+    clearTimeout(accordionTimer)
+    if (open) {
+      // Tras finalizar la animación se libera el overflow para que menús y
+      // tooltips flotantes nunca queden recortados.
+      accordionTimer = setTimeout(() => {
+        isFullyOpen.value = true
+        if (typeof window !== 'undefined') window.dispatchEvent(new Event('resize'))
+      }, ACCORDION_DURATION_MS + 20)
     } else {
-      todo++
+      isFullyOpen.value = false
+      closeFloatingMenus()
     }
-  })
-
-  const calcPct = (cnt) => (total > 0 ? Math.round((cnt / total) * 100) : 0)
-  const items = []
-
-  if (completed > 0) {
-    items.push({
-      key: 'completed',
-      label: 'Aprobado / Entregado',
-      count: completed,
-      pct: calcPct(completed),
-      color: '#10B981',
-      bg: 'bg-emerald-500',
-      desc: 'Entregables aprobados y verificados'
-    })
   }
-  if (inValidation > 0) {
-    items.push({
-      key: 'validation',
-      label: 'En QA / Revisión MR',
-      count: inValidation,
-      pct: calcPct(inValidation),
-      color: '#00E5FF',
-      bg: 'bg-[#00E5FF]',
-      desc: 'En cola de QA o esperando merge request'
-    })
-  }
-  if (inProgress > 0) {
-    items.push({
-      key: 'in_progress',
-      label: 'En Desarrollo Activo',
-      count: inProgress,
-      pct: calcPct(inProgress),
-      color: '#F59E0B',
-      bg: 'bg-amber-400',
-      desc: 'En desarrollo activo por el equipo'
-    })
-  }
-  if (blocked > 0) {
-    items.push({
-      key: 'blocked',
-      label: 'Pausado / Bloqueado',
-      count: blocked,
-      pct: calcPct(blocked),
-      color: '#F43F5E',
-      bg: 'bg-rose-500',
-      desc: 'Detenido por dependencias o impedimento'
-    })
-  }
-  if (todo > 0) {
-    items.push({
-      key: 'todo',
-      label: 'Por Hacer / Backlog',
-      count: todo,
-      pct: calcPct(todo),
-      color: '#64748B',
-      bg: 'bg-slate-500',
-      desc: 'Tareas pendientes de inicio en el ciclo'
-    })
-  }
-
-  if (items.length === 0) {
-    items.push({
-      key: 'empty',
-      label: 'Sin tareas en el sprint',
-      count: 0,
-      pct: 0,
-      color: '#334155',
-      bg: 'bg-slate-700',
-      desc: 'No se encontraron entregables activos'
-    })
-  }
-
-  const pending = total - completed
-
-  return {
-    total,
-    completedCount: completed,
-    completedPct: calcPct(completed),
-    pendingCount: pending,
-    pendingPct: calcPct(pending),
-    items
-  }
-})
-
-// Tramos SVG para Dona de Panorama General (Retrocompatibilidad)
-const svgHealthSlices = computed(() => {
-  const items = sprintHealthStats.value.items
-  const total = sprintHealthStats.value.total || 1
-  const circumference = 2 * Math.PI * 40
-  let cumulativePct = 0
-
-  return items.map((item) => {
-    const share = item.count / total
-    const strokeDasharray = `${(share * circumference).toFixed(2)} ${circumference.toFixed(2)}`
-    const strokeDashoffset = `-${(cumulativePct * circumference).toFixed(2)}`
-    cumulativePct += share
-    return {
-      ...item,
-      strokeDasharray,
-      strokeDashoffset
-    }
-  })
-})
-
-// Sectores Polares de la Dona Imponente para Panorama General
-const donutHealthSlices = computed(() => {
-  const items = sprintHealthStats.value.items
-  const total = sprintHealthStats.value.total || 1
-  const cx = 100
-  const cy = 100
-  const innerR = 54
-  const outerR = 84
-  let currentAngle = -Math.PI / 2 // 12 en punto (-90 deg)
-
-  return items.map((item) => {
-    const share = total > 0 ? item.count / total : 0
-    const angleSpan = share * (2 * Math.PI)
-    const startAngle = currentAngle
-    const endAngle = currentAngle + angleSpan
-    const midAngle = startAngle + angleSpan / 2
-    currentAngle = endAngle
-
-    let path = ''
-    if (angleSpan >= 2 * Math.PI - 0.001) {
-      path = `M ${cx} ${cy - outerR} A ${outerR} ${outerR} 0 1 1 ${cx} ${cy + outerR} A ${outerR} ${outerR} 0 1 1 ${cx} ${cy - outerR} M ${cx} ${cy - innerR} A ${innerR} ${innerR} 0 1 0 ${cx} ${cy + innerR} A ${innerR} ${innerR} 0 1 0 ${cx} ${cy - innerR} Z`
-    } else if (angleSpan > 0.001) {
-      const x1 = cx + outerR * Math.cos(startAngle)
-      const y1 = cy + outerR * Math.sin(startAngle)
-      const x2 = cx + outerR * Math.cos(endAngle)
-      const y2 = cy + outerR * Math.sin(endAngle)
-      const x3 = cx + innerR * Math.cos(endAngle)
-      const y3 = cy + innerR * Math.sin(endAngle)
-      const x4 = cx + innerR * Math.cos(startAngle)
-      const y4 = cy + innerR * Math.sin(startAngle)
-      const largeArc = angleSpan > Math.PI ? 1 : 0
-
-      path = `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${outerR} ${outerR} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} L ${x3.toFixed(2)} ${y3.toFixed(2)} A ${innerR} ${innerR} 0 ${largeArc} 0 ${x4.toFixed(2)} ${y4.toFixed(2)} Z`
-    }
-
-    const popX = Math.round(Math.cos(midAngle) * 5)
-    const popY = Math.round(Math.sin(midAngle) * 5)
-
-    return {
-      ...item,
-      share,
-      startAngle,
-      endAngle,
-      midAngle,
-      path,
-      popX,
-      popY
-    }
-  })
-})
+)
 
 // ============================================================================
-// 2. GRÁFICA 2: CARGA Y PARTICIPACIÓN POR DESARROLLADOR
+// 2. SELECTOR DE PALETAS NEÓN (THEME SWITCHER) + PROXY `NEON`
 // ============================================================================
-const developerParticipation = computed(() => {
-  const tasks = deliverableRows.value
-  const totalSprintTasks = tasks.length || (props.isDemoActive ? 15 : 1)
-  const devMap = new Map()
+const THEME_STORAGE_KEY = 'epic_charts_theme_v1'
+const DEFAULT_THEME_KEY = 'cyber'
+const HEX_COLOR_RE = /^#[0-9A-F]{6}$/i
 
-  tasks.forEach((t) => {
-    const rawAssignees = t['Assignee'] || t.assignee || t['Personas asignadas']
-    const assignees = extractIndividualActors(rawAssignees)
-    const isCompleted =
-      isProductionDeliveredStatus(t) ||
-      String(t['Status'] || t.status || '').toLowerCase().includes('aprobado')
+/**
+ * REGLA SEMÁNTICA PERMANENTE (independiente de la paleta activa):
+ * Bugs y alertas SIEMPRE en Rojo Neón; complejidad en semáforo intuitivo.
+ */
+const ALERT_RED = '#FF2E54'
+const COMPLEXITY_COLORS = Object.freeze({
+  Alta: '#FF2E54',
+  Media: '#00E5FF',
+  Baja: '#10B981',
+  NA: '#64748B'
+})
+const CHART_TEXT_DARK = '#0B0D12'
+const CHART_TEXT_LIGHT = '#FFFFFF'
 
-    assignees.forEach((name) => {
-      if (!devMap.has(name)) {
-        devMap.set(name, {
-          name,
-          completed: 0,
-          pending: 0,
-          total: 0
+const CHART_THEMES = Object.freeze({
+  cyber: Object.freeze({
+    key: 'cyber',
+    name: 'Cyber Neón',
+    swatches: ['#00E5FF', '#E935C1', '#10B981'],
+    colors: {
+      primary: '#00E5FF',
+      secondary: '#E935C1',
+      success: '#10B981',
+      warning: '#F59E0B',
+      danger: '#FF2E54',
+      neutral: '#64748B',
+      glow: '#00E5FF'
+    }
+  }),
+  matrix: Object.freeze({
+    key: 'matrix',
+    name: 'Matrix Limón',
+    swatches: ['#06B6D4', '#10B981', '#D2F800'],
+    colors: {
+      primary: '#06B6D4',
+      secondary: '#D2F800',
+      success: '#10B981',
+      warning: '#D2F800',
+      danger: '#FF2E54',
+      neutral: '#64748B',
+      glow: '#D2F800'
+    }
+  }),
+  sunset: Object.freeze({
+    key: 'sunset',
+    name: 'Sunset Fuego',
+    swatches: ['#38BDF8', '#F43F5E', '#34D399'],
+    colors: {
+      primary: '#38BDF8',
+      secondary: '#F43F5E',
+      success: '#34D399',
+      warning: '#FBBF24',
+      danger: '#FF2E54',
+      neutral: '#64748B',
+      glow: '#F43F5E'
+    }
+  }),
+  ice: Object.freeze({
+    key: 'ice',
+    name: 'Ice Oceanic',
+    swatches: ['#0090FF', '#38BDF8', '#2DD4BF'],
+    colors: {
+      primary: '#0090FF',
+      secondary: '#38BDF8',
+      success: '#2DD4BF',
+      warning: '#38BDF8',
+      danger: '#FF2E54',
+      neutral: '#64748B',
+      glow: '#0090FF'
+    }
+  })
+})
+
+const THEME_LIST = Object.values(CHART_THEMES)
+
+const FALLBACK_COLORS = Object.freeze({
+  primary: '#00E5FF',
+  secondary: '#E935C1',
+  success: '#10B981',
+  warning: '#F59E0B',
+  danger: '#FF2E54',
+  neutral: '#64748B',
+  glow: '#00E5FF'
+})
+
+function readStoredTheme() {
+  try {
+    const stored = localStorage.getItem(THEME_STORAGE_KEY)
+    return stored && CHART_THEMES[stored] ? stored : DEFAULT_THEME_KEY
+  } catch {
+    return DEFAULT_THEME_KEY
+  }
+}
+
+const activeThemeKey = ref(readStoredTheme())
+const activeTheme = computed(() => CHART_THEMES[activeThemeKey.value] || CHART_THEMES[DEFAULT_THEME_KEY])
+const isThemeMenuOpen = ref(false)
+
+function selectTheme(themeKey) {
+  if (!CHART_THEMES[themeKey]) return
+  activeThemeKey.value = themeKey
+  isThemeMenuOpen.value = false
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, themeKey)
+  } catch {}
+}
+
+/**
+ * Proxy reactivo de colores: siempre devuelve un HEX válido para ApexCharts
+ * (nunca `undefined`). Al leer `activeThemeKey.value` dentro del getter, todo
+ * `computed` que consuma `NEON.*` se recalcula automáticamente al cambiar de tema.
+ */
+const NEON = new Proxy(
+  {},
+  {
+    get(_target, prop) {
+      if (typeof prop !== 'string') return undefined
+      // El rojo de alerta es inmutable: ninguna paleta puede sobrescribirlo.
+      if (prop === 'danger') return ALERT_RED
+      const theme = CHART_THEMES[activeThemeKey.value] || CHART_THEMES[DEFAULT_THEME_KEY]
+      const value = theme.colors[prop]
+      if (typeof value === 'string' && HEX_COLOR_RE.test(value)) return value
+      return FALLBACK_COLORS[prop] || FALLBACK_COLORS.primary
+    }
+  }
+)
+
+function hexAlpha(hex, alpha) {
+  const safe = HEX_COLOR_RE.test(String(hex)) ? hex : FALLBACK_COLORS.primary
+  const r = parseInt(safe.slice(1, 3), 16)
+  const g = parseInt(safe.slice(3, 5), 16)
+  const b = parseInt(safe.slice(5, 7), 16)
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
+// ============================================================================
+// 3. PESTAÑAS DE VISTA Y TIPOS DE GRÁFICO POR BLOQUE
+// ============================================================================
+const VIEW_TABS = Object.freeze([
+  { key: 'all', label: 'Panel Completo' },
+  { key: 'team', label: 'Equipo' },
+  { key: 'complexity', label: 'Complejidad' },
+  { key: 'health', label: 'Panorama' }
+])
+
+const activeView = ref('all')
+const isFullPanel = computed(() => activeView.value === 'all')
+const showBlock = (blockKey) => activeView.value === 'all' || activeView.value === blockKey
+
+// Alturas dinámicas: simétricas en Panel Completo, expandidas en vistas individuales
+const teamChartHeight = computed(() => (isFullPanel.value ? 330 : 440))
+const complexityChartHeight = computed(() => (isFullPanel.value ? 320 : 420))
+const healthChartHeight = computed(() => (isFullPanel.value ? 320 : 420))
+
+const chartTypes = reactive({
+  team: 'bar',
+  complexity: 'area',
+  health: 'donut'
+})
+
+const CHART_TYPE_OPTIONS = Object.freeze([
+  { type: 'bar', label: 'Barras' },
+  { type: 'area', label: 'Área' },
+  { type: 'donut', label: 'Torta' }
+])
+
+function renderChartTypeIcon(type) {
+  const base = {
+    viewBox: '0 0 16 16',
+    class: 'h-3.5 w-3.5 shrink-0',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '1.6',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true'
+  }
+  if (type === 'bar') {
+    return h('svg', base, [
+      h('path', { d: 'M3 13V8' }),
+      h('path', { d: 'M8 13V3' }),
+      h('path', { d: 'M13 13V6' })
+    ])
+  }
+  if (type === 'area') {
+    return h('svg', base, [
+      h('path', { d: 'M2 13L5.5 7.5L9 10L14 4V13H2Z', fill: 'currentColor', 'fill-opacity': '0.25' })
+    ])
+  }
+  return h('svg', base, [
+    h('circle', { cx: '8', cy: '8', r: '5.5' }),
+    h('path', { d: 'M8 2.5V8L12.2 11.4' })
+  ])
+}
+
+/**
+ * Selector compacto de tipo de gráfico (Barras | Área | Torta) sin emojis.
+ */
+const ChartTypeSwitch = defineComponent({
+  name: 'ChartTypeSwitch',
+  props: {
+    modelValue: { type: String, default: 'bar' }
+  },
+  emits: ['update:modelValue'],
+  setup(switchProps, { emit: switchEmit }) {
+    return () =>
+      h(
+        'div',
+        {
+          class: 'inline-flex items-center rounded-lg border border-white/10 bg-black/30 p-0.5',
+          role: 'group',
+          'aria-label': 'Tipo de gráfico'
+        },
+        CHART_TYPE_OPTIONS.map((opt) => {
+          const isActive = switchProps.modelValue === opt.type
+          return h(
+            'button',
+            {
+              key: opt.type,
+              type: 'button',
+              title: opt.label,
+              'aria-pressed': isActive ? 'true' : 'false',
+              class: [
+                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-semibold transition-all duration-200',
+                isActive
+                  ? 'bg-white/10 text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)]'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+              ],
+              onClick: () => switchEmit('update:modelValue', opt.type)
+            },
+            [renderChartTypeIcon(opt.type), h('span', { class: 'hidden sm:inline' }, opt.label)]
+          )
         })
+      )
+  }
+})
+
+// ============================================================================
+// 4. DATASET: FILAS REALES O DEMOSTRATIVAS + ANOTACIÓN EN UNA SOLA PASADA
+// ============================================================================
+function demoRow(idx, type, status, complexity, assignee) {
+  return {
+    'Task ID': `demo-${idx}`,
+    'Task Name': `Entregable demostrativo ${idx}`,
+    'Task Type': type,
+    Status: status,
+    'Complejidad (drop down)': complexity,
+    Assignee: assignee
+  }
+}
+
+const DEMO_ROWS = Object.freeze([
+  demoRow(1, 'Historia de usuario', 'aprobado', 'Alta', 'Daniel Berbesi'),
+  demoRow(2, 'Historia de usuario', 'aprobado', 'Media', 'Daniel Berbesi'),
+  demoRow(3, 'Historia de usuario', 'en qa', 'Media', 'Heyzel Moncada'),
+  demoRow(4, 'Historia de usuario', 'pr aprobado', 'Alta', 'Heyzel Moncada'),
+  demoRow(5, 'Historia de usuario', 'en progreso', 'Baja', 'Mariannys Calzadilla'),
+  demoRow(6, 'Historia de usuario', 'por hacer', '', 'Luis Alejandro García'),
+  demoRow(7, 'Historia de usuario', 'pausado', 'Media', 'Luis Alejandro García'),
+  demoRow(8, 'Historia de usuario', 'aprobado', 'Baja', 'Mariannys Calzadilla'),
+  demoRow(9, 'Historia de usuario', 'en revision', 'Alta', 'Daniel Berbesi'),
+  demoRow(10, 'Historia de usuario', 'listo para qa', 'Media', ''),
+  demoRow(11, 'Error', 'aprobado', 'Baja', 'Heyzel Moncada'),
+  demoRow(12, 'Error', 'en progreso', 'Alta', 'Daniel Berbesi'),
+  demoRow(13, 'Error', 'por hacer', '', 'Mariannys Calzadilla'),
+  demoRow(14, 'Task', 'aprobado', 'Baja', 'Luis Alejandro García')
+])
+
+const sourceRows = computed(() => {
+  if (Array.isArray(props.rows) && props.rows.length > 0) {
+    // Mismo enriquecimiento jerárquico que "Carga de Trabajo por Integrante": alcance oficial del
+    // sprint y épicas contenedoras resueltos igual en ambos componentes.
+    return enrichRowsWithHierarchy(props.rows, { targetSprintName: props.sprintName })
+  }
+  return props.isDemoActive ? DEMO_ROWS : []
+})
+
+const FLOW_QA_PR_STAGES = new Set([
+  FLOW_STAGE_KEYS.CODE_REVIEW,
+  FLOW_STAGE_KEYS.PR_APPROVED_WAITING_QA,
+  FLOW_STAGE_KEYS.READY_FOR_QA,
+  FLOW_STAGE_KEYS.IN_QA
+])
+
+// Cuello de botella ejecutivo: En Revisión, PR Aprobado o Listo para QA
+const BOTTLENECK_STAGES = new Set([
+  FLOW_STAGE_KEYS.CODE_REVIEW,
+  FLOW_STAGE_KEYS.PR_APPROVED_WAITING_QA,
+  FLOW_STAGE_KEYS.READY_FOR_QA
+])
+
+function resolveStatusBucket(descriptor) {
+  if (descriptor.isDeliveredToProduction) return 'approved'
+  if (FLOW_QA_PR_STAGES.has(descriptor.key)) return 'flow'
+  if (descriptor.isInDevelopment || descriptor.isRejected) return 'progress'
+  if (descriptor.isPaused || descriptor.isBlocked) return 'paused'
+  return 'todo'
+}
+
+function resolveComplexityKey(row) {
+  const raw = row['Complejidad (drop down)'] ?? row['Complejidad'] ?? row.complexity ?? row['complejidad']
+  const level = normalizeComplexityLevel(raw)
+  if (level === 'Crítica' || level === 'Alta') return 'Alta'
+  if (level === 'Media' || level === 'Baja') return level
+  return 'NA'
+}
+
+const annotatedRows = computed(() =>
+  sourceRows.value
+    .filter((row) => row && typeof row === 'object')
+    .map((row) => {
+      const typeMeta = classifyClickUpTaskType(row)
+      const descriptor = resolveClickUpStatusDescriptor(row)
+      const hasDescendants = Number.isFinite(row.descendantCount) && row.descendantCount > 0
+      return {
+        row,
+        isBug: !!typeMeta.isBug,
+        isEpic: !!typeMeta.isEpic,
+        isUserStory: !!typeMeta.isUserStory,
+        isContainerEpic: !!typeMeta.isEpic && hasDescendants,
+        // Tareas fuera del alcance del sprint (incongruencias) no entran en las métricas oficiales
+        isOfficial: row.isOfficialSprintTask !== false,
+        // "Terminado" = fases de salida de desarrollo (mismo criterio que las tarjetas de desarrollador)
+        hasExitedDev: !!descriptor.hasExitedDevelopment,
+        stageKey: descriptor.key,
+        bucket: resolveStatusBucket(descriptor),
+        complexity: resolveComplexityKey(row),
+        assignees: extractIndividualActors(row['Assignee'] ?? row.assignee ?? row['Personas asignadas'])
       }
-      const entry = devMap.get(name)
-      if (isCompleted) entry.completed++
+    })
+)
+
+const hasAnyData = computed(() => annotatedRows.value.length > 0)
+
+// Universo oficial del sprint (misma convención que los KPI: incongruencias van aparte)
+const officialRows = computed(() => annotatedRows.value.filter((a) => a.isOfficial))
+
+// Entregables medibles: todo excepto Épicas contenedoras (con subtareas en el CSV)
+const deliverables = computed(() => officialRows.value.filter((a) => !a.isContainerEpic))
+const containerEpics = computed(() => officialRows.value.filter((a) => a.isContainerEpic))
+const bugRows = computed(() => officialRows.value.filter((a) => a.isBug))
+const userStoryRows = computed(() => officialRows.value.filter((a) => a.isUserStory))
+
+const pct = (part, total) => (total > 0 ? Math.round((part / total) * 100) : 0)
+
+// ============================================================================
+// 5. TARJETAS KPI DE IMPACTO RÁPIDO
+// ============================================================================
+const COMPLEXITY_WEIGHT = Object.freeze({ Alta: 3, Media: 2, Baja: 1, NA: 1 })
+
+const progressSummary = computed(() => {
+  let weightTotal = 0
+  let weightDone = 0
+  deliverables.value.forEach((a) => {
+    const w = COMPLEXITY_WEIGHT[a.complexity] || 1
+    weightTotal += w
+    if (a.bucket === 'approved') weightDone += w
+  })
+  const huTotal = userStoryRows.value.length
+  const huDone = userStoryRows.value.filter((a) => a.bucket === 'approved').length
+  const epicsTotal = containerEpics.value.length
+  const epicsDone = containerEpics.value.filter((a) => a.bucket === 'approved').length
+  return {
+    weightedPct: pct(weightDone, weightTotal),
+    huTotal,
+    huDone,
+    epicsTotal,
+    epicsDone
+  }
+})
+
+const bottleneckSummary = computed(() => {
+  const counts = { review: 0, pr: 0, readyQa: 0 }
+  deliverables.value.forEach((a) => {
+    if (!BOTTLENECK_STAGES.has(a.stageKey)) return
+    if (a.stageKey === FLOW_STAGE_KEYS.CODE_REVIEW) counts.review++
+    else if (a.stageKey === FLOW_STAGE_KEYS.PR_APPROVED_WAITING_QA) counts.pr++
+    else counts.readyQa++
+  })
+  const total = counts.review + counts.pr + counts.readyQa
+  return { ...counts, total, pct: pct(total, deliverables.value.length) }
+})
+
+const qualitySummary = computed(() => {
+  const total = bugRows.value.length
+  const resolved = bugRows.value.filter((a) => a.bucket === 'approved').length
+  const open = total - resolved
+  const huTotal = userStoryRows.value.length
+  const ratio = huTotal > 0 ? (total / huTotal).toFixed(1).replace('.', ',') : '—'
+  return { total, resolved, open, ratio, resolvedPct: total > 0 ? pct(resolved, total) : 100 }
+})
+
+const riskSummary = computed(() => {
+  const pausedBlocked = deliverables.value.filter((a) => a.bucket === 'paused').length
+  const unassigned = deliverables.value.filter((a) => a.assignees.includes('Sin asignar')).length
+  const total = pausedBlocked + unassigned
+  return { pausedBlocked, unassigned, total, pct: pct(total, deliverables.value.length) }
+})
+
+const kpiCards = computed(() => {
+  const progress = progressSummary.value
+  const bottleneck = bottleneckSummary.value
+  const quality = qualitySummary.value
+  const risk = riskSummary.value
+
+  return [
+    {
+      key: 'progress',
+      label: 'Avance Real de Cierre',
+      icon: CheckCircle2,
+      value: `${progress.weightedPct}`,
+      unit: '%',
+      bar: progress.weightedPct,
+      color: NEON.success,
+      caption: `HUs terminadas: ${progress.huDone} de ${progress.huTotal}`,
+      hint:
+        progress.epicsTotal > 0
+          ? `Épicas contenedoras cerradas: ${progress.epicsDone} de ${progress.epicsTotal}`
+          : 'Sin épicas contenedoras en este corte'
+    },
+    {
+      key: 'bottleneck',
+      label: 'Cuello de Botella (En QA / PR)',
+      icon: GitFork,
+      value: `${bottleneck.total}`,
+      unit: `entregables · ${bottleneck.pct}%`,
+      bar: bottleneck.pct,
+      color: bottleneck.pct >= 35 ? NEON.warning : NEON.primary,
+      caption: `Revisión ${bottleneck.review} · PR aprobado ${bottleneck.pr} · Listo QA ${bottleneck.readyQa}`,
+      hint: 'Trabajo terminado por DEV que espera validación'
+    },
+    {
+      key: 'quality',
+      label: 'Salud de Calidad (Bugs)',
+      icon: ShieldCheck,
+      value: `${quality.total}`,
+      unit: 'bugs',
+      // Barra = proporción de bugs aún abiertos (rojo permanente: regla semántica de alerta)
+      bar: quality.total > 0 ? pct(quality.open, quality.total) : 0,
+      color: ALERT_RED,
+      alert: true,
+      caption: `Abiertos ${quality.open} · Resueltos ${quality.resolved}`,
+      hint: `Ratio de incidencias: ${quality.ratio} bugs por HU`
+    },
+    {
+      key: 'risk',
+      label: 'Alerta de Gestión (Riesgo)',
+      icon: AlertTriangle,
+      value: `${risk.total}`,
+      unit: 'alertas',
+      bar: risk.pct,
+      color: ALERT_RED,
+      alert: true,
+      caption: `Pausados / bloqueados ${risk.pausedBlocked} · Sin asignar ${risk.unassigned}`,
+      hint: risk.total > 0 ? 'Requiere decisión del líder antes del cierre' : 'Sin alertas de gestión activas'
+    }
+  ]
+})
+
+// ============================================================================
+// 6. DATOS DE LOS 3 BLOQUES GRÁFICOS
+// ============================================================================
+
+/** Elige texto oscuro o claro según la luminosidad del color de fondo. */
+function contrastText(hex) {
+  const safe = HEX_COLOR_RE.test(String(hex)) ? hex : '#000000'
+  const r = parseInt(safe.slice(1, 3), 16) / 255
+  const g = parseInt(safe.slice(3, 5), 16) / 255
+  const b = parseInt(safe.slice(5, 7), 16) / 255
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 ? CHART_TEXT_DARK : CHART_TEXT_LIGHT
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+// --- Bloque 1: Carga y Rendimiento por Desarrollador -----------------------
+// El reparto de filas por integrante usa EXACTAMENTE la misma lógica que "Carga de Trabajo por
+// Integrante" (application/metrics/developerWorkload.js), por lo que ambos componentes ordenan
+// con el mismo conteo de entregables asignados.
+const annotationByRow = computed(() => new Map(annotatedRows.value.map((a) => [a.row, a])))
+
+const developerLoad = computed(() => {
+  const registeredUsers = Array.isArray(usersStore.users) ? usersStore.users : []
+  const registeredUserMap = new Map()
+  for (const u of registeredUsers) {
+    if (u?.name) registeredUserMap.set(normalizePersonName(u.name), u)
+  }
+
+  const sprintKey = props.sprintName || props.sprintId || ''
+  const buckets = new Map()
+  const getOrCreateBucket = (name, userEntity = null) => {
+    if (!buckets.has(name)) buckets.set(name, { name, userEntity, deliverableRows: [], epicRows: [] })
+    return buckets.get(name)
+  }
+
+  distributeRowsToDevelopers(sourceRows.value, {
+    registeredUserMap,
+    isDeveloperExcluded: (name) => usersStore.isDeveloperExcludedFromSprint(name, sprintKey, props.sprintId),
+    getOrCreateBucket
+  })
+
+  const lookup = annotationByRow.value
+  const entries = []
+  for (const bucket of buckets.values()) {
+    const entry = { name: bucket.name, approved: 0, flow: 0, pending: 0, bugs: 0, total: 0, exited: 0 }
+    for (const row of resolveEffectiveDeliverables(bucket)) {
+      const a = lookup.get(row)
+      if (!a) continue
+      if (a.isBug) entry.bugs++
+      else if (a.bucket === 'approved') entry.approved++
+      else if (a.bucket === 'flow') entry.flow++
       else entry.pending++
+      if (a.hasExitedDev) entry.exited++
       entry.total++
-    })
-  })
-
-  if (devMap.size === 0 && props.isDemoActive) {
-    return [
-      { name: 'Daniel Berbesi', total: 6, completed: 5, pending: 1, pct: 40, completedPct: 83 },
-      { name: 'Heyzel Moncada', total: 5, completed: 4, pending: 1, pct: 33, completedPct: 80 },
-      { name: 'Mariannys Calzadilla', total: 2, completed: 1, pending: 1, pct: 13, completedPct: 50 },
-      { name: 'Luis Alejandro García', total: 2, completed: 0, pending: 2, pct: 13, completedPct: 0 }
-    ]
+    }
+    if (entry.total > 0) entries.push({ ...entry, completionPct: pct(entry.exited, entry.total) })
   }
 
-  return Array.from(devMap.values())
-    .map((d) => ({
-      ...d,
-      pct: totalSprintTasks > 0 ? Math.round((d.total / totalSprintTasks) * 100) : 0,
-      completedPct: d.total > 0 ? Math.round((d.completed / d.total) * 100) : 0
-    }))
-    .sort((a, b) => b.total - a.total)
+  // Regla maestra: MAYOR a MENOR carga; desempate por % terminado y alfabético; "Sin asignar" siempre al final
+  return entries.sort(compareDevelopersByWorkload)
 })
 
-// Paleta cromática Cyberpunk para Desarrolladores
-const devColorsPalette = [
-  '#00E5FF', // Cyan
-  '#A855F7', // Purple
-  '#EC4899', // Pink
-  '#3B82F6', // Blue
-  '#10B981', // Emerald
-  '#F59E0B', // Amber
-  '#6366F1', // Indigo
-  '#14B8A6', // Teal
-  '#F43F5E', // Rose
-  '#84CC16', // Lime
-  '#EAB308', // Yellow
-  '#38BDF8'  // Light blue
-]
+const teamDataset = computed(() => {
+  const devs = developerLoad.value
+  const palette = [NEON.primary, NEON.success, NEON.secondary, NEON.warning, NEON.glow, '#38BDF8', '#2DD4BF', '#FBBF24']
+  const grandTotal = devs.reduce((acc, d) => acc + d.total, 0)
+  const approvedTotal = devs.reduce((acc, d) => acc + d.approved, 0)
+  const bugsTotal = devs.reduce((acc, d) => acc + d.bugs, 0)
+  const taskMeta = { unit: 'tareas', denominator: grandTotal, denominatorLabel: 'del sprint', labelMode: 'count' }
+  return {
+    categories: devs.map((d) => d.name),
+    series: [
+      { name: 'Terminadas / Aprobadas', data: devs.map((d) => d.approved) },
+      { name: 'En Flujo QA / PR', data: devs.map((d) => d.flow) },
+      { name: 'En Progreso / Por Hacer', data: devs.map((d) => d.pending) },
+      { name: 'Bugs', data: devs.map((d) => d.bugs) }
+    ],
+    // Los bugs siempre en rojo de alerta, sin importar la paleta activa
+    seriesColors: [NEON.success, NEON.primary, NEON.warning, ALERT_RED],
+    categoryColors: devs.map((d, idx) => (d.name === 'Sin asignar' ? NEON.neutral : palette[idx % palette.length])),
+    seriesMeta: [
+      taskMeta,
+      taskMeta,
+      taskMeta,
+      { unit: 'bugs', denominator: bugsTotal, denominatorLabel: 'del total de bugs', labelMode: 'count' }
+    ],
+    donutUnit: 'tareas',
+    donutDenominatorLabel: 'del sprint',
+    centerCaption: `Total · ${pct(approvedTotal, grandTotal)}% terminadas`
+  }
+})
 
-// Tramos SVG polares para Torta / Dona de Carga por Desarrollador (Tasks by Assignee)
-const devPieSlices = computed(() => {
-  const devs = developerParticipation.value
-  const total = devs.reduce((acc, d) => acc + d.total, 0) || 1
-  const cx = 100
-  const cy = 100
-  const innerR = 52
-  const outerR = 84
-  let currentAngle = -Math.PI / 2
+// --- Bloque 2: Complejidad vs. Calidad -------------------------------------
+// Orden descendente de complejidad (mayor -> menor); "No actualizado por DEV" al final
+const COMPLEXITY_LEVELS = Object.freeze([
+  { key: 'Alta', label: 'Alta', glossary: 'Alta', desc: 'Flujos críticos e integraciones complejas' },
+  { key: 'Media', label: 'Media', glossary: 'Media', desc: 'Funcionalidades de negocio estándar' },
+  { key: 'Baja', label: 'Baja', glossary: 'Baja', desc: 'Ajustes rápidos, UI o cambios menores' },
+  { key: 'NA', label: 'No actualizado por DEV', glossary: 'No act. DEV', desc: 'Sin estimación cargada en ClickUp' }
+])
 
-  return devs.map((dev, idx) => {
-    const isUnassigned = dev.name.toLowerCase().includes('sin asignar') || dev.name.toLowerCase().includes('unassigned')
-    const color = isUnassigned ? '#64748B' : devColorsPalette[idx % devColorsPalette.length]
-    const share = dev.total / total
-    const angleSpan = share * (2 * Math.PI)
-    const startAngle = currentAngle
-    const endAngle = currentAngle + angleSpan
-    const midAngle = startAngle + angleSpan / 2
-    currentAngle = endAngle
+// Semáforo intuitivo e inmutable (independiente de la paleta activa)
+function complexityColor(levelKey) {
+  return COMPLEXITY_COLORS[levelKey] || COMPLEXITY_COLORS.NA
+}
 
-    let path = ''
-    if (angleSpan >= 2 * Math.PI - 0.001) {
-      path = `M ${cx} ${cy - outerR} A ${outerR} ${outerR} 0 1 1 ${cx} ${cy + outerR} A ${outerR} ${outerR} 0 1 1 ${cx} ${cy - outerR} M ${cx} ${cy - innerR} A ${innerR} ${innerR} 0 1 0 ${cx} ${cy + innerR} A ${innerR} ${innerR} 0 1 0 ${cx} ${cy - innerR} Z`
-    } else if (angleSpan > 0.001) {
-      const x1 = cx + outerR * Math.cos(startAngle)
-      const y1 = cy + outerR * Math.sin(startAngle)
-      const x2 = cx + outerR * Math.cos(endAngle)
-      const y2 = cy + outerR * Math.sin(endAngle)
-      const x3 = cx + innerR * Math.cos(endAngle)
-      const y3 = cy + innerR * Math.sin(endAngle)
-      const x4 = cx + innerR * Math.cos(startAngle)
-      const y4 = cy + innerR * Math.sin(startAngle)
-      const largeArc = angleSpan > Math.PI ? 1 : 0
-
-      path = `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${outerR} ${outerR} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} L ${x3.toFixed(2)} ${y3.toFixed(2)} A ${innerR} ${innerR} 0 ${largeArc} 0 ${x4.toFixed(2)} ${y4.toFixed(2)} Z`
-    }
-
-    const popX = Math.round(Math.cos(midAngle) * 5)
-    const popY = Math.round(Math.sin(midAngle) * 5)
-
+const complexityBreakdown = computed(() => {
+  const base = Object.fromEntries(
+    COMPLEXITY_LEVELS.map((lvl) => [lvl.key, { deliverables: 0, bugs: 0, devs: new Map() }])
+  )
+  deliverables.value.forEach((a) => {
+    const slot = base[a.complexity] || base.NA
+    if (a.isBug) slot.bugs++
+    else slot.deliverables++
+    a.assignees.forEach((dev) => slot.devs.set(dev, (slot.devs.get(dev) || 0) + 1))
+  })
+  return COMPLEXITY_LEVELS.map((lvl) => {
+    const slot = base[lvl.key]
     return {
-      ...dev,
-      color,
-      share,
-      startAngle,
-      endAngle,
-      midAngle,
-      path,
-      popX,
-      popY
+      ...lvl,
+      color: complexityColor(lvl.key),
+      deliverables: slot.deliverables,
+      bugs: slot.bugs,
+      total: slot.deliverables + slot.bugs,
+      devs: Array.from(slot.devs.entries())
+        .map(([name, count]) => ({ name, total: count, count }))
+        .sort(compareDevelopersByWorkload)
     }
   })
 })
 
-// ============================================================================
-// 3. GRÁFICA 3: DISTRIBUCIÓN DE COMPLEJIDAD Y ESFUERZO DE VALOR
-// ============================================================================
-const complexityStats = computed(() => {
-  const tasks = deliverableRows.value
-  const total = tasks.length
-
-  const counts = {
-    Alta: 0,
-    Media: 0,
-    Baja: 0,
-    'Sin especificar': 0
+const complexityDataset = computed(() => {
+  const levels = complexityBreakdown.value
+  const deliverablesTotal = levels.reduce((acc, l) => acc + l.deliverables, 0)
+  const bugsTotal = levels.reduce((acc, l) => acc + l.bugs, 0)
+  const grandTotal = deliverablesTotal + bugsTotal
+  const dominant = levels.reduce((best, l) => (l.total > best.total ? l : best), levels[0])
+  return {
+    categories: levels.map((l) => l.label),
+    series: [
+      { name: 'Entregables', data: levels.map((l) => l.deliverables) },
+      { name: 'Bugs reportados', data: levels.map((l) => l.bugs) }
+    ],
+    seriesColors: [NEON.primary, ALERT_RED],
+    categoryColors: levels.map((l) => l.color),
+    seriesMeta: [
+      {
+        unit: 'entregables',
+        denominator: deliverablesTotal,
+        denominatorLabel: 'del total de entregables',
+        labelMode: 'countPct'
+      },
+      { unit: 'bugs', denominator: bugsTotal, denominatorLabel: 'del total de bugs', labelMode: 'countUnit' }
+    ],
+    donutUnit: 'registros',
+    donutDenominatorLabel: 'del sprint',
+    centerCaption:
+      grandTotal > 0 ? `Registros · ${dominant.glossary} ${pct(dominant.total, grandTotal)}%` : 'Registros'
   }
-
-  // Desglose analítico detallado para la leyenda inferior
-  const detailedBreakdown = {
-    Alta: { count: 0, weightMultiplier: 3, weightLabel: 'Alto Impacto', approved: 0, inValidation: 0, inProgress: 0, todo: 0, devs: new Map() },
-    Media: { count: 0, weightMultiplier: 2, weightLabel: 'Impacto Medio', approved: 0, inValidation: 0, inProgress: 0, todo: 0, devs: new Map() },
-    Baja: { count: 0, weightMultiplier: 1, weightLabel: 'Rápida Resolución', approved: 0, inValidation: 0, inProgress: 0, todo: 0, devs: new Map() },
-    'Sin especificar': { count: 0, weightMultiplier: 0.5, weightLabel: 'Por Ponderar', approved: 0, inValidation: 0, inProgress: 0, todo: 0, devs: new Map() }
-  }
-
-  tasks.forEach((t) => {
-    const raw =
-      t['Complejidad (drop down)'] ||
-      t['Complejidad'] ||
-      t.complexity ||
-      t['complejidad']
-    const c = normalizeComplexityLevel(raw)
-    const key = c === 'Crítica' ? 'Alta' : (counts[c] !== undefined ? c : 'Sin especificar')
-    counts[key]++
-
-    const targetDetail = detailedBreakdown[key]
-    targetDetail.count++
-
-    const rawSt = String(t['Status'] || t.status || '').trim().toLowerCase()
-    if (isProductionDeliveredStatus(t) || (rawSt.includes('aprobado') && !rawSt.includes('pr'))) {
-      targetDetail.approved++
-    } else if (rawSt.includes('pr') || rawSt.includes('revis') || rawSt.includes('qa')) {
-      targetDetail.inValidation++
-    } else if (rawSt.includes('progreso') || rawSt.includes('activo') || rawSt.includes('pausado') || rawSt.includes('bloqueado')) {
-      targetDetail.inProgress++
-    } else {
-      targetDetail.todo++
-    }
-
-    const assignees = extractIndividualActors(t['Assignee'] || t.assignee || t['Personas asignadas'])
-    assignees.forEach((dev) => {
-      targetDetail.devs.set(dev, (targetDetail.devs.get(dev) || 0) + 1)
-    })
-  })
-
-  // Modo demo
-  if (total === 0 && props.isDemoActive) {
-    return {
-      total: 15,
-      items: [
-        { key: 'Alta', label: 'Alta Complejidad', count: 4, pct: 27, color: '#F43F5E', bg: 'bg-[#F43F5E]', weightLabel: 'Esfuerzo 3x (Crítico)', approved: 2, inValidation: 1, inProgress: 1, todo: 0, devsFormatted: 'Daniel B. (2), Luis A. (2)' },
-        { key: 'Media', label: 'Media Complejidad', count: 6, pct: 40, color: '#00E5FF', bg: 'bg-[#00E5FF]', weightLabel: 'Esfuerzo 2x (Estándar)', approved: 4, inValidation: 1, inProgress: 1, todo: 0, devsFormatted: 'Heyzel M. (3), Daniel B. (3)' },
-        { key: 'Baja', label: 'Baja Complejidad', count: 4, pct: 27, color: '#10B981', bg: 'bg-[#10B981]', weightLabel: 'Esfuerzo 1x (Ágil)', approved: 4, inValidation: 0, inProgress: 0, todo: 0, devsFormatted: 'Heyzel M. (2), Daniel B. (1), Mariannys C. (1)' },
-        { key: 'Sin especificar', label: 'Sin Especificar', count: 1, pct: 6, color: '#64748B', bg: 'bg-slate-500', weightLabel: 'Sin Clasificar', approved: 0, inValidation: 0, inProgress: 0, todo: 1, devsFormatted: 'Mariannys C. (1)' }
-      ]
-    }
-  }
-
-  const calcPct = (cnt) => (total > 0 ? Math.round((cnt / total) * 100) : 0)
-
-  const items = [
-    {
-      key: 'Alta',
-      label: 'Alta Complejidad',
-      count: counts.Alta,
-      pct: calcPct(counts.Alta),
-      color: '#F43F5E',
-      bg: 'bg-[#F43F5E]',
-      weightLabel: 'Esfuerzo 3x (Crítico)',
-      approved: detailedBreakdown.Alta.approved,
-      inValidation: detailedBreakdown.Alta.inValidation,
-      inProgress: detailedBreakdown.Alta.inProgress,
-      todo: detailedBreakdown.Alta.todo,
-      devsFormatted: Array.from(detailedBreakdown.Alta.devs.entries()).map(([k, v]) => `${k} (${v})`).join(', ') || 'Sin asignados'
-    },
-    {
-      key: 'Media',
-      label: 'Media Complejidad',
-      count: counts.Media,
-      pct: calcPct(counts.Media),
-      color: '#00E5FF',
-      bg: 'bg-[#00E5FF]',
-      weightLabel: 'Esfuerzo 2x (Estándar)',
-      approved: detailedBreakdown.Media.approved,
-      inValidation: detailedBreakdown.Media.inValidation,
-      inProgress: detailedBreakdown.Media.inProgress,
-      todo: detailedBreakdown.Media.todo,
-      devsFormatted: Array.from(detailedBreakdown.Media.devs.entries()).map(([k, v]) => `${k} (${v})`).join(', ') || 'Sin asignados'
-    },
-    {
-      key: 'Baja',
-      label: 'Baja Complejidad',
-      count: counts.Baja,
-      pct: calcPct(counts.Baja),
-      color: '#10B981',
-      bg: 'bg-[#10B981]',
-      weightLabel: 'Esfuerzo 1x (Ágil)',
-      approved: detailedBreakdown.Baja.approved,
-      inValidation: detailedBreakdown.Baja.inValidation,
-      inProgress: detailedBreakdown.Baja.inProgress,
-      todo: detailedBreakdown.Baja.todo,
-      devsFormatted: Array.from(detailedBreakdown.Baja.devs.entries()).map(([k, v]) => `${k} (${v})`).join(', ') || 'Sin asignados'
-    },
-    {
-      key: 'Sin especificar',
-      label: 'Sin Especificar',
-      count: counts['Sin especificar'],
-      pct: calcPct(counts['Sin especificar']),
-      color: '#64748B',
-      bg: 'bg-slate-500',
-      weightLabel: 'Sin Clasificar',
-      approved: detailedBreakdown['Sin especificar'].approved,
-      inValidation: detailedBreakdown['Sin especificar'].inValidation,
-      inProgress: detailedBreakdown['Sin especificar'].inProgress,
-      todo: detailedBreakdown['Sin especificar'].todo,
-      devsFormatted: Array.from(detailedBreakdown['Sin especificar'].devs.entries()).map(([k, v]) => `${k} (${v})`).join(', ') || 'Sin asignados'
-    }
-  ]
-
-  return { total, items }
 })
 
-// ============================================================================
-// 4. GRÁFICA 4: DISTRIBUCIÓN DE BUGS Y CALIDAD (SEGUNDA TORTA DE SOPORTE)
-// ============================================================================
-const bugQualityStats = computed(() => {
-  const safeRows = Array.isArray(props.rows) ? props.rows : []
-  const total = safeRows.length
+const isDevPopoverOpen = ref(false)
 
-  if (total === 0 && props.isDemoActive) {
-    return {
-      total: 71,
-      huCount: 12,
-      resolvedBugsCount: 28,
-      openBugsCount: 20,
-      totalBugs: 48,
-      bugResolutionRate: 58,
-      items: [
-        { label: 'Historias de Usuario (HUs)', count: 12, pct: 17, color: '#00E5FF', bg: 'bg-[#00E5FF]', desc: 'Funcionalidad de valor entregada' },
-        { label: 'Bugs Resueltos en QA', count: 28, pct: 39, color: '#10B981', bg: 'bg-emerald-500', desc: 'Incidencias resueltas y verificadas' },
-        { label: 'Bugs Abiertos / En QA', count: 20, pct: 28, color: '#F43F5E', bg: 'bg-rose-500', desc: 'Defectos activos pendientes de cierre' },
-        { label: 'Épicas / Tareas de Estructura', count: 11, pct: 16, color: '#0090FF', bg: 'bg-[#0090FF]', desc: 'Contenedores y tareas generales' }
-      ]
-    }
-  }
-
-  let huCount = 0
-  let resolvedBugs = 0
-  let openBugs = 0
-  let epicCount = 0
-  let generalTasks = 0
-
-  safeRows.forEach((r) => {
-    const typeMeta = classifyClickUpTaskType(r)
-    const isClosed =
-      isProductionDeliveredStatus(r) ||
-      String(r['Status'] || r.status || '').toLowerCase().includes('aprobado')
-
-    if (typeMeta.isBug) {
-      if (isClosed) resolvedBugs++
-      else openBugs++
-    } else if (typeMeta.isUserStory) {
-      huCount++
-    } else if (typeMeta.isEpic) {
-      epicCount++
-    } else {
-      generalTasks++
-    }
+// --- Bloque 3: Salud del Sprint y Progreso Global --------------------------
+const healthBreakdown = computed(() => {
+  const counts = { approved: 0, flow: 0, progress: 0, pausedTodo: 0 }
+  deliverables.value.forEach((a) => {
+    if (a.bucket === 'approved') counts.approved++
+    else if (a.bucket === 'flow') counts.flow++
+    else if (a.bucket === 'progress') counts.progress++
+    else counts.pausedTodo++
   })
-
-  const totalBugs = resolvedBugs + openBugs
-  const bugResolutionRate = totalBugs > 0 ? Math.round((resolvedBugs / totalBugs) * 100) : 100
-  const calcPct = (cnt) => (total > 0 ? Math.round((cnt / total) * 100) : 0)
-
-  const items = [
-    { label: 'Historias de Usuario (HUs)', count: huCount, pct: calcPct(huCount), color: '#00E5FF', bg: 'bg-[#00E5FF]', desc: 'Entregables funcionales del ciclo' },
-    { label: 'Bugs Aprobados en QA', count: resolvedBugs, pct: calcPct(resolvedBugs), color: '#10B981', bg: 'bg-emerald-500', desc: 'Bugs corregidos y aprobados en QA' },
-    { label: 'Bugs Abiertos / En QA', count: openBugs, pct: calcPct(openBugs), color: '#F43F5E', bg: 'bg-rose-500', desc: 'Incidencias activas pendientes' }
-  ]
-
-  if (epicCount > 0) {
-    items.push({ label: 'Épicas Contenedoras', count: epicCount, pct: calcPct(epicCount), color: '#0090FF', bg: 'bg-[#0090FF]', desc: 'Hitos estructurales organizadores' })
-  }
-  if (generalTasks > 0) {
-    items.push({ label: 'Tareas Técnicas / Soporte', count: generalTasks, pct: calcPct(generalTasks), color: '#BBF900', bg: 'bg-[#BBF900]', desc: 'Configuraciones y mantenimiento' })
-  }
-
+  const total = deliverables.value.length
   return {
     total,
-    huCount,
-    resolvedBugsCount: resolvedBugs,
-    openBugsCount: openBugs,
-    totalBugs,
-    bugResolutionRate,
-    items
-  }
-})
-
-// Tramos SVG para Dona de Calidad
-const svgQualitySlices = computed(() => {
-  const items = bugQualityStats.value.items
-  const total = bugQualityStats.value.total || 1
-  const circumference = 2 * Math.PI * 40
-  let cumulativePct = 0
-
-  return items.map((item) => {
-    const share = item.count / total
-    const strokeDasharray = `${(share * circumference).toFixed(2)} ${circumference.toFixed(2)}`
-    const strokeDashoffset = `-${(cumulativePct * circumference).toFixed(2)}`
-    cumulativePct += share
-    return {
-      ...item,
-      strokeDasharray,
-      strokeDashoffset
-    }
-  })
-})
-
-// ============================================================================
-// 5. GRÁFICA 5: AVANCE TEMPORAL O ESTADO DE CIERRE DEL SPRINT
-// ============================================================================
-const sprintClosureStats = computed(() => {
-  const deliverables = deliverableRows.value
-  const containerEpics = containerEpicRows.value
-
-  let deliverablesCompleted = 0
-  deliverables.forEach((r) => {
-    if (isProductionDeliveredStatus(r) || String(r['Status'] || r.status || '').toLowerCase().includes('aprobado')) {
-      deliverablesCompleted++
-    }
-  })
-
-  const deliverablesTotal = deliverables.length || (props.isDemoActive ? 15 : 0)
-  const deliverablesDone = deliverables.length > 0 ? deliverablesCompleted : (props.isDemoActive ? 10 : 0)
-  const deliverablesPending = deliverablesTotal - deliverablesDone
-  const deliverablesPct = deliverablesTotal > 0 ? Math.round((deliverablesDone / deliverablesTotal) * 100) : 0
-
-  let containerEpicsCompleted = 0
-  containerEpics.forEach((r) => {
-    if (isProductionDeliveredStatus(r) || String(r['Status'] || r.status || '').toLowerCase().includes('aprobado')) {
-      containerEpicsCompleted++
-    }
-  })
-
-  const containerEpicsTotal = containerEpics.length || (props.isDemoActive ? 2 : 0)
-  const containerEpicsDone = containerEpics.length > 0 ? containerEpicsCompleted : 0
-  const containerEpicsPending = containerEpicsTotal - containerEpicsDone
-  const containerEpicsPct = containerEpicsTotal > 0 ? Math.round((containerEpicsDone / containerEpicsTotal) * 100) : 0
-
-  return {
-    globalProgressPct: deliverablesPct,
-    deliverablesTotal,
-    deliverablesDone,
-    deliverablesPending,
-    deliverablesPct,
-    containerEpicsTotal,
-    containerEpicsDone,
-    containerEpicsPending,
-    containerEpicsPct,
-    isFullyClosed: deliverablesPct === 100 && deliverablesTotal > 0
-  }
-})
-
-// ============================================================================
-// AUDITORÍA PROFUNDA COMPLEMENTARIA (Pipeline de 6 etapas y Matriz de Esfuerzo)
-// ============================================================================
-const flowPipelineStages = computed(() => {
-  const tasks = deliverableRows.value
-  const stages = [
-    { id: '1', key: 'por_hacer', name: 'POR HACER', Alta: 0, Media: 0, Baja: 0, other: 0, total: 0, color: '#64748B' },
-    { id: '2', key: 'activo', name: 'EN PROGRESO', Alta: 0, Media: 0, Baja: 0, other: 0, total: 0, color: '#F59E0B' },
-    { id: '3', key: 'revision', name: 'EN REVISIÓN', Alta: 0, Media: 0, Baja: 0, other: 0, total: 0, color: '#00E5FF' },
-    { id: '4', key: 'pr_aprobado', name: 'PR APROBADO', Alta: 0, Media: 0, Baja: 0, other: 0, total: 0, color: '#3B82F6' },
-    { id: '5', key: 'qa', name: 'EN QA', Alta: 0, Media: 0, Baja: 0, other: 0, total: 0, color: '#06B6D4' },
-    { id: '6', key: 'aprobado', name: 'APROBADO', Alta: 0, Media: 0, Baja: 0, other: 0, total: 0, color: '#10B981' }
-  ]
-
-  tasks.forEach((t) => {
-    const rawSt = String(t['Status'] || t.status || '').trim().toLowerCase()
-    const rawComp = t['Complejidad (drop down)'] || t['Complejidad'] || t.complexity || t['complejidad']
-    const c = normalizeComplexityLevel(rawComp)
-    const compKey = c === 'Crítica' ? 'Alta' : c
-
-    let targetStage = stages[0]
-    if (rawSt.includes('aprobado') && !rawSt.includes('pr')) targetStage = stages[5]
-    else if (rawSt.includes('pr')) targetStage = stages[3]
-    else if (rawSt.includes('revis')) targetStage = stages[2]
-    else if (rawSt.includes('qa')) targetStage = stages[4]
-    else if (rawSt.includes('progreso') || rawSt.includes('activo') || rawSt.includes('pausado') || rawSt.includes('bloqueado') || rawSt.includes('rechazado')) targetStage = stages[1]
-
-    if (targetStage[compKey] !== undefined) {
-      targetStage[compKey]++
-    } else {
-      targetStage.other++
-    }
-    targetStage.total++
-  })
-
-  if (tasks.length === 0 && props.isDemoActive) {
-    return [
-      { id: '1', key: 'por_hacer', name: 'POR HACER', Alta: 0, Media: 0, Baja: 0, other: 0, total: 0, color: '#64748B' },
-      { id: '2', key: 'activo', name: 'EN PROGRESO', Alta: 0, Media: 0, Baja: 0, other: 0, total: 0, color: '#F59E0B' },
-      { id: '3', key: 'revision', name: 'EN REVISIÓN', Alta: 1, Media: 1, Baja: 0, other: 0, total: 2, color: '#00E5FF' },
-      { id: '4', key: 'pr_aprobado', name: 'PR APROBADO', Alta: 1, Media: 1, Baja: 0, other: 0, total: 2, color: '#3B82F6' },
-      { id: '5', key: 'qa', name: 'EN QA', Alta: 0, Media: 0, Baja: 1, other: 0, total: 1, color: '#06B6D4' },
-      { id: '6', key: 'aprobado', name: 'APROBADO', Alta: 2, Media: 4, Baja: 4, other: 0, total: 10, color: '#10B981' }
+    items: [
+      { key: 'approved', label: 'Aprobado', count: counts.approved, pct: pct(counts.approved, total), color: NEON.success },
+      { key: 'flow', label: 'En QA / PR', count: counts.flow, pct: pct(counts.flow, total), color: NEON.primary },
+      { key: 'progress', label: 'En Progreso', count: counts.progress, pct: pct(counts.progress, total), color: NEON.warning },
+      { key: 'pausedTodo', label: 'Pausado / Por Hacer', count: counts.pausedTodo, pct: pct(counts.pausedTodo, total), color: NEON.neutral }
     ]
   }
+})
 
-  return stages
+const storiesVsBugs = computed(() => {
+  const hu = userStoryRows.value.length
+  const bugs = bugRows.value.length
+  const total = hu + bugs
+  const huPct = pct(hu, total)
+  return { hu, bugs, total, huPct, bugsPct: total > 0 ? 100 - huPct : 0 }
+})
+
+const healthDataset = computed(() => {
+  const { items, total } = healthBreakdown.value
+  const approved = items.find((i) => i.key === 'approved')
+  return {
+    categories: items.map((i) => i.label),
+    series: [{ name: 'Entregables', data: items.map((i) => i.count) }],
+    seriesColors: [NEON.primary],
+    categoryColors: items.map((i) => i.color),
+    distributed: true,
+    seriesMeta: [{ unit: 'entregables', denominator: total, denominatorLabel: 'del sprint', labelMode: 'countPct' }],
+    donutUnit: 'entregables',
+    donutDenominatorLabel: 'del sprint',
+    centerCaption: `Entregables · ${approved ? approved.pct : 0}% aprobado`
+  }
+})
+
+// ============================================================================
+// 7. CONSTRUCTOR DE OPCIONES APEXCHARTS (ADAPTACIÓN SERIES SEGÚN TIPO)
+// ============================================================================
+const AXIS_GRID_PADDING = Object.freeze({ left: 35, right: 75, bottom: 12, top: 8 })
+
+function baseChartOptions(type) {
+  return {
+    chart: {
+      type,
+      background: 'transparent',
+      foreColor: '#94A3B8',
+      fontFamily: 'inherit',
+      toolbar: { show: false },
+      zoom: { enabled: false },
+      parentHeightOffset: 0,
+      redrawOnParentResize: true,
+      animations: {
+        enabled: true,
+        speed: 650,
+        animateGradually: { enabled: true, delay: 90 },
+        dynamicAnimation: { enabled: true, speed: 350 }
+      }
+    },
+    theme: { mode: 'dark' },
+    states: {
+      hover: { filter: { type: 'lighten', value: 0.08 } },
+      active: { filter: { type: 'none' } }
+    }
+  }
+}
+
+/**
+ * Construye `{ series, options }` adaptado al tipo de gráfico:
+ *   - `bar` / `area`: series `[{ name, data }]` + `xaxis.categories`.
+ *   - `donut`: series plana `[n1, n2, ...]` + `labels`.
+ *
+ * Todas las variantes muestran cantidad y porcentaje a simple vista
+ * (dataLabels activos) y tooltips ejecutivos "N unidades (X% del total").
+ */
+function buildChartConfig(type, dataset, { stacked = false, totalLabel = 'Total' } = {}) {
+  const categories = dataset.categories
+  const safeSeries = dataset.series.map((s) => ({
+    name: s.name,
+    data: categories.map((_, i) => Number(s.data[i]) || 0)
+  }))
+
+  const metaFor = (seriesIndex) => {
+    const meta = dataset.seriesMeta?.[seriesIndex] || {}
+    const seriesTotal = (safeSeries[seriesIndex]?.data || []).reduce((acc, v) => acc + v, 0)
+    return {
+      unit: meta.unit || 'tareas',
+      denominator: meta.denominator > 0 ? meta.denominator : seriesTotal,
+      denominatorLabel: meta.denominatorLabel || 'del total',
+      labelMode: meta.labelMode || 'count'
+    }
+  }
+
+  // ---------------------------------------------------------------- DONUT
+  if (type === 'donut') {
+    const flat = categories.map((_, i) => safeSeries.reduce((acc, s) => acc + s.data[i], 0))
+    const flatTotal = flat.reduce((acc, v) => acc + v, 0)
+    const unit = dataset.donutUnit || 'tareas'
+    const denominatorLabel = dataset.donutDenominatorLabel || 'del sprint'
+    const base = baseChartOptions('donut')
+    return {
+      hasData: flatTotal > 0,
+      series: flat,
+      options: {
+        ...base,
+        chart: {
+          ...base.chart,
+          dropShadow: { enabled: true, top: 0, left: 0, blur: 12, color: NEON.glow, opacity: 0.45 }
+        },
+        labels: categories,
+        colors: dataset.categoryColors,
+        stroke: { show: false, width: 0 },
+        dataLabels: {
+          enabled: true,
+          style: {
+            fontSize: '11px',
+            fontWeight: 700,
+            colors: dataset.categoryColors.map(contrastText)
+          },
+          dropShadow: { enabled: false },
+          formatter: (val, opts) => {
+            const share = Number(val) || 0
+            if (share < 5) return ''
+            return `${Math.round(share)}% (${flat[opts?.seriesIndex] ?? 0})`
+          }
+        },
+        legend: {
+          show: true,
+          position: 'bottom',
+          fontSize: '12px',
+          fontWeight: 600,
+          labels: { colors: '#CBD5E1' },
+          markers: { size: 6, offsetX: -2 },
+          itemMargin: { horizontal: 8, vertical: 4 },
+          formatter: (name, opts) => {
+            const n = flat[opts?.seriesIndex] ?? 0
+            return `${escapeHtml(name)}: ${n} (${pct(n, flatTotal)}%)`
+          }
+        },
+        plotOptions: {
+          pie: {
+            expandOnClick: true,
+            donut: {
+              size: '64%',
+              labels: {
+                show: true,
+                name: { show: true, color: '#94A3B8', fontSize: '11px', fontWeight: 600, offsetY: 24 },
+                value: {
+                  show: true,
+                  color: '#FFFFFF',
+                  fontSize: '32px',
+                  fontWeight: 800,
+                  offsetY: -8,
+                  formatter: (val) => `${Math.round(Number(val) || 0)}`
+                },
+                total: {
+                  show: true,
+                  showAlways: true,
+                  label: dataset.centerCaption || totalLabel,
+                  color: '#94A3B8',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  formatter: () => `${flatTotal}`
+                }
+              }
+            }
+          }
+        },
+        tooltip: {
+          theme: 'dark',
+          fillSeriesColor: false,
+          y: {
+            formatter: (val) => {
+              const n = Number(val) || 0
+              return `${n} ${unit} (${pct(n, flatTotal)}% ${denominatorLabel})`
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ BAR / AREA
+  const isArea = type === 'area'
+  const isDistributedBar = type === 'bar' && dataset.distributed === true
+  const isStackedBar = type === 'bar' && stacked && !isDistributedBar
+  const base = baseChartOptions(type)
+
+  const columnSums = categories.map((_, i) => safeSeries.reduce((acc, s) => acc + s.data[i], 0))
+  const maxValue = isStackedBar
+    ? Math.max(0, ...columnSums)
+    : Math.max(0, ...safeSeries.map((s) => Math.max(0, ...s.data)))
+  // Margen superior para que etiquetas y totales nunca choquen con el borde
+  const yMax = maxValue > 0 ? maxValue + Math.max(1, Math.ceil(maxValue * 0.18)) : 5
+
+  const labelStyleColors = isStackedBar
+    ? dataset.seriesColors.map(contrastText)
+    : isArea
+      ? dataset.seriesColors
+      : isDistributedBar
+        ? ['#E2E8F0']
+        : dataset.seriesColors
+
+  return {
+    hasData: safeSeries.some((s) => s.data.some((v) => v > 0)),
+    series: safeSeries,
+    options: {
+      ...base,
+      chart: {
+        ...base.chart,
+        stacked: isStackedBar,
+        dropShadow: isArea
+          ? { enabled: true, top: 2, left: 0, blur: 8, color: dataset.seriesColors, opacity: 0.35 }
+          : { enabled: false }
+      },
+      colors: isDistributedBar ? dataset.categoryColors : dataset.seriesColors,
+      grid: {
+        borderColor: 'rgba(255,255,255,0.06)',
+        strokeDashArray: 4,
+        padding: { ...AXIS_GRID_PADDING },
+        xaxis: { lines: { show: false } },
+        yaxis: { lines: { show: true } }
+      },
+      dataLabels: {
+        enabled: true,
+        offsetY: isArea ? -10 : isStackedBar ? 0 : -20,
+        style: { fontSize: '11px', fontWeight: 700, colors: labelStyleColors },
+        background: { enabled: false },
+        dropShadow: isStackedBar
+          ? { enabled: false }
+          : { enabled: true, top: 1, left: 0, blur: 3, color: '#000000', opacity: 0.85 },
+        formatter: (val, opts) => {
+          const n = Number(val) || 0
+          if (n <= 0) return ''
+          if (isStackedBar) return `${n}`
+          const meta = metaFor(opts?.seriesIndex ?? 0)
+          if (meta.labelMode === 'countPct') return `${n} (${pct(n, meta.denominator)}%)`
+          if (meta.labelMode === 'countUnit') return `${n} ${meta.unit}`
+          return `${n}`
+        }
+      },
+      stroke: isArea
+        ? { curve: 'smooth', width: 3 }
+        : { show: true, width: 2, colors: ['transparent'] },
+      fill: isArea
+        ? {
+            type: 'gradient',
+            gradient: { shadeIntensity: 1, opacityFrom: 0.45, opacityTo: 0.04, stops: [0, 90, 100] }
+          }
+        : { opacity: 1 },
+      markers: isArea
+        ? { size: 5, strokeWidth: 2, strokeColors: '#0B0D12', hover: { size: 7 } }
+        : { size: 0 },
+      plotOptions: {
+        bar: {
+          borderRadius: 6,
+          borderRadiusApplication: 'end',
+          borderRadiusWhenStacked: 'last',
+          columnWidth: categories.length > 6 ? '62%' : '48%',
+          distributed: isDistributedBar,
+          dataLabels: {
+            position: isStackedBar ? 'center' : 'top',
+            hideOverflowingLabels: false,
+            total: isStackedBar
+              ? {
+                  enabled: true,
+                  offsetY: -6,
+                  formatter: (val) => (Number(val) > 0 ? `${val}` : ''),
+                  style: { color: '#E2E8F0', fontSize: '12px', fontWeight: 800 }
+                }
+              : { enabled: false }
+          }
+        }
+      },
+      xaxis: {
+        categories,
+        tickPlacement: isArea ? 'on' : 'between',
+        axisBorder: { show: false },
+        axisTicks: { show: false },
+        labels: {
+          trim: false,
+          rotate: -30,
+          rotateAlways: false,
+          hideOverlappingLabels: false,
+          maxHeight: 80,
+          style: { colors: '#94A3B8', fontSize: '11px', fontWeight: 600 }
+        },
+        tooltip: { enabled: false }
+      },
+      yaxis: {
+        min: 0,
+        max: yMax,
+        forceNiceScale: true,
+        decimalsInFloat: 0,
+        labels: {
+          style: { colors: '#64748B', fontSize: '11px' },
+          formatter: (val) => `${Math.round(Number(val) || 0)}`
+        }
+      },
+      legend: {
+        show: !isDistributedBar,
+        position: 'top',
+        horizontalAlign: 'left',
+        fontSize: '12px',
+        labels: { colors: '#CBD5E1' },
+        markers: { size: 6, offsetX: -2 },
+        itemMargin: { horizontal: 10, vertical: 2 }
+      },
+      tooltip: {
+        theme: 'dark',
+        shared: !isDistributedBar,
+        intersect: isDistributedBar,
+        y: {
+          formatter: (val, opts) => {
+            if (val === null || val === undefined) return null
+            const n = Number(val) || 0
+            const meta = metaFor(opts?.seriesIndex ?? 0)
+            return `${n} ${meta.unit} (${pct(n, meta.denominator)}% ${meta.denominatorLabel})`
+          }
+        }
+      }
+    }
+  }
+}
+
+const teamChart = computed(() =>
+  buildChartConfig(chartTypes.team, teamDataset.value, { stacked: true, totalLabel: 'Asignaciones' })
+)
+const complexityChart = computed(() =>
+  buildChartConfig(chartTypes.complexity, complexityDataset.value, { stacked: false, totalLabel: 'Registros' })
+)
+const healthChart = computed(() =>
+  buildChartConfig(chartTypes.health, healthDataset.value, { totalLabel: 'Entregables' })
+)
+
+// ============================================================================
+// 8. CIERRE DE MENÚS FLOTANTES (CLIC FUERA / ESCAPE)
+// ============================================================================
+const themeMenuRef = ref(null)
+const devPopoverRef = ref(null)
+
+function closeFloatingMenus() {
+  isThemeMenuOpen.value = false
+  isDevPopoverOpen.value = false
+}
+
+function handleOutsidePointer(event) {
+  const target = event.target
+  if (isThemeMenuOpen.value && themeMenuRef.value && !themeMenuRef.value.contains(target)) {
+    isThemeMenuOpen.value = false
+  }
+  if (isDevPopoverOpen.value && devPopoverRef.value && !devPopoverRef.value.contains(target)) {
+    isDevPopoverOpen.value = false
+  }
+}
+
+function handleEscape(event) {
+  if (event.key === 'Escape') closeFloatingMenus()
+}
+
+watch(activeView, () => {
+  isDevPopoverOpen.value = false
+})
+
+onMounted(() => {
+  document.addEventListener('pointerdown', handleOutsidePointer)
+  document.addEventListener('keydown', handleEscape)
+})
+
+onBeforeUnmount(() => {
+  clearTimeout(accordionTimer)
+  document.removeEventListener('pointerdown', handleOutsidePointer)
+  document.removeEventListener('keydown', handleEscape)
 })
 </script>
 
 <template>
-  <div class="space-y-6">
-    <!-- ================================================================== -->
-    <!-- BARRA SUPERIOR EJECUTIVA: SELECTOR DE VISTAS Y ORIGEN DE DATOS     -->
-    <!-- ================================================================== -->
-    <div class="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
-      <div class="flex flex-wrap items-center gap-1.5 p-1 rounded-xl border border-white/10 bg-black/40 backdrop-blur-md">
-        <!-- Tab 1: Panel Completo (5 Gráficas) -->
-        <button
-          type="button"
-          @click="activeFilterView = 'all'"
-          :class="[
-            activeFilterView === 'all'
-              ? 'bg-[#0090FF]/25 text-white border border-[#0090FF]/60 shadow-[0_0_16px_rgba(0,144,255,0.4)] font-bold'
-              : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
-          ]"
-          class="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-mono transition-all duration-200 cursor-pointer"
-        >
-          <PieIcon class="h-3.5 w-3.5 text-[#00E5FF]" />
-          <span>🌟 Panel Completo (5 Gráficas)</span>
-        </button>
-
-        <!-- Tab 2: Panorama & Devs -->
-        <button
-          type="button"
-          @click="activeFilterView = 'panorama'"
-          :class="[
-            activeFilterView === 'panorama'
-              ? 'bg-[#00E5FF]/20 text-[#00E5FF] border border-[#00E5FF]/50 shadow-[0_0_14px_rgba(0,229,255,0.3)] font-bold'
-              : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
-          ]"
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono transition-all duration-200 cursor-pointer"
-        >
-          <Users class="h-3.5 w-3.5" />
-          <span>1. Panorama & Carga Dev</span>
-        </button>
-
-        <!-- Tab 3: Complejidad y Valor -->
-        <button
-          type="button"
-          @click="activeFilterView = 'complexity'"
-          :class="[
-            activeFilterView === 'complexity'
-              ? 'bg-[#BBF900]/20 text-[#BBF900] border border-[#BBF900]/50 shadow-[0_0_14px_rgba(187,249,0,0.3)] font-bold'
-              : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
-          ]"
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono transition-all duration-200 cursor-pointer"
-        >
-          <Flame class="h-3.5 w-3.5" />
-          <span>2. Complejidad & Esfuerzo</span>
-        </button>
-
-        <!-- Tab 4: Bugs y Calidad -->
-        <button
-          type="button"
-          @click="activeFilterView = 'quality'"
-          :class="[
-            activeFilterView === 'quality'
-              ? 'bg-rose-500/20 text-rose-300 border border-rose-500/50 shadow-[0_0_14px_rgba(244,63,94,0.3)] font-bold'
-              : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
-          ]"
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono transition-all duration-200 cursor-pointer"
-        >
-          <ShieldCheck class="h-3.5 w-3.5" />
-          <span>3. Calidad & Bugs</span>
-        </button>
-
-        <!-- Tab 5: Cierre del Sprint -->
-        <button
-          type="button"
-          @click="activeFilterView = 'closure'"
-          :class="[
-            activeFilterView === 'closure'
-              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 shadow-[0_0_14px_rgba(16,185,129,0.3)] font-bold'
-              : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
-          ]"
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono transition-all duration-200 cursor-pointer"
-        >
-          <TrendingUp class="h-3.5 w-3.5" />
-          <span>4. Cierre & Épicas</span>
-        </button>
-      </div>
-
-      <!-- Pill informativo de origen de datos y botón de auditoría profunda -->
-      <div class="flex items-center gap-3">
-        <button
-          type="button"
-          @click="showDeepAuditTools = !showDeepAuditTools"
-          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.04] text-xs font-mono text-slate-300 hover:text-[#00E5FF] hover:border-[#00E5FF]/50 transition-all cursor-pointer"
-          :title="showDeepAuditTools ? 'Ocultar Pipeline/Matriz' : 'Ver Pipeline de 6 etapas y Matriz detallada'"
-        >
-          <GitFork class="h-3.5 w-3.5 text-cyan-400" />
-          <span>{{ showDeepAuditTools ? 'Cerrar Auditoría Profunda' : 'Auditoría Etapas' }}</span>
-        </button>
-
-        <div class="flex items-center gap-2 text-xs font-mono text-slate-400">
-          <span class="h-2 w-2 rounded-full" :class="hasRealData ? 'bg-[#BBF900] animate-pulse' : 'bg-slate-500'" />
-          <span class="font-bold text-white">{{ hasRealData ? `${deliverableRows.length} Entregables Medidos` : 'Modo Demostrativo' }}</span>
-        </div>
-      </div>
-    </div>
-
-    <!-- ================================================================== -->
-    <!-- AUDITORÍA PROFUNDA COMPLEMENTARIA (Colapsable: Pipeline 6 etapas)   -->
-    <!-- ================================================================== -->
-    <div v-if="showDeepAuditTools" class="rounded-2xl border border-cyan-500/30 bg-[#12161f]/95 p-5 shadow-2xl backdrop-blur-xl space-y-4">
-      <div class="flex items-center justify-between border-b border-white/10 pb-3">
-        <div class="flex items-center gap-2">
-          <GitFork class="h-4 w-4 text-[#00E5FF]" />
-          <h4 class="text-sm font-bold text-white tracking-tight">
-            Pipeline de Flujo Operativo Oficial ClickUp (6 Etapas)
-          </h4>
-        </div>
-        <span class="text-xs font-mono text-cyan-300">Auditoría Estructural de Ciclo</span>
-      </div>
-
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-        <div
-          v-for="(stage, idx) in flowPipelineStages"
-          :key="stage.id"
-          class="rounded-xl border border-white/10 bg-slate-900/80 p-3.5 flex flex-col justify-between"
-        >
-          <span
-            class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider border w-fit"
-            :style="{ color: stage.color, borderColor: `${stage.color}40`, backgroundColor: `${stage.color}15` }"
-          >
-            0{{ idx + 1 }} · {{ stage.name }}
-          </span>
-          <div class="my-2">
-            <span class="font-mono text-2xl font-black text-white block">{{ stage.total }}</span>
-            <span class="text-[10px] text-slate-400 uppercase font-mono">{{ stage.total === 1 ? 'entregable' : 'entregables' }}</span>
-          </div>
-          <div class="pt-2 border-t border-white/5 space-y-1 text-[10px] font-mono">
-            <div class="flex justify-between text-rose-400"><span>Alta:</span><strong>{{ stage.Alta }}</strong></div>
-            <div class="flex justify-between text-[#00E5FF]"><span>Media:</span><strong>{{ stage.Media }}</strong></div>
-            <div class="flex justify-between text-emerald-400"><span>Baja:</span><strong>{{ stage.Baja }}</strong></div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- ================================================================== -->
-    <!-- NIVEL 1: GRÁFICAS 1 Y 2 EN PARALELO (PANORAMA GENERAL & CARGA DEV) -->
-    <!-- ================================================================== -->
-    <div
-      v-if="activeFilterView === 'all' || activeFilterView === 'panorama'"
-      class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch"
+  <div class="charts-shell rounded-2xl border border-white/10 bg-[#111319]/90 shadow-2xl">
+    <!-- ================================================================ -->
+    <!-- CABECERA MINIMALISTA                                              -->
+    <!-- ================================================================ -->
+    <button
+      type="button"
+      class="flex w-full cursor-pointer select-none items-center justify-between gap-4 rounded-t-2xl p-5 text-left transition-colors hover:bg-white/[0.02]"
+      :class="{ 'rounded-b-2xl': !isOpen }"
+      :aria-expanded="isOpen ? 'true' : 'false'"
+      @click="toggleOpen"
     >
-      <!-- ================================================================ -->
-      <!-- GRÁFICA 1: PANORAMA GENERAL DEL SPRINT (DONA PRINCIPAL CON HOVER)-->
-      <!-- ================================================================ -->
-      <article class="lg:col-span-5 rounded-2xl border border-white/10 bg-[#171a22]/90 p-5 sm:p-6 shadow-2xl backdrop-blur-xl flex flex-col justify-between relative">
-        <header class="mb-4">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2.5">
-              <span class="p-2 rounded-xl bg-[#0090FF]/15 border border-[#0090FF]/40 text-[#00E5FF] shadow-[0_0_12px_rgba(0,144,255,0.3)]">
-                <PieIcon class="h-4 w-4" />
-              </span>
-              <div>
-                <h4 class="text-base font-bold text-white tracking-tight">
-                  1. Panorama General del Sprint
-                </h4>
-                <p class="text-xs text-slate-400">
-                  Salud global y estado de los entregables medidos
-                </p>
-              </div>
-            </div>
-            <span class="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-mono font-bold text-emerald-400">
-              {{ sprintHealthStats.completedPct }}% Éxito
-            </span>
-          </div>
-        </header>
-
-        <!-- Contenedor de la Dona Imponente Central -->
-        <div class="flex justify-center items-center py-2 relative">
-          <div class="relative w-56 h-56 flex items-center justify-center">
-            <svg class="w-full h-full select-none" viewBox="0 0 200 200">
-              <!-- Círculo base de fondo sutil -->
-              <circle
-                cx="100"
-                cy="100"
-                r="69"
-                fill="none"
-                stroke="#1e293b"
-                stroke-width="30"
-                opacity="0.4"
-              />
-              <!-- Sectores SVG con Hover Interactivo Pop-out -->
-              <path
-                v-for="(slice, sIdx) in donutHealthSlices"
-                :key="'slice-path-' + sIdx"
-                v-show="slice.count > 0 && slice.path"
-                :d="slice.path"
-                :fill="slice.color"
-                stroke="#171a22"
-                stroke-width="2.5"
-                class="polar-slice cursor-pointer"
-                :class="hoveredHealthSlice && hoveredHealthSlice.key !== slice.key ? 'opacity-35' : 'opacity-100'"
-                :style="hoveredHealthSlice?.key === slice.key ? {
-                  transform: `translate(${slice.popX}px, ${slice.popY}px)`,
-                  filter: `drop-shadow(0 0 10px ${slice.color}99)`
-                } : {}"
-                @mouseenter="hoveredHealthSlice = slice"
-                @mouseleave="hoveredHealthSlice = null"
-              />
-            </svg>
-
-            <!-- Centro dinámico de la Dona con dimensiones estables y crossfade -->
-            <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <div class="w-28 h-28 flex flex-col items-center justify-center text-center overflow-hidden">
-                <transition name="fade" mode="out-in">
-                  <div
-                    v-if="hoveredHealthSlice"
-                    :key="hoveredHealthSlice.key"
-                    class="w-full flex flex-col items-center justify-center text-center select-none"
-                  >
-                    <span
-                      class="font-mono text-3xl font-black tracking-tight flex items-center justify-center h-8"
-                      :style="{ color: hoveredHealthSlice.color }"
-                    >
-                      {{ hoveredHealthSlice.count }}
-                    </span>
-                    <span class="text-[10px] font-bold font-mono tracking-wider uppercase text-white truncate max-w-[105px] h-4 flex items-center justify-center">
-                      {{ hoveredHealthSlice.label }}
-                    </span>
-                    <span class="text-[10px] font-mono text-slate-400 h-4 flex items-center justify-center">
-                      {{ hoveredHealthSlice.pct }}% del Sprint
-                    </span>
-                  </div>
-                  <div
-                    v-else
-                    key="default-health-state"
-                    class="w-full flex flex-col items-center justify-center text-center select-none"
-                  >
-                    <span class="font-mono text-3xl font-black text-white tracking-tight flex items-center justify-center h-8">
-                      {{ sprintHealthStats.total }}
-                    </span>
-                    <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono h-4 flex items-center justify-center">
-                      HUs Totales
-                    </span>
-                    <span class="text-[10px] font-mono font-bold text-emerald-400 h-4 flex items-center justify-center">
-                      {{ sprintHealthStats.completedPct }}% Éxito
-                    </span>
-                  </div>
-                </transition>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Desglose Ejecutivo de Estados con Micro-Barras de Progreso -->
-        <div class="space-y-2 mt-4 flex-1 flex flex-col justify-center">
-          <div
-            v-for="item in sprintHealthStats.items"
-            :key="item.key"
-            @mouseenter="hoveredHealthSlice = item"
-            @mouseleave="hoveredHealthSlice = null"
-            class="rounded-xl border p-2.5 sm:p-3 transition-all duration-200 cursor-pointer"
-            :class="hoveredHealthSlice?.key === item.key
-              ? 'bg-white/10 border-white/20 shadow-[0_0_15px_rgba(0,0,0,0.5)] scale-[1.01]'
-              : 'bg-slate-900/60 border-white/5 hover:border-white/15 hover:bg-slate-900/80'"
-          >
-            <!-- Fila Superior: Nombre del Estado y Métrica Principal -->
-            <div class="flex items-center justify-between text-xs font-mono">
-              <div class="flex items-center gap-2">
-                <span
-                  class="h-2.5 w-2.5 rounded-full shrink-0 transition-transform duration-200"
-                  :class="hoveredHealthSlice?.key === item.key ? 'scale-125' : ''"
-                  :style="{ backgroundColor: item.color, boxShadow: `0 0 8px ${item.color}88` }"
-                />
-                <span class="font-bold text-white tracking-tight">{{ item.label }}</span>
-              </div>
-              <div class="flex items-center gap-1.5 font-mono">
-                <span class="font-black text-sm" :style="{ color: item.color }">{{ item.count }}</span>
-                <span class="text-slate-400 text-[11px]">HUs</span>
-                <span
-                  class="px-1.5 py-0.5 rounded text-[10px] font-bold"
-                  :style="{ backgroundColor: `${item.color}20`, color: item.color }"
-                >
-                  {{ item.pct }}%
-                </span>
-              </div>
-            </div>
-
-            <!-- Micro-Barra de Progreso Proporcional -->
-            <div class="h-1.5 w-full rounded-full bg-slate-800/90 overflow-hidden mt-2 relative">
-              <div
-                class="h-full rounded-full transition-all duration-500"
-                :style="{
-                  width: `${item.pct}%`,
-                  backgroundColor: item.color,
-                  boxShadow: hoveredHealthSlice?.key === item.key ? `0 0 8px ${item.color}` : 'none'
-                }"
-              />
-            </div>
-
-            <!-- Fila Inferior: Contexto / Descripción -->
-            <div class="flex items-center justify-between mt-1.5 text-[10px] font-mono text-slate-400">
-              <span class="truncate max-w-[260px]">{{ item.desc }}</span>
-              <span v-if="item.key === 'delivered'" class="text-emerald-400 font-bold shrink-0">Completadas</span>
-              <span v-else-if="item.key === 'qa'" class="text-[#00E5FF] font-bold shrink-0">En Validación</span>
-              <span v-else-if="item.key === 'blocked'" class="text-rose-400 font-bold shrink-0">Impedimento</span>
-              <span v-else class="text-slate-400 shrink-0">Pendiente</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Footer Resumen Consolidado -->
-        <footer class="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-xs font-mono text-slate-400">
-          <span>Salud de Entrega Global</span>
-          <span class="text-emerald-400 font-bold">
-            {{ sprintHealthStats.completedCount }} de {{ sprintHealthStats.total }} entregables ({{ sprintHealthStats.completedPct }}%)
-          </span>
-        </footer>
-      </article>
-
-      <!-- ================================================================ -->
-      <!-- GRÁFICA 2: CARGA Y PARTICIPACIÓN POR DESARROLLADOR               -->
-      <!-- ================================================================ -->
-      <article class="lg:col-span-7 rounded-2xl border border-white/10 bg-[#171a22]/90 p-5 sm:p-6 shadow-2xl backdrop-blur-xl flex flex-col justify-between">
-        <header class="mb-4">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2.5">
-              <span class="p-2 rounded-xl bg-[#BBF900]/15 border border-[#BBF900]/40 text-[#BBF900] shadow-[0_0_12px_rgba(187,249,0,0.3)]">
-                <Users class="h-4 w-4" />
-              </span>
-              <div>
-                <h4 class="text-base font-bold text-white tracking-tight">
-                  2. Carga y Participación por Desarrollador
-                </h4>
-                <p class="text-xs text-slate-400">
-                  Volumen y ritmo de entrega por integrante del equipo
-                </p>
-              </div>
-            </div>
-            <span class="rounded-full border border-[#0090FF]/40 bg-[#0090FF]/10 px-2.5 py-0.5 text-xs font-mono font-bold text-[#00E5FF]">
-              {{ developerParticipation.length }} Desarrolladores Activos
-            </span>
-          </div>
-        </header>
-
-        <!-- Contenido Gráfica 2: Torta de Asignación (Tasks by Assignee) + Lista Compacta Interactiva -->
-        <div class="grid grid-cols-1 md:grid-cols-12 gap-5 items-center my-auto py-2">
-          <!-- Columna 1: Torta / Dona de Carga por Desarrollador -->
-          <div class="md:col-span-5 flex justify-center items-center relative">
-            <div class="relative w-52 h-52 flex items-center justify-center">
-              <svg class="w-full h-full select-none" viewBox="0 0 200 200">
-                <!-- Círculo base de fondo sutil -->
-                <circle
-                  cx="100"
-                  cy="100"
-                  r="68"
-                  fill="none"
-                  stroke="#1e293b"
-                  stroke-width="32"
-                  opacity="0.4"
-                />
-                <!-- Tramos de la Torta por Desarrollador con Pop-Out y Hover -->
-                <path
-                  v-for="(slice, sIdx) in devPieSlices"
-                  :key="'dev-slice-' + sIdx"
-                  v-show="slice.total > 0 && slice.path"
-                  :d="slice.path"
-                  :fill="slice.color"
-                  stroke="#171a22"
-                  stroke-width="2"
-                  class="polar-slice cursor-pointer"
-                  :class="hoveredDevSlice && hoveredDevSlice.name !== slice.name ? 'opacity-30' : 'opacity-100'"
-                  :style="hoveredDevSlice?.name === slice.name ? {
-                    transform: `translate(${slice.popX}px, ${slice.popY}px)`,
-                    filter: `drop-shadow(0 0 12px ${slice.color}99)`
-                  } : {}"
-                  @mouseenter="hoveredDevSlice = slice"
-                  @mouseleave="hoveredDevSlice = null"
-                />
-              </svg>
-
-              <!-- Centro dinámico de la Torta de Desarrolladores -->
-              <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <div class="w-28 h-28 flex flex-col items-center justify-center text-center overflow-hidden">
-                  <transition name="fade" mode="out-in">
-                    <div
-                      v-if="hoveredDevSlice"
-                      :key="hoveredDevSlice.name"
-                      class="w-full flex flex-col items-center justify-center text-center select-none"
-                    >
-                      <span
-                        class="font-mono text-2xl font-black tracking-tight flex items-center justify-center h-8"
-                        :style="{ color: hoveredDevSlice.color }"
-                      >
-                        {{ hoveredDevSlice.total }}
-                      </span>
-                      <span class="text-[10px] font-bold font-mono tracking-wider uppercase text-white truncate max-w-[105px] h-4 flex items-center justify-center">
-                        {{ hoveredDevSlice.name }}
-                      </span>
-                      <span class="text-[9px] font-mono text-slate-400 h-4 flex items-center justify-center">
-                        {{ hoveredDevSlice.pct }}% Carga ({{ hoveredDevSlice.completed }} ok)
-                      </span>
-                    </div>
-                    <div
-                      v-else
-                      key="default-dev-state"
-                      class="w-full flex flex-col items-center justify-center text-center select-none"
-                    >
-                      <span class="font-mono text-2xl font-black text-white tracking-tight flex items-center justify-center h-8">
-                        {{ sprintHealthStats.total }}
-                      </span>
-                      <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono h-4 flex items-center justify-center">
-                        HUs Asignadas
-                      </span>
-                      <span class="text-[10px] font-mono font-bold text-[#00E5FF] h-4 flex items-center justify-center">
-                        {{ developerParticipation.length }} Desarrolladores
-                      </span>
-                    </div>
-                  </transition>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Columna 2: Lista Compacta Scrolleable de Desarrolladores -->
-          <div class="md:col-span-7 flex flex-col justify-center">
-            <div class="max-h-[310px] overflow-y-auto pr-1.5 space-y-2 custom-dev-scrollbar">
-              <div
-                v-for="dev in devPieSlices"
-                :key="dev.name"
-                @mouseenter="hoveredDevSlice = dev"
-                @mouseleave="hoveredDevSlice = null"
-                class="rounded-xl border p-2 sm:p-2.5 transition-all duration-200 cursor-pointer"
-                :class="hoveredDevSlice?.name === dev.name
-                  ? 'bg-white/10 border-white/20 shadow-md scale-[1.01]'
-                  : 'bg-slate-900/60 border-white/5 hover:border-white/15 hover:bg-slate-900/80'"
-              >
-                <!-- Fila Superior: Nombre del Dev + Badge de Color + Contador -->
-                <div class="flex items-center justify-between text-xs font-mono">
-                  <div class="flex items-center gap-2 truncate max-w-[180px] sm:max-w-[210px]">
-                    <div
-                      class="h-5 w-5 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0"
-                      :style="{ backgroundColor: `${dev.color}25`, color: dev.color, border: `1px solid ${dev.color}60` }"
-                    >
-                      {{ dev.name.charAt(0) }}
-                    </div>
-                    <span class="font-bold text-white text-xs truncate tracking-tight">{{ dev.name }}</span>
-                  </div>
-
-                  <div class="flex items-center gap-1.5 shrink-0 text-xs font-mono">
-                    <span class="font-bold text-emerald-400 text-[11px]">{{ dev.completed }} ✓</span>
-                    <span class="font-black text-sm" :style="{ color: dev.color }">{{ dev.total }}</span>
-                    <span class="text-slate-400 text-[10px]">HUs</span>
-                    <span
-                      class="px-1.5 py-0.5 rounded text-[10px] font-bold"
-                      :style="{ backgroundColor: `${dev.color}20`, color: dev.color }"
-                    >
-                      {{ dev.pct }}%
-                    </span>
-                  </div>
-                </div>
-
-                <!-- Micro-Barra de Avance Personal -->
-                <div class="h-1.5 w-full rounded-full bg-slate-800/90 overflow-hidden mt-1.5 relative">
-                  <div
-                    class="h-full rounded-full transition-all duration-500"
-                    :style="{
-                      width: `${dev.completedPct}%`,
-                      backgroundColor: dev.color,
-                      boxShadow: hoveredDevSlice?.name === dev.name ? `0 0 8px ${dev.color}` : 'none'
-                    }"
-                  />
-                </div>
-
-                <!-- Fila Inferior: Métricas de Avance -->
-                <div class="flex items-center justify-between mt-1 text-[9px] font-mono text-slate-400">
-                  <span>Avance: <strong class="text-emerald-400">{{ dev.completedPct }}% completado</strong></span>
-                  <span>{{ dev.pending > 0 ? `${dev.pending} pendientes` : 'Al día' }}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Footer Resumen -->
-        <footer class="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-xs font-mono text-slate-400">
-          <span>Total Entregables en el Equipo: <strong class="text-white">{{ sprintHealthStats.total }} HUs</strong></span>
-          <span class="text-cyan-300 font-bold">Balance de Carga Equitativo</span>
-        </footer>
-      </article>
-    </div>
-
-    <!-- ================================================================== -->
-    <!-- NIVEL 2: GRÁFICA 3: DISTRIBUCIÓN DE COMPLEJIDAD Y ESFUERZO DE VALOR-->
-    <!-- ================================================================== -->
-    <article
-      v-if="activeFilterView === 'all' || activeFilterView === 'complexity'"
-      class="rounded-2xl border border-white/10 bg-[#171a22]/90 p-5 sm:p-6 shadow-2xl backdrop-blur-xl space-y-6"
-    >
-      <header class="flex flex-wrap items-center justify-between gap-3 border-b border-white/5 pb-4">
-        <div class="flex items-center gap-2.5">
-          <span class="p-2 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 shadow-[0_0_12px_rgba(244,63,94,0.3)]">
-            <Flame class="h-4 w-4" />
-          </span>
-          <div>
-            <h4 class="text-base font-bold text-white tracking-tight">
-              3. Distribución de Complejidad y Esfuerzo de Valor
-            </h4>
-            <p class="text-xs text-slate-400">
-              Desglose analítico de carga técnica ponderada por niveles de esfuerzo
-            </p>
-          </div>
-        </div>
-
-        <span class="text-xs font-mono px-3 py-1 rounded-full border border-white/10 bg-black/40 text-slate-300">
-          Total Historias: <strong class="text-[#BBF900]">{{ complexityStats.total }} HUs</strong>
+      <div class="flex min-w-0 items-center gap-3.5">
+        <span
+          class="neon-pulse-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#00E5FF]/30 bg-[#00E5FF]/10 text-[#00E5FF]"
+        >
+          <TrendingUp class="h-5 w-5" />
         </span>
-      </header>
+        <div class="min-w-0">
+          <h3 class="text-base font-bold tracking-tight text-white sm:text-lg">Detalles en Gráficos</h3>
+          <p class="truncate text-xs text-slate-400">
+            Panel ejecutivo del sprint · {{ squadLabel }}
+          </p>
+        </div>
+      </div>
 
-      <!-- 4 Tarjetas Métricas Superiores de Complejidad -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div
-          v-for="item in complexityStats.items"
-          :key="item.key"
-          @mouseenter="hoveredComplexityLevel = item.key"
-          @mouseleave="hoveredComplexityLevel = null"
-          class="rounded-xl border p-4 transition-all duration-200 cursor-pointer"
-          :class="[
-            hoveredComplexityLevel === item.key ? 'border-white/30 bg-slate-800/80 scale-[1.02]' : 'border-white/5 bg-slate-900/60',
-            item.key === 'Alta' ? 'hover:border-rose-500/50' : '',
-            item.key === 'Media' ? 'hover:border-cyan-500/50' : '',
-            item.key === 'Baja' ? 'hover:border-emerald-500/50' : ''
-          ]"
+      <div class="flex shrink-0 items-center gap-3">
+        <span
+          class="hidden rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 font-mono text-[11px] font-bold text-slate-300 sm:inline-flex"
         >
-          <div class="flex items-center justify-between text-xs font-mono mb-2">
-            <span class="flex items-center gap-1.5 font-bold" :style="{ color: item.color }">
-              <span class="h-2 w-2 rounded-full" :style="{ backgroundColor: item.color }" />
-              {{ item.label }}
-            </span>
-            <span class="text-[10px] px-2 py-0.5 rounded bg-black/40 text-slate-300 font-bold">
-              {{ item.weightLabel }}
-            </span>
-          </div>
-
-          <div class="flex items-baseline justify-between my-2">
-            <span class="font-mono text-3xl font-black text-white">
-              {{ item.count }}
-            </span>
-            <span class="font-mono text-sm font-bold" :style="{ color: item.color }">
-              {{ item.pct }}%
-            </span>
-          </div>
-
-          <!-- Barra de progreso individual -->
-          <div class="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden mt-2">
-            <div
-              class="h-full rounded-full transition-all duration-500"
-              :style="{ width: `${item.pct}%`, backgroundColor: item.color }"
-            />
-          </div>
-        </div>
+          Bento Ejecutivo · 3 Bloques
+        </span>
+        <span
+          class="flex h-8 w-8 items-center justify-center rounded-lg border border-[#0090FF]/40 bg-[#0090FF]/10 text-[#00E5FF] transition-all duration-500"
+          :class="{ 'rotate-180 border-[#00E5FF] text-white shadow-[0_0_16px_rgba(0,229,255,0.45)]': isOpen }"
+        >
+          <ChevronDown class="h-4 w-4" />
+        </span>
       </div>
+    </button>
 
-      <!-- Barra Segmentada Visual Continua -->
-      <div class="space-y-1.5">
-        <div class="flex justify-between items-center text-xs font-mono text-slate-400">
-          <span>Proporción continua de esfuerzo en el Sprint:</span>
-          <span>100% de la carga de valor</span>
-        </div>
-        <div class="h-3 w-full rounded-full bg-slate-800 flex overflow-hidden border border-white/5">
-          <div
-            v-for="item in complexityStats.items"
-            :key="item.key"
-            :style="{ width: `${item.pct}%`, backgroundColor: item.color }"
-            class="h-full transition-all duration-300"
-            :title="`${item.label}: ${item.count} HUs (${item.pct}%)`"
-          />
-        </div>
-      </div>
-
-      <!-- ================================================================ -->
-      <!-- LEYENDA INFERIOR ANALÍTICA DETALLADA: ESTADOS Y USUARIOS          -->
-      <!-- ================================================================ -->
-      <div class="pt-4 border-t border-white/10 space-y-3">
-        <div class="flex items-center justify-between">
-          <h5 class="text-xs font-mono font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
-            <Layers class="h-3.5 w-3.5 text-[#00E5FF]" />
-            Desglose Operativo por Nivel de Complejidad, Estados y Asignación
-          </h5>
-          <span class="text-[11px] font-mono text-slate-400">Trazabilidad Cruzada</span>
-        </div>
-
-        <div class="overflow-x-auto rounded-xl border border-white/5 bg-black/30">
-          <table class="w-full text-left text-xs font-mono">
-            <thead class="bg-[#111319] text-[10px] uppercase tracking-wider text-slate-400 border-b border-white/10">
-              <tr>
-                <th class="p-3">Nivel de Complejidad</th>
-                <th class="p-3 text-center">Total HUs</th>
-                <th class="p-3 text-center text-emerald-400">Aprobadas</th>
-                <th class="p-3 text-center text-cyan-300">En Validación / QA</th>
-                <th class="p-3 text-center text-amber-300">En Progreso</th>
-                <th class="p-3 text-center text-slate-400">Por Hacer</th>
-                <th class="p-3 text-right">Desarrolladores Asignados</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-white/5">
-              <tr
-                v-for="item in complexityStats.items"
-                :key="item.key"
-                class="hover:bg-white/[0.03] transition-colors"
-                :class="hoveredComplexityLevel === item.key ? 'bg-white/[0.05]' : ''"
-              >
-                <td class="p-3 font-bold" :style="{ color: item.color }">
-                  <div class="flex items-center gap-2">
-                    <span class="h-2 w-2 rounded-full" :style="{ backgroundColor: item.color }" />
-                    <span>{{ item.label }}</span>
-                  </div>
-                </td>
-                <td class="p-3 text-center font-bold text-white">{{ item.count }} ({{ item.pct }}%)</td>
-                <td class="p-3 text-center text-emerald-400 font-bold">{{ item.approved }}</td>
-                <td class="p-3 text-center text-cyan-300 font-bold">{{ item.inValidation }}</td>
-                <td class="p-3 text-center text-amber-300 font-bold">{{ item.inProgress }}</td>
-                <td class="p-3 text-center text-slate-400">{{ item.todo }}</td>
-                <td class="p-3 text-right text-slate-300 truncate max-w-xs" :title="item.devsFormatted">
-                  {{ item.devsFormatted }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </article>
-
-    <!-- ================================================================== -->
-    <!-- NIVEL 3: GRÁFICAS 4 Y 5 EN PARALELO (BUGS/CALIDAD & CIERRE SPRINT) -->
-    <!-- ================================================================== -->
+    <!-- ================================================================ -->
+    <!-- ACORDEÓN CSS GRID (0fr -> 1fr) — SIEMPRE MONTADO EN EL DOM        -->
+    <!-- ================================================================ -->
     <div
-      v-if="activeFilterView === 'all' || activeFilterView === 'quality' || activeFilterView === 'closure'"
-      class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch"
+      class="grid transition-[grid-template-rows,opacity] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
+      :class="isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'"
+      :aria-hidden="isOpen ? 'false' : 'true'"
+      :inert="!isOpen"
     >
-      <!-- ================================================================ -->
-      <!-- GRÁFICA 4: DISTRIBUCIÓN DE BUGS Y CALIDAD (SEGUNDA TORTA)        -->
-      <!-- ================================================================ -->
-      <article
-        v-if="activeFilterView === 'all' || activeFilterView === 'quality'"
-        class="rounded-2xl border border-white/10 bg-[#171a22]/90 p-5 sm:p-6 shadow-2xl backdrop-blur-xl flex flex-col justify-between"
-      >
-        <header class="mb-4">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2.5">
-              <span class="p-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 shadow-[0_0_12px_rgba(16,185,129,0.3)]">
-                <ShieldCheck class="h-4 w-4" />
-              </span>
-              <div>
-                <h4 class="text-base font-bold text-white tracking-tight">
-                  4. Distribución de Bugs y Calidad
-                </h4>
-                <p class="text-xs text-slate-400">
-                  Proporción de incidencias y reportes de QA vs. HUs de valor
-                </p>
+      <div class="min-h-0" :class="isFullyOpen ? 'overflow-visible' : 'overflow-hidden'">
+        <div class="border-t border-white/10 p-5">
+            <!-- ======================================================== -->
+            <!-- BARRA SUPERIOR: PESTAÑAS Y SELECTOR DE TEMA              -->
+            <!-- ======================================================== -->
+            <div class="relative z-50 mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div class="inline-flex w-fit flex-wrap items-center gap-1 rounded-xl border border-white/10 bg-black/30 p-1" role="tablist">
+                <button
+                  v-for="tab in VIEW_TABS"
+                  :key="tab.key"
+                  type="button"
+                  role="tab"
+                  :aria-selected="activeView === tab.key ? 'true' : 'false'"
+                  class="rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-200"
+                  :class="
+                    activeView === tab.key
+                      ? 'bg-white/10 text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)]'
+                      : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
+                  "
+                  @click="activeView = tab.key"
+                >
+                  {{ tab.label }}
+                </button>
               </div>
-            </div>
-            <span class="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-mono font-bold text-emerald-400">
-              {{ bugQualityStats.bugResolutionRate }}% Resueltos
-            </span>
-          </div>
-        </header>
 
-        <!-- Donut SVG Central de Calidad -->
-        <div class="flex justify-center items-center py-4 relative">
-          <div class="relative w-52 h-52 flex items-center justify-center">
-            <svg class="w-full h-full -rotate-90 transform" viewBox="0 0 100 100">
-              <circle
-                cx="50"
-                cy="50"
-                r="40"
-                fill="none"
-                stroke="#1e293b"
-                stroke-width="12"
-              />
-              <circle
-                v-for="(slice, sIdx) in svgQualitySlices"
-                :key="sIdx"
-                cx="50"
-                cy="50"
-                r="40"
-                fill="none"
-                :stroke="slice.color"
-                :stroke-width="hoveredQualitySlice?.label === slice.label ? '14' : '12'"
-                :stroke-dasharray="slice.strokeDasharray"
-                :stroke-dashoffset="slice.strokeDashoffset"
-                stroke-linecap="round"
-                class="transition-all duration-300 ease-in-out cursor-pointer"
-                :class="hoveredQualitySlice?.label === slice.label ? 'opacity-100 drop-shadow-[0_2px_5px_rgba(0,0,0,0.5)]' : 'opacity-90 hover:opacity-100'"
-                @mouseenter="hoveredQualitySlice = slice"
-                @mouseleave="hoveredQualitySlice = null"
-              />
-            </svg>
-
-            <!-- Centro dinámico de Calidad con dimensiones estables y crossfade suave -->
-            <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <div class="w-36 h-28 flex flex-col items-center justify-center text-center overflow-hidden">
-                <transition name="fade" mode="out-in">
-                  <div
-                    v-if="hoveredQualitySlice"
-                    :key="hoveredQualitySlice.label"
-                    class="w-full flex flex-col items-center justify-center text-center select-none"
-                  >
+              <!-- Selector de paletas neón -->
+              <div ref="themeMenuRef" class="relative z-50 self-start sm:self-auto">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-2.5 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-white/20"
+                  aria-haspopup="listbox"
+                  :aria-expanded="isThemeMenuOpen ? 'true' : 'false'"
+                  @click="isThemeMenuOpen = !isThemeMenuOpen"
+                >
+                  <span class="text-[11px] font-medium text-slate-500">Paleta</span>
+                  <span class="flex items-center -space-x-1">
                     <span
-                      class="font-mono text-2xl font-black tracking-tight flex items-center justify-center h-8"
-                      :style="{ color: hoveredQualitySlice.color }"
-                    >
-                      {{ hoveredQualitySlice.count }}
-                    </span>
-                    <span class="text-[11px] font-bold font-mono tracking-wider uppercase text-white truncate max-w-[130px] h-4 flex items-center justify-center">
-                      {{ hoveredQualitySlice.label }}
-                    </span>
-                    <span class="text-[10px] font-mono text-slate-400 h-4 flex items-center justify-center">
-                      {{ hoveredQualitySlice.pct }}% del Total
-                    </span>
-                  </div>
-                  <div
-                    v-else
-                    key="default-quality-state"
-                    class="w-full flex flex-col items-center justify-center text-center select-none"
+                      v-for="swatch in activeTheme.swatches"
+                      :key="swatch"
+                      class="h-3 w-3 rounded-full ring-2 ring-[#111319]"
+                      :style="{ background: swatch }"
+                    />
+                  </span>
+                  <span>{{ activeTheme.name }}</span>
+                  <ChevronDown
+                    class="h-3.5 w-3.5 text-slate-400 transition-transform duration-200"
+                    :class="{ 'rotate-180': isThemeMenuOpen }"
+                  />
+                </button>
+
+                <Transition name="menu-pop">
+                  <ul
+                    v-if="isThemeMenuOpen"
+                    role="listbox"
+                    class="absolute right-0 top-full z-[100] mt-2 w-60 rounded-xl border border-white/10 bg-[#0D1017]/95 p-1.5 shadow-[0_18px_50px_rgba(0,0,0,0.6)] backdrop-blur-xl"
                   >
-                    <span class="font-mono text-2xl font-black text-white tracking-tight flex items-center justify-center h-8">
-                      {{ bugQualityStats.totalBugs }}
-                    </span>
-                    <span class="text-[11px] font-bold uppercase tracking-wider text-rose-400 font-mono h-4 flex items-center justify-center">
-                      Bugs Totales
-                    </span>
-                    <span class="text-[10px] font-mono text-slate-400 h-4 flex items-center justify-center">
-                      {{ bugQualityStats.resolvedBugsCount }} resueltos
+                    <li v-for="theme in THEME_LIST" :key="theme.key">
+                      <button
+                        type="button"
+                        role="option"
+                        :aria-selected="activeThemeKey === theme.key ? 'true' : 'false'"
+                        class="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-xs font-semibold transition-colors"
+                        :class="
+                          activeThemeKey === theme.key
+                            ? 'bg-white/10 text-white'
+                            : 'text-slate-300 hover:bg-white/[0.05] hover:text-white'
+                        "
+                        @click="selectTheme(theme.key)"
+                      >
+                        <span class="flex items-center gap-1">
+                          <span
+                            v-for="swatch in theme.swatches"
+                            :key="swatch"
+                            class="h-2.5 w-2.5 rounded-full"
+                            :style="{ background: swatch, boxShadow: `0 0 6px ${hexAlpha(swatch, 0.7)}` }"
+                          />
+                        </span>
+                        <span class="flex-1">{{ theme.name }}</span>
+                        <Check v-if="activeThemeKey === theme.key" class="h-3.5 w-3.5 text-slate-200" />
+                      </button>
+                    </li>
+                  </ul>
+                </Transition>
+              </div>
+            </div>
+
+            <!-- Estado vacío global -->
+            <div
+              v-if="!hasAnyData"
+              class="rounded-2xl border border-dashed border-white/10 bg-white/[0.02] px-6 py-14 text-center"
+            >
+              <p class="text-sm font-semibold text-slate-200">Sin datos para graficar</p>
+              <p class="mt-1 text-xs text-slate-500">
+                Carga el CSV de ClickUp del sprint para habilitar el panel ejecutivo.
+              </p>
+            </div>
+
+            <template v-else>
+              <!-- ====================================================== -->
+              <!-- FILA SUPERIOR: 4 TARJETAS KPI                          -->
+              <!-- ====================================================== -->
+              <div class="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <article
+                  v-for="(card, idx) in kpiCards"
+                  :key="card.key"
+                  class="bento-card bento-stagger relative overflow-hidden rounded-2xl border p-4"
+                  :class="card.alert ? 'bento-card--alert border-red-500/30' : 'border-white/10'"
+                  :style="{ animationDelay: `${50 + idx * 50}ms` }"
+                >
+                  <div class="flex items-start justify-between gap-3">
+                    <div class="min-w-0">
+                      <p
+                        class="text-[11px] font-bold uppercase tracking-[0.12em]"
+                        :class="card.alert ? 'text-red-400' : 'text-slate-400'"
+                      >
+                        {{ card.label }}
+                      </p>
+                      <p class="mt-2 flex flex-wrap items-baseline gap-x-1.5">
+                        <span
+                          class="text-3xl font-black tabular-nums"
+                          :class="card.alert ? 'text-red-400' : 'text-white'"
+                        >
+                          {{ card.value }}
+                        </span>
+                        <span class="text-xs font-semibold" :class="card.alert ? 'text-red-300/80' : 'text-slate-400'">
+                          {{ card.unit }}
+                        </span>
+                      </p>
+                    </div>
+                    <span
+                      class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border"
+                      :style="{ color: card.color, borderColor: hexAlpha(card.color, 0.35), background: hexAlpha(card.color, 0.1) }"
+                    >
+                      <component :is="card.icon" class="h-4 w-4" />
                     </span>
                   </div>
-                </transition>
+                  <div class="mt-3 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                    <div
+                      class="h-full rounded-full transition-[width] duration-700 ease-out"
+                      :style="{
+                        width: `${Math.min(100, Math.max(0, card.bar))}%`,
+                        background: card.color,
+                        boxShadow: `0 0 10px ${hexAlpha(card.color, 0.6)}`
+                      }"
+                    />
+                  </div>
+                  <p class="mt-2.5 text-xs font-medium" :class="card.alert ? 'text-red-300' : 'text-slate-300'">
+                    {{ card.caption }}
+                  </p>
+                  <p class="mt-0.5 text-[11px] text-slate-500">{{ card.hint }}</p>
+                </article>
               </div>
-            </div>
-          </div>
+
+              <!-- ====================================================== -->
+              <!-- GRILLA PRINCIPAL: 3 BLOQUES (SLIDE TÁCTICO EN CASCADA) -->
+              <!-- ====================================================== -->
+              <Transition name="tactical-slide" mode="out-in">
+                <div
+                  :key="activeView"
+                  class="grid grid-cols-1 gap-5"
+                  :class="{ 'lg:grid-cols-3': isFullPanel }"
+                >
+                  <!-- BLOQUE 1: Carga y Rendimiento por Desarrollador -->
+                  <section
+                    v-if="showBlock('team')"
+                    class="bento-card bento-stagger flex min-w-0 flex-col rounded-2xl border border-white/10 p-5"
+                    :class="{ 'lg:col-span-2 lg:col-start-1 lg:row-start-1': isFullPanel }"
+                    style="animation-delay: 50ms"
+                  >
+                    <header class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div class="min-w-0">
+                        <h4 class="text-base font-bold text-white">Carga y Rendimiento por Desarrollador</h4>
+                        <p class="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">
+                          Mide el volumen de trabajo y el estado operativo por integrante. Útil para identificar
+                          cuellos de botella individuales y balancear la carga del equipo antes del cierre.
+                        </p>
+                      </div>
+                      <ChartTypeSwitch v-model="chartTypes.team" class="shrink-0 self-start" />
+                    </header>
+                    <div class="chart-host mt-4 min-w-0">
+                      <apexchart
+                        v-if="teamChart.hasData"
+                        :key="`team-${chartTypes.team}-${activeThemeKey}`"
+                        :type="chartTypes.team"
+                        width="100%"
+                        :height="teamChartHeight"
+                        :options="teamChart.options"
+                        :series="teamChart.series"
+                      />
+                      <div
+                        v-else
+                        class="flex items-center justify-center rounded-xl border border-dashed border-white/10 text-xs text-slate-500"
+                        :style="{ height: `${teamChartHeight}px` }"
+                      >
+                        Sin asignaciones registradas en este corte
+                      </div>
+                    </div>
+                  </section>
+
+                  <!-- BLOQUE 2: Complejidad vs. Calidad -->
+                  <section
+                    v-if="showBlock('complexity')"
+                    class="bento-card bento-stagger flex min-w-0 flex-col rounded-2xl border border-white/10 p-5"
+                    :class="{ 'lg:col-span-2 lg:col-start-1 lg:row-start-2': isFullPanel }"
+                    :style="{ animationDelay: isFullPanel ? '100ms' : '50ms' }"
+                  >
+                    <header class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div class="min-w-0">
+                        <h4 class="text-base font-bold text-white">Complejidad vs. Calidad (Esfuerzo y Bugs)</h4>
+                        <p class="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">
+                          Cruza la dificultad técnica de los entregables con la cantidad de incidencias reportadas.
+                          Ayuda a detectar dónde se concentra el esfuerzo y el riesgo operativo.
+                        </p>
+                      </div>
+                      <div class="flex shrink-0 flex-wrap items-center gap-2 self-start">
+                        <div ref="devPopoverRef" class="relative">
+                          <button
+                            type="button"
+                            class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 transition-colors hover:border-white/20 hover:text-white"
+                            :aria-expanded="isDevPopoverOpen ? 'true' : 'false'"
+                            @click="isDevPopoverOpen = !isDevPopoverOpen"
+                          >
+                            <Users class="h-3.5 w-3.5" />
+                            Ver desarrolladores asignados
+                          </button>
+                          <Transition name="menu-pop">
+                            <div
+                              v-if="isDevPopoverOpen"
+                              class="absolute right-0 top-full z-[100] mt-2 w-72 max-w-[85vw] rounded-xl border border-white/10 bg-[#0D1017]/95 p-3 shadow-[0_18px_50px_rgba(0,0,0,0.6)] backdrop-blur-xl"
+                            >
+                              <p class="mb-2 text-[11px] font-bold uppercase tracking-[0.12em] text-slate-400">
+                                Responsables por nivel
+                              </p>
+                              <div class="max-h-72 space-y-3 overflow-y-auto pr-1">
+                                <div v-for="level in complexityBreakdown" :key="level.key">
+                                  <p class="flex items-center gap-2 text-xs font-bold text-white">
+                                    <span class="h-2 w-2 rounded-full" :style="{ background: level.color }" />
+                                    {{ level.label }}
+                                    <span class="ml-auto font-mono text-[11px] text-slate-500">{{ level.total }}</span>
+                                  </p>
+                                  <ul v-if="level.devs.length" class="mt-1 space-y-0.5 pl-4">
+                                    <li
+                                      v-for="dev in level.devs"
+                                      :key="`${level.key}-${dev.name}`"
+                                      class="flex items-center justify-between gap-2 text-[11px] text-slate-300"
+                                    >
+                                      <span class="truncate">{{ dev.name }}</span>
+                                      <span class="font-mono text-slate-500">{{ dev.count }}</span>
+                                    </li>
+                                  </ul>
+                                  <p v-else class="mt-1 pl-4 text-[11px] text-slate-500">Sin responsables</p>
+                                </div>
+                              </div>
+                            </div>
+                          </Transition>
+                        </div>
+                        <ChartTypeSwitch v-model="chartTypes.complexity" />
+                      </div>
+                    </header>
+
+                    <div class="chart-host mt-4 min-w-0">
+                      <apexchart
+                        v-if="complexityChart.hasData"
+                        :key="`complexity-${chartTypes.complexity}-${activeThemeKey}`"
+                        :type="chartTypes.complexity"
+                        width="100%"
+                        :height="complexityChartHeight"
+                        :options="complexityChart.options"
+                        :series="complexityChart.series"
+                      />
+                      <div
+                        v-else
+                        class="flex items-center justify-center rounded-xl border border-dashed border-white/10 text-xs text-slate-500"
+                        :style="{ height: `${complexityChartHeight}px` }"
+                      >
+                        Sin entregables clasificados en este corte
+                      </div>
+                    </div>
+
+                    <!-- Glosario didáctico anclado abajo -->
+                    <div class="mt-auto grid grid-cols-1 gap-2 border-t border-white/10 pt-3 sm:grid-cols-2 xl:grid-cols-4">
+                      <div
+                        v-for="level in complexityBreakdown"
+                        :key="`gloss-${level.key}`"
+                        class="flex items-start gap-2 rounded-lg bg-white/[0.025] px-2.5 py-2"
+                      >
+                        <span
+                          class="mt-1 h-2 w-2 shrink-0 rounded-full"
+                          :style="{ background: level.color, boxShadow: `0 0 8px ${hexAlpha(level.color, 0.7)}` }"
+                        />
+                        <div class="min-w-0">
+                          <p class="text-[11px] font-bold text-slate-200">{{ level.glossary }}</p>
+                          <p class="text-[11px] leading-snug text-slate-500">{{ level.desc }}</p>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+
+                  <!-- BLOQUE 3: Salud del Sprint y Progreso Global -->
+                  <section
+                    v-if="showBlock('health')"
+                    class="bento-card bento-stagger flex min-w-0 flex-col rounded-2xl border border-white/10 p-5"
+                    :class="{ 'lg:col-span-1 lg:col-start-3 lg:row-span-2 lg:row-start-1': isFullPanel }"
+                    :style="{ animationDelay: isFullPanel ? '150ms' : '50ms' }"
+                  >
+                    <header class="flex flex-col gap-3">
+                      <div class="flex items-start justify-between gap-3">
+                        <h4 class="text-base font-bold text-white">Salud del Sprint y Progreso Global</h4>
+                      </div>
+                      <p class="text-xs leading-relaxed text-slate-400">
+                        Consolida el avance real del Sprint hacia la meta de producción y la estabilidad del código
+                        entregado frente a los bugs activos.
+                      </p>
+                      <ChartTypeSwitch v-model="chartTypes.health" class="self-start" />
+                    </header>
+
+                    <div class="chart-host mt-4 min-w-0">
+                      <apexchart
+                        v-if="healthChart.hasData"
+                        :key="`health-${chartTypes.health}-${activeThemeKey}`"
+                        :type="chartTypes.health"
+                        width="100%"
+                        :height="healthChartHeight"
+                        :options="healthChart.options"
+                        :series="healthChart.series"
+                      />
+                      <div
+                        v-else
+                        class="flex items-center justify-center rounded-xl border border-dashed border-white/10 text-xs text-slate-500"
+                        :style="{ height: `${healthChartHeight}px` }"
+                      >
+                        Sin entregables oficiales en este corte
+                      </div>
+                    </div>
+
+                    <!-- 4 tarjetas ejecutivas de estado (rellenan el alto sobrante del bloque) -->
+                    <div class="my-3 flex flex-1 flex-col justify-between gap-2.5">
+                      <div
+                        v-for="item in healthBreakdown.items"
+                        :key="item.key"
+                        class="rounded-xl border border-white/10 bg-white/[0.03] p-3"
+                      >
+                        <div class="flex items-center gap-3">
+                          <span
+                            class="h-2.5 w-2.5 shrink-0 rounded-full"
+                            :style="{ background: item.color, boxShadow: `0 0 8px ${hexAlpha(item.color, 0.7)}` }"
+                          />
+                          <span class="min-w-0 flex-1 truncate text-xs font-semibold text-slate-200">{{ item.label }}</span>
+                          <span class="flex items-baseline gap-1">
+                            <span class="text-xl font-black tabular-nums leading-none text-white">{{ item.count }}</span>
+                            <span class="text-[11px] font-medium text-slate-500">entregables</span>
+                          </span>
+                          <span
+                            class="rounded-md px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums"
+                            :style="{
+                              color: item.color,
+                              background: hexAlpha(item.color, 0.14),
+                              boxShadow: `inset 0 0 0 1px ${hexAlpha(item.color, 0.35)}`
+                            }"
+                          >
+                            {{ item.pct }}%
+                          </span>
+                        </div>
+                        <div class="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                          <div
+                            class="h-full rounded-full transition-[width] duration-700 ease-out"
+                            :style="{
+                              width: `${item.pct}%`,
+                              background: item.color,
+                              boxShadow: `0 0 8px ${hexAlpha(item.color, 0.55)}`
+                            }"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Proporción HUs vs. Bugs anclada abajo -->
+                    <div class="mt-auto border-t border-white/10 pt-4">
+                      <div class="rounded-xl bg-white/[0.025] p-3">
+                        <p class="mb-2 text-center text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">
+                          Proporción HUs vs. Bugs
+                        </p>
+                        <div class="mb-2 flex items-center justify-between text-xs font-bold">
+                          <span :style="{ color: NEON.primary }">
+                            HUs <span class="font-mono text-white">{{ storiesVsBugs.hu }}</span>
+                            <span class="ml-1 font-mono">· {{ storiesVsBugs.huPct }}% HUs</span>
+                          </span>
+                          <span :style="{ color: ALERT_RED }">
+                            Bugs <span class="font-mono text-white">{{ storiesVsBugs.bugs }}</span>
+                            <span class="ml-1 font-mono">· {{ storiesVsBugs.bugsPct }}% Bugs</span>
+                          </span>
+                        </div>
+                        <div class="flex h-2 overflow-hidden rounded-full bg-white/[0.06]">
+                          <div
+                            class="h-full transition-[width] duration-700 ease-out"
+                            :style="{ width: `${storiesVsBugs.huPct}%`, background: NEON.primary }"
+                          />
+                          <div
+                            class="h-full transition-[width] duration-700 ease-out"
+                            :style="{ width: `${storiesVsBugs.bugsPct}%`, background: ALERT_RED }"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+              </Transition>
+            </template>
         </div>
-
-        <!-- Tooltip Informativo Flotante Inferior de Calidad -->
-        <div class="min-h-[38px] p-2 rounded-xl bg-black/40 border border-white/5 flex items-center justify-center text-center text-xs font-mono mb-3">
-          <span v-if="hoveredQualitySlice" class="text-slate-200 flex items-center gap-1.5">
-            <span class="h-2 w-2 rounded-full" :style="{ backgroundColor: hoveredQualitySlice.color }" />
-            <strong :style="{ color: hoveredQualitySlice.color }">{{ hoveredQualitySlice.label }}:</strong>
-            <span>{{ hoveredQualitySlice.desc }} ({{ hoveredQualitySlice.count }} · {{ hoveredQualitySlice.pct }}%)</span>
-          </span>
-          <span v-else class="text-slate-400">
-            Ratio de Incidencias: 1 Bug por cada {{ (bugQualityStats.huCount > 0 ? (bugQualityStats.totalBugs / bugQualityStats.huCount).toFixed(1) : 0) }} HUs
-          </span>
-        </div>
-
-        <!-- Leyenda de Calidad -->
-        <footer class="pt-3 border-t border-white/5 grid grid-cols-2 gap-2 text-xs font-mono">
-          <div
-            v-for="item in bugQualityStats.items"
-            :key="item.label"
-            @mouseenter="hoveredQualitySlice = item"
-            @mouseleave="hoveredQualitySlice = null"
-            class="flex items-center justify-between rounded-lg px-2.5 py-1.5 border transition cursor-pointer"
-            :class="hoveredQualitySlice?.label === item.label ? 'bg-white/10 border-white/20' : 'bg-black/25 border-white/5 hover:border-white/15'"
-          >
-            <div class="flex items-center gap-1.5 truncate">
-              <span class="h-2 w-2 rounded-full shrink-0" :style="{ backgroundColor: item.color }" />
-              <span class="truncate text-slate-300">{{ item.label }}</span>
-            </div>
-            <span class="font-bold text-white shrink-0 ml-1">{{ item.count }} ({{ item.pct }}%)</span>
-          </div>
-        </footer>
-      </article>
-
-      <!-- ================================================================ -->
-      <!-- GRÁFICA 5: AVANCE TEMPORAL O ESTADO DE CIERRE DEL SPRINT         -->
-      <!-- ================================================================ -->
-      <article
-        v-if="activeFilterView === 'all' || activeFilterView === 'closure'"
-        class="rounded-2xl border border-white/10 bg-[#171a22]/90 p-5 sm:p-6 shadow-2xl backdrop-blur-xl flex flex-col justify-between"
-      >
-        <header class="mb-4">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2.5">
-              <span class="p-2 rounded-xl bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 shadow-[0_0_12px_rgba(6,182,212,0.3)]">
-                <TrendingUp class="h-4 w-4" />
-              </span>
-              <div>
-                <h4 class="text-base font-bold text-white tracking-tight">
-                  5. Avance Temporal y Estado de Cierre
-                </h4>
-                <p class="text-xs text-slate-400">
-                  Consolidación de entregables vs. épicas estructurales del sprint
-                </p>
-              </div>
-            </div>
-            <span
-              class="rounded-full border px-2.5 py-0.5 text-xs font-mono font-bold"
-              :class="sprintClosureStats.isFullyClosed ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' : 'border-[#0090FF]/40 bg-[#0090FF]/15 text-[#00E5FF]'"
-            >
-              {{ sprintClosureStats.isFullyClosed ? 'Sprint Completado' : 'En Ejecución Activa' }}
-            </span>
-          </div>
-        </header>
-
-        <!-- Bloque de Avance Consolidado -->
-        <div class="space-y-5 my-auto">
-          <!-- Guarismo Central Grande -->
-          <div class="p-4 rounded-xl bg-black/40 border border-white/5 flex items-center justify-between">
-            <div>
-              <span class="text-xs font-mono uppercase tracking-wider text-slate-400 block">
-                Avance Ponderado de Cierre
-              </span>
-              <span class="font-mono text-4xl font-black text-white tracking-tight mt-1 block">
-                {{ sprintClosureStats.globalProgressPct }}%
-              </span>
-              <span class="text-[11px] font-mono text-slate-400">
-                {{ sprintClosureStats.deliverablesDone }} de {{ sprintClosureStats.deliverablesTotal }} entregables terminados
-              </span>
-            </div>
-
-            <!-- Gran medidor circular simple -->
-            <div class="relative w-20 h-20 flex items-center justify-center">
-              <svg class="w-full h-full -rotate-90 transform" viewBox="0 0 36 36">
-                <path
-                  class="text-slate-800"
-                  stroke-width="3.5"
-                  stroke="currentColor"
-                  fill="none"
-                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                />
-                <path
-                  class="text-[#00E5FF] transition-all duration-700"
-                  stroke-dasharray="100, 100"
-                  :stroke-dashoffset="100 - sprintClosureStats.globalProgressPct"
-                  stroke-width="3.5"
-                  stroke-linecap="round"
-                  stroke="currentColor"
-                  fill="none"
-                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                />
-              </svg>
-              <span class="absolute font-mono text-xs font-bold text-white">{{ sprintClosureStats.globalProgressPct }}%</span>
-            </div>
-          </div>
-
-          <!-- Comparativa 1: Entregables Directos (HUs + Épicas huérfanas en KPI) -->
-          <div class="rounded-xl border border-white/5 bg-slate-900/60 p-3.5 space-y-2">
-            <div class="flex items-center justify-between text-xs font-mono">
-              <span class="flex items-center gap-1.5 font-bold text-white">
-                <CheckCircle2 class="h-3.5 w-3.5 text-emerald-400" />
-                Entregables Directos (Miden KPI)
-              </span>
-              <span class="font-bold text-emerald-400">
-                {{ sprintClosureStats.deliverablesDone }} / {{ sprintClosureStats.deliverablesTotal }} ({{ sprintClosureStats.deliverablesPct }}%)
-              </span>
-            </div>
-            <div class="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
-              <div
-                class="h-full bg-gradient-to-r from-[#0090FF] to-emerald-400 transition-all duration-500 rounded-full"
-                :style="{ width: `${sprintClosureStats.deliverablesPct}%` }"
-              />
-            </div>
-            <div class="flex justify-between text-[10px] font-mono text-slate-400">
-              <span>HUs + Épicas Huérfanas</span>
-              <span>{{ sprintClosureStats.deliverablesPending }} pendientes</span>
-            </div>
-          </div>
-
-          <!-- Comparativa 2: Épicas Contenedoras de Estructura -->
-          <div class="rounded-xl border border-white/5 bg-slate-900/60 p-3.5 space-y-2">
-            <div class="flex items-center justify-between text-xs font-mono">
-              <span class="flex items-center gap-1.5 font-bold text-slate-200">
-                <Folder class="h-3.5 w-3.5 text-[#0090FF]" />
-                Épicas Contenedoras (Estructurales)
-              </span>
-              <span class="font-bold text-cyan-300">
-                {{ sprintClosureStats.containerEpicsDone }} / {{ sprintClosureStats.containerEpicsTotal }}
-              </span>
-            </div>
-            <div class="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
-              <div
-                class="h-full bg-[#0090FF] transition-all duration-500 rounded-full"
-                :style="{ width: `${sprintClosureStats.containerEpicsPct}%` }"
-              />
-            </div>
-            <div class="flex justify-between text-[10px] font-mono text-slate-400">
-              <span>Hitos contenedores con subtareas en CSV</span>
-              <span>Excluidas de conteo de KPI</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Footer -->
-        <footer class="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-xs font-mono text-slate-400">
-          <span>Control de Cierre de Sprint</span>
-          <span class="text-[#BBF900] font-bold">Trazabilidad Consolidada 100%</span>
-        </footer>
-      </article>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-/* Transición Crossfade suave con opacidad y sutil escalado para el centro de la dona */
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.3s ease-in-out, transform 0.3s ease-in-out;
+/* ------------------------------------------------------------------------ */
+/* Icono de cabecera con pulso neón (cian / verde limón) — latido visible   */
+/* ------------------------------------------------------------------------ */
+@keyframes neonPulseGlow {
+  0%,
+  100% {
+    border-color: rgba(0, 229, 255, 0.55);
+    box-shadow:
+      0 0 0 1px rgba(0, 229, 255, 0.5),
+      0 0 14px rgba(0, 229, 255, 0.55),
+      0 0 30px rgba(0, 229, 255, 0.25);
+    transform: scale(1);
+  }
+  50% {
+    border-color: rgba(210, 248, 0, 0.9);
+    box-shadow:
+      0 0 0 1px rgba(210, 248, 0, 0.85),
+      0 0 22px rgba(210, 248, 0, 0.7),
+      0 0 46px rgba(210, 248, 0, 0.35),
+      0 0 60px rgba(0, 229, 255, 0.2);
+    transform: scale(1.07);
+  }
 }
 
-.fade-enter-from {
+.neon-pulse-icon {
+  animation: neonPulseGlow 2.4s ease-in-out infinite;
+  will-change: box-shadow, transform;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Tarjetas Bento                                                           */
+/* ------------------------------------------------------------------------ */
+.bento-card {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.035) 0%, rgba(255, 255, 255, 0.008) 100%),
+    #12151d;
+  transition: border-color 250ms ease, box-shadow 250ms ease;
+}
+
+.bento-card:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.35);
+}
+
+/* Tarjetas de alerta (Bugs / Riesgo): el rojo semántico nunca se diluye */
+.bento-card--alert {
+  background:
+    linear-gradient(180deg, rgba(255, 46, 84, 0.07) 0%, rgba(255, 46, 84, 0.01) 100%),
+    #12151d;
+}
+
+.bento-card--alert:hover {
+  border-color: rgba(255, 46, 84, 0.55);
+  box-shadow: 0 10px 34px rgba(255, 46, 84, 0.12);
+}
+
+@keyframes bentoCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.bento-stagger {
+  animation: bentoCardIn 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Slide táctico entre pestañas                                             */
+/* ------------------------------------------------------------------------ */
+.tactical-slide-enter-active {
+  transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1), transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tactical-slide-leave-active {
+  transition: opacity 180ms ease-in, transform 180ms ease-in;
+}
+
+.tactical-slide-enter-from {
   opacity: 0;
-  transform: scale(0.95);
+  transform: translateX(35px);
 }
 
-.fade-leave-to {
+.tactical-slide-leave-to {
   opacity: 0;
-  transform: scale(1.05);
+  transform: translateX(-25px);
 }
 
-/* Transiciones interactivas para sectores SVG polares */
-.polar-slice {
-  transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.25s ease, filter 0.25s ease;
+/* ------------------------------------------------------------------------ */
+/* Menús flotantes                                                          */
+/* ------------------------------------------------------------------------ */
+.menu-pop-enter-active,
+.menu-pop-leave-active {
+  transition: opacity 160ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.polar-callout {
-  transition: opacity 0.25s ease;
+.menu-pop-enter-from,
+.menu-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.98);
 }
 
-/* Scrollbar fino cyberpunk para la lista de desarrolladores */
-.custom-dev-scrollbar::-webkit-scrollbar {
-  width: 5px;
+/* ------------------------------------------------------------------------ */
+/* Blindaje ApexCharts: tooltips y etiquetas nunca recortados               */
+/* ------------------------------------------------------------------------ */
+.chart-host {
+  overflow: visible;
 }
-.custom-dev-scrollbar::-webkit-scrollbar-track {
-  background: rgba(255, 255, 255, 0.03);
-  border-radius: 9999px;
+
+:deep(.apexcharts-canvas),
+:deep(.apexcharts-inner),
+:deep(.apexcharts-svg) {
+  overflow: visible !important;
 }
-.custom-dev-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 9999px;
+
+:deep(.apexcharts-tooltip) {
+  z-index: 120;
 }
-.custom-dev-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 229, 255, 0.4);
+
+:deep(.apexcharts-tooltip.apexcharts-theme-dark) {
+  background: rgba(10, 12, 18, 0.96) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55) !important;
+  color: #e2e8f0;
+}
+
+:deep(.apexcharts-tooltip.apexcharts-theme-dark .apexcharts-tooltip-title) {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+  font-weight: 700;
+}
+
+:deep(.apexcharts-legend-text) {
+  font-weight: 600 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neon-pulse-icon,
+  .bento-stagger,
+  .tactical-slide-enter-active,
+  .tactical-slide-leave-active {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 </style>

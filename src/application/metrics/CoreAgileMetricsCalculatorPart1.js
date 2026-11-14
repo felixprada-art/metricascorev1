@@ -38,6 +38,7 @@ import {
   sumBy,
 } from 'lodash-es'
 import { DEFAULT_COMPLEXITY_WEIGHTS } from '../../domain/schema/clickupSchemaConstants.js'
+import { moveUnassignedLast } from '../../domain/schema/developerOrdering.js'
 import {
   FLOW_STAGE_KEYS,
   hasExitedDevelopmentStatus,
@@ -529,10 +530,12 @@ export function calculateAdv02IntegralBugMetrics(rows = []) {
     }
   })
 
-  const byDeveloper = orderBy(
-    byDeveloperUnsorted,
-    ['totalBugs', 'openBugs', 'developer'],
-    ['desc', 'desc', 'asc']
+  const byDeveloper = moveUnassignedLast(
+    orderBy(
+      byDeveloperUnsorted,
+      ['totalBugs', 'openBugs', 'developer'],
+      ['desc', 'desc', 'asc']
+    )
   )
 
   const developerMap = {}
@@ -895,10 +898,12 @@ export function calculateAdv03WeightedDeveloperImpact(
     }
   })
 
-  const byDeveloper = orderBy(
-    byDeveloperUnsorted,
-    ['netCleanPoints', 'approvedWeightedPoints', 'effectivenessPercent'],
-    ['desc', 'desc', 'desc']
+  const byDeveloper = moveUnassignedLast(
+    orderBy(
+      byDeveloperUnsorted,
+      ['netCleanPoints', 'approvedWeightedPoints', 'effectivenessPercent'],
+      ['desc', 'desc', 'desc']
+    )
   )
 
   const totalCombinedWeighted = totalApprovedWeightedPoints + totalBugsWeightedPoints
@@ -1346,7 +1351,9 @@ export function calculateAdv09IncongruenceMetrics(rows = []) {
     }
   }
 
-  const byDeveloper = Array.from(byDeveloperMap.values()).sort((a, b) => b.count - a.count)
+  const byDeveloper = moveUnassignedLast(
+    Array.from(byDeveloperMap.values()).sort((a, b) => b.count - a.count)
+  )
 
   return {
     totalTasks,

@@ -11,6 +11,7 @@
     "purge:prod": "node scripts/purge-production-data.mjs --execute"
   },
   "dependencies": {
+    "apexcharts": "^8.8.2",
     "chart.js": "^4.6.1",
     "comlink": "^4.4.2",
     "firebase": "^11.10.0",
@@ -21,7 +22,8 @@
     "pinia": "^3.0.1",
     "vue": "^3.5.13",
     "vue-chartjs": "^5.3.4",
-    "vue-router": "^4.5.0"
+    "vue-router": "^4.5.0",
+    "vue3-apexcharts": "^1.11.3"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.9",

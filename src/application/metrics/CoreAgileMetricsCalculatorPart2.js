@@ -34,6 +34,7 @@ import {
   sumBy,
 } from 'lodash-es'
 import { DEFAULT_COMPLEXITY_WEIGHTS } from '../../domain/schema/clickupSchemaConstants.js'
+import { moveUnassignedLast } from '../../domain/schema/developerOrdering.js'
 import {
   hasExitedDevelopmentStatus,
   isEpicMilestoneTask,
@@ -1111,10 +1112,12 @@ export function buildSprintMultiChartDatasets(rows = [], options = {}) {
   // --------------------------------------------------------------------------
   // Modalidad 3: BARRAS (Desempeño por Desarrollador)
   // --------------------------------------------------------------------------
-  const sortedDevs = orderBy(
-    Object.values(devMap),
-    [(d) => d.approvedPoints + d.activePoints + d.bugPoints, 'approvedPoints'],
-    ['desc', 'desc']
+  const sortedDevs = moveUnassignedLast(
+    orderBy(
+      Object.values(devMap),
+      [(d) => d.approvedPoints + d.activePoints + d.bugPoints, 'approvedPoints'],
+      ['desc', 'desc']
+    )
   )
 
   const bar = {

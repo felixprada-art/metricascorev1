@@ -780,6 +780,15 @@ const USER_STORY_TASK_TYPE_VALUES = new Set([
   'hu',
 ])
 
+/**
+ * Palabras iniciales (sin tildes) de títulos que describen trabajo de revisión, análisis,
+ * definición o documentación. Evita falsos positivos de Bug por heurística de título
+ * cuando el título solo menciona "error"/"incidencia" como objeto de estudio.
+ * Admite prefijo numérico opcional (ej. "05 - Revisión de ...").
+ */
+const NON_DEFECT_TITLE_LEADING_WORD_RE =
+  /^\s*(?:\[?\d+\]?\s*[-–—:.]\s*)?(?:revision|analisis|definicion|documentacion|investigacion|diagnostico|auditoria|estandarizacion|evaluacion)\b/i
+
 export function classifyClickUpTaskType(typeOrRow) {
   let rowObj = null
   let rawType = ''
@@ -839,15 +848,25 @@ export function classifyClickUpTaskType(typeOrRow) {
     }
 
     // 2.3 Tercero Heurística de Bug (palabras explícitas de defecto o patrón QA de módulo/síntoma)
+    // Salvaguarda: títulos que ARRANCAN con un verbo de revisión/análisis/definición describen
+    // trabajo de investigación o estandarización (ej. "Revisión de error en formateo de montos"),
+    // no un defecto reportado; la mención de "error" en ellos no los convierte en Bug.
+    // (Un Task Type explícito 'Error'/'Bug' o una etiqueta de defecto siguen prevaleciendo.)
+    const normalizedTitle = taskTitle.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    const isNonDefectWorkTitle = NON_DEFECT_TITLE_LEADING_WORD_RE.test(normalizedTitle)
+
     const hasExplicitDefectWord =
+      !isNonDefectWorkTitle &&
       /\b(?:bug|bugs|error|errores|defecto|defectos|falla|fallas|fallo|fallos|incidencia|incidencias|hotfix)\b/i.test(
         taskTitle
       )
     const hasQaModulePrefix =
+      !isNonDefectWorkTitle &&
       /^(?:perfil|trade|retiro|seguridad|registro\s+usuario|notificaciones|env[ií]os\s+de\s+epic)\s*[-–—:]/i.test(
         taskTitle
       )
     const hasNegativeBugSymptom =
+      !isNonDefectWorkTitle &&
       /\b(?:no\s+se\s+visualiza[n]?|no\s+permite|no\s+env[ií]a|no\s+llega|url\s+inactiva)\b/i.test(
         taskTitle
       )

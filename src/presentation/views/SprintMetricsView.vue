@@ -3862,52 +3862,19 @@ watch(
           </div>
 
           <!-- ================================================================== -->
-          <!-- 1. DROPDOWN 1 — "📊 Detalles en Gráficos (Clic para desplegar ▼)" -->
-          <!--    4 Modalidades de Complejidad en SVG nativo -->
+          <!-- 1. DROPDOWN 1 — "Detalles en Gráficos" -->
+          <!--    Dashboard Ejecutivo Bento Grid con vue3-apexcharts -->
           <!-- ================================================================== -->
-          <div class="rounded-2xl border border-white/10 bg-[#111319]/90 backdrop-blur-xl shadow-2xl transition-all duration-300 overflow-hidden">
-            <button
-              type="button"
-              @click="isChartsDropdownOpen = !isChartsDropdownOpen"
-              class="w-full flex items-center justify-between p-5 hover:bg-white/[0.02] transition-colors cursor-pointer text-left select-none"
-            >
-              <div class="flex items-center gap-3.5">
-                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10 text-[#00E5FF]">
-                  <BarChart3 class="h-5 w-5" />
-                </span>
-                <div>
-                  <h3 class="text-base sm:text-lg font-bold text-white flex items-center gap-2 flex-wrap">
-                    <span>📊 Detalles en Gráficos</span>
-                    <span class="text-xs font-mono font-medium text-slate-400">
-                      ({{ isChartsDropdownOpen ? 'Clic para colapsar ▲' : 'Clic para desplegar ▼' }})
-                    </span>
-                  </h3>
-                </div>
-              </div>
-
-              <div class="flex items-center gap-3 shrink-0">
-                <span class="hidden sm:inline-flex text-xs font-mono font-bold px-3 py-1 rounded-full border border-[#0090FF]/40 bg-[#0090FF]/10 text-[#00E5FF] shadow-[0_0_12px_rgba(0,144,255,0.25)]">
-                  Panel Ejecutivo · 5 Gráficas
-                </span>
-                <div
-                  class="flex h-8 w-8 items-center justify-center rounded-lg border border-[#0090FF]/40 bg-[#0090FF]/10 text-[#00E5FF] shadow-[0_0_12px_rgba(0,144,255,0.35)] hover:bg-[#0090FF]/25 hover:border-[#0090FF]/70 hover:shadow-[0_0_16px_rgba(0,144,255,0.5)] transition-all duration-300"
-                  :class="{ 'rotate-180 border-[#00E5FF] text-white shadow-[0_0_16px_rgba(0,229,255,0.6)]': isChartsDropdownOpen }"
-                >
-                  <ChevronDown class="h-4 w-4" />
-                </div>
-              </div>
-            </button>
-
-            <!-- Contenido Colapsable del Dropdown 1 -->
-            <div v-show="isChartsDropdownOpen" class="border-t border-white/10 p-5 space-y-6">
-              <SprintChartsDropdownSection
-                :rows="activeSprintRows"
-                :has-real-data="hasRealSprintCsv"
-                :is-demo-active="isDemoDataActive"
-                :squad-label="currentProject.name"
-              />
-            </div>
-          </div>
+          <!-- Cabecera, acordeón CSS Grid y Bento Grid viven dentro del subcomponente -->
+          <SprintChartsDropdownSection
+            v-model:isOpen="isChartsDropdownOpen"
+            :rows="activeSprintRows"
+            :has-real-data="hasRealSprintCsv"
+            :is-demo-active="isDemoDataActive"
+            :squad-label="currentProject.name"
+            :sprint-name="currentSprintName"
+            :sprint-id="sprintId"
+          />
 
           <!-- ================================================================== -->
           <!-- 2. DROPDOWN 2 — "👥 Detalle y Carga de Trabajo por Desarrollador (Clic para desplegar ▼)" -->
