@@ -257,6 +257,7 @@ sistema-de-metricas/
       - Pestañas y paginador: Resplandor neón dinámico en elementos seleccionados.
 - **Modal Dinámico de Sprints con Dropzone CSV Integrada ([`SprintModal.vue`](file:///src/presentation/components/SprintModal.vue))**:
   - **Dropzone CSV de ClickUp y Extracción Automática de Título y Fechas**: Cabecera depurada (sin leyendas accesorias ni badge de LZW, conservando los badges dinámicos de `tareas listas`, `% avance` y `columnas dinámicas`). Al procesar el CSV, extrae el string exacto de la columna `'Sprints'` (#26) (ej. `[Sprint 9 - Backend (19/10-6/11)]`), separa mediante expresión regular el **Nombre Base**, **Fecha de Inicio** y **Fecha de Cierre**, autocompleta el input del nombre como `"[Nombre Base] ([FechaInicio] al [FechaFin])"` y asigna directamente los Date Pickers (`FECHA INICIO` y `FECHA CIERRE`) convirtiendo las fechas con el año actual en objetos `Date` válidos.
+  - **Autocompletado de Respaldo por Nombre de Archivo CSV**: Cuando el dataset procesado carece de la columna `#26` (`Sprints`) o viene vacía, el sistema activa la función de fallback `buildFallbackSprintName(fileName, portfolioName)`. Esta remueve automáticamente el prefijo de marca de tiempo ISO exportado por ClickUp (`YYYY-MM-DDTHH_MM_SS.sssZ`) y la extensión `.csv` (ej. `2026-11-14T14_15_39.113Z Epic - Desarrollo De...csv` ➔ `Epic - Desarrollo De...`), rellenando de inmediato el campo de nombre del sprint, manteniéndolo 100% editable por el usuario y habilitando al instante el botón de navegación.
   - **Navegación Directa Pre-Hidratada (`Ir al Sprint →`)**: Cuando el CSV ha sido procesado en el formulario, habilita el CTA primario **`Ir al Sprint →`** (junto a **`Crear y Quedar Aquí`**) que guarda el Sprint y abre de inmediato [`SprintMetricsView.vue`](file:///src/presentation/views/SprintMetricsView.vue) ya hidratado a `0ms`.
   - Formulario Dark Glassmorphism con selector de fechas nativo (`<input type="date">` con `[color-scheme:dark]`).
   - Selector de "Estado del Ciclo" con 3 estados homologados: `En Planificación` (ámbar), `En curso (Activo)` (verde lima) y `Cerrado` (rojo coral con resplandor neón `shadow-[0_0_15px_rgba(244,63,94,0.3)]`).
@@ -385,6 +386,7 @@ sistema-de-metricas/
   - **Cierre Automático**: Al pulsar cualquier opción de navegación o tocar el botón `X`, el drawer se cierra inmediatamente.
   - **Resplandor Neón Azul Corporativo (`#0090FF`)**: Línea divisoria vertical con gradiente translúcido y resplandor neón reflectante (`shadow-[0_0_12px_rgba(0,144,255,0.5)]`).
   - **Centrado Geométrico del Logo**: Contenedor aislado para el logotipo oficial de EPIC que garantiza su centrado perfecto tanto en modo expandido como colapsado.
+  - **Herramienta "Refrescar Caché DEV" No Destructiva**: Botón administrativo en el pie del Sidebar (`systemFlush.js`) que ejecuta `flushDerivedCachesNow()`. Invalida selectivamente cachés en memoria, índices derivados, catálogos sintéticos y métricas obsoletas forzando una re-evaluación en caliente de reglas analíticas, sin eliminar jamás usuarios corporativos, proyectos del portafolio ni datasets CSV ya almacenados.
 
 #### [`components/RegisteredUsersView.vue`](file:///src/presentation/components/RegisteredUsersView.vue)
 - **Función**: Módulo administrativo protegido por PIN maestro (`123456`) para auditar y gobernar las cuentas registradas en `epic_users_registry` (`@epicapp.io`).
@@ -430,13 +432,20 @@ sistema-de-metricas/
 - **Cálculo SVG Matemático Limpio**: Función pura `computeDonutArcs` que genera arcos vectoriales precisos con suma total `71 TOTAL` en el núcleo sin dependencias de librerías externas de gráficos.
 
 #### [`components/sprints/SprintDeveloperCardsSection.vue`](file:///src/presentation/components/sprints/SprintDeveloperCardsSection.vue)
-- **Función**: Subcomponente desacoplado de Nivel 3 que renderiza la grilla responsive de 8 fichas de desarrolladores (`grid-cols-1 sm:grid-cols-2 lg:grid-cols-4`).
+- **Función**: Subcomponente desacoplado de Nivel 3 que renderiza el panel ejecutivo de **Carga de Trabajo por Desarrollador** y la grilla responsive de fichas individuales de ingeniería (`grid-cols-1 sm:grid-cols-2 lg:grid-cols-4`).
 - **Características Clave**:
-  - Detalle por miembro: tareas asignadas, historias, bugs, épicas, horas reportadas, rango de fechas y barras de carga proporcional sobre 19 tareas máximas.
-  - Anillos de porcentaje circular (`0%` o `?`).
-  - Tarjeta de Mariannys Calzadilla con borde destacado en verde neón `#BBF900` y resplandor neón reflectante.
-  - Insignia dorada de `★ Aprobador` para revisores autorizados (Rafael Rivero y Máximo Sojo).
-  - Modal interactivo detallado con teletransporte (`<Teleport to="body">`) para consultar el desglose al pulsar cualquier ficha.
+  - **Gráfica Ejecutiva "Carga de Trabajo por Desarrollador"**:
+    - **Escalera Descendente Real de Carga**: Ordena de forma estricta de mayor a menor volumen de entregables asignados (HUs + Bugs, excluyendo Épicas contenedoras). Criterio de desempate determinista: mayor `% Terminado` y finalmente orden alfabético.
+    - **Porcentaje de Carga sobre el Equipo (`workloadSharePct`)**: Arriba de cada cápsula de desarrollador real se exhibe en verde esmeralda su cuota porcentual sobre el total de entregables del equipo (`Math.round((dev.totalTasks / totalTeamAssignedTasks) * 100)`), logrando una progresión visual decreciente perfecta de izquierda a derecha.
+    - **Cápsula Gris Uniforme de Referencia y Relleno Verde**: Contenedor gris de altura homogénea al 100% como capacidad máxima de referencia (`maxDeveloperTasks`, calculado exclusivamente entre integrantes reales con nombre para no distorsionar las escalas). La barra verde interior refleja el volumen asignado relativo a dicho techo.
+    - **Nomenclatura y Leyenda Estandarizadas**: Título *"Carga de Trabajo por Desarrollador"*, badge superior *"Distribución de Carga (%)"* y leyenda explicativa inferior *"● Verde: % de Carga sobre el Equipo · Gris: Capacidad Máxima de Referencia"*.
+  - **Diseño de Alerta de Gestión Amarilla para "Sin Asignar"**:
+    - **Posicionamiento Inmutable**: Se ubica obligatoriamente al final (última columna a la extrema derecha de la gráfica y última tarjeta en la grilla inferior).
+    - **Aislamiento y Estilo Visual de Alerta**: Separador vertical punteado (`border-l border-dashed border-amber-500/30`), altura visual controlada (65%), cápsula translúcida ámbar con borde discontinuo (`border-amber-400/60`), badge de advertencia superior `⚠️ [Total]` en ámbar brillante y avatar con icono `AlertTriangle` sobre fondo ámbar.
+    - **Tarjeta Individual de Alerta de Gestión**: Muestra el badge `⚠️ Alerta de Gestión: Tareas Huérfanas`, botón directo `Verificar Asignación en ClickUp ↗` y desglose de historias/bugs pendientes por atribuir a un responsable.
+  - **Fichas Individuales de Desarrolladores**:
+    - Anillos de porcentaje circular de avance real (`% Terminado`), desglose de historias, bugs y épicas, horas reportadas e insignias operativas de `★ Aprobador MR` y `★ Certificador QA`.
+    - Modal interactivo detallado con teletransporte (`<Teleport to="body">`) para auditar la lista completa de entregables al hacer clic en cualquier tarjeta.
 
 #### [`components/sprints/SprintTraceabilityTableSection.vue`](file:///src/presentation/components/sprints/SprintTraceabilityTableSection.vue)
 - **Función**: Subcomponente desacoplado de Nivel 3 que presenta la grilla interactiva y responsive de trazabilidad y pruebas del Sprint de alta fidelidad según el diseño oficial de ClickUp.
@@ -635,11 +644,17 @@ El modelo de persistencia en Google Cloud Firestore opera bajo una separación l
 - **`metrics`**: Registros de métricas cuantitativas importadas de ClickUp mediante el adaptador CSV.
 
 #### [`csv/csvAdapter.js`](file:///src/infrastructure/csv/csvAdapter.js), [`csv/CsvIngestionAdapter.js`](file:///src/infrastructure/csv/CsvIngestionAdapter.js) y [`csv/DynamicSchemaProfiler.js`](file:///src/infrastructure/csv/DynamicSchemaProfiler.js)
-- **Función**: Adaptadores desacoplados para la manipulación, poda de `Due Date` (#11), conciliación semanal ("Viernes a Viernes") y perfilado dinámico $O(N \times M)$ de exportaciones CSV de ClickUp.
+- **Función**: Adaptadores desacoplados para la manipulación, poda de `Due Date` (#11), conciliación semanal ("Viernes a Viernes"), perfilado dinámico $O(N \times M)$ y re-hidratación en caliente de exportaciones CSV de ClickUp.
 - **Características**:
-  - `CsvIngestionAdapter.js`: Parseo tipado con `Papa.parse`, normalización de `tags`/`Assignee`/`Sprints`, enlaces directos a ClickUp y `reconcileAndMergeWeeklyCsvRows`.
+  - `CsvIngestionAdapter.js`: Parseo tipado con `Papa.parse`, normalización de `tags`/`Assignee`/`Sprints`, enlaces directos a ClickUp corporativo (`90131576816`), conciliación `reconcileAndMergeWeeklyCsvRows` y función de re-hidratación `reprocessStoredSprintRows(rows)` que despoja banderas sintéticas obsoletas y re-evalúa la clasificación de bugs y jerarquías en memoria al montar cualquier sprint existente.
   - `DynamicSchemaProfiler.js`: Construcción de `schemaCatalog` y `groupedFieldsForUi` (`DATE`, `STATUS_AND_CATEGORY`, `NUMERIC`, `USER`, `TAGS`, `NEW_CUSTOM`).
   - `csvAdapter.js`: Métodos `parse(csvText)` y `serialize(rows, columns)` de compatibilidad.
+
+#### [`storage/cacheVersion.js`](file:///src/infrastructure/storage/cacheVersion.js)
+- **Función**: Mecanismo de gobernanza y control de versiones de caché en cliente (`CACHE_VERSION = '2026-11-14.2'`).
+- **Características**:
+  - `initCacheVersionControl()`: Compara la versión almacenada en el navegador contra la versión de la compilación activa. Si detecta obsolescencia, ejecuta una purga selectiva de cachés analíticas derivadas sin tocar credenciales ni datos persistentes de squads o sprints.
+  - `flushDerivedCachesNow()`: Rutina no destructiva invocada desde el botón "Refrescar Caché DEV" del Sidebar, que limpia claves en `localStorage`/`sessionStorage` correspondientes a esquemas, órdenes temporales y catálogos sintéticos, forzando la re-computación inmediata en memoria.
 
 #### [`firebase/config.js`](file:///src/infrastructure/firebase/config.js) y [`auth/FirebaseAuthAdapter.js`](file:///src/infrastructure/auth/FirebaseAuthAdapter.js)
 - **Función**: Inicialización del cliente oficial de Firebase consumiendo de forma segura las variables de entorno de Vite (`import.meta.env.VITE_FIREBASE_*`) y adaptador de autenticación corporativa exclusiva `@epicapp.io`.
@@ -665,12 +680,18 @@ El modelo de persistencia en Google Cloud Firestore opera bajo una separación l
 
 ### 4.3. Capa de Dominio (`src/domain/`)
 
-#### [`auth/corporateAuthPolicy.js`](file:///src/domain/auth/corporateAuthPolicy.js), [`schema/clickupSchemaConstants.js`](file:///src/domain/schema/clickupSchemaConstants.js), [`schema/clickupStatusVocabulary.js`](file:///src/domain/schema/clickupStatusVocabulary.js), [`schema/dateResolutionPolicy.js`](file:///src/domain/schema/dateResolutionPolicy.js) y [`recipes/CustomMetricRecipe.js`](file:///src/domain/recipes/CustomMetricRecipe.js)
+#### [`auth/corporateAuthPolicy.js`](file:///src/domain/auth/corporateAuthPolicy.js), [`schema/clickupSchemaConstants.js`](file:///src/domain/schema/clickupSchemaConstants.js), [`schema/clickupStatusVocabulary.js`](file:///src/domain/schema/clickupStatusVocabulary.js), [`schema/dateResolutionPolicy.js`](file:///src/domain/schema/dateResolutionPolicy.js), [`schema/developerOrdering.js`](file:///src/domain/schema/developerOrdering.js) y [`recipes/CustomMetricRecipe.js`](file:///src/domain/recipes/CustomMetricRecipe.js)
 - **Función**: Reglas puras e inmutables de negocio sin dependencias externas:
   - `corporateAuthPolicy.js`: Dominio exclusivo `@epicapp.io`, SuperAdmin invisible (`admin@epicapp.io`) y mensajes oficiales (`AUTH_MESSAGES`).
   - `clickupSchemaConstants.js`: Catálogo de 42 columnas de ClickUp (10 activas + 32 complementarias), bloqueo taxativo de `Due Date` (#11) y pesos de complejidad (`Alta = 3`, `Media = 2`, `Baja = 1`).
   - `clickupStatusVocabulary.js`: Fuente única de verdad para los 9 estados reales de ClickUp (`por hacer`, `en progreso`, `pausado`, `en revision`, `pr aprobado` como transición técnica previa a QA pendiente de movimiento manual, `listo para qa`, `en qa`, `rechazado` y `aprobado` como único entregado final a producción) y separación estricta de `Milestone` (`EPIC`), `Historia de usua` (`USER_STORY`), `Error` (`BUG`) y `Task` (`TASK`).
   - `dateResolutionPolicy.js`: Parser determinista de fechas verbales ClickUp con día de semana, sufijos ordinales (`1st`, `2nd`, `3rd`, `22nd`), `am/pm` y offset (`-04:00`), pivote oficial de fin técnico en `Fecha de Fin (DES)` $\rightarrow$ `Date Done` (sin fallback a `Date Updated`), ancla reproducible de exportación (`resolveDatasetExportAnchorDate`) y retorno estricto de `null` (nunca `0`) ante fechas faltantes o cronología negativa.
+  - `developerOrdering.js`: Lógica matemática pura para la jerarquía operativa del equipo técnico:
+    - `sortDevelopersByWorkload(developers)`: Ordenamiento descendente estricto por volumen de entregables (`totalTasks = HUs + Bugs`), desempatando por mayor `% Terminado` y finalmente por nombre alfabético. Garantiza que `"Sin asignar"` ocupe invariablemente la última posición al final de la colección.
+    - `computeTotalTeamAssignedTasks(developers)`: Suma determinista de entregables asignados únicamente a desarrolladores reales con nombre.
+    - `computeWorkloadSharePct(developer, totalTeamAssignedTasks)`: Cálculo de la cuota porcentual del desarrollador sobre el esfuerzo total del equipo.
+    - `computeWorkloadBarFillPct(developer, maxDeveloperTasks)`: Altura de la barra interior verde sobre el techo máximo de referencia de los integrantes reales.
+    - `resolveBarHeightPct(developer, isUnassigned)`: Retorna `100%` para integrantes reales y altura fija controlada de `65%` para entregables sin asignar.
   - `CustomMetricRecipe.js`: Entidad y validador inmutable de recetas del Constructor Dinámico y métricas fijadas globalmente (`isPinnedGlobal`).
 
 #### [`entities/Metric.js`](file:///src/domain/entities/Metric.js)
@@ -1822,6 +1843,60 @@ flowchart TD
     5. **Gráfica 5 (Avance Temporal y Estado de Cierre del Sprint)**: Discriminación matemática estricta entre Entregables de Valor (Historias de Usuario y Épicas Huérfanas medidas como entregables de valor en KPI) frente a Épicas Contenedoras puramente estructurales (`containerEpicRows`).
 - **Selector de Herramientas de Auditoría Profunda**:
   - Interruptor (*Toggle*) complementario para alternar entre la vista de **Pipeline Lineal de Ingeniería** (Revisión técnica ➔ PR aprobado ➔ Cola QA ➔ Pruebas QA ➔ Aprobado) y la **Matriz de Cruce** de estado frente a asignación.
+
+---
+
+### 7.36. Rediseño Ejecutivo y Escalera Descendente en "Carga de Trabajo por Desarrollador"
+- **Desacoplamiento Estricto entre Carga de Trabajo y Porcentaje de Avance**:
+  - En versiones anteriores, la gráfica de cápsulas verticales exhibía en el guarismo superior y en el relleno verde el `% Terminado` individual (`completionPct`), produciendo una apariencia visual desordenada y contra-intuitiva (`27% -> 10% -> 17% -> 40%`) en una sección concebida para evaluar la carga de trabajo asignada.
+  - Se rediseñó la experiencia analítica en `SprintDeveloperCardsSection.vue` y `developerOrdering.js` alineando títulos, leyendas y métricas con el volumen de esfuerzo:
+    - **Título**: `"Carga de Trabajo por Desarrollador"`.
+    - **Subtítulo**: *"Mide la distribución de carga operativa del sprint por desarrollador (ordenada de mayor a menor volumen de entregables asignados)."*.
+    - **Badge Superior**: `"Distribución de Carga (%)"`.
+    - **Leyenda**: `● Verde: % de Carga sobre el Equipo · Gris: Capacidad Máxima de Referencia`.
+- **Escalera Visual Descendente Perfecta de Izquierda a Derecha**:
+  - **Métrica Superior (`workloadSharePct`)**: Para cada integrante real se calcula de forma reactiva su participación sobre el total de entregables asignados al equipo (`Math.round((dev.totalTasks / totalTeamAssignedTasks) * 100)`), garantizando una progresión decreciente continua y sin saltos incongruentes.
+  - **Cápsula Gris de Referencia Homogénea**: Contenedor vertical gris fijado al 100% de altura en base a `maxDeveloperTasks` (determinado exclusivamente entre desarrolladores con nombre), eliminando distorsiones provocadas por tareas huérfanas masivas.
+  - **Relleno Verde Proporcional**: Barra interior esmeralda escalada a `(dev.totalTasks / maxDeveloperTasks) * 100%`.
+  - **Desempate Determinista**: Mayor cantidad de entregables ➔ mayor `% Terminado` en caso de empate ➔ orden alfabético.
+  - **Eliminación del Drag & Drop Manual**: Se retiraron los controladores de arrastre manual en este bloque para salvaguardar la regla maestra de ordenamiento automático por carga en todos los sprints del portafolio.
+
+---
+
+### 7.37. Diseño de Alerta de Gestión Amarilla para Entregables Sin Asignar
+- **Aislamiento Visual y Posición Fija al Final**:
+  - Los entregables que carecen de responsable asignado en ClickUp se agrupan bajo `"Sin asignar"`, situándose obligatoriamente en la **última posición** (extrema derecha de la gráfica y última tarjeta de la grilla), sin importar si su volumen supera al de los desarrolladores reales.
+- **Tratamiento Gráfico de Advertencia de Gestión**:
+  - **Separador Vertical Punteado**: Línea divisoria discreta (`border-l border-dashed border-amber-500/30 pl-4`) que aísla visualmente a `"Sin asignar"` del resto del equipo.
+  - **Altura Visual Controlada**: Cápsula vertical restringida al 65% de altura máxima con fondo translúcido ámbar (`bg-amber-500/15`) y borde discontinuo (`border-dashed border-amber-400/60`).
+  - **Badge de Advertencia**: Indicador `⚠️ [Total]` en ámbar brillante (#FBBF24) en reemplazo de guarismos porcentuales incongruentes.
+  - **Avatar de Alerta**: Círculo inferior con ícono de advertencia (`AlertTriangle`) sobre fondo ámbar.
+  - **Tarjeta Individual**: Encabezado con badge `⚠️ Alerta de Gestión: Tareas Huérfanas`, botón directo `Verificar Asignación en ClickUp ↗` y desglose de tickets huérfanos para auditoría inmediata.
+
+---
+
+### 7.38. Re-Hidratación Dinámica en Caliente y Control de Caché Derivada No Destructivo (CACHE_VERSION 2026-11-14.2)
+- **Fin a la Dependencia de Re-subida de Archivos CSV**:
+  - Anteriormente, al refactorizar reglas de negocio, heurísticas de bugs o lógicas de ordenamiento, los sprints previamente guardados en `localStorage`/Firestore mostraban métricas congeladas en caché, obligando al usuario a borrar y re-cargar los archivos CSV.
+- **Re-Procesamiento en Caliente al Montar Sprints (`reprocessStoredSprintRows`)**:
+  - En `CsvIngestionAdapter.js`, `taskHierarchy.js`, `sprintsStore.js` y `SprintMetricsView.vue`, se implementó una rutina que toma las filas crudas almacenadas, purga propiedades sintéticas obsoletas (`isBug`, `isSubtask`, `isMilestone`) y re-ejecuta en memoria `classifyClickUpTaskType`, reconstruyendo jerarquías, clasificaciones y contadores de KPIs en tiempo real al ingresar al sprint o pulsar `F5`.
+- **Versionado Automático y Purga Selectiva (`cacheVersion.js`)**:
+  - Incorporación de `CACHE_VERSION = '2026-11-14.2'` con inicialización al arranque de la SPA (`initCacheVersionControl()`).
+  - Purga selectiva de índices derivados y catálogos sintéticos al detectar cambios de versión sin tocar credenciales de usuario, portafolios ni datasets de sprints.
+  - **Herramienta "Refrescar Caché DEV" en Sidebar**: Botón administrativo no destructivo que ejecuta `flushDerivedCachesNow()`, recargando de inmediato la aplicación con las reglas vigentes de código.
+
+---
+
+### 7.39. Ingesta Resiliente de CSV: Autocompletado de Respaldo por Nombre de Archivo
+- **Mitigación de Exportaciones ClickUp sin Columna "Sprints" (#26)**:
+  - En sprints de productos como *App Mobile*, las exportaciones de ClickUp en ocasiones carecen de la columna `#26` (`Sprints`), omitiendo la etiqueta de sprint explícita (`Sin etiqueta explícita en columna Sprints (#26)`). Esto dejaba el campo de nombre del sprint vacío y bloqueaba el botón de acción principal `Ir al Sprint →`.
+- **Extractor Inteligente de Respaldo (`buildFallbackSprintName`)**:
+  - En `SprintModal.vue`, se implementó una heurística de saneamiento que analiza el nombre del archivo subido:
+    - Remueve prefijos de marcas de tiempo en formato ISO generados por ClickUp (`YYYY-MM-DDTHH_MM_SS.sssZ_` o variantes con guiones bajos).
+    - Remueve la extensión `.csv`.
+    - Sanitiza espacios redundantes y caracteres especiales (ej. `2026-11-14T14_15_39.113Z Epic - Desarrollo De...csv` ➔ `Epic - Desarrollo De...`).
+  - Asigna automáticamente dicho nombre limpio a `formData.name`, o en su defecto `Sprint - [Nombre del Portafolio]`.
+  - Mantiene el campo 100% editable por el usuario y habilita de forma inmediata el botón **`Ir al Sprint →`**, permitiendo crear y navegar al sprint en 0ms sin fricciones operativas.
 
 ---
 
