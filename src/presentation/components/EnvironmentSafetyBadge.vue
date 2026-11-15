@@ -34,10 +34,10 @@ const projectLabel = computed(() => {
     v-if="shouldRenderBadge"
     role="status"
     aria-live="polite"
-    class="pointer-events-none fixed top-2.5 left-1/2 z-[95] -translate-x-1/2 select-none"
+    class="pointer-events-none fixed top-7 sm:top-9 lg:top-[42px] right-14 sm:right-24 lg:right-36 z-[95] select-none"
   >
     <div
-      class="inline-flex items-center gap-2 rounded-full border border-amber-400/40 bg-[#0e1217]/92 px-3.5 py-1 text-[11px] font-medium tracking-wide text-amber-200 shadow-[0_6px_24px_rgba(0,0,0,0.65),0_0_16px_rgba(251,191,36,0.18)] backdrop-blur-md"
+      class="inline-flex items-center gap-2 rounded-full border border-amber-400/40 bg-[#0e1217]/92 px-3.5 py-1.5 text-[11px] font-medium tracking-wide text-amber-200 shadow-[0_6px_24px_rgba(0,0,0,0.65),0_0_16px_rgba(251,191,36,0.18)] backdrop-blur-md"
     >
       <span class="relative flex h-2 w-2">
         <span
