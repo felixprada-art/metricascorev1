@@ -133,6 +133,24 @@ const ISO_DATETIME_REGEX = /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/
 const NULL_LIKE_STRINGS = new Set(['', '-', '—', 'null', 'none', 'n/a', 'na', 'nan', 'undefined'])
 
 /**
+ * Limpia sufijos ordinales en inglés ('st', 'nd', 'rd', 'th') y ordinales latinos ('º', '°')
+ * en cadenas de fecha exportadas desde ClickUp ('Start Date', 'Fecha de Fin (DES) (date)', 'Due Date').
+ *
+ * Ejemplo:
+ *   "Thursday, November 19th 2026" -> "Thursday, November 19 2026"
+ *   "Oct 1st, 2026" -> "Oct 1, 2026"
+ *
+ * @param {unknown} rawDateStr
+ * @returns {string}
+ */
+export function stripOrdinalDateSuffixes(rawDateStr) {
+  if (rawDateStr === null || rawDateStr === undefined) return ''
+  return String(rawDateStr)
+    .replace(/\b(\d{1,2})(?:st|nd|rd|th|º|°)\b/gi, '$1')
+    .trim()
+}
+
+/**
  * Verifica que una tripleta (año, mes 0-11, día 1-31) forme una fecha calendario real
  * (rechazando fechas inexistentes como 30 de febrero o 31 de noviembre).
  *
@@ -361,7 +379,7 @@ export function parseClickUpDate(rawValue) {
     return null
   }
 
-  const trimmed = rawValue.trim()
+  const trimmed = stripOrdinalDateSuffixes(rawValue)
   if (!trimmed || NULL_LIKE_STRINGS.has(trimmed.toLowerCase())) {
     return null
   }
@@ -381,12 +399,15 @@ export function parseClickUpDate(rawValue) {
     return buildLocalCalendarDate(year, monthIndex, day)
   }
 
-  // 4. Formato latino ("DD/MM/YYYY" con hora opcional)
+  // 4. Formato con barras ("DD/MM/YYYY" o auto-detección "MM/DD/YYYY" si el segundo bloque > 12)
   const latinMatch = LATIN_DATE_REGEX.exec(trimmed)
   if (latinMatch) {
-    const day = Number.parseInt(latinMatch[1], 10)
-    const monthIndex = Number.parseInt(latinMatch[2], 10) - 1
+    const firstNum = Number.parseInt(latinMatch[1], 10)
+    const secondNum = Number.parseInt(latinMatch[2], 10)
     const year = Number.parseInt(latinMatch[3], 10)
+    const isUsMonthDay = firstNum >= 1 && firstNum <= 12 && secondNum > 12
+    const day = isUsMonthDay ? secondNum : firstNum
+    const monthIndex = (isUsMonthDay ? firstNum : secondNum) - 1
     if (!isValidCalendarTriplet(year, monthIndex, day)) {
       return null
     }

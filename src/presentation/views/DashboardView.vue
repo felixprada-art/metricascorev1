@@ -82,6 +82,7 @@ import AreaTeamModal from '../components/AreaTeamModal.vue'
 import PortfolioModal from '../components/PortfolioModal.vue'
 import RestrictedActionModal from '../components/RestrictedActionModal.vue'
 import AreaAlertModal from '../components/AreaAlertModal.vue'
+import EnvironmentSafetyBadge from '../components/EnvironmentSafetyBadge.vue'
 import {
   ACCENT_PALETTE,
   COLOR_OPTIONS,
@@ -1294,34 +1295,39 @@ const isDevMode = import.meta.env.DEV
            MÓDULO A: GESTIÓN DE ÁREAS (`activeMenu === 'areas'`)
            ==================================================================== -->
       <div v-if="activeMenu === 'areas'" class="w-full min-w-0 space-y-5">
-        <!-- Migas de Pan Estilo Etiquetas Homologadas -->
-        <nav aria-label="Ruta de navegación" class="flex items-center gap-2 text-xs sm:text-sm font-mono text-slate-300 flex-wrap">
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-300 transition-all duration-200 hover:text-white hover:border-[#00E5FF] hover:shadow-[0_0_18px_rgba(0,229,255,0.7)] cursor-pointer"
-            @click="selectMenuItem('dashboard')"
-          >
-            <Layers class="h-4 w-4 text-slate-400" />
-            <span>Portafolios</span>
-          </button>
+        <!-- Migas de Pan Estilo Etiquetas Homologadas y Badge de Entorno Estático -->
+        <div class="border-b border-white/10 pb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <nav aria-label="Ruta de navegación" class="flex items-center gap-2 text-xs sm:text-sm font-mono text-slate-300 flex-wrap">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-300 transition-all duration-200 hover:text-white hover:border-[#00E5FF] hover:shadow-[0_0_18px_rgba(0,229,255,0.7)] cursor-pointer"
+              @click="selectMenuItem('dashboard')"
+            >
+              <Layers class="h-4 w-4 text-slate-400" />
+              <span>Portafolios</span>
+            </button>
 
-          <span class="text-slate-500 font-mono text-sm px-0.5 select-none">/</span>
+            <span class="text-slate-500 font-mono text-sm px-0.5 select-none">/</span>
 
-          <span class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-300">
-            <Folder class="h-4 w-4 text-slate-400" />
-            <span>Configuración de Áreas</span>
-          </span>
+            <span class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-300">
+              <Folder class="h-4 w-4 text-slate-400" />
+              <span>Configuración de Áreas</span>
+            </span>
 
-          <span class="text-slate-500 font-mono text-sm px-0.5 select-none">/</span>
+            <span class="text-slate-500 font-mono text-sm px-0.5 select-none">/</span>
 
-          <span
-            class="inline-flex items-center gap-1.5 rounded-lg border border-[#BBF900]/40 bg-[#BBF900]/10 px-3.5 py-1.5 font-bold text-[#BBF900] shadow-[0_0_15px_rgba(187,249,0,0.25)] transition-all duration-200 hover:border-[#00E5FF] hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] truncate"
-            aria-current="page"
-          >
-            <span class="h-1.5 w-1.5 rounded-full bg-[#BBF900] shadow-[0_0_8px_#BBF900]" />
-            <span>Gestión de Áreas</span>
-          </span>
-        </nav>
+            <span
+              class="inline-flex items-center gap-1.5 rounded-lg border border-[#BBF900]/40 bg-[#BBF900]/10 px-3.5 py-1.5 font-bold text-[#BBF900] shadow-[0_0_15px_rgba(187,249,0,0.25)] transition-all duration-200 hover:border-[#00E5FF] hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] truncate"
+              aria-current="page"
+            >
+              <span class="h-1.5 w-1.5 rounded-full bg-[#BBF900] shadow-[0_0_8px_#BBF900]" />
+              <span>Gestión de Áreas</span>
+            </span>
+          </nav>
+
+          <!-- Indicador Estático de Seguridad de Entorno -->
+          <EnvironmentSafetyBadge />
+        </div>
 
         <!-- Cabecera: Creación de Áreas -->
         <section
@@ -1684,32 +1690,37 @@ const isDevMode = import.meta.env.DEV
       <div v-else class="w-full space-y-6">
         <!-- Encabezado Editable -->
         <header class="space-y-3">
-          <div class="flex items-center gap-3">
-            <input
-              v-if="isEditingHeaderTitle"
-              v-model="editableTitleDraft"
-              type="text"
-              class="rounded-xl border border-lime-400/50 bg-[#121418] px-3.5 py-1 text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white focus:outline-none"
-              style="font-size: 2.5rem; font-weight: 800;"
-              @blur="commitTitleEdit"
-              @keyup.enter="commitTitleEdit"
-            />
-            <h1
-              v-else
-              class="text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white"
-              style="font-size: 2.5rem; font-weight: 800;"
-            >
-              {{ header.title }}
-            </h1>
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div class="flex items-center gap-3">
+              <input
+                v-if="isEditingHeaderTitle"
+                v-model="editableTitleDraft"
+                type="text"
+                class="rounded-xl border border-lime-400/50 bg-[#121418] px-3.5 py-1 text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white focus:outline-none"
+                style="font-size: 2.5rem; font-weight: 800;"
+                @blur="commitTitleEdit"
+                @keyup.enter="commitTitleEdit"
+              />
+              <h1
+                v-else
+                class="text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white"
+                style="font-size: 2.5rem; font-weight: 800;"
+              >
+                {{ header.title }}
+              </h1>
 
-            <button
-              type="button"
-              :title="isEditingHeaderTitle ? 'Guardar título' : 'Editar título'"
-              class="cursor-pointer rounded-lg p-2 text-slate-400 transition hover:bg-white/5 hover:text-white"
-              @click="isEditingHeaderTitle ? commitTitleEdit() : startEditingTitle()"
-            >
-              <Pencil class="h-5 w-5" />
-            </button>
+              <button
+                type="button"
+                :title="isEditingHeaderTitle ? 'Guardar título' : 'Editar título'"
+                class="cursor-pointer rounded-lg p-2 text-slate-400 transition hover:bg-white/5 hover:text-white"
+                @click="isEditingHeaderTitle ? commitTitleEdit() : startEditingTitle()"
+              >
+                <Pencil class="h-5 w-5" />
+              </button>
+            </div>
+
+            <!-- Indicador Estático de Seguridad de Entorno -->
+            <EnvironmentSafetyBadge />
           </div>
 
           <div class="flex items-start gap-2.5 max-w-4xl">

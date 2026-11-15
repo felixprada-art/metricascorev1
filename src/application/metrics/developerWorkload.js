@@ -2,23 +2,22 @@
  * ============================================================================
  * Aplicación / Métricas: developerWorkload.js
  * Descripción:
- *   FUENTE ÚNICA DE VERDAD del reparto de filas (entregables) por integrante.
- *   Lo consumen tanto `SprintDeveloperCardsSection.vue` (Carga de Trabajo por
- *   Integrante y tarjetas) como `SprintChartsDropdownSection.vue` (Carga y
- *   Rendimiento por Desarrollador) para que ambos ordenen EXACTAMENTE con el
- *   mismo conteo de entregables asignados.
- *
- *   Reglas (idénticas a las de las tarjetas de desarrollador):
+ *   FUENTE ÚNICA DE VERDAD del reparto universal de filas por integrante
+ *   para todos los desarrolladores y los 4 Squads (App Web, Backend,
+ *   Blockchain y App Mobile):
  *     - Una fila con varios asignados cuenta para cada ejecutor; el Aprobador MR
  *       de una tarea co-asignada no cuenta como ejecutor.
  *     - Integrantes desvinculados del sprint se omiten.
  *     - Los nombres se unifican con el padrón de usuarios registrados.
- *     - Épicas contenedoras no son entregables; las épicas huérfanas (sin
- *       subtareas en el CSV) sí se miden como entregable directo.
- *     - Las métricas se calculan sobre tareas oficiales del sprint; si un
- *       integrante solo tiene tareas fuera de alcance, se usan todas sus filas.
- *
- *   JavaScript puro, sin estado propio.
+ *     - Regla Universal de Jerarquía (Padres / Subtareas):
+ *         * `deliverableRows` incluye TODOS los ítems asignados a la persona
+ *           (subtareas hijas, tareas directas y Épicas / Hitos / Milestones),
+ *           para que nunca se oculte el estado real (`PR Aprobado`, `En Progreso`,
+ *           etc.) de una Épica asignada.
+ *         * `epicRows` incluye ÚNICAMENTE Épicas contenedoras que posean
+ *           subtareas hijas reales en el CSV (`isContainerEpicTask(row)`), de
+ *           modo que una Épica sin subtareas hijas se muestre solo en la tabla
+ *           principal y jamás se duplique en la tabla secundaria inferior.
  * ============================================================================
  */
 
@@ -27,6 +26,20 @@ import {
   isContainerEpicTask
 } from '../../domain/schema/clickupStatusVocabulary.js'
 import { normalizePersonName, splitAssignees } from '../../domain/entities/User.js'
+
+function pushUniqueRow(list, row) {
+  if (!Array.isArray(list) || !row) return
+  const rawId = String(row['Task ID'] || row.task_id || row.id || '').trim().toLowerCase()
+  if (rawId) {
+    const exists = list.some(
+      (item) => String(item?.['Task ID'] || item?.task_id || item?.id || '').trim().toLowerCase() === rawId
+    )
+    if (exists) return
+  } else if (list.includes(row)) {
+    return
+  }
+  list.push(row)
+}
 
 /**
  * Reparte las filas del sprint en buckets por integrante.
@@ -50,8 +63,7 @@ export function distributeRowsToDevelopers(rows, ctx) {
     if (!row || typeof row !== 'object') continue
 
     const isEpic = isEpicMilestoneTask(row)
-    // Una épica es huérfana / ejecutable directa si ClickUp no exportó subtareas hijas en el CSV
-    const isOrphanEpic = isEpic && !isContainerEpicTask(row)
+    const isContainerEpic = isEpic && isContainerEpicTask(row)
     const assignees = splitAssignees(row['Assignee'] || row.assignee || row['Personas asignadas'])
 
     // Aprobador MR oficial de la fila: no es ejecutor en tareas co-asignadas
@@ -66,11 +78,9 @@ export function distributeRowsToDevelopers(rows, ctx) {
       if (!devName || devName === 'Sin asignar') {
         if (isDeveloperExcluded('Sin asignar')) continue
         const bucket = getOrCreateBucket('Sin asignar')
-        if (isEpic) {
-          bucket.epicRows.push(row)
-          if (isOrphanEpic) bucket.deliverableRows.push(row)
-        } else {
-          bucket.deliverableRows.push(row)
+        pushUniqueRow(bucket.deliverableRows, row)
+        if (isContainerEpic) {
+          pushUniqueRow(bucket.epicRows, row)
         }
         continue
       }
@@ -95,25 +105,25 @@ export function distributeRowsToDevelopers(rows, ctx) {
 
       const bucketName = matchedUser ? matchedUser.name : devName
       const bucket = getOrCreateBucket(bucketName, matchedUser)
-      if (isEpic) {
-        bucket.epicRows.push(row)
-        if (isOrphanEpic) bucket.deliverableRows.push(row)
-      } else {
-        bucket.deliverableRows.push(row)
+      pushUniqueRow(bucket.deliverableRows, row)
+      if (isContainerEpic) {
+        pushUniqueRow(bucket.epicRows, row)
       }
     }
   }
 }
 
 /**
- * Entregables efectivos de un integrante: tareas oficiales del sprint; si no tiene ninguna,
- * todas sus filas (para no ocultar su carga real).
+ * Entregables efectivos de un integrante: devuelve todos los ítems asignados
+ * activos en el CSV (subtareas, tareas directas y Épicas / Hitos) excluyendo
+ * únicamente filas explícitamente archivadas si existen otras activas, para que
+ * jamás se oculten estados reales (`PR Aprobado`, `En Progreso`, etc.).
  *
  * @param {{ deliverableRows: Array<Object> }} bucket
  * @returns {Array<Object>}
  */
 export function resolveEffectiveDeliverables(bucket) {
   const rows = Array.isArray(bucket?.deliverableRows) ? bucket.deliverableRows : []
-  const official = rows.filter((r) => r.isOfficialSprintTask !== false)
-  return official.length > 0 ? official : rows
+  const nonArchived = rows.filter((r) => r.incongruenceType !== 'TAREA_ARCHIVADA')
+  return nonArchived.length > 0 ? nonArchived : rows
 }

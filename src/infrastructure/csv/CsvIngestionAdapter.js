@@ -243,7 +243,7 @@ export function cleanBracketedClickUpText(rawValue) {
       .join(', ')
   }
 
-  const withoutBrackets = String(rawValue).replace(/[\[\]]/g, '').trim()
+  const withoutBrackets = String(rawValue).replace(/[\[\]{}]/g, '').trim()
   if (!withoutBrackets) return ''
 
   return withoutBrackets
@@ -353,8 +353,44 @@ export function isTaskTypeColumnHeader(rawKey) {
  */
 function requiresBracketSanitization(columnName) {
   if (columnName === 'Sprints' || columnName === 'Sprint') return true
+  if (columnName === 'Creado por' || columnName === 'Created By') return true
   if (FIELD_UI_GROUPS.USER_FIELDS.fields.includes(columnName)) return true
   return /\(users\)$/i.test(columnName)
+}
+
+/**
+ * Identifica si una cabecera corresponde a una columna de fecha de ClickUp
+ * cuyos sufijos ordinales en inglés ('st', 'nd', 'rd', 'th') deben limpiarse.
+ *
+ * @param {string} columnName
+ * @returns {boolean}
+ */
+function isDateColumnRequiringOrdinalClean(columnName) {
+  if (!columnName) return false
+  if (FIELD_UI_GROUPS.DATE_FIELDS.fields.includes(columnName)) return true
+  const low = columnName.trim().toLowerCase()
+  return (
+    low === 'start date' ||
+    low === 'due date' ||
+    low === 'fecha de fin (des) (date)' ||
+    low === 'fecha de fin (des)' ||
+    low === 'date created' ||
+    low === 'date updated' ||
+    low === 'date closed' ||
+    low === 'date done'
+  )
+}
+
+/**
+ * Elimina sufijos ordinales en inglés ('1st', '2nd', '3rd', '14th') preservando el resto del texto.
+ *
+ * @param {string} rawDateText
+ * @returns {string}
+ */
+function cleanEnglishDateOrdinals(rawDateText) {
+  return String(rawDateText ?? '')
+    .replace(/\b(\d{1,2})(?:st|nd|rd|th|º|°)\b/gi, '$1')
+    .trim()
 }
 
 /**
@@ -363,10 +399,11 @@ function requiresBracketSanitization(columnName) {
  * la reconciliación semanal sin alterar datos ya normalizados.
  *
  * Reglas aplicadas:
- *   - Elimina de raíz las columnas en EXCLUDED_DOMAIN_COLUMNS ('Due Date' #11).
- *   - Homologa variantes de cabecera de Tipo de Tarea hacia 'Task Type' (#1).
+ *   - Respeta EXCLUDED_DOMAIN_COLUMNS y conserva 'Due Date', 'Time Logged' y opcionales.
+ *   - Homologa variantes de cabecera de Tipo de Tarea hacia 'Task Type' (#1) y 'Creado por' -> 'Created By'.
+ *   - Limpia sufijos ordinales ('st', 'nd', 'rd', 'th') en 'Start Date', 'Fecha de Fin (DES) (date)' y 'Due Date'.
  *   - Normaliza 'tags' (#24) a Array<string>.
- *   - Limpia corchetes en usuarios y 'Sprints' (#26).
+ *   - Limpia corchetes y llaves en usuarios y 'Sprints' (#26).
  *   - Inyecta 'clickupUrl' a partir de 'Task ID' (#13).
  *
  * @param {Object} rawRow - Fila cruda o previamente procesada
@@ -377,7 +414,6 @@ export function sanitizeAndPruneClickUpRow(rawRow) {
     return {}
   }
 
-  // Poda temprana de columnas bloqueadas por política de Dominio ('Due Date')
   const prunedSource = omit(rawRow, EXCLUDED_DOMAIN_COLUMNS)
   const sanitizedRow = {}
 
@@ -398,10 +434,18 @@ export function sanitizeAndPruneClickUpRow(rawRow) {
       if (cleanTaskType || !('Task Type' in sanitizedRow)) {
         sanitizedRow['Task Type'] = cleanTaskType
       }
+    } else if (key.toLowerCase() === 'creado por' || key.toLowerCase() === 'created by') {
+      const cleanCreator = cleanBracketedClickUpText(value)
+      sanitizedRow[key] = cleanCreator
+      if (cleanCreator || !('Created By' in sanitizedRow)) {
+        sanitizedRow['Created By'] = cleanCreator
+      }
     } else if (requiresBracketSanitization(key)) {
       sanitizedRow[key] = cleanBracketedClickUpText(value)
     } else if (typeof value === 'string') {
-      sanitizedRow[key] = value.trim()
+      sanitizedRow[key] = isDateColumnRequiringOrdinalClean(key)
+        ? cleanEnglishDateOrdinals(value)
+        : value.trim()
     } else {
       sanitizedRow[key] = value
     }
@@ -561,7 +605,7 @@ export function extractAppVersions(row) {
 
 /**
  * Determina si un valor de la columna 'Sprints' está vacío, nulo o representa
- * un marcador de ausencia de valor en ClickUp (ej. "-", "—", "–", "[]", "sin asignar").
+ * un marcador de ausencia de valor en ClickUp (ej. "-", "—", "–", "[]", "{}", "sin asignar").
  *
  * @param {unknown} rawVal - Valor crudo o sanitizado de la columna Sprints
  * @returns {boolean} Verdadero si carece de un valor de Sprint significativo
@@ -571,7 +615,7 @@ export function isSprintValueEmpty(rawVal) {
   if (Array.isArray(rawVal)) {
     return rawVal.length === 0 || rawVal.every(isSprintValueEmpty)
   }
-  const clean = String(rawVal).replace(/[\[\]"']/g, '').trim()
+  const clean = String(rawVal).replace(/[\[\]{}"']/g, '').trim()
   if (!clean) return true
   const lower = clean.toLowerCase()
   if (

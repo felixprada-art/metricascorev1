@@ -43,6 +43,7 @@ import {
 } from 'lucide-vue-next'
 import Sidebar from '../components/Sidebar.vue'
 import AreaAlertModal from '../components/AreaAlertModal.vue'
+import EnvironmentSafetyBadge from '../components/EnvironmentSafetyBadge.vue'
 import epicLogo from '@/assets/epic-logo.png'
 import { useAreasStore } from '../stores/areasStore.js'
 import { useUsersStore } from '../stores/usersStore.js'
@@ -958,6 +959,9 @@ function handleDragEnd() {
             <span>Crear Usuarios y Asignación de Área</span>
           </span>
         </nav>
+
+        <!-- Indicador Estático de Seguridad de Entorno -->
+        <EnvironmentSafetyBadge />
       </div>
 
       <!-- 2. Formulario Principal: Crear Nuevo Usuario con Acento Verde Neón -->

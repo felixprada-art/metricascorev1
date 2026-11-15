@@ -77,10 +77,11 @@ export const CLICKUP_BASE_COLUMNS = Object.freeze([
 
 /**
  * Columnas excluidas administrativamente del dominio.
- * Prohibidas taxativamente en cualquier cálculo temporal o fecha efectiva de entrega.
- * 'Due Date' (Columna #11) no refleja la fecha técnica real de entrega.
+ * Homologación CSV ClickUp: 'Due Date' forma parte de las 12 columnas base homologadas
+ * y se conserva íntegramente durante la ingesta y auditoría (aunque 'resolveEffectiveEndDate'
+ * prioriza estrictamente 'Fecha de Fin (DES) (date)' y 'Date Done' para ciclos de construcción).
  */
-export const EXCLUDED_DOMAIN_COLUMNS = Object.freeze(['Due Date'])
+export const EXCLUDED_DOMAIN_COLUMNS = Object.freeze([])
 
 /**
  * Ponderación numérica oficial por defecto para el campo 'Complejidad (drop down)' (#39).
@@ -104,6 +105,7 @@ export const FIELD_UI_GROUPS = Object.freeze({
     fields: Object.freeze([
       'Start Date',
       'Fecha de Fin (DES) (date)',
+      'Due Date',
       'Date Created',
       'Date Updated',
       'Date Closed',
@@ -129,6 +131,8 @@ export const FIELD_UI_GROUPS = Object.freeze({
     fields: Object.freeze([
       'Time Estimated',
       'Time Spent',
+      'Time Logged',
+      'Time Logged Rolled Up',
       'Sprint Points',
       'Complejidad (drop down)',
     ]),
@@ -136,7 +140,7 @@ export const FIELD_UI_GROUPS = Object.freeze({
   USER_FIELDS: Object.freeze({
     id: 'USER_FIELDS',
     label: 'Campos de Usuarios / Responsables',
-    fields: Object.freeze(['Assignee', 'Aprobador MR (users)', 'Created By']),
+    fields: Object.freeze(['Assignee', 'Aprobador MR (users)', 'Created By', 'Creado por']),
   }),
   TAG_FIELDS: Object.freeze({
     id: 'TAG_FIELDS',
@@ -210,7 +214,7 @@ export function extractSprintNameFromClickUpRows(rows) {
     const rawVal = row['Sprints'] || row['sprints'] || row['Sprint']
     if (!rawVal) continue
 
-    const cleanStr = String(rawVal).replace(/[\[\]]/g, '').trim()
+    const cleanStr = String(rawVal).replace(/[\[\]{}]/g, '').trim()
     if (!cleanStr) continue
 
     const tokens = cleanStr

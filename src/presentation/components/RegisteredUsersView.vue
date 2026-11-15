@@ -56,6 +56,7 @@ import {
 } from 'lucide-vue-next'
 import Sidebar from './Sidebar.vue'
 import FirestoreMaintenanceModal from './FirestoreMaintenanceModal.vue'
+import EnvironmentSafetyBadge from './EnvironmentSafetyBadge.vue'
 import epicLogo from '@/assets/epic-logo.png'
 import { useAuthStore } from '../../state/useAuthStore.js'
 import { useAreasStore } from '../stores/areasStore.js'
@@ -491,38 +492,42 @@ function computeEmailInitials(email) {
           </span>
         </nav>
 
-        <!-- Controles Superiores cuando el panel está desbloqueado -->
-        <div v-if="isRegistryPinUnlocked" class="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 transition-all hover:bg-emerald-500/20 hover:text-emerald-200"
-            @click="isFirestoreMaintenanceOpen = true"
-          >
-            <Database class="h-3.5 w-3.5" />
-            <span>Mantenimiento Firestore</span>
-          </button>
+        <!-- Controles Superiores y Badge de Entorno Estático -->
+        <div class="flex items-center gap-2 flex-wrap">
+          <div v-if="isRegistryPinUnlocked" class="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 transition-all hover:bg-emerald-500/20 hover:text-emerald-200"
+              @click="isFirestoreMaintenanceOpen = true"
+            >
+              <Database class="h-3.5 w-3.5" />
+              <span>Mantenimiento Firestore</span>
+            </button>
 
-          <button
-            type="button"
-            :disabled="isRegistryLoading"
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#0090FF]/40 bg-[#0090FF]/10 px-3.5 py-1.5 text-xs font-semibold text-cyan-200 transition-all hover:bg-[#0090FF]/20 hover:border-[#00E5FF] disabled:opacity-50"
-            @click="refreshRegistrySafely"
-          >
-            <RefreshCw
-              class="h-3.5 w-3.5"
-              :class="{ 'animate-spin': isRegistryLoading }"
-            />
-            <span>Sincronizar Padrón</span>
-          </button>
+            <button
+              type="button"
+              :disabled="isRegistryLoading"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#0090FF]/40 bg-[#0090FF]/10 px-3.5 py-1.5 text-xs font-semibold text-cyan-200 transition-all hover:bg-[#0090FF]/20 hover:border-[#00E5FF] disabled:opacity-50"
+              @click="refreshRegistrySafely"
+            >
+              <RefreshCw
+                class="h-3.5 w-3.5"
+                :class="{ 'animate-spin': isRegistryLoading }"
+              />
+              <span>Sincronizar Padrón</span>
+            </button>
 
-          <button
-            type="button"
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-400/10 px-3.5 py-1.5 text-xs font-semibold text-amber-300 transition-all hover:bg-amber-400/20 hover:text-amber-200"
-            @click="handleRelockPanel"
-          >
-            <Lock class="h-3.5 w-3.5" />
-            <span>Bloquear con PIN</span>
-          </button>
+            <button
+              type="button"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-400/10 px-3.5 py-1.5 text-xs font-semibold text-amber-300 transition-all hover:bg-amber-400/20 hover:text-amber-200"
+              @click="handleRelockPanel"
+            >
+              <Lock class="h-3.5 w-3.5" />
+              <span>Bloquear con PIN</span>
+            </button>
+          </div>
+
+          <EnvironmentSafetyBadge />
         </div>
       </div>
 

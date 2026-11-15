@@ -347,16 +347,16 @@ function getIssueBadgeClass(issueText) {
   </div>
 
   <!-- ====================================================================== -->
-  <!-- MODAL AMPLIO DE AUDITORÍA DE CAMPOS E INCONSISTENCIAS (`max-w-5xl`)    -->
+  <!-- MODAL AMPLIO DE AUDITORÍA DE CAMPOS E INCONSISTENCIAS (`max-w-6xl`)    -->
   <!-- ====================================================================== -->
   <Teleport to="body">
     <div
       v-if="isModalOpen && effectiveAudit"
-      class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md animate-fade-in"
+      class="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md animate-fade-in"
       @mousedown.self="closeAuditModal"
     >
       <div
-        class="relative w-full max-w-5xl max-h-[92vh] flex flex-col rounded-2xl border border-white/25 bg-[#090d16] shadow-[0_0_65px_rgba(0,0,0,0.95)] text-white overflow-hidden"
+        class="relative w-[95vw] max-w-6xl max-h-[92vh] flex flex-col rounded-2xl border border-white/25 bg-[#090d16] shadow-[0_0_65px_rgba(0,0,0,0.95)] text-white overflow-hidden"
         role="dialog"
         aria-modal="true"
       >

@@ -4,12 +4,11 @@
  * Subcomponente: SprintTraceabilityTableSection.vue
  * Capa: Presentation / Components / Sprints
  * Descripción:
- *   Grilla de Trazabilidad & Pruebas completa de alta fidelidad según diseño
- *   oficial ClickUp / EPIC. Incluye las 10 columnas y soporta hidratación
- *   reactiva directa desde `prunedRows` del CSV de ClickUp (incluyendo el
- *   indicador visual de tareas cuyo estado cambió durante el corte de viernes
- *   `statusChangedOnUpdate`).
- *   Paginación real interactiva y filtros dinámicos por desarrollador y tipo.
+ *   Grilla de Trazabilidad & Pruebas homologada con las columnas del CSV de ClickUp:
+ *   - Responsable capitalizado con badge compacto '+N' en co-asignaciones y
+ *     'Sin responsable' para filas con Assignee vacío / '[]'.
+ *   - Limpieza de sufijos ordinales en fechas ('st', 'nd', 'rd', 'th').
+ *   - Enlace directo oficial 'https://app.clickup.com/t/{Task ID}'.
  * ============================================================================
  */
 
@@ -24,11 +23,20 @@ import {
   ExternalLink
 } from 'lucide-vue-next'
 import {
-  classifyClickUpTaskType,
   resolveClickUpStatusDescriptor
 } from '../../../domain/schema/clickupStatusVocabulary.js'
-import { parseClickUpDate } from '../../../domain/schema/dateResolutionPolicy.js'
+import {
+  parseClickUpDate,
+  stripOrdinalDateSuffixes
+} from '../../../domain/schema/dateResolutionPolicy.js'
 import { extractTaskPlatform } from '../../../infrastructure/csv/CsvIngestionAdapter.js'
+import {
+  parseHomologatedAssignees,
+  parseGenericUserField,
+  buildDirectClickUpUrl,
+  classifyHumanizedTaskType,
+  AGILE_TASK_TYPE_OPTIONS
+} from '../../../application/metrics/bentoSprintAnalytics.js'
 
 const props = defineProps({
   rows: {
@@ -46,9 +54,9 @@ const props = defineProps({
 })
 
 const searchQuery = ref('')
-const selectedDevFilter = ref('all')
-const selectedTypeFilter = ref('all')
-const selectedHygieneFilter = ref('all') // 'all' | 'official' | 'incongruent'
+const selectedDevFilter = ref('ALL')
+const selectedTypeFilter = ref('ALL')
+const selectedHygieneFilter = ref('all')
 const rowsPerPage = ref('15')
 const currentPage = ref(1)
 const sortAscending = ref(false)
@@ -56,11 +64,16 @@ const sortAscending = ref(false)
 const DEMO_ROWS = [
   {
     id: 'row-1',
-    type: 'Épica',
+    taskId: 'inf-001',
+    type: 'Épica / Hito',
     title: 'Epica INF-001: Implementación Kong Gate...',
     subtitle: '0 HU · 0 bugs',
     isNested: false,
-    dev: '— Sin asignar',
+    dev: 'Sin responsable',
+    devPrimary: 'Sin responsable',
+    devExtraCount: 0,
+    devAll: [],
+    isUnassigned: true,
     approver: '— Sin Aprobador',
     complexity: '-',
     status: 'RECHAZADO',
@@ -70,69 +83,21 @@ const DEMO_ROWS = [
     endDate: '04/09/2026',
     prDate: 'dd/mm/aaaa',
     qaDate: 'dd/mm/aaaa',
+    isOfficialSprintTask: true,
     clickupUrl: 'https://app.clickup.com/t/inf-001'
   },
   {
-    id: 'row-2',
-    type: 'Épica',
-    title: 'Epica INF-002: Dockerización del Monolito',
-    subtitle: '0 HU · 0 bugs',
-    isNested: false,
-    dev: '— Sin asignar',
-    approver: '— Sin Aprobador',
-    complexity: '-',
-    status: 'RECHAZADO',
-    statusChangedOnUpdate: false,
-    previousStatus: '',
-    startDate: '24/08/2026',
-    endDate: '04/09/2026',
-    prDate: 'dd/mm/aaaa',
-    qaDate: 'dd/mm/aaaa',
-    clickupUrl: 'https://app.clickup.com/t/inf-002'
-  },
-  {
-    id: 'row-3',
-    type: 'Épica',
-    title: 'Epica SAE-001: Adaptar SAE a Microservici...',
-    subtitle: '2 HU · 0 bugs',
-    isNested: false,
-    dev: '— Sin asignar',
-    approver: '— Sin Aprobador',
-    complexity: '-',
-    status: 'RECHAZADO',
-    statusChangedOnUpdate: false,
-    previousStatus: '',
-    startDate: '07/09/2026',
-    endDate: '30/09/2026',
-    prDate: 'dd/mm/aaaa',
-    qaDate: 'dd/mm/aaaa',
-    clickupUrl: 'https://app.clickup.com/t/sae-001'
-  },
-  {
-    id: 'row-4',
-    type: 'HU',
-    title: 'MS Monitoreo: Publicar eventos para Apr...',
-    subtitle: '',
-    isNested: true,
-    dev: '— Sin asignar',
-    approver: '— Sin Aprobador',
-    complexity: '-',
-    status: 'RECHAZADO',
-    statusChangedOnUpdate: false,
-    previousStatus: '',
-    startDate: '07/09/2026',
-    endDate: '30/09/2026',
-    prDate: 'dd/mm/aaaa',
-    qaDate: '22/09/2026',
-    clickupUrl: 'https://app.clickup.com/t/hu-mon-01'
-  },
-  {
     id: 'row-6',
-    type: 'Épica',
+    taskId: 'sup-006',
+    type: 'Épica / Hito',
     title: 'Epica SUP-006: Extraer Servicio de Autenti...',
     subtitle: '1 HU · 0 bugs',
     isNested: false,
     dev: 'Mariannys Calzadilla',
+    devPrimary: 'Mariannys Calzadilla',
+    devExtraCount: 0,
+    devAll: ['Mariannys Calzadilla'],
+    isUnassigned: false,
     approver: '— Sin Aprobador',
     complexity: '-',
     status: 'RECHAZADO',
@@ -142,30 +107,13 @@ const DEMO_ROWS = [
     endDate: '30/09/2026',
     prDate: 'dd/mm/aaaa',
     qaDate: '25/09/2026',
+    isOfficialSprintTask: true,
     clickupUrl: 'https://app.clickup.com/t/sup-006'
-  },
-  {
-    id: 'row-8',
-    type: 'Épica',
-    title: 'Estabilización de MS desarrollados',
-    subtitle: '1 HU · 6 bugs',
-    isNested: false,
-    dev: 'Rafael Rivero',
-    approver: '— Sin Aprobador',
-    complexity: '-',
-    status: 'RECHAZADO',
-    statusChangedOnUpdate: false,
-    previousStatus: '',
-    startDate: '24/08/2026',
-    endDate: '30/09/2026',
-    prDate: 'dd/mm/aaaa',
-    qaDate: '18/09/2026',
-    clickupUrl: 'https://app.clickup.com/t/ms-estab-01'
   }
 ]
 
 function formatCellDate(rawVal) {
-  const parsed = parseClickUpDate(rawVal)
+  const parsed = parseClickUpDate(stripOrdinalDateSuffixes(rawVal))
   if (!parsed) return 'dd/mm/aaaa'
   const d = String(parsed.getDate()).padStart(2, '0')
   const m = String(parsed.getMonth() + 1).padStart(2, '0')
@@ -173,16 +121,8 @@ function formatCellDate(rawVal) {
   return `${d}/${m}/${y}`
 }
 
-function cleanActorCell(rawVal, fallback) {
-  if (!rawVal) return fallback
-  const text = Array.isArray(rawVal)
-    ? rawVal.join(', ')
-    : String(rawVal).replace(/[\[\]"]/g, '').trim()
-  return text || fallback
-}
-
 function classifyRowType(row) {
-  return classifyClickUpTaskType(row).shortLabel
+  return classifyHumanizedTaskType(row).label
 }
 
 function statusBadgeClass(statusLabel) {
@@ -207,38 +147,57 @@ function statusBadgeClass(statusLabel) {
 
 const sourceRows = computed(() => {
   if (props.hasRealData) {
-    const validRows = Array.isArray(props.rows) ? props.rows.filter((r) => r && typeof r === 'object') : []
+    const validRows = Array.isArray(props.rows)
+      ? props.rows.filter((r) => r && typeof r === 'object')
+      : []
     return validRows.map((row, idx) => {
       const taskId = String(row?.['Task ID'] || '').trim()
       const type = classifyRowType(row)
       const parentId = String(row?.['Parent ID'] || '').trim()
-      const status = String(row?.['Status'] || 'SIN ESTADO').trim().toUpperCase()
+      const status = String(row?.['Status'] || 'SIN ESTADO')
+        .trim()
+        .toUpperCase()
+
+      const assignees = parseHomologatedAssignees(row)
+      const mrApprover = parseGenericUserField(
+        row?.['Aprobador MR (users)'],
+        '— Sin Aprobador'
+      )
+
       return {
         id: taskId || `csv-row-${idx}`,
         taskId,
         type,
         title: String(row?.['Task Name'] || 'Tarea sin título').trim(),
         subtitle: taskId ? `ID #${taskId}` : '',
-        parentEpicName: String(row?.parentEpicName || '').trim(),
+        parentEpicName: String(row?.['Parent Name'] || row?.parent_name || row?.parentEpicName || '').trim(),
         isNested: Boolean(parentId || row?.parentEpicId),
-        dev: cleanActorCell(row?.['Assignee'], '— Sin asignar'),
-        approver: cleanActorCell(row?.['Aprobador MR (users)'], '— Sin Aprobador'),
+        dev: assignees.fullLabel,
+        devPrimary: assignees.primary,
+        devExtraCount: assignees.extraCount,
+        devAll: assignees.all,
+        isUnassigned: assignees.isUnassigned,
+        approver: mrApprover.fullLabel,
+        approverPrimary: mrApprover.primary,
+        approverExtraCount: mrApprover.extraCount,
         complexity: String(row?.['Complejidad (drop down)'] || '-').trim() || '-',
         status,
         statusChangedOnUpdate: Boolean(row?.statusChangedOnUpdate),
-        previousStatus: String(row?.previousStatus || '').trim().toUpperCase(),
+        previousStatus: String(row?.previousStatus || '')
+          .trim()
+          .toUpperCase(),
         versionLabel: row?.versionLabel || null,
         appVersions: Array.isArray(row?.appVersions) ? row.appVersions : [],
         platform: row?.platform || extractTaskPlatform(row) || null,
         startDate: formatCellDate(row?.['Start Date']),
         endDate: formatCellDate(row?.['Fecha de Fin (DES) (date)'] || row?.['Date Done']),
         prDate: formatCellDate(row?.['Fecha de Fin (DES) (date)'] || row?.['Date Updated']),
-        qaDate: formatCellDate(row?.['Date Done'] || row?.['Date Closed']),
+        qaDate: formatCellDate(row?.['Date Done'] || row?.['Date Closed'] || row?.['Due Date']),
         isOfficialSprintTask: row?.isOfficialSprintTask !== false,
         incongruenceType: row?.incongruenceType || null,
         incongruenceLabel: row?.incongruenceLabel || null,
         clickupPath: row?.clickupPath || 'ClickUp',
-        clickupUrl: taskId ? `https://app.clickup.com/t/90131576816/${taskId}` : 'https://app.clickup.com'
+        clickupUrl: buildDirectClickUpUrl(taskId)
       }
     })
   }
@@ -248,14 +207,11 @@ const sourceRows = computed(() => {
 })
 
 const developerFilterOptions = computed(() => {
-  // Mismo criterio que el resto del dashboard: integrantes de MAYOR a MENOR cantidad de tareas
-  // (desempate alfabético). "Sin asignar" no es opción de filtro por integrante.
   const counts = new Map()
   for (const r of sourceRows.value) {
-    if (r.dev && !r.dev.includes('Sin asignar')) {
-      for (const token of r.dev.split(',')) {
-        const clean = token.trim()
-        if (clean) counts.set(clean, (counts.get(clean) || 0) + 1)
+    if (!r.isUnassigned && Array.isArray(r.devAll)) {
+      for (const devName of r.devAll) {
+        if (devName) counts.set(devName, (counts.get(devName) || 0) + 1)
       }
     }
   }
@@ -264,25 +220,31 @@ const developerFilterOptions = computed(() => {
     .map(([name]) => name)
 })
 
-const officialCount = computed(() => sourceRows.value.filter((r) => r.isOfficialSprintTask !== false).length)
-const incongruentCount = computed(() => sourceRows.value.filter((r) => r.isOfficialSprintTask === false).length)
+const officialCount = computed(
+  () => sourceRows.value.filter((r) => r.isOfficialSprintTask !== false).length
+)
+const incongruentCount = computed(
+  () => sourceRows.value.filter((r) => r.isOfficialSprintTask === false).length
+)
 
 const headerCountsSubtitle = computed(() => {
   if (props.hasRealData) {
     const total = sourceRows.value.length
-    const epics = sourceRows.value.filter((r) => r.type === 'Épica').length
-    const hus = sourceRows.value.filter((r) => r.type === 'HU').length
-    const tasks = sourceRows.value.filter((r) => r.type === 'Tarea').length
-    const bugs = sourceRows.value.filter((r) => r.type === 'Bug').length
+    const epics = sourceRows.value.filter((r) => r.type === 'Épica / Hito').length
+    const hus = sourceRows.value.filter((r) => r.type === 'Historia de Usuario').length
+    const tasks = sourceRows.value.filter((r) => r.type === 'Tarea Técnica').length
+    const bugs = sourceRows.value.filter((r) => r.type === 'Bug / Error').length
     const inc = incongruentCount.value
-    return `${total} filas (${epics} épicas · ${hus} hu · ${tasks} tareas · ${bugs} bugs · ⚠️ ${inc} incongruencias)`
+    return `${total} filas (${hus} Historias · ${epics} Épicas · ${tasks} Tareas · ${bugs} Bugs · ⚠️ ${inc} incongruencias)`
   }
-  return props.isDemoActive ? '71 filas (12 épicas · 7 hu · 5 tareas · 47 bugs)' : '0 filas'
+  return props.isDemoActive ? `${DEMO_ROWS.length} filas de demostración` : '0 filas'
 })
 
-// Filtrado y ordenamiento reactivo de filas
 const filteredRows = computed(() => {
   const query = searchQuery.value.trim().toLowerCase()
+  const normTypeFilter = String(selectedTypeFilter.value || 'ALL').trim().toLowerCase()
+  const normDevFilter = String(selectedDevFilter.value || 'ALL').trim().toLowerCase()
+
   const base = sourceRows.value.filter((r) => {
     const matchesSearch =
       !query ||
@@ -298,14 +260,14 @@ const filteredRows = computed(() => {
       (r.appVersions && r.appVersions.some((v) => v.toLowerCase().includes(query)))
 
     const matchesType =
-      selectedTypeFilter.value === 'all' ||
-      r.type.toLowerCase() === selectedTypeFilter.value.toLowerCase()
+      normTypeFilter === 'all' ||
+      String(r.type || '').trim().toLowerCase() === normTypeFilter
 
     const matchesDev =
-      selectedDevFilter.value === 'all' ||
-      (selectedDevFilter.value === 'Sin asignar'
-        ? r.dev.includes('Sin asignar')
-        : r.dev.toLowerCase().includes(selectedDevFilter.value.toLowerCase()))
+      normDevFilter === 'all' ||
+      (normDevFilter === 'sin responsable'
+        ? r.isUnassigned
+        : r.devAll?.some((n) => String(n || '').trim().toLowerCase() === normDevFilter))
 
     const matchesHygiene =
       selectedHygieneFilter.value === 'all' ||
@@ -319,30 +281,32 @@ const filteredRows = computed(() => {
   return [...base].reverse()
 })
 
-watch([searchQuery, selectedDevFilter, selectedTypeFilter, selectedHygieneFilter, rowsPerPage], () => {
-  currentPage.value = 1
-})
+watch(
+  [searchQuery, selectedDevFilter, selectedTypeFilter, selectedHygieneFilter, rowsPerPage],
+  () => {
+    currentPage.value = 1
+  }
+)
 
-// Aislamiento total entre cargas de sprints: reiniciar filtros cada vez que cambien las filas del CSV
 watch(
   () => props.rows,
   () => {
-    selectedDevFilter.value = 'all'
-    selectedTypeFilter.value = 'all'
+    selectedDevFilter.value = 'ALL'
+    selectedTypeFilter.value = 'ALL'
     selectedHygieneFilter.value = 'all'
     searchQuery.value = ''
     currentPage.value = 1
   }
 )
 
-// Si cambian las opciones de desarrolladores y el seleccionado no existe en el nuevo corte, resetear a 'all'
 watch(developerFilterOptions, (options) => {
+  const norm = String(selectedDevFilter.value || 'ALL').trim().toLowerCase()
   if (
-    selectedDevFilter.value !== 'all' &&
-    selectedDevFilter.value !== 'Sin asignar' &&
-    !options.includes(selectedDevFilter.value)
+    norm !== 'all' &&
+    norm !== 'sin responsable' &&
+    !options.some((opt) => opt.toLowerCase().trim() === norm)
   ) {
-    selectedDevFilter.value = 'all'
+    selectedDevFilter.value = 'ALL'
   }
 })
 
@@ -374,7 +338,10 @@ const rangeStart = computed(() => {
 })
 
 const rangeEnd = computed(() => {
-  return Math.min(filteredRows.value.length, currentPage.value * (Number(rowsPerPage.value) || 15))
+  return Math.min(
+    filteredRows.value.length,
+    currentPage.value * (Number(rowsPerPage.value) || 15)
+  )
 })
 </script>
 
@@ -385,7 +352,7 @@ const rangeEnd = computed(() => {
       <div class="flex items-center gap-2">
         <Table class="h-4 w-4 text-[#00E5FF]" />
         <h3 class="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
-          GRILLA DE TRAZABILIDAD & PRUEBAS
+          GRILLA DE TRAZABILIDAD &amp; PRUEBAS
         </h3>
       </div>
       <p class="text-[11px] font-mono text-slate-400">
@@ -399,9 +366,11 @@ const rangeEnd = computed(() => {
       <button
         type="button"
         class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer"
-        :class="selectedHygieneFilter === 'all'
-          ? 'border-[#00E5FF]/60 bg-[#00E5FF]/15 text-[#00E5FF] shadow-[0_0_10px_rgba(0,229,255,0.2)]'
-          : 'border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10'"
+        :class="
+          selectedHygieneFilter === 'all'
+            ? 'border-[#00E5FF]/60 bg-[#00E5FF]/15 text-[#00E5FF] shadow-[0_0_10px_rgba(0,229,255,0.2)]'
+            : 'border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10'
+        "
         @click="selectedHygieneFilter = 'all'"
       >
         <span>Todas</span>
@@ -411,9 +380,11 @@ const rangeEnd = computed(() => {
       <button
         type="button"
         class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer"
-        :class="selectedHygieneFilter === 'official'
-          ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.25)]'
-          : 'border-white/10 bg-white/5 text-slate-400 hover:text-emerald-300 hover:bg-white/10'"
+        :class="
+          selectedHygieneFilter === 'official'
+            ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.25)]'
+            : 'border-white/10 bg-white/5 text-slate-400 hover:text-emerald-300 hover:bg-white/10'
+        "
         @click="selectedHygieneFilter = 'official'"
       >
         <span>✅ Solo Oficiales del Sprint</span>
@@ -423,9 +394,11 @@ const rangeEnd = computed(() => {
       <button
         type="button"
         class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer"
-        :class="selectedHygieneFilter === 'incongruent'
-          ? 'border-amber-500/60 bg-amber-500/20 text-amber-300 shadow-[0_0_10px_rgba(245,158,11,0.25)]'
-          : 'border-white/10 bg-white/5 text-slate-400 hover:text-amber-300 hover:bg-white/10'"
+        :class="
+          selectedHygieneFilter === 'incongruent'
+            ? 'border-amber-500/60 bg-amber-500/20 text-amber-300 shadow-[0_0_10px_rgba(245,158,11,0.25)]'
+            : 'border-white/10 bg-white/5 text-slate-400 hover:text-amber-300 hover:bg-white/10'
+        "
         @click="selectedHygieneFilter = 'incongruent'"
       >
         <span>⚠️ Solo Inconclusas / Con Incongruencia</span>
@@ -433,41 +406,48 @@ const rangeEnd = computed(() => {
       </button>
     </div>
 
-    <!-- Barra de Controles Responsive con Flex-Wrap -->
+    <!-- Barra de Controles Responsive -->
     <div class="rounded-2xl border border-white/10 bg-[#171a22]/90 p-4 backdrop-blur-xl shadow-lg flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 flex-wrap">
-      <!-- Buscador Reactivo -->
       <div class="relative flex-1 min-w-[240px]">
         <Search class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
         <input
           v-model="searchQuery"
           type="text"
-          placeholder="Buscar Task ID, historia, épica, dev, estado..."
+          placeholder="Buscar Task ID, historia, épica, responsable, estado..."
           class="h-10 w-full rounded-xl border border-white/10 bg-black/30 pl-10 pr-4 text-xs font-mono text-white placeholder-slate-500 focus:border-[#00E5FF] focus:outline-none focus:ring-1 focus:ring-[#00E5FF]"
         />
       </div>
 
-      <!-- Selectores de Filtro y Orden -->
       <div class="flex items-center gap-2 flex-wrap">
         <select
           v-model="selectedDevFilter"
           class="h-10 rounded-xl border border-white/10 bg-[#12151d] px-3 text-xs font-mono text-white focus:border-[#00E5FF] focus:outline-none focus:ring-1 focus:ring-[#00E5FF] cursor-pointer shadow-inner"
         >
-          <option value="all" class="bg-[#161a23] text-white py-1.5">Todos los desarrolladores</option>
-          <option v-for="devOpt in developerFilterOptions" :key="devOpt" :value="devOpt" class="bg-[#161a23] text-white py-1.5">
+          <option value="ALL" class="bg-[#161a23] text-white py-1.5">Todos los desarrolladores</option>
+          <option
+            v-for="devOpt in developerFilterOptions"
+            :key="devOpt"
+            :value="devOpt"
+            class="bg-[#161a23] text-white py-1.5"
+          >
             {{ devOpt }}
           </option>
-          <option value="Sin asignar" class="bg-[#161a23] text-white py-1.5">Sin asignar</option>
+          <option value="Sin responsable" class="bg-[#161a23] text-white py-1.5">Sin responsable</option>
         </select>
 
         <select
           v-model="selectedTypeFilter"
           class="h-10 rounded-xl border border-white/10 bg-[#12151d] px-3 text-xs font-mono text-white focus:border-[#00E5FF] focus:outline-none focus:ring-1 focus:ring-[#00E5FF] cursor-pointer shadow-inner"
         >
-          <option value="all" class="bg-[#161a23] text-white py-1.5">Todos los tipos</option>
-          <option value="Épica" class="bg-[#161a23] text-white py-1.5">Épicas</option>
-          <option value="HU" class="bg-[#161a23] text-white py-1.5">Historias (HU)</option>
-          <option value="Tarea" class="bg-[#161a23] text-white py-1.5">Tareas generales</option>
-          <option value="Bug" class="bg-[#161a23] text-white py-1.5">Bugs / Errores</option>
+          <option value="ALL" class="bg-[#161a23] text-white py-1.5">Todos los tipos</option>
+          <option
+            v-for="typeOpt in AGILE_TASK_TYPE_OPTIONS"
+            :key="typeOpt"
+            :value="typeOpt"
+            class="bg-[#161a23] text-white py-1.5"
+          >
+            {{ typeOpt }}
+          </option>
         </select>
 
         <button
@@ -481,13 +461,13 @@ const rangeEnd = computed(() => {
       </div>
     </div>
 
-    <!-- Tabla Responsive con las 10 Columnas Oficiales -->
+    <!-- Tabla Responsive -->
     <div class="rounded-2xl border border-white/10 bg-[#171a22]/90 backdrop-blur-xl shadow-xl overflow-hidden">
       <div class="overflow-x-auto">
         <table class="w-full text-left border-collapse">
           <thead>
             <tr class="border-b border-white/10 bg-black/40 text-[10px] font-mono uppercase tracking-wider text-slate-400">
-              <th class="px-3 py-3">ÉPICA > HISTORIA (HU) > BUG</th>
+              <th class="px-3 py-3">ÉPICA &gt; HISTORIA (HU) &gt; BUG</th>
               <th class="px-2 py-3 text-center">DEV</th>
               <th class="px-2 py-3 text-center">APROBADOR PR</th>
               <th class="px-1.5 py-3 text-center">COMPLEJIDAD</th>
@@ -506,7 +486,7 @@ const rangeEnd = computed(() => {
               :key="row.id"
               class="hover:bg-white/[0.03] transition-colors"
             >
-              <!-- 1. Columna Épica > Historia (HU) > Bug -->
+              <!-- 1. Épica > Historia (HU) > Bug -->
               <td class="px-3 py-2.5">
                 <div class="flex items-start gap-2">
                   <CornerDownRight
@@ -517,16 +497,16 @@ const rangeEnd = computed(() => {
                   <span
                     class="inline-flex items-center gap-1 shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase border mt-0.5"
                     :class="[
-                      row.type === 'Épica'
-                        ? 'border-cyan-400/40 bg-cyan-400/10 text-cyan-300'
-                        : row.type === 'Bug'
+                      row.type === 'Épica / Hito'
+                        ? 'border-amber-400/40 bg-amber-400/10 text-amber-300'
+                        : row.type === 'Bug / Error'
                           ? 'border-rose-400/40 bg-rose-400/10 text-rose-300'
-                          : row.type === 'Tarea'
+                          : row.type === 'Tarea Técnica'
                             ? 'border-[#BBF900]/40 bg-[#BBF900]/10 text-[#BBF900]'
-                            : 'border-emerald-400/40 bg-emerald-400/10 text-emerald-300'
+                            : 'border-cyan-400/40 bg-cyan-400/10 text-cyan-300'
                     ]"
                   >
-                    <Folder v-if="row.type === 'Épica'" class="h-2.5 w-2.5 fill-cyan-400/20" />
+                    <Folder v-if="row.type === 'Épica / Hito'" class="h-2.5 w-2.5 fill-amber-400/20" />
                     {{ row.type }}
                   </span>
 
@@ -556,16 +536,11 @@ const rangeEnd = computed(() => {
                         <span>#{{ row.taskId }}</span>
                         <ExternalLink class="h-2.5 w-2.5 opacity-60" />
                       </a>
-                      <p v-else-if="row.subtitle" class="text-[10px] text-slate-500 font-mono">
-                        {{ row.subtitle }}
-                      </p>
 
-                      <!-- Badge visible de Plataforma -->
                       <template v-if="row.platform">
                         <span
                           v-if="row.platform === 'Android' || row.platform === 'Android & iOS'"
                           class="inline-flex items-center gap-1 rounded px-1.5 py-0.2 text-[9px] font-mono font-bold border border-[#BBF900]/40 bg-[#BBF900]/10 text-[#BBF900]"
-                          title="Plataforma: Android"
                         >
                           <span class="h-1 w-1 rounded-full bg-[#BBF900]" />
                           Android
@@ -573,7 +548,6 @@ const rangeEnd = computed(() => {
                         <span
                           v-if="row.platform === 'iOS' || row.platform === 'Android & iOS'"
                           class="inline-flex items-center gap-1 rounded px-1.5 py-0.2 text-[9px] font-mono font-bold border border-[#00E5FF]/40 bg-[#00E5FF]/10 text-[#00E5FF]"
-                          title="Plataforma: iOS"
                         >
                           <span class="h-1 w-1 rounded-full bg-[#00E5FF]" />
                           iOS
@@ -581,20 +555,17 @@ const rangeEnd = computed(() => {
                         <span
                           v-if="row.platform === 'SAE'"
                           class="inline-flex items-center gap-1 rounded px-1.5 py-0.2 text-[9px] font-mono font-bold border border-amber-500/40 bg-amber-500/10 text-amber-300"
-                          title="Plataforma: SAE / Backoffice"
                         >
                           <span class="h-1 w-1 rounded-full bg-amber-400" />
                           SAE
                         </span>
                       </template>
 
-                      <!-- Badge visible de Versión de la App para Bugs -->
                       <template v-if="row.versionLabel">
                         <span
                           v-for="(v, vIdx) in (row.appVersions?.length ? row.appVersions : [row.versionLabel])"
                           :key="vIdx"
                           class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.2 text-[9px] font-mono font-bold border border-cyan-400/40 bg-cyan-400/10 text-cyan-300"
-                          :title="'Versión de la App: ' + v"
                         >
                           🏷️ {{ v }}
                         </span>
@@ -608,17 +579,41 @@ const rangeEnd = computed(() => {
                 </div>
               </td>
 
-              <!-- 2. Columna DEV -->
+              <!-- 2. Columna DEV (Primer responsable capitalizado + badge compacto +N) -->
               <td class="px-2 py-2.5 whitespace-nowrap text-center">
-                <div class="inline-flex items-center justify-center gap-1 rounded-md border border-white/10 bg-black/40 px-2 py-0.5 text-slate-300 text-[11px]" :title="row.dev">
-                  <span class="truncate max-w-[110px]">{{ row.dev }}</span>
+                <div
+                  class="inline-flex items-center justify-center gap-1 rounded-md border px-2 py-0.5 text-[11px]"
+                  :class="
+                    row.isUnassigned
+                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 font-bold'
+                      : 'border-white/10 bg-black/40 text-slate-200'
+                  "
+                  :title="row.dev"
+                >
+                  <span class="truncate max-w-[115px]">{{ row.devPrimary }}</span>
+                  <span
+                    v-if="row.devExtraCount > 0"
+                    class="rounded-full border border-[#00E5FF]/40 bg-[#00E5FF]/15 px-1.5 py-0.2 text-[9.5px] font-bold text-[#00E5FF]"
+                    :title="`Co-asignados: ${row.dev}`"
+                  >
+                    +{{ row.devExtraCount }}
+                  </span>
                 </div>
               </td>
 
               <!-- 3. Columna APROBADOR PR -->
               <td class="px-2 py-2.5 whitespace-nowrap text-center">
-                <div class="inline-flex items-center justify-center gap-1 rounded-md border border-white/10 bg-black/40 px-2 py-0.5 text-slate-300 text-[11px]" :title="row.approver">
-                  <span class="truncate max-w-[110px]">{{ row.approver }}</span>
+                <div
+                  class="inline-flex items-center justify-center gap-1 rounded-md border border-white/10 bg-black/40 px-2 py-0.5 text-slate-300 text-[11px]"
+                  :title="row.approver"
+                >
+                  <span class="truncate max-w-[115px]">{{ row.approverPrimary || row.approver }}</span>
+                  <span
+                    v-if="row.approverExtraCount > 0"
+                    class="rounded-full border border-white/20 bg-white/10 px-1 py-0.2 text-[9px] font-bold text-slate-200"
+                  >
+                    +{{ row.approverExtraCount }}
+                  </span>
                 </div>
               </td>
 
@@ -627,7 +622,7 @@ const rangeEnd = computed(() => {
                 {{ row.complexity }}
               </td>
 
-              <!-- 5. Columna ESTADO (con auditoría de cambio de estado en corte viernes) -->
+              <!-- 5. Columna ESTADO -->
               <td class="px-2 py-2.5 text-center whitespace-nowrap">
                 <div class="inline-flex flex-col items-center gap-0.5">
                   <span
@@ -662,17 +657,19 @@ const rangeEnd = computed(() => {
               </td>
 
               <!-- 9. Columna FECHA QA -->
-              <td class="px-1.5 py-2.5 text-center whitespace-nowrap text-[10.5px]" :class="row.qaDate === 'dd/mm/aaaa' ? 'text-slate-500' : 'text-slate-300'">
+              <td
+                class="px-1.5 py-2.5 text-center whitespace-nowrap text-[10.5px]"
+                :class="row.qaDate === 'dd/mm/aaaa' ? 'text-slate-500' : 'text-slate-300'"
+              >
                 {{ row.qaDate }}
               </td>
 
-              <!-- Columna HIGIENE / RUTA CLICKUP -->
+              <!-- 10. Columna HIGIENE / RUTA CLICKUP -->
               <td class="px-2 py-2.5 text-center whitespace-nowrap">
                 <div class="inline-flex flex-col items-center gap-1">
                   <span
                     v-if="row.isOfficialSprintTask"
                     class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-mono font-bold border border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
-                    title="Tarea oficial dentro del alcance del sprint"
                   >
                     <span>✅ Oficial del Sprint</span>
                   </span>
@@ -694,7 +691,7 @@ const rangeEnd = computed(() => {
                 </div>
               </td>
 
-              <!-- 10. Columna CLICKUP -->
+              <!-- 11. Columna CLICKUP -->
               <td class="px-3 py-2.5 text-right whitespace-nowrap">
                 <a
                   :href="row.clickupUrl"
@@ -702,7 +699,7 @@ const rangeEnd = computed(() => {
                   rel="noopener noreferrer"
                   class="inline-flex items-center gap-1 text-[11px] font-mono text-[#00E5FF] hover:underline hover:text-cyan-200 transition-colors"
                 >
-                  <span>{{ row.taskId ? `#${row.taskId}` : 'https://...' }}</span>
+                  <span>{{ row.taskId ? `#${row.taskId}` : 'Abrir' }}</span>
                   <ExternalLink class="h-3 w-3" />
                 </a>
               </td>
@@ -717,7 +714,7 @@ const rangeEnd = computed(() => {
         </table>
       </div>
 
-      <!-- Pie de Paginación Numérico Homologado -->
+      <!-- Pie de Paginación -->
       <footer class="flex flex-col sm:flex-row items-center justify-between border-t border-white/10 bg-black/40 px-5 py-3.5 text-xs font-mono text-slate-400 gap-4">
         <div class="text-slate-400 shrink-0">
           Mostrando <span class="font-bold text-white">{{ rangeStart }}-{{ rangeEnd }}</span> de <span class="font-bold text-white">{{ filteredRows.length }}</span> filas

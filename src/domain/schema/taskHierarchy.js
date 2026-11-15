@@ -91,7 +91,7 @@ export function normalizeSprintIdentifier(raw) {
   const s = String(raw).trim().toLowerCase()
   const m = s.match(/\bsprint[-_\s]*0*(\d+)\b/i)
   if (m) return `sprint-${m[1]}`
-  return s.replace(/[\[\]"']/g, '').trim()
+  return s.replace(/[\[\]{}"']/g, '').trim()
 }
 
 /**
@@ -161,11 +161,11 @@ export function diagnoseSprintRowScope(row, targetSprintName, taskIndex = null) 
     }
   }
 
-  // 2. Evaluar columna 'Sprints' (#26)
+  // 2. Evaluar columna 'Sprints' (#26) (tolerando corchetes '[', llaves '{' y múltiples sprints por coma)
   const rawSprints = String(row['Sprints'] ?? row.sprints ?? '').trim()
   const tokens = rawSprints
     ? rawSprints
-        .replace(/[\[\]]/g, '')
+        .replace(/[\[\]{}]/g, '')
         .split(/[,;|]/)
         .map((t) => t.trim().replace(/^["']+|["']+$/g, '').trim())
         .filter((t) => Boolean(t) && t.replace(/[-—–_.\s]/g, '') !== '')

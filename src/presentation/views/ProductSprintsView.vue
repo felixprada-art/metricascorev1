@@ -47,6 +47,7 @@ import SprintModal from '../components/SprintModal.vue'
 import SprintParityLabModal from '../components/SprintParityLabModal.vue'
 import AreaAlertModal from '../components/AreaAlertModal.vue'
 import RestrictedActionModal from '../components/RestrictedActionModal.vue'
+import EnvironmentSafetyBadge from '../components/EnvironmentSafetyBadge.vue'
 import { orderPairSoloVisiblesFirst } from '../../utils/sprintParityComparator.js'
 import epicLogo from '@/assets/epic-logo.png'
 
@@ -686,8 +687,8 @@ function navigateToSprintMetrics(sprintId) {
            2. VISTA DE SPRINTS DINÁMICA CON CAPACIDAD DE CREACIÓN
            ==================================================================== -->
       <div v-else class="space-y-6 w-full">
-        <!-- Barra Superior de Migas de Pan Estilo Etiquetas con Glow Azul y Separador / -->
-        <div class="border-b border-white/10 pb-4">
+        <!-- Barra Superior de Migas de Pan Estilo Etiquetas y Badge de Entorno Estático -->
+        <div class="border-b border-white/10 pb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <nav aria-label="Migas de pan" class="flex items-center gap-2 text-xs sm:text-sm font-mono text-slate-300 flex-wrap">
             <RouterLink
               to="/dashboard"
@@ -707,6 +708,9 @@ function navigateToSprintMetrics(sprintId) {
               {{ currentProject.name }}
             </span>
           </nav>
+
+          <!-- Indicador Estático de Seguridad de Entorno -->
+          <EnvironmentSafetyBadge />
         </div>
 
         <!-- CONTENEDOR 1: Encabezado / Identificador Técnico del Producto (Estilo Jira / DevOps) -->
