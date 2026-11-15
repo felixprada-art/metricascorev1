@@ -129,6 +129,7 @@ sistema-de-metricas/
 │   │   │   ├── AreaModal.vue                  # Modal de configuración de células técnicas
 │   │   │   ├── AreaTeamModal.vue              # Modal interactivo de detalle de equipo y personal asignado a la célula
 │   │   │   ├── BaseProtectionConfirmModal.vue # Modal de blindaje y PIN para proteger/desproteger proyectos base
+│   │   │   ├── EnvironmentSafetyBadge.vue     # Badge discreto de entorno (DEV / STAGING) en esquina superior derecha alineado a la separación
 │   │   │   ├── NeonTransitionSpinner.vue      # Spinner de transición bicolor limpio ultrarrápido (400ms) con marca de agua EPIC
 │   │   │   ├── PortfolioModal.vue             # Modal de creación y configuración de proyectos (ID, descripción, estado)
 │   │   │   ├── ProjectStatusConfirmModal.vue  # Modal de confirmación y PIN para pausar o reactivar proyectos
@@ -171,9 +172,18 @@ sistema-de-metricas/
 - **Función**: Puerta única de entrada raíz (`'/'`) con tarjeta ejecutiva Dark Glassmorphism de acceso corporativo exclusivo `@epicapp.io` (libre al 100% de tonos morados y protegida contra fondos blancos de autocompletado `:-webkit-autofill`).
 - **Características**:
   - **Dominio `@epicapp.io` como texto dentro del único campo de Correo Corporativo**: El cursor se ubica automáticamente antes del `@` para escribir p. ej. `felix.prada@epicapp.io` manteniendo el dominio fijo e imborrable, con foco/borde estandarizado en Azul Corporativo EPIC (`#0090FF`).
+  - **Validación Fluida de Minúsculas sin Pérdida de Cursor**: Permite escribir libremente sin saltos intempestivos del cursor hacia el final del campo ante la pulsación de teclas mayúsculas o pegado de texto. Al detectar mayúsculas, el borde cambia a rojo advertencia (`border-red-500/80`) y muestra el mensaje instructivo *"No se admiten letras mayúsculas. Ingrese su correo únicamente en minúsculas."* bloqueando el envío hasta su corrección.
+  - **Acceso Exclusivo por Credenciales Institucionales**: Flujo determinista correo/contraseña sin dependencias de proveedores OAuth externos de terceros.
   - **Identidad Original Verde Lima (`#BBF900`) + Glow Cyan (`#00E5FF`)**: Aplicada en los botones principales (**Iniciar Sesión**, **Registrar Cuenta @epicapp.io** y **Enviar Enlace de Recuperación**), en el acento `EPIC` / `@epicapp.io` de los títulos y en los banners centrados homologados.
   - **Avisos Homologados en Verde Lima (`#BBF900`) y Spam en Minúsculas**: Tanto el registro exitoso como el aviso de correo pendiente de verificar en Iniciar Sesión comparten el mismo contenedor verde centrado con píldora limpia en minúsculas (`verifica también tu carpeta de correo no deseado (spam)`), reservando el rojo para bloqueos administrativos o credenciales erróneas.
   - **UX de recuperación y validación en vivo**: Enlace `¿Olvidaste tu contraseña?` centrado encima del botón **Iniciar Sesión**; en **Registrarse**, checklist interactivo en tiempo real (8+ caracteres, mayúscula y minúscula, número y coincidencia) que ilumina los campos de clave en `#BBF900` al cumplirse.
+
+#### [`components/EnvironmentSafetyBadge.vue`](file:///src/presentation/components/EnvironmentSafetyBadge.vue)
+- **Función**: Indicador visual discreto de seguridad de entorno (`ENTORNO: DEV / STAGING`) que se renderiza condicionalmente en la barra superior únicamente cuando `VITE_APP_ENV !== 'production'`, previniendo la carga accidental de datos de prueba en producción.
+- **Características y Posicionamiento**:
+  - **Ubicación Homologada a la Esquina Superior Derecha**: Posicionado estratégicamente mediante utilidades responsivas (`right-14 sm:right-24 lg:right-36`, `top-7 sm:top-9 lg:top-[42px]`) para encajar en la esquina superior del contenedor principal (`max-w-[1440px]`), descansando con margen holgado justo sobre la línea divisoria horizontal (`border-b border-white/10`) y colineal con la tarjeta de acciones inferior (`Actualizar CSV`).
+  - **Cero Interferencia con Migas de Pan**: Al estar anclado en la esquina derecha superior, deja completamente libre y legible la barra de navegación de migas de pan (*breadcrumbs*), sin riesgo de solapamiento visual en cualquier resolución.
+  - **Identificador de Entorno y Proyecto en Tiempo Real**: Exhibe una píldora oscura con borde ámbar (`#F59E0B`), punto pulsante animado (`animate-ping`), etiqueta normalizada del entorno y el identificador `projectId` de Firebase activo o aviso de modo local.
 
 #### [`views/DashboardView.vue`](file:///src/presentation/views/DashboardView.vue)
 - **Función**: Panel de control principal (Back Office) para la administración y visualización del portafolio técnico y squads.
@@ -1991,6 +2001,20 @@ flowchart TD
 - **Estandarización de Identificación Institucional a Versión `v 1.0.0`**:
   - Firma institucional actualizada a **`Epic Technology Developers, C.A v 1.0.0`** en todos los componentes globales del sistema ([Sidebar.vue](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/Sidebar.vue), [CorporateAuthView.vue](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/CorporateAuthView.vue), [DashboardView.vue](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/DashboardView.vue), [ProductSprintsView.vue](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/ProductSprintsView.vue), [SprintMetricsView.vue](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/SprintMetricsView.vue), [UsersView.vue](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/UsersView.vue)).
   - Sincronización oficial del manifiesto [`package.json`](file:///C:/Users/Felix%20Prada/Downloads/metricascorev1/package.json) a `"version": "1.0.0"`.
+
+---
+
+### 7.44. Homologación Geométrica del Badge de Seguridad de Entorno y Auditoría Técnica de Ingesta CSV
+- **Reubicación y Homologación Geométrica del Badge de Entorno (`EnvironmentSafetyBadge.vue`)**:
+  - Se eliminó el centrado absoluto superior que colisionaba con los enlaces de migas de pan (*breadcrumbs*).
+  - Posicionamiento calibrado y holgado en la esquina superior derecha (`right-14 sm:right-24 lg:right-36`, `top-7 sm:top-9 lg:top-[42px]`).
+  - Alineación colineal sobre la línea de separación horizontal (`border-b border-white/10`) y con el margen de la tarjeta ejecutiva del dashboard (`Actualizar CSV`), asegurando que no se corte ni sobresalga de la grilla en pantallas de cualquier resolución.
+  - Altura y padding homologados (`px-3.5 py-1.5`) para integrarse armónicamente con la botonera de navegación superior.
+- **Auditoría Técnica Exhaustiva del Parseador CSV de Tareas (`AUDITORIA_TECNICA_PARSEADOR_CSV.md`)**:
+  - Ejecución de auditoría de arquitectura e ingesta bajo el marco EGM, inspeccionando las 42 columnas oficiales de ClickUp, expresiones regulares delimitadoras, rollovers multilínea, jerarquías de subtareas y políticas de nulidad estricta.
+  - Clasificación de hallazgos en niveles Blocker, Major y Nit con plan de mitigación preventiva documentado en el directorio de auditorías.
+- **Etiquetado y Respaldo Git Local `prueba-EGM`**:
+  - Creación de la etiqueta de respaldo `prueba-EGM` y rama local `backup/prueba-EGM` para congelar el estado estable del sistema antes de intervenciones estructurales de ingesta.
 
 ---
 
