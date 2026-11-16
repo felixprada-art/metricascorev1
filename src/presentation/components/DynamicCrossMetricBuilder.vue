@@ -338,9 +338,9 @@ const fieldEntryMap = computed(() => {
 const activeClickSlot = ref('primary') // 'primary' | 'secondary' | 'target'
 
 const CLICK_SLOT_OPTIONS = Object.freeze([
-  { key: 'primary', label: '1º Eje Principal (Agrupar por)' },
-  { key: 'secondary', label: '2º Cruce Secundario (2D)' },
-  { key: 'target', label: 'Medida / Fecha Objetivo' }
+  { key: 'primary', label: 'Paso 1: Dimensión Principal' },
+  { key: 'secondary', label: 'Paso 2: Cruzar con' },
+  { key: 'target', label: 'Paso 3: Métrica / Fechas' }
 ])
 
 const CHART_MODALITY_OPTIONS = Object.freeze([
@@ -1079,32 +1079,35 @@ defineExpose({
     <!-- ==================================================================== -->
     <!-- 1. EXPLORADOR VISUAL DE CAMPOS DEL CSV POR GRUPO (`groupedFieldsForUi`) -->
     <!-- ==================================================================== -->
-    <section class="rounded-2xl border border-white/10 bg-[#111827]/95 p-4 sm:p-5 space-y-4 shadow-xl">
-      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/10 pb-3.5">
+    <section class="rounded-2xl border border-slate-800/90 bg-[#0d1322]/95 p-4 sm:p-5 space-y-4 shadow-xl">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800/80 pb-3.5">
         <div class="space-y-1">
           <div class="flex items-center gap-2 flex-wrap">
-            <span class="rounded-md border border-[#22D3EE]/45 bg-[#22D3EE]/12 px-2 py-0.5 text-[10px] font-mono font-black uppercase tracking-wider text-[#22D3EE]">
-              ESQUEMA DINÁMICO CLICKUP
+            <span class="rounded-md border border-cyan-500/45 bg-cyan-950/60 px-2 py-0.5 text-[10px] font-mono font-black uppercase tracking-wider text-cyan-400">
+              CATÁLOGO DE CAMPOS CLICKUP
             </span>
             <span class="text-xs font-mono text-slate-400">
               {{ flatAllFields.length }} columnas disponibles · Formato {{ schemaStore.exportFormat }}
             </span>
             <span
               v-if="!effectiveIsWebSquad"
-              class="rounded-full border border-white/10 bg-[#0B0F17] px-2.5 py-0.5 text-[10px] font-mono text-slate-400"
+              class="rounded-full border border-slate-800 bg-[#070b14] px-2.5 py-0.5 text-[10px] font-mono text-slate-400"
             >
               Horas ocultas fuera de App Web
             </span>
           </div>
           <h3 class="text-sm sm:text-base font-extrabold text-white">
-            1. Selecciona Campos del CSV por Categoría Semántica
+            Explora las Columnas Reales de ClickUp por Categoría
           </h3>
+          <p class="text-xs text-slate-400 leading-relaxed">
+            Selecciona qué paso deseas rellenar a la derecha y haz clic en cualquier campo del CSV para asignarlo al instante.
+          </p>
         </div>
 
         <!-- Selector de Ranura al hacer clic en cualquier píldora de campo -->
-        <div class="flex items-center gap-1.5 flex-wrap rounded-xl border border-white/10 bg-[#0B0F17] p-1">
+        <div class="flex items-center gap-1.5 flex-wrap rounded-xl border border-slate-800 bg-[#070b14] p-1">
           <span class="px-2 text-[10px] font-mono font-bold uppercase text-slate-400">
-            Al hacer clic asignar a:
+            Asignar clic a:
           </span>
           <button
             v-for="slot in CLICK_SLOT_OPTIONS"
@@ -1113,8 +1116,8 @@ defineExpose({
             class="cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-mono font-bold transition-all"
             :class="
               activeClickSlot === slot.key
-                ? 'bg-[#22D3EE] text-[#0B0F17] shadow-[0_0_12px_rgba(34,211,238,0.35)]'
-                : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                ? 'bg-cyan-400 text-slate-950 shadow-[0_0_12px_rgba(34,211,238,0.35)]'
+                : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
             "
             @click="activeClickSlot = slot.key"
           >
@@ -1128,7 +1131,7 @@ defineExpose({
         <article
           v-for="group in visualFieldGroups"
           :key="group.key"
-          class="rounded-xl border bg-[#0B0F17]/90 p-3.5 flex flex-col justify-between gap-3 transition-all duration-200 hover:border-white/25"
+          class="rounded-xl border bg-[#090e1a] p-3.5 flex flex-col justify-between gap-3 transition-all duration-200 hover:border-cyan-500/40"
           :class="group.accentBorder"
         >
           <div class="space-y-2.5">
@@ -1150,7 +1153,7 @@ defineExpose({
                 </div>
               </div>
 
-              <span class="rounded-full border border-white/10 bg-[#111827] px-2 py-0.5 text-[10px] font-mono font-bold text-slate-300 shrink-0">
+              <span class="rounded-full border border-slate-800 bg-[#070b14] px-2 py-0.5 text-[10px] font-mono font-bold text-slate-300 shrink-0">
                 {{ group.fields.length }}
               </span>
             </div>
@@ -1164,10 +1167,10 @@ defineExpose({
                 class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-mono transition-all duration-200 max-w-full"
                 :class="
                   isFieldSelectedInForm(field.columnName)
-                    ? 'border-[#BEF264] bg-[#BEF264]/18 text-white font-extrabold shadow-[0_0_12px_rgba(190,242,100,0.22)]'
+                    ? 'border-lime-400 bg-lime-950/35 text-white font-extrabold shadow-[0_0_12px_rgba(163,230,53,0.2)]'
                     : field.isEmptyInCsv
-                      ? 'border-white/10 bg-[#111827]/60 text-slate-500 hover:border-amber-400/40 hover:text-amber-200'
-                      : 'border-white/15 bg-[#111827] text-slate-200 hover:border-[#22D3EE]/60 hover:text-white'
+                      ? 'border-slate-800/80 bg-[#070b14]/60 text-slate-500 hover:border-amber-500/40 hover:text-amber-200'
+                      : 'border-slate-800 bg-[#070b14] text-slate-200 hover:border-cyan-400/60 hover:text-white'
                 "
                 :title="
                   field.isEmptyInCsv
@@ -1179,14 +1182,14 @@ defineExpose({
                 <span class="truncate max-w-[155px]">{{ field.columnName }}</span>
                 <span
                   v-if="resolveFieldRoleBadge(field.columnName)"
-                  class="rounded bg-[#BEF264] px-1 py-0.2 text-[9px] font-black text-[#0B0F17] shrink-0"
+                  class="rounded bg-lime-400 px-1 py-0.2 text-[9px] font-black text-slate-950 shrink-0"
                 >
                   {{ resolveFieldRoleBadge(field.columnName) }}
                 </span>
                 <span
                   v-else
                   class="text-[9.5px] shrink-0"
-                  :class="field.isEmptyInCsv ? 'text-amber-400/80' : 'text-[#22D3EE]'"
+                  :class="field.isEmptyInCsv ? 'text-amber-400/80' : 'text-cyan-400'"
                 >
                   {{ field.isEmptyInCsv ? '0%' : `${field.fillRatePercent}%` }}
                 </span>
@@ -1196,7 +1199,7 @@ defineExpose({
             <!-- Estado limpio cuando no existen columnas en el grupo (ej. sin Campos Nuevos) -->
             <div
               v-else
-              class="rounded-lg border border-dashed border-white/10 bg-[#111827]/50 px-3 py-2.5 text-[11px] font-mono text-slate-400"
+              class="rounded-lg border border-dashed border-slate-800 bg-[#070b14]/60 px-3 py-2.5 text-[11px] font-mono text-slate-400"
             >
               <template v-if="group.key === UI_FIELD_GROUPS.NEW_CUSTOM">
                 0 columnas personalizadas nuevas en este corte CSV.
@@ -1214,25 +1217,25 @@ defineExpose({
     </section>
 
     <!-- ==================================================================== -->
-    <!-- 2. CONFIGURADOR DEL CRUCE + PREVISUALIZACIÓN EN VIVO (BENTO 2 COLS)   -->
+    <!-- 2. CONFIGURADOR GUIADO PASO A PASO + PREVISUALIZACIÓN EN VIVO         -->
     <!-- ==================================================================== -->
     <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
-      <!-- PANEL IZQUIERDO (5 COLS): CONFIGURACIÓN + BOTONES DE ACCIÓN -->
-      <section class="xl:col-span-5 rounded-2xl border border-white/10 bg-[#111827]/95 p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-xl">
+      <!-- PANEL IZQUIERDO (5 COLS): PASOS 1, 2 Y 3 + ACCIONES -->
+      <section class="xl:col-span-5 rounded-2xl border border-slate-800/90 bg-[#0d1322]/95 p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-xl">
         <div class="space-y-4">
-          <div class="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
+          <div class="flex items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
             <div>
-              <span class="text-[10px] font-mono font-bold uppercase tracking-wider text-[#BEF264]">
-                PASO 2 · PARÁMETROS DE LA RECETA
+              <span class="text-[10px] font-mono font-bold uppercase tracking-wider text-lime-400">
+                DISEÑADOR DE MÉTRICA A MEDIDA
               </span>
               <h3 class="text-sm sm:text-base font-extrabold text-white">
-                Configuración del Cruce y Gráfico
+                Configura tu Cruce en 3 Pasos
               </h3>
             </div>
 
             <button
               type="button"
-              class="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#0B0F17] px-2.5 py-1 text-[11px] font-mono text-slate-300 hover:border-white/25 hover:text-white transition"
+              class="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#070b14] px-2.5 py-1 text-[11px] font-mono text-slate-300 hover:border-cyan-500/50 hover:text-white transition"
               @click="resetBuilderForm"
             >
               <RotateCcw class="h-3 w-3" />
@@ -1240,312 +1243,355 @@ defineExpose({
             </button>
           </div>
 
-          <!-- Nombre de la métrica -->
-          <div class="space-y-1">
-            <label class="block text-[11px] font-mono font-bold text-slate-300">
-              Nombre de la Métrica
-            </label>
-            <input
-              v-model="recipeForm.name"
-              type="text"
-              placeholder="Ej: En Progreso vs En Revisión por Desarrollador"
-              class="w-full rounded-xl border border-white/15 bg-[#0B0F17] px-3 py-2 text-xs sm:text-sm font-semibold text-white placeholder-slate-500 focus:border-[#22D3EE] focus:outline-none"
-              @input="isAutoTitleDirty = true"
-            />
-          </div>
-
-          <!-- Selectores de Eje Principal y Cruce 2D -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div class="space-y-1">
-              <label class="block text-[11px] font-mono font-bold text-slate-300">
-                Eje Principal (Dimensión X)
-              </label>
-              <select
-                v-model="recipeForm.dimensionField"
-                class="w-full cursor-pointer rounded-xl border border-white/15 bg-[#0B0F17] px-3 py-2 text-xs font-mono text-white focus:border-[#22D3EE] focus:outline-none"
-                @change="recipeForm.compareValues = []; maybeSyncAutoTitle(); triggerLivePreview()"
-              >
-                <optgroup
-                  v-for="grp in visualFieldGroups.filter((g) => g.fields.length > 0)"
-                  :key="`opt-p-${grp.key}`"
-                  :label="grp.title"
-                >
-                  <option
-                    v-for="f in grp.fields"
-                    :key="`p-${f.columnName}`"
-                    :value="f.columnName"
-                  >
-                    {{ f.columnName }} ({{ f.fillRatePercent }}%)
-                  </option>
-                </optgroup>
-              </select>
+          <!-- ============================================================ -->
+          <!-- PASO 1: DIMENSIÓN PRINCIPAL                                  -->
+          <!-- ============================================================ -->
+          <div class="rounded-xl border border-slate-800 bg-[#090e1a] p-3.5 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <span class="text-[10px] font-mono font-black uppercase tracking-wider text-cyan-400">
+                  Paso 1: Dimensión Principal
+                </span>
+                <p class="text-[11px] text-slate-400 leading-relaxed">
+                  ¿Sobre qué columna principal quieres agrupar los entregables del Sprint?
+                </p>
+              </div>
+              <span class="rounded-md border border-cyan-500/40 bg-cyan-950/50 px-2 py-0.5 text-[10px] font-mono font-bold text-cyan-300 shrink-0">
+                Eje X
+              </span>
             </div>
 
-            <div class="space-y-1">
-              <label class="block text-[11px] font-mono font-bold text-slate-300">
-                Cruce Secundario 2D (Opcional)
-              </label>
-              <select
-                v-model="recipeForm.secondaryDimensionField"
-                class="w-full cursor-pointer rounded-xl border border-white/15 bg-[#0B0F17] px-3 py-2 text-xs font-mono text-white focus:border-[#22D3EE] focus:outline-none"
-                @change="maybeSyncAutoTitle(); triggerLivePreview()"
-              >
-                <option value="">Sin desglose secundario (1D)</option>
-                <optgroup
-                  v-for="grp in visualFieldGroups.filter((g) => g.fields.length > 0)"
-                  :key="`opt-s-${grp.key}`"
-                  :label="grp.title"
-                >
-                  <option
-                    v-for="f in grp.fields.filter((x) => x.columnName !== recipeForm.dimensionField)"
-                    :key="`s-${f.columnName}`"
-                    :value="f.columnName"
-                  >
-                    {{ f.columnName }}
-                  </option>
-                </optgroup>
-              </select>
-            </div>
-          </div>
-
-          <!-- Operación Matemática y Unidad -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div class="space-y-1">
-              <label class="block text-[11px] font-mono font-bold text-slate-300">
-                Operación / Unidad
-              </label>
-              <select
-                v-model="recipeForm.aggregationType"
-                class="w-full cursor-pointer rounded-xl border border-white/15 bg-[#0B0F17] px-3 py-2 text-xs font-mono text-white focus:border-[#22D3EE] focus:outline-none"
-                @change="maybeSyncAutoTitle(); triggerLivePreview()"
+            <select
+              v-model="recipeForm.dimensionField"
+              class="w-full cursor-pointer rounded-xl border border-slate-800 bg-[#070b14] px-3 py-2 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
+              @change="recipeForm.compareValues = []; maybeSyncAutoTitle(); triggerLivePreview()"
+            >
+              <optgroup
+                v-for="grp in visualFieldGroups.filter((g) => g.fields.length > 0)"
+                :key="`opt-p-${grp.key}`"
+                :label="grp.title"
               >
                 <option
-                  v-for="agg in AGGREGATION_SELECT_OPTIONS"
-                  :key="agg.value"
-                  :value="agg.value"
+                  v-for="f in grp.fields"
+                  :key="`p-${f.columnName}`"
+                  :value="f.columnName"
                 >
-                  {{ agg.label }}
+                  {{ f.columnName }} ({{ f.fillRatePercent }}%)
                 </option>
-              </select>
-            </div>
+              </optgroup>
+            </select>
 
-            <!-- Selector Propio de Tipo de Gráfico: Barras | Área | Torta -->
-            <div class="space-y-1">
-              <label class="block text-[11px] font-mono font-bold text-slate-300">
-                Tipo de Gráfico (Barras | Área | Torta)
-              </label>
-              <div class="grid grid-cols-3 gap-1 rounded-xl border border-white/15 bg-[#0B0F17] p-1">
+            <!-- Comparador Interactivo de Estados / Valores Específicos -->
+            <div
+              v-if="dimensionUniqueValues.length > 0"
+              class="rounded-lg border border-slate-800/80 bg-[#070b14] p-2.5 space-y-2"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[10.5px] font-mono font-bold text-slate-300">
+                  Enfocar valores específicos de <strong class="text-lime-400">{{ recipeForm.dimensionField }}</strong>:
+                </span>
                 <button
-                  v-for="mod in CHART_MODALITY_OPTIONS"
-                  :key="mod.type"
+                  v-if="recipeForm.compareValues.length > 0"
                   type="button"
-                  class="cursor-pointer inline-flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-mono font-bold transition-all"
-                  :class="
-                    recipeForm.preferredChartType === mod.type
-                      ? 'bg-[#22D3EE] text-[#0B0F17] shadow-[0_0_12px_rgba(34,211,238,0.35)]'
-                      : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
-                  "
-                  @click="recipeForm.preferredChartType = mod.type"
+                  class="cursor-pointer text-[10px] font-mono font-bold text-cyan-400 hover:underline"
+                  @click="clearCompareValues"
                 >
-                  <component :is="mod.icon" class="h-3.5 w-3.5" />
-                  <span>{{ mod.label }}</span>
+                  Todos ({{ dimensionUniqueValues.length }})
+                </button>
+              </div>
+
+              <div class="flex items-center gap-1.5 flex-wrap max-h-24 overflow-y-auto custom-builder-scroll">
+                <button
+                  v-for="val in dimensionUniqueValues"
+                  :key="`cmp-${val}`"
+                  type="button"
+                  class="cursor-pointer rounded-full border px-2.5 py-0.5 text-[10.5px] font-mono transition-all"
+                  :class="
+                    recipeForm.compareValues.includes(val)
+                      ? 'border-lime-400 bg-lime-950/50 font-bold text-lime-300'
+                      : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-600 hover:text-white'
+                  "
+                  @click="toggleCompareStateValue(val)"
+                >
+                  {{ val }}
                 </button>
               </div>
             </div>
           </div>
 
-          <!-- Selectores de Fechas cuando la agregación es Diferencia en Días -->
-          <div
-            v-if="recipeForm.aggregationType === AGGREGATION_TYPES.DAYS_DIFF"
-            class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-[#22D3EE]/30 bg-[#0B0F17]/80 p-3"
-          >
-            <div class="space-y-1">
-              <label class="block text-[10.5px] font-mono font-bold text-[#22D3EE]">
-                Fecha Inicial
-              </label>
-              <select
-                v-model="recipeForm.startDateField"
-                class="w-full cursor-pointer rounded-lg border border-white/15 bg-[#111827] px-2.5 py-1.5 text-xs font-mono text-white"
-                @change="maybeSyncAutoTitle(); triggerLivePreview()"
-              >
-                <option
-                  v-for="df in dateFieldEntries"
-                  :key="`sd-${df.columnName}`"
-                  :value="df.columnName"
-                >
-                  {{ df.columnName }}
-                </option>
-              </select>
-            </div>
-
-            <div class="space-y-1">
-              <label class="block text-[10.5px] font-mono font-bold text-[#BEF264]">
-                Fecha Final
-              </label>
-              <select
-                v-model="recipeForm.endDateField"
-                class="w-full cursor-pointer rounded-lg border border-white/15 bg-[#111827] px-2.5 py-1.5 text-xs font-mono text-white"
-                @change="maybeSyncAutoTitle(); triggerLivePreview()"
-              >
-                <option
-                  v-for="df in dateFieldEntries"
-                  :key="`ed-${df.columnName}`"
-                  :value="df.columnName"
-                >
-                  {{ df.columnName }}
-                </option>
-              </select>
-            </div>
-          </div>
-
-          <!-- Selector de Columna Cuantitativa para Suma / Promedio / Mediana -->
-          <div
-            v-if="['avg', 'sum', 'median'].includes(recipeForm.aggregationType)"
-            class="space-y-1 rounded-xl border border-[#22D3EE]/30 bg-[#0B0F17]/80 p-3"
-          >
-            <label class="block text-[10.5px] font-mono font-bold text-[#22D3EE]">
-              Campo Numérico / Tiempo a Calcular
-            </label>
-            <select
-              v-model="recipeForm.metricTargetField"
-              class="w-full cursor-pointer rounded-lg border border-white/15 bg-[#111827] px-2.5 py-1.5 text-xs font-mono text-white"
-              @change="triggerLivePreview()"
-            >
-              <option value="">(Avance Oficial / Peso Complejidad)</option>
-              <option
-                v-for="nf in numericFieldEntries"
-                :key="`nf-${nf.columnName}`"
-                :value="nf.columnName"
-              >
-                {{ nf.columnName }}
-              </option>
-            </select>
-          </div>
-
-          <!-- Comparador Interactivo de Estados / Valores Específicos -->
-          <div
-            v-if="dimensionUniqueValues.length > 0"
-            class="rounded-xl border border-white/10 bg-[#0B0F17]/85 p-3 space-y-2"
-          >
+          <!-- ============================================================ -->
+          <!-- PASO 2: CRUZAR CON (DIMENSIÓN SECUNDARIA + FILTROS)          -->
+          <!-- ============================================================ -->
+          <div class="rounded-xl border border-slate-800 bg-[#090e1a] p-3.5 space-y-3">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[10.5px] font-mono font-bold text-slate-300">
-                Comparar valores específicos de <strong class="text-[#BEF264]">{{ recipeForm.dimensionField }}</strong>:
+              <div>
+                <span class="text-[10px] font-mono font-black uppercase tracking-wider text-lime-400">
+                  Paso 2: Cruzar con
+                </span>
+                <p class="text-[11px] text-slate-400 leading-relaxed">
+                  Opcional: elige una segunda columna para apilar series y acota el universo con filtros.
+                </p>
+              </div>
+              <span class="rounded-md border border-lime-500/40 bg-lime-950/40 px-2 py-0.5 text-[10px] font-mono font-bold text-lime-300 shrink-0">
+                Cruce 2D
               </span>
-              <button
-                v-if="recipeForm.compareValues.length > 0"
-                type="button"
-                class="cursor-pointer text-[10px] font-mono font-bold text-[#22D3EE] hover:underline"
-                @click="clearCompareValues"
-              >
-                Todos ({{ dimensionUniqueValues.length }})
-              </button>
             </div>
 
-            <div class="flex items-center gap-1.5 flex-wrap max-h-28 overflow-y-auto custom-builder-scroll">
-              <button
-                v-for="val in dimensionUniqueValues"
-                :key="`cmp-${val}`"
-                type="button"
-                class="cursor-pointer rounded-full border px-2.5 py-0.5 text-[10.5px] font-mono transition-all"
-                :class="
-                  recipeForm.compareValues.includes(val)
-                    ? 'border-[#BEF264] bg-[#BEF264]/20 font-bold text-[#BEF264]'
-                    : 'border-white/10 bg-[#111827] text-slate-300 hover:border-white/30 hover:text-white'
-                "
-                @click="toggleCompareStateValue(val)"
-              >
-                {{ val }}
-              </button>
-            </div>
-          </div>
-
-          <!-- Filtros Condicionales Adicionales -->
-          <div class="space-y-2">
-            <div class="flex items-center justify-between">
-              <span class="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold text-slate-300">
-                <Filter class="h-3.5 w-3.5 text-[#22D3EE]" />
-                <span>Filtros Condicionales ({{ recipeForm.filterCriteria.length }})</span>
-              </span>
-              <button
-                type="button"
-                class="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-[#22D3EE]/40 bg-[#22D3EE]/10 px-2.5 py-1 text-[10.5px] font-mono font-bold text-[#22D3EE] hover:bg-[#22D3EE]/20 transition"
-                @click="addFilterRow"
-              >
-                <Plus class="h-3 w-3" />
-                <span>Añadir filtro</span>
-              </button>
-            </div>
-
-            <div
-              v-for="(flt, fIdx) in recipeForm.filterCriteria"
-              :key="`flt-${fIdx}`"
-              class="grid grid-cols-12 gap-1.5 items-center rounded-xl border border-white/10 bg-[#0B0F17] p-2"
+            <select
+              v-model="recipeForm.secondaryDimensionField"
+              class="w-full cursor-pointer rounded-xl border border-slate-800 bg-[#070b14] px-3 py-2 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
+              @change="maybeSyncAutoTitle(); triggerLivePreview()"
             >
-              <select
-                v-model="flt.field"
-                class="col-span-4 rounded-lg border border-white/10 bg-[#111827] px-2 py-1 text-[11px] font-mono text-white"
-                @change="triggerLivePreview()"
+              <option value="">Sin desglose secundario (1D)</option>
+              <optgroup
+                v-for="grp in visualFieldGroups.filter((g) => g.fields.length > 0)"
+                :key="`opt-s-${grp.key}`"
+                :label="grp.title"
               >
                 <option
-                  v-for="f in flatAllFields"
-                  :key="`ff-${fIdx}-${f.columnName}`"
+                  v-for="f in grp.fields.filter((x) => x.columnName !== recipeForm.dimensionField)"
+                  :key="`s-${f.columnName}`"
                   :value="f.columnName"
                 >
                   {{ f.columnName }}
                 </option>
-              </select>
+              </optgroup>
+            </select>
 
+            <!-- Filtros Condicionales Adicionales -->
+            <div class="space-y-2 pt-1 border-t border-slate-800/70">
+              <div class="flex items-center justify-between">
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold text-slate-300">
+                  <Filter class="h-3.5 w-3.5 text-cyan-400" />
+                  <span>Filtros Condicionales ({{ recipeForm.filterCriteria.length }})</span>
+                </span>
+                <button
+                  type="button"
+                  class="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-950/40 px-2.5 py-1 text-[10.5px] font-mono font-bold text-cyan-300 hover:bg-cyan-950/70 transition"
+                  @click="addFilterRow"
+                >
+                  <Plus class="h-3 w-3" />
+                  <span>Añadir filtro</span>
+                </button>
+              </div>
+
+              <div
+                v-for="(flt, fIdx) in recipeForm.filterCriteria"
+                :key="`flt-${fIdx}`"
+                class="grid grid-cols-12 gap-1.5 items-center rounded-xl border border-slate-800 bg-[#070b14] p-2"
+              >
+                <select
+                  v-model="flt.field"
+                  class="col-span-4 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-mono text-white"
+                  @change="triggerLivePreview()"
+                >
+                  <option
+                    v-for="f in flatAllFields"
+                    :key="`ff-${fIdx}-${f.columnName}`"
+                    :value="f.columnName"
+                  >
+                    {{ f.columnName }}
+                  </option>
+                </select>
+
+                <select
+                  v-model="flt.operator"
+                  class="col-span-4 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-mono text-white"
+                  @change="triggerLivePreview()"
+                >
+                  <option
+                    v-for="op in FILTER_OPERATOR_OPTIONS"
+                    :key="`fo-${fIdx}-${op.value}`"
+                    :value="op.value"
+                  >
+                    {{ op.label }}
+                  </option>
+                </select>
+
+                <input
+                  v-if="!['is_empty', 'is_not_empty'].includes(flt.operator)"
+                  v-model="flt.value"
+                  type="text"
+                  placeholder="Valor..."
+                  class="col-span-3 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-mono text-white placeholder-slate-500"
+                  @change="triggerLivePreview()"
+                />
+                <span v-else class="col-span-3 text-center text-[10px] font-mono text-slate-500">
+                  Automático
+                </span>
+
+                <button
+                  type="button"
+                  class="col-span-1 cursor-pointer inline-flex items-center justify-center rounded-lg p-1 text-rose-400 hover:bg-rose-500/15"
+                  title="Quitar filtro"
+                  @click="removeFilterRow(fIdx)"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- ============================================================ -->
+          <!-- PASO 3: MÉTRICA A CALCULAR                                   -->
+          <!-- ============================================================ -->
+          <div class="rounded-xl border border-slate-800 bg-[#090e1a] p-3.5 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <span class="text-[10px] font-mono font-black uppercase tracking-wider text-amber-400">
+                  Paso 3: Métrica a Calcular
+                </span>
+                <p class="text-[11px] text-slate-400 leading-relaxed">
+                  Define qué valor calcular, cómo graficarlo y el título ejecutivo del indicador.
+                </p>
+              </div>
+              <span class="rounded-md border border-amber-500/40 bg-amber-950/40 px-2 py-0.5 text-[10px] font-mono font-bold text-amber-300 shrink-0">
+                Fórmula &amp; Vista
+              </span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="space-y-1">
+                <label class="block text-[11px] font-mono font-bold text-slate-300">
+                  Operación / Unidad
+                </label>
+                <select
+                  v-model="recipeForm.aggregationType"
+                  class="w-full cursor-pointer rounded-xl border border-slate-800 bg-[#070b14] px-3 py-2 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
+                  @change="maybeSyncAutoTitle(); triggerLivePreview()"
+                >
+                  <option
+                    v-for="agg in AGGREGATION_SELECT_OPTIONS"
+                    :key="agg.value"
+                    :value="agg.value"
+                  >
+                    {{ agg.label }}
+                  </option>
+                </select>
+              </div>
+
+              <!-- Selector Propio de Tipo de Gráfico: Barras | Área | Torta -->
+              <div class="space-y-1">
+                <label class="block text-[11px] font-mono font-bold text-slate-300">
+                  Visualización (Barras | Área | Torta)
+                </label>
+                <div class="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-[#070b14] p-1">
+                  <button
+                    v-for="mod in CHART_MODALITY_OPTIONS"
+                    :key="mod.type"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-mono font-bold transition-all"
+                    :class="
+                      recipeForm.preferredChartType === mod.type
+                        ? 'bg-cyan-400 text-slate-950 shadow-[0_0_12px_rgba(34,211,238,0.35)]'
+                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
+                    "
+                    @click="recipeForm.preferredChartType = mod.type"
+                  >
+                    <component :is="mod.icon" class="h-3.5 w-3.5" />
+                    <span>{{ mod.label }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Selectores de Fechas cuando la agregación es Diferencia en Días -->
+            <div
+              v-if="recipeForm.aggregationType === AGGREGATION_TYPES.DAYS_DIFF"
+              class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-cyan-500/35 bg-[#070b14] p-3"
+            >
+              <div class="space-y-1">
+                <label class="block text-[10.5px] font-mono font-bold text-cyan-400">
+                  Fecha Inicial
+                </label>
+                <select
+                  v-model="recipeForm.startDateField"
+                  class="w-full cursor-pointer rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                  @change="maybeSyncAutoTitle(); triggerLivePreview()"
+                >
+                  <option
+                    v-for="df in dateFieldEntries"
+                    :key="`sd-${df.columnName}`"
+                    :value="df.columnName"
+                  >
+                    {{ df.columnName }}
+                  </option>
+                </select>
+              </div>
+
+              <div class="space-y-1">
+                <label class="block text-[10.5px] font-mono font-bold text-lime-400">
+                  Fecha Final
+                </label>
+                <select
+                  v-model="recipeForm.endDateField"
+                  class="w-full cursor-pointer rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                  @change="maybeSyncAutoTitle(); triggerLivePreview()"
+                >
+                  <option
+                    v-for="df in dateFieldEntries"
+                    :key="`ed-${df.columnName}`"
+                    :value="df.columnName"
+                  >
+                    {{ df.columnName }}
+                  </option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Selector de Columna Cuantitativa para Suma / Promedio / Mediana -->
+            <div
+              v-if="['avg', 'sum', 'median'].includes(recipeForm.aggregationType)"
+              class="space-y-1 rounded-xl border border-cyan-500/35 bg-[#070b14] p-3"
+            >
+              <label class="block text-[10.5px] font-mono font-bold text-cyan-400">
+                Campo Numérico / Tiempo a Calcular
+              </label>
               <select
-                v-model="flt.operator"
-                class="col-span-4 rounded-lg border border-white/10 bg-[#111827] px-2 py-1 text-[11px] font-mono text-white"
+                v-model="recipeForm.metricTargetField"
+                class="w-full cursor-pointer rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
                 @change="triggerLivePreview()"
               >
+                <option value="">(Avance Oficial / Peso Complejidad)</option>
                 <option
-                  v-for="op in FILTER_OPERATOR_OPTIONS"
-                  :key="`fo-${fIdx}-${op.value}`"
-                  :value="op.value"
+                  v-for="nf in numericFieldEntries"
+                  :key="`nf-${nf.columnName}`"
+                  :value="nf.columnName"
                 >
-                  {{ op.label }}
+                  {{ nf.columnName }}
                 </option>
               </select>
+            </div>
 
+            <!-- Nombre de la métrica -->
+            <div class="space-y-1">
+              <label class="block text-[11px] font-mono font-bold text-slate-300">
+                Título Ejecutivo de la Métrica
+              </label>
               <input
-                v-if="!['is_empty', 'is_not_empty'].includes(flt.operator)"
-                v-model="flt.value"
+                v-model="recipeForm.name"
                 type="text"
-                placeholder="Valor..."
-                class="col-span-3 rounded-lg border border-white/10 bg-[#111827] px-2 py-1 text-[11px] font-mono text-white placeholder-slate-500"
-                @change="triggerLivePreview()"
+                placeholder="Ej: En Progreso vs En Revisión por Desarrollador"
+                class="w-full rounded-xl border border-slate-800 bg-[#070b14] px-3 py-2 text-xs sm:text-sm font-semibold text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                @input="isAutoTitleDirty = true"
               />
-              <span v-else class="col-span-3 text-center text-[10px] font-mono text-slate-500">
-                Automático
-              </span>
-
-              <button
-                type="button"
-                class="col-span-1 cursor-pointer inline-flex items-center justify-center rounded-lg p-1 text-rose-400 hover:bg-rose-500/15"
-                title="Quitar filtro"
-                @click="removeFilterRow(fIdx)"
-              >
-                <Trash2 class="h-3.5 w-3.5" />
-              </button>
             </div>
           </div>
         </div>
 
         <!-- BOTONES PRIMARIOS OFICIALES -->
-        <div class="space-y-2.5 pt-3 border-t border-white/10">
+        <div class="space-y-2.5 pt-3 border-t border-slate-800/80">
           <div
             v-if="builderFeedback.text"
             class="rounded-xl border px-3 py-2 text-xs font-mono flex items-center gap-2"
             :class="
               builderFeedback.type === 'error'
-                ? 'border-rose-500/45 bg-rose-500/12 text-rose-200'
-                : 'border-[#BEF264]/45 bg-[#BEF264]/12 text-[#BEF264]'
+                ? 'border-rose-500/45 bg-rose-950/35 text-rose-200'
+                : 'border-lime-400/45 bg-lime-950/35 text-lime-300'
             "
           >
             <AlertTriangle v-if="builderFeedback.type === 'error'" class="h-4 w-4 shrink-0 text-rose-400" />
-            <CheckCircle2 v-else class="h-4 w-4 shrink-0 text-[#BEF264]" />
+            <CheckCircle2 v-else class="h-4 w-4 shrink-0 text-lime-400" />
             <span>{{ builderFeedback.text }}</span>
           </div>
 
@@ -1553,7 +1599,7 @@ defineExpose({
             <button
               type="button"
               :disabled="Boolean(savingMode)"
-              class="cursor-pointer inline-flex items-center justify-center gap-2 rounded-xl bg-[#BEF264] px-4 py-2.5 text-xs font-mono font-black text-[#0B0F17] shadow-[0_0_20px_rgba(190,242,100,0.3)] transition-all hover:bg-[#d2f97e] hover:shadow-[0_0_26px_rgba(190,242,100,0.5)] active:scale-[0.99] disabled:opacity-50"
+              class="cursor-pointer inline-flex items-center justify-center gap-2 rounded-xl bg-lime-400 hover:bg-lime-300 px-4 py-2.5 text-xs font-mono font-black text-slate-950 shadow-lg shadow-lime-400/20 transition-all active:scale-[0.99] disabled:opacity-50"
               @click="handleSaveMetric(false)"
             >
               <Loader2 v-if="savingMode === 'sprint'" class="h-4 w-4 animate-spin" />
@@ -1564,7 +1610,7 @@ defineExpose({
             <button
               type="button"
               :disabled="Boolean(savingMode)"
-              class="cursor-pointer inline-flex items-center justify-center gap-2 rounded-xl border border-[#22D3EE]/65 bg-[#22D3EE]/15 px-4 py-2.5 text-xs font-mono font-extrabold text-[#22D3EE] shadow-[0_0_18px_rgba(34,211,238,0.2)] transition-all hover:bg-[#22D3EE]/25 hover:text-white active:scale-[0.99] disabled:opacity-50"
+              class="cursor-pointer inline-flex items-center justify-center gap-2 rounded-xl border border-cyan-400/60 bg-cyan-950/50 px-4 py-2.5 text-xs font-mono font-extrabold text-cyan-300 shadow-[0_0_16px_rgba(34,211,238,0.18)] transition-all hover:bg-cyan-500/25 hover:text-white active:scale-[0.99] disabled:opacity-50"
               @click="handleSaveMetric(true)"
             >
               <Loader2 v-if="savingMode === 'global'" class="h-4 w-4 animate-spin" />
@@ -1576,16 +1622,16 @@ defineExpose({
       </section>
 
       <!-- PANEL DERECHO (7 COLS): LIENZO DE PREVISUALIZACIÓN EN VIVO + TRAZABILIDAD -->
-      <section class="xl:col-span-7 rounded-2xl border border-white/10 bg-[#111827]/95 p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-xl">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-3.5">
+      <section class="xl:col-span-7 rounded-2xl border border-slate-800/90 bg-[#0d1322]/95 p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-xl">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-3.5">
           <div class="space-y-0.5 min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="rounded-md border border-[#22D3EE]/45 bg-[#22D3EE]/12 px-2 py-0.5 text-[10px] font-mono font-black text-[#22D3EE]">
+              <span class="rounded-md border border-cyan-500/45 bg-cyan-950/60 px-2 py-0.5 text-[10px] font-mono font-black text-cyan-400">
                 VISTA PREVIA EN VIVO · WEB WORKER
               </span>
               <span
                 v-if="previewResult"
-                class="rounded-full border border-white/10 bg-[#0B0F17] px-2.5 py-0.5 text-[10.5px] font-mono text-slate-300"
+                class="rounded-full border border-slate-800 bg-[#070b14] px-2.5 py-0.5 text-[10.5px] font-mono text-slate-300"
               >
                 {{ previewResult.matchedCount }} tareas coincidentes
               </span>
@@ -1597,7 +1643,7 @@ defineExpose({
 
           <div class="flex items-center gap-3 shrink-0">
             <div v-if="previewResult" class="text-right">
-              <div class="font-mono text-2xl font-black text-[#BEF264] leading-none">
+              <div class="font-mono text-2xl font-black text-lime-400 leading-none">
                 {{ previewResult.summaryValue }}
               </div>
               <div class="text-[10px] font-mono text-slate-400 mt-0.5">
@@ -1608,18 +1654,18 @@ defineExpose({
             <button
               type="button"
               :disabled="isPreviewLoading"
-              class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#0B0F17] px-3 py-2 text-xs font-mono font-bold text-slate-200 hover:border-[#22D3EE] hover:text-[#22D3EE] transition"
+              class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#070b14] px-3 py-2 text-xs font-mono font-bold text-slate-200 hover:border-cyan-400 hover:text-cyan-300 transition"
               @click="triggerLivePreview"
             >
-              <Loader2 v-if="isPreviewLoading" class="h-3.5 w-3.5 animate-spin text-[#22D3EE]" />
-              <Play v-else class="h-3.5 w-3.5 text-[#22D3EE]" />
+              <Loader2 v-if="isPreviewLoading" class="h-3.5 w-3.5 animate-spin text-cyan-400" />
+              <Play v-else class="h-3.5 w-3.5 text-cyan-400" />
               <span>Recalcular</span>
             </button>
           </div>
         </div>
 
         <!-- Gráfico Interactivo ApexCharts -->
-        <div class="flex-1 min-h-[290px] flex flex-col justify-center">
+        <div class="flex-1 min-h-[290px] flex flex-col justify-center bg-[#070b14] border border-slate-800/80 rounded-xl p-3">
           <div v-if="previewChartRenderModel.hasData" class="space-y-3">
             <apexchart
               :key="`dyn-prev-${previewChartRenderModel.apexType}-${activeThemeKey}`"
@@ -1633,7 +1679,7 @@ defineExpose({
             <!-- Leyenda Inferior con Sombreado Tipo Filtro (100% activa vs 25% resto) -->
             <div
               v-if="previewChartRenderModel.legendItems.length > 0"
-              class="flex items-center justify-between gap-2 flex-wrap rounded-xl border border-white/10 bg-[#0B0F17]/80 px-3 py-2"
+              class="flex items-center justify-between gap-2 flex-wrap rounded-xl border border-slate-800 bg-[#090e1a] px-3 py-2"
             >
               <div class="flex items-center gap-1.5 flex-wrap">
                 <button
@@ -1643,8 +1689,8 @@ defineExpose({
                   class="cursor-pointer inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-mono transition-all duration-200"
                   :class="
                     !activeLegendHighlight || activeLegendHighlight === leg.label
-                      ? 'border-white/20 bg-[#111827] text-white font-bold opacity-100'
-                      : 'border-white/5 bg-[#111827]/40 text-slate-400 opacity-45'
+                      ? 'border-slate-600 bg-slate-900 text-white font-bold opacity-100'
+                      : 'border-slate-800 bg-slate-950/40 text-slate-400 opacity-45'
                   "
                   @click="toggleLegendFilter(leg.label)"
                 >
@@ -1659,7 +1705,7 @@ defineExpose({
               <button
                 v-if="activeLegendHighlight"
                 type="button"
-                class="cursor-pointer text-[10px] font-mono font-bold text-[#22D3EE] hover:underline"
+                class="cursor-pointer text-[10px] font-mono font-bold text-cyan-400 hover:underline"
                 @click="activeLegendHighlight = null"
               >
                 Restaurar 100%
@@ -1669,7 +1715,7 @@ defineExpose({
 
           <div
             v-else
-            class="rounded-2xl border border-dashed border-white/10 bg-[#0B0F17]/70 py-14 px-4 text-center space-y-2"
+            class="rounded-xl border border-dashed border-slate-800 bg-slate-950/50 py-14 px-4 text-center space-y-2"
           >
             <p class="text-xs sm:text-sm font-mono text-slate-300 font-bold">
               {{
@@ -1687,7 +1733,7 @@ defineExpose({
         <!-- Muestra Auditable de Tareas ClickUp Coincidentes -->
         <div
           v-if="previewResult?.matchedClickUpTasks?.length"
-          class="rounded-xl border border-white/10 bg-[#0B0F17]/90 p-3 space-y-2"
+          class="rounded-xl border border-slate-800 bg-[#090e1a] p-3 space-y-2"
         >
           <div class="flex items-center justify-between text-[10.5px] font-mono text-slate-400">
             <span>Trazabilidad directa en ClickUp (muestra de tareas medidas):</span>
@@ -1701,10 +1747,10 @@ defineExpose({
               :href="task.clickupUrl"
               target="_blank"
               rel="noopener noreferrer"
-              class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#111827] px-2.5 py-1 text-[10.5px] font-mono text-slate-200 hover:border-[#22D3EE]/60 hover:text-[#22D3EE] transition max-w-[230px]"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#070b14] px-2.5 py-1 text-[10.5px] font-mono text-slate-200 hover:border-cyan-500/60 hover:text-cyan-300 transition max-w-[230px]"
               :title="`${task.taskName} (${task.status})`"
             >
-              <span class="font-bold text-[#22D3EE] shrink-0">#{{ task.taskId }}</span>
+              <span class="font-bold text-cyan-400 shrink-0">#{{ task.taskId }}</span>
               <span class="truncate">{{ task.taskName }}</span>
               <ExternalLink class="h-3 w-3 shrink-0 opacity-75" />
             </a>
@@ -1718,11 +1764,11 @@ defineExpose({
     <!-- ==================================================================== -->
     <section
       v-if="metricsStore.evaluatedCustomMetrics?.length"
-      class="rounded-2xl border border-white/10 bg-[#111827]/95 p-4 sm:p-5 space-y-4 shadow-xl"
+      class="rounded-2xl border border-slate-800/90 bg-[#0d1322]/95 p-4 sm:p-5 space-y-4 shadow-xl"
     >
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
         <div>
-          <span class="text-[10px] font-mono font-bold uppercase tracking-wider text-[#BEF264]">
+          <span class="text-[10px] font-mono font-bold uppercase tracking-wider text-lime-400">
             MÉTRICAS ACTIVAS DEL SPRINT
           </span>
           <h3 class="text-sm sm:text-base font-extrabold text-white">
@@ -1732,7 +1778,7 @@ defineExpose({
 
         <button
           type="button"
-          class="cursor-pointer self-start sm:self-center inline-flex items-center gap-1.5 rounded-xl border border-[#BEF264]/50 bg-[#BEF264]/12 px-3 py-1.5 text-xs font-mono font-bold text-[#BEF264] hover:bg-[#BEF264]/20 transition"
+          class="cursor-pointer self-start sm:self-center inline-flex items-center gap-1.5 rounded-xl border border-lime-400/50 bg-lime-950/40 px-3 py-1.5 text-xs font-mono font-bold text-lime-300 hover:bg-lime-950/70 transition"
           @click="emit('switch-to-bento')"
         >
           <span>Ver pintadas en el Panel Bento 7 KPIs →</span>
@@ -1743,7 +1789,7 @@ defineExpose({
         <article
           v-for="card in paintedCustomMetricCards"
           :key="card.metric.recipeId"
-          class="rounded-2xl border border-white/10 bg-[#0B0F17] p-4 flex flex-col justify-between gap-3 transition-all duration-300 ease-out hover:border-[#22D3EE]/45"
+          class="rounded-2xl border border-slate-800/90 bg-[#090e1a] p-4 flex flex-col justify-between gap-3 transition-all duration-300 ease-out hover:border-cyan-500/45"
         >
           <!-- Encabezado de tarjeta pintada -->
           <div class="flex items-start justify-between gap-2">
@@ -1753,13 +1799,13 @@ defineExpose({
                   class="rounded-full px-2 py-0.5 text-[9.5px] font-mono font-bold border"
                   :class="
                     card.metric.isPinnedGlobal
-                      ? 'border-[#BEF264]/50 bg-[#BEF264]/15 text-[#BEF264]'
-                      : 'border-[#22D3EE]/40 bg-[#22D3EE]/12 text-[#22D3EE]'
+                      ? 'border-lime-400/50 bg-lime-950/40 text-lime-300'
+                      : 'border-cyan-500/40 bg-cyan-950/50 text-cyan-300'
                   "
                 >
                   {{ card.metric.isPinnedGlobal ? '📌 GLOBAL MULTI-SPRINT' : 'SPRINT ACTUAL' }}
                 </span>
-                <span class="rounded border border-white/10 bg-[#111827] px-1.5 py-0.5 text-[9.5px] font-mono text-slate-400">
+                <span class="rounded border border-slate-800 bg-[#070b14] px-1.5 py-0.5 text-[9.5px] font-mono text-slate-400">
                   {{ card.metric.dimensionField }}{{ card.metric.secondaryDimensionField ? ` × ${card.metric.secondaryDimensionField}` : '' }}
                 </span>
               </div>
@@ -1772,17 +1818,17 @@ defineExpose({
             <div class="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                class="cursor-pointer rounded-lg border border-white/15 bg-white/[0.04] p-1.5 text-slate-300 hover:border-[#BEF264]/50 hover:text-[#BEF264] transition"
+                class="cursor-pointer rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-300 hover:border-lime-400/50 hover:text-lime-300 transition"
                 :title="card.metric.isPinnedGlobal ? 'Convertir en local del Sprint' : 'Fijar como Métrica Global'"
                 @click="metricsStore.togglePinGlobalRecipe(card.metric.recipeId, sprintId)"
               >
-                <PinOff v-if="card.metric.isPinnedGlobal" class="h-3.5 w-3.5 text-[#BEF264]" />
+                <PinOff v-if="card.metric.isPinnedGlobal" class="h-3.5 w-3.5 text-lime-400" />
                 <Pin v-else class="h-3.5 w-3.5" />
               </button>
 
               <button
                 type="button"
-                class="cursor-pointer rounded-lg border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20 transition"
+                class="cursor-pointer rounded-lg border border-rose-500/30 bg-rose-950/40 p-1.5 text-rose-300 hover:bg-rose-950/70 transition"
                 title="Eliminar métrica"
                 @click="metricsStore.removeCustomRecipe(card.metric.recipeId, sprintId)"
               >
@@ -1792,9 +1838,9 @@ defineExpose({
           </div>
 
           <!-- KPI Resumen + Selector propio Barras | Área | Torta por tarjeta -->
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/5">
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
             <div class="flex items-baseline gap-1.5">
-              <span class="font-mono text-2xl font-black text-[#BEF264]">
+              <span class="font-mono text-2xl font-black text-lime-400">
                 {{ card.metric.summaryValue }}
               </span>
               <span class="text-xs font-mono text-slate-400">
@@ -1805,7 +1851,7 @@ defineExpose({
               </span>
             </div>
 
-            <div class="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-[#111827] p-0.5">
+            <div class="inline-flex items-center gap-1 rounded-xl border border-slate-800 bg-[#070b14] p-0.5">
               <button
                 v-for="mod in CHART_MODALITY_OPTIONS"
                 :key="`${card.metric.recipeId}-${mod.type}`"
@@ -1813,7 +1859,7 @@ defineExpose({
                 class="cursor-pointer inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-mono font-bold transition"
                 :class="
                   card.mode === mod.type
-                    ? 'bg-[#22D3EE]/20 text-[#22D3EE] border border-[#22D3EE]/50 shadow-[0_0_10px_rgba(34,211,238,0.2)]'
+                    ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/50 shadow-[0_0_10px_rgba(34,211,238,0.2)]'
                     : 'text-slate-400 hover:text-slate-200 border border-transparent'
                 "
                 @click="setPaintedCardMode(card.metric.recipeId, mod.type)"
@@ -1825,7 +1871,7 @@ defineExpose({
           </div>
 
           <!-- Lienzo ApexCharts con Glow Neón y Sombreado Filtro -->
-          <div class="dynamic-builder-chart rounded-xl border border-white/5 bg-[#111827]/70 p-2">
+          <div class="dynamic-builder-chart rounded-xl border border-slate-800/80 bg-[#070b14] p-2">
             <apexchart
               v-if="card.chartModel.hasData"
               height="215"
@@ -1850,10 +1896,10 @@ defineExpose({
               v-for="leg in card.chartModel.legendItems.slice(0, 8)"
               :key="`${card.metric.recipeId}-leg-${leg.label}`"
               type="button"
-              class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#111827] px-2 py-0.5 text-[10px] font-mono transition-opacity duration-200"
+              class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#070b14] px-2 py-0.5 text-[10px] font-mono transition-opacity duration-200"
               :class="
                 !card.highlightedLabel || card.highlightedLabel === leg.label
-                  ? 'opacity-100 border-white/20 text-slate-100'
+                  ? 'opacity-100 border-slate-600 text-slate-100'
                   : 'opacity-35 text-slate-400'
               "
               @click="togglePaintedCardLegend(card.metric.recipeId, leg.label)"

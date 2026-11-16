@@ -1135,32 +1135,32 @@ const modalFilteredDeliverables = computed(() => {
 
 <template>
   <section class="space-y-5">
-    <!-- Encabezado de la Sección -->
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between border-b border-white/5 pb-3 gap-2">
-      <div class="flex items-center gap-2.5">
-        <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+    <!-- Nivel 1 — Encabezado de la Sección con Propósito Gerencial -->
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-800/80 pb-3.5 gap-3">
+      <div class="flex items-start gap-3">
+        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-cyan-950/70 text-cyan-400 border border-cyan-800/60 mt-0.5">
           <Users class="h-4 w-4" />
         </span>
         <div>
-          <h3 class="text-sm font-bold uppercase tracking-wider text-white">
-            Carga de Trabajo por Desarrollador
+          <h3 class="text-sm sm:text-base font-extrabold tracking-tight text-white">
+            Carga Operativa y Avance Individual por Desarrollador
           </h3>
-          <p class="text-[11px] font-mono text-slate-400">
-            100% data real del CSV · Escala oficial ponderada · Orden descendente por carga ("Sin responsable" al final)
+          <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
+            ¿Cómo se distribuyen las tareas entre los integrantes activos y qué avance real ponderado alcanza cada persona?
           </p>
         </div>
       </div>
 
-      <div class="flex items-center gap-2 text-xs font-mono text-slate-400">
+      <div class="flex items-center gap-2 text-xs font-mono text-slate-400 shrink-0">
         <button
           v-if="excludedDevelopersList.length > 0"
           type="button"
-          class="cursor-pointer px-2.5 py-1 rounded-full border border-amber-400/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 font-bold"
+          class="cursor-pointer px-2.5 py-1 rounded-full border border-amber-500/45 bg-amber-950/30 text-amber-300 hover:bg-amber-950/60 font-bold transition"
           @click="isManageExcludedModalOpen = true"
         >
           {{ excludedDevelopersList.length }} desvinculado(s)
         </button>
-        <span class="px-2.5 py-1 rounded-full border border-white/10 bg-white/5 text-slate-300">
+        <span class="px-3 py-1 rounded-full border border-slate-800 bg-slate-900/90 text-slate-300">
           {{ developers.length }} integrantes
         </span>
       </div>
@@ -1168,28 +1168,28 @@ const modalFilteredDeliverables = computed(() => {
 
     <div
       v-if="developers.length === 0"
-      class="rounded-2xl border border-white/10 bg-[#161820]/80 p-8 text-center text-xs font-mono text-slate-400"
+      class="rounded-2xl border border-slate-800 bg-[#0d1322]/90 p-8 text-center text-xs font-mono text-slate-400"
     >
       Sin desarrolladores vinculados a este Sprint. Asigna usuarios desde el módulo de Usuarios o sube el CSV del Sprint para calcular la Carga de Trabajo por Desarrollador.
     </div>
 
-    <!-- GRID DE TARJETAS -->
-    <div v-else class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
+    <!-- GRID DE TARJETAS ESTILO STITCH -->
+    <div v-else class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
       <!-- TARJETA 1 (TOP-LEFT): GRÁFICO "Carga de trabajo" -->
       <article
-        class="col-span-1 sm:col-span-2 md:col-span-3 lg:col-span-4 xl:col-span-4 rounded-2xl border border-white/10 bg-[#171a22]/95 p-4 sm:p-5 flex flex-col justify-between shadow-xl backdrop-blur-xl transition hover:border-white/20 select-none min-h-[300px]"
+        class="col-span-1 sm:col-span-2 md:col-span-3 lg:col-span-4 xl:col-span-4 rounded-2xl border border-slate-800/90 bg-[#0d1322]/95 p-5 flex flex-col justify-between shadow-xl backdrop-blur-xl transition hover:border-cyan-500/40 select-none min-h-[300px]"
       >
         <div>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h4 class="text-base sm:text-lg font-bold text-white tracking-tight">
-              Carga de Trabajo por Desarrollador
+              Distribución de Carga Operativa por Desarrollador
             </h4>
-            <span class="text-[10px] font-mono px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-semibold">
-              Distribución de Carga (%)
+            <span class="text-[10px] font-mono px-2.5 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-950/50 text-emerald-300 font-semibold">
+              % Participación sobre Equipo
             </span>
           </div>
-          <p class="text-[11px] font-mono text-slate-400 mt-1">
-            Mide la distribución de carga operativa del sprint por desarrollador (ordenada de mayor a menor volumen de ítems asignados).
+          <p class="text-xs text-slate-400 leading-relaxed mt-1">
+            Mide qué porcentaje de los entregables asignados concentra cada desarrollador, aislando al final las tareas sin responsable asignado.
           </p>
         </div>
 
@@ -1202,7 +1202,7 @@ const modalFilteredDeliverables = computed(() => {
             @click="openDevModal(dev)"
             @keydown.enter="openDevModal(dev)"
             class="flex flex-col items-center h-full gap-2 cursor-pointer group/bar relative flex-1"
-            :class="isAlertDev(dev) ? 'max-w-[92px] ml-1 border-l border-dashed border-amber-500/30 pl-4' : 'max-w-[56px]'"
+            :class="isAlertDev(dev) ? 'max-w-[92px] ml-1 border-l border-dashed border-amber-500/35 pl-4' : 'max-w-[56px]'"
           >
             <div class="relative flex-1 w-full min-h-0 mt-10">
               <div
@@ -1211,7 +1211,7 @@ const modalFilteredDeliverables = computed(() => {
                 :style="{ bottom: `calc(${barHeightPct(dev)}% + 6px)` }"
               >
                 <span
-                  class="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 px-1.5 py-1 text-xs sm:text-sm font-bold tabular-nums text-amber-400 shadow-[0_0_10px_rgba(245,158,11,0.2)]"
+                  class="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-950/60 px-1.5 py-1 text-xs sm:text-sm font-bold tabular-nums text-amber-300 shadow-[0_0_10px_rgba(245,158,11,0.2)]"
                 >
                   <AlertTriangle class="h-3 w-3 sm:h-3.5 sm:w-3.5" />
                   {{ dev.totalDeliverables }}
@@ -1225,7 +1225,7 @@ const modalFilteredDeliverables = computed(() => {
               >
                 <span
                   class="text-[10px] sm:text-[11px] font-mono font-bold transition-colors"
-                  :class="(dev?.workloadSharePct || 0) > 0 ? 'text-emerald-400 group-hover/bar:text-emerald-300' : 'text-slate-500'"
+                  :class="(dev?.workloadSharePct || 0) > 0 ? 'text-cyan-400 group-hover/bar:text-cyan-300' : 'text-slate-500'"
                 >
                   {{ dev?.workloadSharePct || 0 }}%
                 </span>
@@ -1236,13 +1236,13 @@ const modalFilteredDeliverables = computed(() => {
                 :class="
                   isAlertDev(dev)
                     ? 'bg-amber-500/15 border border-dashed border-amber-400/60 group-hover/bar:ring-amber-400/50'
-                    : 'bg-[#323642] group-hover/bar:ring-emerald-400/50'
+                    : 'bg-slate-800 group-hover/bar:ring-cyan-400/50'
                 "
                 :style="{ height: `${barHeightPct(dev)}%` }"
               >
                 <div
                   v-if="!isAlertDev(dev)"
-                  class="w-full bg-[#22C55E] rounded-full transition-all duration-500"
+                  class="w-full bg-gradient-to-t from-cyan-500 to-emerald-400 rounded-full transition-all duration-500"
                   :style="{ height: `${dev.workloadBarFillPct}%` }"
                 />
               </div>
@@ -1252,7 +1252,7 @@ const modalFilteredDeliverables = computed(() => {
               class="h-7 w-7 sm:h-8 sm:w-8 rounded-full flex items-center justify-center text-xs font-bold font-mono border shrink-0 transition-transform duration-200 group-hover/bar:scale-110 shadow-md relative overflow-hidden"
               :class="
                 isAlertDev(dev)
-                  ? 'bg-amber-500/20 border-amber-400 text-amber-300 shadow-[0_0_12px_rgba(245,158,11,0.35)]'
+                  ? 'bg-amber-950/60 border-amber-400 text-amber-300 shadow-[0_0_12px_rgba(245,158,11,0.35)]'
                   : dev.avatarColor
               "
             >
@@ -1269,9 +1269,9 @@ const modalFilteredDeliverables = computed(() => {
             </div>
 
             <div
-              class="pointer-events-none absolute bottom-full mb-2 hidden group-hover/bar:flex flex-col z-30 w-56 rounded-xl border border-emerald-500/40 bg-[#12151c]/95 p-2.5 shadow-2xl backdrop-blur-xl text-left"
+              class="pointer-events-none absolute bottom-full mb-2 hidden group-hover/bar:flex flex-col z-30 w-56 rounded-xl border border-cyan-500/40 bg-[#070b14]/95 p-2.5 shadow-2xl backdrop-blur-xl text-left"
             >
-              <div class="flex items-center gap-2 border-b border-white/10 pb-1 mb-1">
+              <div class="flex items-center gap-2 border-b border-slate-800 pb-1 mb-1">
                 <div class="h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold border" :class="dev.avatarColor">
                   <Users v-if="dev.isUnassigned" class="h-3 w-3" />
                   <span v-else>{{ dev.initials }}</span>
@@ -1283,8 +1283,8 @@ const modalFilteredDeliverables = computed(() => {
                 <span class="text-white font-bold">{{ dev.totalDeliverables }}</span>
               </div>
               <div v-if="!dev.isUnassigned" class="flex justify-between text-[10px] font-mono py-0.5">
-                <span class="text-emerald-400">% Carga equipo:</span>
-                <span class="text-emerald-300 font-bold">{{ dev.workloadSharePct }}%</span>
+                <span class="text-cyan-400">% Carga equipo:</span>
+                <span class="text-cyan-300 font-bold">{{ dev.workloadSharePct }}%</span>
               </div>
               <div class="flex justify-between text-[10px] font-mono py-0.5">
                 <span class="text-emerald-400">Aprobadas (100%):</span>
@@ -1295,28 +1295,28 @@ const modalFilteredDeliverables = computed(() => {
                 <span class="text-slate-300 font-bold">{{ dev.sinTerminarCount }}</span>
               </div>
               <div v-if="isTimeLoggedMode" class="flex justify-between text-[10px] font-mono py-0.5">
-                <span class="text-[#00E5FF]">⏱ Horas invertidas:</span>
-                <span class="text-[#00E5FF] font-bold">{{ dev.totalHoursFormatted }}</span>
+                <span class="text-cyan-400">⏱ Horas invertidas:</span>
+                <span class="text-cyan-300 font-bold">{{ dev.totalHoursFormatted }}</span>
               </div>
-              <div class="flex justify-between text-[10px] font-mono py-0.5 border-t border-white/5 mt-1 pt-1">
-                <span class="text-emerald-400 font-semibold">Avance Ponderado:</span>
-                <span class="text-emerald-300 font-bold">{{ dev.percentage }}%</span>
+              <div class="flex justify-between text-[10px] font-mono py-0.5 border-t border-slate-800 mt-1 pt-1">
+                <span class="text-lime-400 font-semibold">Avance Ponderado:</span>
+                <span class="text-lime-300 font-bold">{{ dev.percentage }}%</span>
               </div>
             </div>
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center justify-between text-[11px] font-mono text-slate-400 border-t border-white/5 pt-2.5 mt-auto gap-2">
+        <div class="flex flex-wrap items-center justify-between text-[11px] font-mono text-slate-400 border-t border-slate-800/80 pt-3 mt-auto gap-2">
           <div class="flex items-center gap-4">
-            <span class="flex items-center gap-1.5 text-emerald-400 font-semibold">
-              <span class="h-2.5 w-2.5 rounded-full bg-[#22C55E]" /> Verde: % de Carga sobre el Equipo
+            <span class="flex items-center gap-1.5 text-cyan-400 font-semibold">
+              <span class="h-2.5 w-2.5 rounded-full bg-gradient-to-t from-cyan-500 to-emerald-400" /> % de Carga sobre el Equipo
             </span>
-            <span class="flex items-center gap-1.5 text-slate-300">
-              <span class="h-2.5 w-2.5 rounded-full bg-[#323642]" /> Gris: Capacidad Máxima de Referencia
+            <span class="flex items-center gap-1.5 text-slate-400">
+              <span class="h-2.5 w-2.5 rounded-full bg-slate-800" /> Capacidad Máxima de Referencia
             </span>
           </div>
           <span class="text-[10px] text-slate-500 hidden sm:inline">
-            Clic en cualquier columna para ver su auditoría
+            Clic en cualquier columna para auditar sus tareas
           </span>
         </div>
       </article>
@@ -1329,11 +1329,11 @@ const modalFilteredDeliverables = computed(() => {
         tabindex="0"
         @click="openDevModal(dev)"
         @keydown.enter="openDevModal(dev)"
-        class="group rounded-2xl border p-4 sm:p-5 flex flex-col justify-between shadow-xl backdrop-blur-xl transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl cursor-pointer select-none"
+        class="group rounded-2xl border p-4 sm:p-5 flex flex-col justify-between shadow-xl backdrop-blur-xl transition-all duration-300 hover:-translate-y-0.5 cursor-pointer select-none"
         :class="[
           isAlertDev(dev)
-            ? 'bg-amber-950/10 border-amber-500/40 hover:border-amber-400/60'
-            : 'bg-[#171a22]/95 border-white/10 hover:border-white/20'
+            ? 'bg-amber-950/20 border-amber-500/50 hover:border-amber-400'
+            : 'bg-[#090e19]/95 border-slate-800/90 hover:border-cyan-500/45'
         ]"
       >
         <div>
@@ -1341,7 +1341,7 @@ const modalFilteredDeliverables = computed(() => {
             <div class="flex items-center gap-2.5 min-w-0">
               <div
                 class="h-7 w-7 rounded-full flex items-center justify-center text-xs font-bold font-mono border shrink-0 relative overflow-hidden"
-                :class="isAlertDev(dev) ? 'text-amber-400 bg-amber-500/15 border-amber-400/50' : dev?.avatarColor"
+                :class="isAlertDev(dev) ? 'text-amber-300 bg-amber-950/60 border-amber-400/50' : dev?.avatarColor"
               >
                 <AlertTriangle v-if="isAlertDev(dev)" class="h-3.5 w-3.5" />
                 <img
@@ -1356,19 +1356,19 @@ const modalFilteredDeliverables = computed(() => {
               </div>
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <h4 class="text-sm font-bold text-white tracking-tight truncate group-hover:text-emerald-400 transition-colors">
+                  <h4 class="text-sm font-bold text-white tracking-tight truncate group-hover:text-cyan-400 transition-colors">
                     {{ dev?.name }}
                   </h4>
                   <span
                     v-if="isAlertDev(dev)"
-                    class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-mono font-semibold border border-amber-400/40 bg-amber-500/15 text-amber-300 shrink-0"
+                    class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-mono font-semibold border border-amber-400/40 bg-amber-950/60 text-amber-300 shrink-0"
                   >
                     <AlertTriangle class="h-3 w-3" />
                     Requiere asignación
                   </span>
                   <span
                     v-if="dev?.isApprover"
-                    class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-mono font-semibold border border-amber-400/40 bg-amber-400/10 text-amber-300 shrink-0"
+                    class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-mono font-semibold border border-amber-400/40 bg-amber-950/40 text-amber-300 shrink-0"
                   >
                     ★ Aprobador
                   </span>
@@ -1379,7 +1379,7 @@ const modalFilteredDeliverables = computed(() => {
                 <!-- Regla exclusiva de horas en App Web -->
                 <p
                   v-if="isTimeLoggedMode && dev?.totalHoursFormatted"
-                  class="text-[11px] font-mono font-bold text-[#00E5FF] mt-1 inline-flex items-center gap-1"
+                  class="text-[11px] font-mono font-bold text-cyan-400 mt-1 inline-flex items-center gap-1"
                 >
                   <Clock class="h-3 w-3 shrink-0" />
                   <span>⏱ {{ dev.totalHoursFormatted }}</span>
@@ -1399,7 +1399,7 @@ const modalFilteredDeliverables = computed(() => {
             </div>
           </div>
 
-          <div class="flex items-center justify-between py-2 border-y border-white/5 my-2.5">
+          <div class="flex items-center justify-between py-2 border-y border-slate-800/80 my-2.5">
             <div class="text-left">
               <div class="text-2xl font-bold font-mono text-white leading-tight">
                 {{ dev?.sinTerminarCount || 0 }}
@@ -1410,7 +1410,7 @@ const modalFilteredDeliverables = computed(() => {
             </div>
 
             <div class="text-left">
-              <div class="text-2xl font-bold font-mono text-emerald-400 leading-tight">
+              <div class="text-2xl font-bold font-mono text-lime-400 leading-tight">
                 {{ dev?.terminadoCount || 0 }}
               </div>
               <div class="text-[10px] font-mono text-slate-400">
@@ -1420,12 +1420,12 @@ const modalFilteredDeliverables = computed(() => {
 
             <div class="relative flex items-center justify-center h-12 w-12 shrink-0 group/donut cursor-pointer">
               <svg class="h-12 w-12 -rotate-90" viewBox="0 0 54 54">
-                <circle cx="27" cy="27" r="21" stroke="#272a34" stroke-width="4.5" fill="none" />
+                <circle cx="27" cy="27" r="21" stroke="#1e293b" stroke-width="4.5" fill="none" />
                 <circle
                   cx="27"
                   cy="27"
                   r="21"
-                  stroke="#22C55E"
+                  stroke="#22d3ee"
                   stroke-width="4.5"
                   fill="none"
                   stroke-linecap="round"
@@ -1434,19 +1434,19 @@ const modalFilteredDeliverables = computed(() => {
                   class="transition-all duration-700"
                 />
               </svg>
-              <span class="absolute text-[11px] font-mono font-bold text-white group-hover/donut:text-emerald-400 transition-colors">
+              <span class="absolute text-[11px] font-mono font-bold text-white group-hover/donut:text-cyan-400 transition-colors">
                 {{ dev?.percentage || 0 }}%
               </span>
 
               <div
-                class="pointer-events-none absolute bottom-full right-0 mb-2 hidden group-hover/donut:flex flex-col z-30 w-64 rounded-xl border border-emerald-500/40 bg-[#12151c]/95 p-3 shadow-2xl backdrop-blur-xl text-left"
+                class="pointer-events-none absolute bottom-full right-0 mb-2 hidden group-hover/donut:flex flex-col z-30 w-64 rounded-xl border border-cyan-500/40 bg-[#070b14]/95 p-3 shadow-2xl backdrop-blur-xl text-left"
               >
-                <div class="flex items-center justify-between border-b border-white/10 pb-1.5 mb-1.5">
-                  <span class="text-xs font-bold text-emerald-400 font-sans flex items-center gap-1.5">
-                    <span class="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                <div class="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-1.5">
+                  <span class="text-xs font-bold text-cyan-400 font-sans flex items-center gap-1.5">
+                    <span class="h-2 w-2 rounded-full bg-cyan-400 animate-pulse" />
                     Escala Oficial Ponderada
                   </span>
-                  <span class="text-[10px] font-mono text-emerald-300 font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30">
+                  <span class="text-[10px] font-mono text-cyan-300 font-bold px-1.5 py-0.5 rounded bg-cyan-950/60 border border-cyan-700/50">
                     {{ dev?.percentage || 0 }}%
                   </span>
                 </div>
@@ -1457,7 +1457,7 @@ const modalFilteredDeliverables = computed(() => {
             </div>
           </div>
 
-          <div class="h-1.5 w-full rounded-full bg-[#272a34] overflow-hidden flex my-2.5">
+          <div class="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden flex my-2.5">
             <div
               v-for="st in (dev?.activeStates || [])"
               :key="st?.key"
@@ -1473,7 +1473,7 @@ const modalFilteredDeliverables = computed(() => {
               v-for="st in (dev?.activeStates || [])"
               :key="`list-${st?.key}`"
               type="button"
-              class="w-full flex items-center justify-between rounded-md px-1.5 py-0.5 -mx-1.5 text-slate-300 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer text-left"
+              class="w-full flex items-center justify-between rounded-md px-1.5 py-0.5 -mx-1.5 text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer text-left"
               :title="`Filtrar ${st?.label} (${st?.count}) en el modal`"
               @click.stop="openDevModal(dev, { status: st?.label })"
             >
@@ -1495,7 +1495,7 @@ const modalFilteredDeliverables = computed(() => {
             <button
               v-if="(dev?.bugCount || 0) > 0"
               type="button"
-              class="w-full flex items-center justify-between rounded-md px-1.5 py-0.5 -mx-1.5 text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 transition-colors cursor-pointer text-left"
+              class="w-full flex items-center justify-between rounded-md px-1.5 py-0.5 -mx-1.5 text-rose-300 hover:text-rose-200 hover:bg-rose-950/40 transition-colors cursor-pointer text-left"
               title="Filtrar Bug / Error en el modal"
               @click.stop="openDevModal(dev, { type: 'Bug / Error' })"
             >
@@ -1511,18 +1511,18 @@ const modalFilteredDeliverables = computed(() => {
 
             <div
               v-if="(dev?.epicCount || 0) > 0"
-              class="pt-1.5 mt-1.5 border-t border-white/5 flex items-center justify-between text-[10px] text-amber-400/90 font-mono"
+              class="pt-1.5 mt-1.5 border-t border-slate-800/70 flex items-center justify-between text-[10px] text-amber-400/90 font-mono"
             >
               <span class="flex items-center gap-1 truncate">📁 Épicas con subtareas:</span>
               <span class="font-bold shrink-0">{{ dev.epicCount }}</span>
             </div>
           </div>
 
-          <div v-if="(dev?.incongruentCount || 0) > 0" class="mt-3 pt-2.5 border-t border-amber-500/20">
+          <div v-if="(dev?.incongruentCount || 0) > 0" class="mt-3 pt-2.5 border-t border-amber-500/25">
             <button
               type="button"
               @click.stop="toggleDevIncongruences(dev.name)"
-              class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-[11px] font-mono font-bold transition-all cursor-pointer"
+              class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg border border-amber-500/35 bg-amber-950/30 hover:bg-amber-950/50 text-amber-300 text-[11px] font-mono font-bold transition-all cursor-pointer"
             >
               <div class="flex items-center gap-1.5 truncate">
                 <span class="text-amber-400">⚠️</span>
@@ -1538,7 +1538,7 @@ const modalFilteredDeliverables = computed(() => {
               <div
                 v-for="incTask in (dev?.incongruentTasks || [])"
                 :key="incTask['Task ID'] || incTask.taskId || incTask.id"
-                class="p-2 rounded-lg bg-black/40 border border-white/5 text-[11px] hover:border-amber-500/30 transition-colors"
+                class="p-2 rounded-lg bg-[#070b14] border border-slate-800 text-[11px] hover:border-amber-500/40 transition-colors"
                 @click.stop
               >
                 <div class="flex items-center justify-between gap-1 flex-wrap">
@@ -1546,13 +1546,13 @@ const modalFilteredDeliverables = computed(() => {
                     :href="buildDirectClickUpUrl(incTask['Task ID'] || incTask.taskId)"
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="font-mono text-[10px] text-[#0EA5E9] hover:underline flex items-center gap-1"
+                    class="font-mono text-[10px] text-cyan-400 hover:underline flex items-center gap-1"
                     @click.stop
                   >
                     #{{ incTask['Task ID'] || incTask.taskId || 'ID' }}
                     <ExternalLink class="h-2.5 w-2.5" />
                   </a>
-                  <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border border-amber-500/40 bg-amber-500/15 text-amber-300">
+                  <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border border-amber-500/40 bg-amber-950/50 text-amber-300">
                     {{ incTask.incongruenceLabel || 'Inconclusa' }}
                   </span>
                 </div>
@@ -1568,9 +1568,9 @@ const modalFilteredDeliverables = computed(() => {
           </div>
         </div>
 
-        <div class="mt-3 pt-2 border-t border-white/5 flex items-center justify-between text-[10px] font-mono text-slate-500">
-          <span>Clic para ver tareas ({{ dev?.totalDeliverables || 0 }})</span>
-          <span class="text-emerald-400 group-hover:translate-x-0.5 transition-transform">↗</span>
+        <div class="mt-3 pt-2.5 border-t border-slate-800/70 flex items-center justify-between text-[10px] font-mono text-slate-400">
+          <span>Clic para auditar ({{ dev?.totalDeliverables || 0 }} tareas)</span>
+          <span class="text-cyan-400 group-hover:translate-x-0.5 transition-transform">↗</span>
         </div>
       </article>
     </div>

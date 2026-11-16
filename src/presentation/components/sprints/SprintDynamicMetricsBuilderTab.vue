@@ -77,21 +77,21 @@ function handleLoadRecipeFromAdvisor(recipePayload) {
     <!-- ================================================================== -->
     <!-- CABECERA DE LA PESTAÑA 2 + BOTÓN DESTACADO ASISTENTE DE MÉTRICAS   -->
     <!-- ================================================================== -->
-    <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#0B0F17]/90 p-4 sm:p-5 shadow-lg">
+    <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-4 rounded-2xl border border-slate-800/90 bg-[#0d1322]/95 p-4 sm:p-5 shadow-xl">
       <div class="space-y-1.5 min-w-0">
         <div class="flex items-center gap-2 flex-wrap">
-          <span class="inline-flex items-center gap-1.5 rounded-md border border-[#BEF264]/50 bg-[#BEF264]/15 px-2.5 py-0.5 text-[10px] font-mono font-black uppercase tracking-wider text-[#BEF264]">
+          <span class="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/50 bg-cyan-950/60 px-2.5 py-0.5 text-[10px] font-mono font-black uppercase tracking-wider text-cyan-300">
             <Layers class="h-3 w-3" />
             <span>CONSTRUCTOR MULTIDIMENSIONAL CLICKUP</span>
           </span>
 
-          <span class="rounded-full border border-white/10 bg-[#111827] px-2.5 py-0.5 text-[10.5px] font-mono text-slate-300">
+          <span class="rounded-full border border-slate-800 bg-slate-900 px-2.5 py-0.5 text-[10.5px] font-mono text-slate-300">
             {{ totalRowsCount }} entregables · {{ schemaStore.exportFormat }}
           </span>
 
           <span
             v-if="newColumnsCount > 0"
-            class="inline-flex items-center gap-1 rounded-full border border-[#22D3EE]/45 bg-[#22D3EE]/12 px-2.5 py-0.5 text-[10.5px] font-mono font-bold text-[#22D3EE]"
+            class="inline-flex items-center gap-1 rounded-full border border-lime-400/45 bg-lime-950/40 px-2.5 py-0.5 text-[10.5px] font-mono font-bold text-lime-300"
           >
             <Sparkles class="h-3 w-3" />
             <span>+{{ newColumnsCount }} campo(s) nuevo(s) en CSV</span>
@@ -99,10 +99,10 @@ function handleLoadRecipeFromAdvisor(recipePayload) {
         </div>
 
         <h2 class="text-base sm:text-lg font-extrabold text-white tracking-tight">
-          Creación de Nuevas Métricas y Cruces Dinámicos del Sprint
+          Constructor de Métricas Ejecutivas y Cruces Dinámicos del Sprint
         </h2>
         <p class="text-xs text-slate-400 leading-relaxed max-w-3xl">
-          Explora las columnas reales detectadas en tu CSV agrupadas por tipo semántico, compara estados cara a cara o consulta al Asistente para pintar nuevas métricas en 1 clic.
+          ¿Necesitas cruzar dos dimensiones de ClickUp o comparar estados específicos? Sigue los 3 pasos guiados o consulta al Asistente para pintar nuevas métricas en 1 clic.
         </p>
       </div>
 
@@ -120,11 +120,11 @@ function handleLoadRecipeFromAdvisor(recipePayload) {
 
         <button
           type="button"
-          class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#111827] px-3.5 py-2.5 text-xs font-mono font-bold text-slate-200 hover:border-[#BEF264]/60 hover:text-[#BEF264] transition"
+          class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs font-mono font-bold text-slate-200 hover:border-cyan-400/60 hover:text-cyan-300 transition"
           @click="emit('switch-to-bento')"
         >
           <ArrowLeft class="h-3.5 w-3.5" />
-          <span>Panel Bento (7 KPIs)</span>
+          <span>Volver al Panel de Salud (7 KPIs)</span>
         </button>
       </div>
     </div>
