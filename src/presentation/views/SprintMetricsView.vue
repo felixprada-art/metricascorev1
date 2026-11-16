@@ -20,10 +20,13 @@
  * ============================================================================
  */
 
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, RouterLink } from 'vue-router'
 import {
+  ArrowLeft,
   Layers,
+  LayoutGrid,
+  Sparkles,
   Menu,
   CheckCircle2,
   AlertCircle,
@@ -46,7 +49,6 @@ import { useUsersStore } from '../stores/usersStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
 import { splitAssignees } from '../../domain/entities/User.js'
-import { enrichRowsWithHierarchy } from '../../domain/schema/taskHierarchy.js'
 import {
   formatHomologatedSprintTitle,
   isTimeLoggedActiveForContext,
@@ -56,13 +58,15 @@ import {
   buildDirectClickUpUrl,
   AGILE_TASK_TYPE_OPTIONS
 } from '../../application/metrics/bentoSprintAnalytics.js'
-import Sidebar from '../components/Sidebar.vue'
+import MainLayout from '../layouts/MainLayout.vue'
 import NeonTransitionSpinner from '../components/NeonTransitionSpinner.vue'
+import DynamicCrossMetricBuilder from '../components/DynamicCrossMetricBuilder.vue'
+import MetricAdvisorChatModal from '../components/MetricAdvisorChatModal.vue'
 import SprintBentoKpiDashboard from '../components/sprints/SprintBentoKpiDashboard.vue'
 import SprintDeveloperCardsSection from '../components/sprints/SprintDeveloperCardsSection.vue'
 import SprintTraceabilityTableSection from '../components/sprints/SprintTraceabilityTableSection.vue'
 import SprintIngestionAuditSection from '../components/sprints/SprintIngestionAuditSection.vue'
-import EnvironmentSafetyBadge from '../components/EnvironmentSafetyBadge.vue'
+import AppBreadcrumbBar from '../components/AppBreadcrumbBar.vue'
 import epicLogo from '@/assets/epic-logo.png'
 
 const route = useRoute()
@@ -79,6 +83,19 @@ const csvFileInput = ref(null)
 const isUpdatingFridayCsv = ref(false)
 const csvUpdateError = ref('')
 const fridayReconciliationBanner = ref(null)
+
+// Pestañas oficiales del módulo del Sprint:
+//   - 'bento': 'Panel de Rendimiento y Salud (Bento 7 KPIs)' (abre en Panel Completo)
+//   - 'builder': 'Creación de Nuevas Métricas (Cruces ClickUp)'
+const activeSprintModuleTab = ref('bento')
+const crossMetricBuilderRef = ref(null)
+
+function handleLoadRecipeFromAdvisor(recipePayload) {
+  activeSprintModuleTab.value = 'builder'
+  nextTick(() => {
+    crossMetricBuilderRef.value?.loadRecipeIntoForm(recipePayload)
+  })
+}
 
 // Estados reactivos de los acordeones operativos inferiores y modal de auditoría CSV
 const isDevelopersDropdownOpen = ref(false)
@@ -252,6 +269,67 @@ const developerAccordionSubtitle = computed(() =>
 )
 
 // ============================================================================
+// CONEXIÓN DIRECTA AL MOTOR LIMPIO (STORES / WORKER SIN CÁLCULOS DUPLICADOS)
+// ============================================================================
+const effectiveColumnAvailability = computed(() => {
+  if (!hasRealSprintCsv.value) return {}
+  const activePacket = metricsStore.advancedMetricsResult
+  if (activePacket && activePacket.sprintId === sprintId.value && activePacket.columnAvailability) {
+    return activePacket.columnAvailability
+  }
+  return schemaStore.columnAvailability || {}
+})
+
+const effectiveExportFormat = computed(() =>
+  schemaStore.exportFormat === 'TODAS_LAS_COLUMNAS'
+    ? 'TODAS LAS COLUMNAS'
+    : 'SOLO VISIBLES'
+)
+
+const effectiveCoreKpis = computed(() => {
+  if (!hasRealSprintCsv.value) return null
+  const activePacket = metricsStore.advancedMetricsResult
+  if (!activePacket || activePacket.sprintId !== sprintId.value) return null
+  return metricsStore.coreKpisResult || null
+})
+
+const effectiveEvaluatedCustomMetrics = computed(() => {
+  if (!hasRealSprintCsv.value) return []
+  return Array.isArray(metricsStore.evaluatedCustomMetrics)
+    ? metricsStore.evaluatedCustomMetrics
+    : []
+})
+
+const pinnedCustomMetricsCount = computed(
+  () => effectiveEvaluatedCustomMetrics.value.filter((item) => item?.isPinnedGlobal).length
+)
+
+function buildMetricsRecalcConfig(targetId) {
+  return {
+    sprintId: targetId || sprintId.value,
+    sprintName: currentSprintName.value,
+    squadId: productId.value,
+    squadName: currentProject.value?.name || '',
+    productId: productId.value,
+    isWebSquad: isAppWebTimeLogged.value,
+    schemaCatalog: schemaStore.schemaCatalog,
+    columnAvailability: schemaStore.columnAvailability,
+    incongruentTasks: schemaStore.incongruentTasks,
+    exportFormat: schemaStore.exportFormat
+  }
+}
+
+function handleTogglePinCustomRecipe(recipeId) {
+  if (!recipeId) return
+  metricsStore.togglePinGlobalRecipe(recipeId, sprintId.value)
+}
+
+function handleRemoveCustomRecipe(recipeId) {
+  if (!recipeId) return
+  metricsStore.removeCustomRecipe(recipeId, sprintId.value)
+}
+
+// ============================================================================
 // HIGIENE DE DATOS: INCONGRUENCIAS / TAREAS DE OTROS TABLEROS Y CICLOS
 // ============================================================================
 const isIncongruenceModalOpen = ref(false)
@@ -261,40 +339,80 @@ const incSelectedType = ref('ALL')
 const incSelectedReason = ref('ALL')
 
 const incongruentItems = computed(() => {
-  const rows = Array.isArray(activeSprintRows.value) ? activeSprintRows.value : []
-  if (rows.length === 0) return []
+  const sName = currentSprintName.value
+  const engineIncongruent =
+    hasRealSprintCsv.value
+      ? (metricsStore.advancedMetricsResult?.sprintId === sprintId.value
+          ? metricsStore.advancedMetricsResult?.incongruentTasks
+          : null) || schemaStore.incongruentTasks || []
+      : []
 
-  const enriched = enrichRowsWithHierarchy(rows, {
-    targetSprintName: currentSprintName.value
-  })
+  const candidateRows =
+    engineIncongruent.length > 0
+      ? engineIncongruent
+      : (Array.isArray(activeSprintRows.value) ? activeSprintRows.value : []).filter(
+          (r) => r && (r.isIncongruent === true || r.isOfficialSprintTask === false)
+        )
 
-  return enriched
-    .filter((r) => r && r.isOfficialSprintTask === false)
+  if (candidateRows.length === 0) return []
+
+  return candidateRows
+    .filter((r) => {
+      if (!r || typeof r !== 'object') return false
+      if (!hasRealSprintCsv.value) return true
+      const rawAssignees = r['Assignee'] || r.assignee || r['Personas asignadas']
+      const list = splitAssignees(rawAssignees)
+      if (list.length === 1 && list[0] === 'Sin asignar') {
+        return !usersStore.isDeveloperExcludedFromSprint('Sin asignar', sName, sprintId.value)
+      }
+      return list.some(
+        (dev) => !usersStore.isDeveloperExcludedFromSprint(dev, sName, sprintId.value)
+      )
+    })
     .map((r, idx) => {
-      const taskId = String(r['Task ID'] || r.task_id || r.id || '')
+      const taskId = String(r.taskId || r['Task ID'] || r.task_id || r.id || '')
         .replace(/^#+/, '')
         .trim()
-      const statusInfo = evaluateHomologatedStatus(r['Status'] || r.status)
-      const agileType = classifyHumanizedTaskType(r)
-      const assignees = parseHomologatedAssignees(r)
+      const statusInfo =
+        r.statusLabel && Number.isFinite(Number(r.progressPercent))
+          ? { displayLabel: r.statusLabel, progressPct: Number(r.progressPercent) }
+          : evaluateHomologatedStatus(r['Status'] || r.status)
+      const typeLabel =
+        String(r.agileTaskType || '').trim() || classifyHumanizedTaskType(r).label
+      const assignees =
+        r.primaryAssignee !== undefined
+          ? {
+              primary: r.primaryAssignee || 'Sin responsable',
+              extraCount: Number(r.coAssigneesCount || 0),
+              fullLabel: Array.isArray(r.allAssignees) && r.allAssignees.length > 0
+                ? r.allAssignees.join(', ')
+                : r.primaryAssignee || 'Sin responsable',
+              isUnassigned: Boolean(r.isUnassigned)
+            }
+          : parseHomologatedAssignees(r)
+
       const rawSprintCol = String(
         r['Sprints'] || r.sprints || r['Sprint'] || r['List'] || ''
       )
         .replace(/[\[\]]/g, '')
         .trim()
       const parentName = String(
-        r['Parent Name'] || r.parent_name || r.parentEpicName || ''
+        r.parentTaskName || r['Parent Name'] || r.parent_name || r.parentEpicName || ''
       ).trim()
-      const parentId = String(r['Parent ID'] || r.parent_id || r.parentEpicId || '')
+      const parentId = String(
+        r.parentId || r['Parent ID'] || r.parent_id || r.parentEpicId || ''
+      )
         .replace(/^#+/, '')
         .trim()
-      const rawParentUrl = String(r['Parent URL'] || r.parent_url || '').trim()
+      const rawParentUrl = String(
+        r.parentClickupUrl || r['Parent URL'] || r.parent_url || ''
+      ).trim()
 
       return {
         uid: taskId || `inc-${idx}`,
         taskId: taskId || '—',
-        taskName: String(r['Task Name'] || r.task_name || 'Tarea sin título').trim(),
-        typeLabel: agileType.label,
+        taskName: String(r.taskName || r['Task Name'] || r.task_name || 'Tarea sin título').trim(),
+        typeLabel,
         statusLabel: statusInfo.displayLabel,
         progressPct: statusInfo.progressPct,
         primaryAssignee: assignees.primary,
@@ -312,7 +430,7 @@ const incongruentItems = computed(() => {
             : parentId
               ? buildDirectClickUpUrl(parentId)
               : null,
-        clickupUrl: buildDirectClickUpUrl(taskId)
+        clickupUrl: r.clickupUrl || buildDirectClickUpUrl(taskId)
       }
     })
 })
@@ -323,8 +441,9 @@ const incongruenceReasonCards = computed(() => {
   const noSprint = all.filter((i) => i.reasonKey === 'SIN_SPRINT_ASIGNADO')
   const orphanSub = all.filter((i) => i.reasonKey === 'SUBTAREA_HUERFANA')
   const archived = all.filter((i) => i.reasonKey === 'TAREA_ARCHIVADA')
+  const inconclusive = all.filter((i) => i.reasonKey === 'DATA_INCONCLUSA')
 
-  return [
+  const baseCards = [
     {
       key: 'OTRO_SPRINT',
       label: 'Otro Sprint / Ciclo',
@@ -350,6 +469,17 @@ const incongruenceReasonCards = computed(() => {
       hint: 'Marcadas como Archived en ClickUp'
     }
   ]
+
+  if (inconclusive.length > 0) {
+    baseCards.push({
+      key: 'DATA_INCONCLUSA',
+      label: 'Data Inconclusa',
+      count: inconclusive.length,
+      hint: 'Sin identidad o estado trazable'
+    })
+  }
+
+  return baseCards
 })
 
 const incongruenceStatusOptions = computed(() => {
@@ -417,10 +547,10 @@ watch(
   async (newRows) => {
     if (hasRealSprintCsv.value && sprintId.value) {
       try {
-        const res = await metricsStore.recalculateMetricsFromRows(newRows, {
-          sprintId: sprintId.value,
-          sprintName: currentSprintName.value
-        })
+        const res = await metricsStore.recalculateMetricsFromRows(
+          newRows,
+          buildMetricsRecalcConfig(sprintId.value)
+        )
         if (res?.executiveSummary) {
           sprintsStore.syncSprintLiveExecutiveSummary(
             sprintId.value,
@@ -433,7 +563,7 @@ watch(
       }
     }
   },
-  { deep: true }
+  { deep: false }
 )
 
 const lastSyncLabel = computed(() => {
@@ -457,7 +587,11 @@ async function hydrateActiveSprintIfNeeded() {
   const targetHydrateSprintId = sprintId.value
   if (!targetHydrateSprintId) return
 
-  const activatedFromCache = schemaStore.activateSprintDataset(targetHydrateSprintId)
+  const activatedFromCache = schemaStore.activateSprintDataset(targetHydrateSprintId, {
+    squadId: productId.value,
+    squadName: currentProject.value?.name || '',
+    productId: productId.value
+  })
   if (activatedFromCache) {
     if (schemaStore.prunedRows && schemaStore.prunedRows.length > 0) {
       usersStore
@@ -466,10 +600,10 @@ async function hydrateActiveSprintIfNeeded() {
           console.warn('Error sincronizando usuarios en hidratación desde caché:', err)
         )
     }
-    const res = await metricsStore.recalculateMetricsFromRows(activeSprintRows.value, {
-      sprintId: targetHydrateSprintId,
-      sprintName: currentSprintName.value
-    })
+    const res = await metricsStore.recalculateMetricsFromRows(
+      activeSprintRows.value,
+      buildMetricsRecalcConfig(targetHydrateSprintId)
+    )
     if (res?.executiveSummary) {
       sprintsStore.syncSprintLiveExecutiveSummary(
         targetHydrateSprintId,
@@ -487,7 +621,12 @@ async function hydrateActiveSprintIfNeeded() {
       await schemaStore.hydrateSprintFromFirestorePayload(
         targetHydrateSprintId,
         sprintRecord.compressedDatasetBase64,
-        { sprintName: sprintRecord.name || currentSprintName.value }
+        {
+          sprintName: sprintRecord.name || currentSprintName.value,
+          squadId: productId.value,
+          squadName: currentProject.value?.name || '',
+          productId: productId.value
+        }
       )
       if (schemaStore.prunedRows && schemaStore.prunedRows.length > 0) {
         usersStore
@@ -496,10 +635,10 @@ async function hydrateActiveSprintIfNeeded() {
             console.warn('Error sincronizando usuarios en hidratación desde Firestore:', err)
           )
       }
-      const res = await metricsStore.recalculateMetricsFromRows(activeSprintRows.value, {
-        sprintId: targetHydrateSprintId,
-        sprintName: currentSprintName.value
-      })
+      const res = await metricsStore.recalculateMetricsFromRows(
+        activeSprintRows.value,
+        buildMetricsRecalcConfig(targetHydrateSprintId)
+      )
       if (res?.executiveSummary) {
         sprintsStore.syncSprintLiveExecutiveSummary(
           targetHydrateSprintId,
@@ -537,21 +676,36 @@ async function onCsvFileSelected(event) {
   csvUpdateError.value = ''
   isUpdatingFridayCsv.value = true
 
-  const previousRowsSnapshot = hasRealSprintCsv.value ? [...(schemaStore.prunedRows || [])] : []
-  const previousKnownCustomCols = new Set(
-    hasRealSprintCsv.value ? schemaStore.newlyDetectedColumns || [] : []
-  )
-
-  resetGlobalIngestionState()
-  schemaStore.resetAllIngestionCaches()
-  metricsStore.resetAllDynamicMetricsCaches()
-
   try {
+    // Asegurar que las filas previas estén hidratadas antes de conciliar por Task ID
+    if (!hasRealSprintCsv.value && currentSprint.value?.hasCsvDataset) {
+      await hydrateActiveSprintIfNeeded()
+    }
+
+    const existingCachedDataset = schemaStore.getSprintDatasetById(sprintId.value, {
+      squadId: productId.value,
+      squadName: currentProject.value?.name,
+      productId: productId.value
+    })
+
+    const previousRowsSnapshot = hasRealSprintCsv.value
+      ? [...(schemaStore.prunedRows || [])]
+      : Array.isArray(existingCachedDataset?.prunedRows)
+        ? [...existingCachedDataset.prunedRows]
+        : []
+
+    const previousKnownCustomCols = new Set(
+      hasRealSprintCsv.value
+        ? schemaStore.newlyDetectedColumns || []
+        : existingCachedDataset?.newlyDetectedColumns || []
+    )
+
     const rawCsvText = await file.text()
     if (!rawCsvText || !rawCsvText.trim()) {
       throw new Error('El archivo CSV seleccionado está vacío.')
     }
 
+    resetGlobalIngestionState()
     metricsStore.invalidateSprintCaches(sprintId.value)
 
     const reconciled = await schemaStore.updateActiveSprintCsvMidSprint(
@@ -559,6 +713,9 @@ async function onCsvFileSelected(event) {
       rawCsvText,
       {
         sprintName: currentSprintName.value,
+        squadId: productId.value,
+        squadName: currentProject.value?.name,
+        productId: productId.value,
         previousRows: previousRowsSnapshot,
         fileName: file.name
       }
@@ -570,9 +727,9 @@ async function onCsvFileSelected(event) {
     const newlyAddedColumns = (reconciled?.newlyDetectedColumns || []).filter(
       (col) => !previousKnownCustomCols.has(col)
     )
-    const incorporatedTotalCount = newTasksAddedCount + newlyAddedColumns.length
 
-    const summaryHeadline = `Corte actualizado: ${statusChangedCount} tareas cambiaron de estado y ${incorporatedTotalCount} tareas/columnas nuevas fueron incorporadas`
+    // Aviso ejecutivo oficial homologado de conciliación semanal no destructiva por Task ID
+    const summaryHeadline = `Corte actualizado: ${statusChangedCount} tareas cambiaron de estado, ${newTasksAddedCount} tareas nuevas agregadas (metadatos previos preservados)`
 
     fridayReconciliationBanner.value = {
       headline: summaryHeadline,
@@ -656,7 +813,16 @@ async function onCsvFileSelected(event) {
   }
 }
 
+function handleIncongruenceEscape(event) {
+  if (event.key === 'Escape' && isIncongruenceModalOpen.value) {
+    isIncongruenceModalOpen.value = false
+  }
+}
+
 onMounted(async () => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('keydown', handleIncongruenceEscape)
+  }
   portfolioStore.initRealtimeSubscription()
   sprintsStore.initRealtimeSubscription()
   isTransitioning.value = false
@@ -667,12 +833,18 @@ onMounted(async () => {
   }
 })
 
+onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('keydown', handleIncongruenceEscape)
+  }
+})
+
 watch(
   () => [route.params.productId, route.params.sprintId],
   async () => {
     fridayReconciliationBanner.value = null
     csvUpdateError.value = ''
-    resetGlobalIngestionState()
+    activeSprintModuleTab.value = 'bento'
 
     isDevelopersDropdownOpen.value = false
     isTasksDropdownOpen.value = false
@@ -681,8 +853,7 @@ watch(
 
     const routeSprintId = String(route.params.sprintId || '').trim()
     if (schemaStore.activeSprintId && schemaStore.activeSprintId !== routeSprintId) {
-      schemaStore.resetAllIngestionCaches()
-      metricsStore.resetAllDynamicMetricsCaches()
+      schemaStore.activeSprintId = ''
     }
     await hydrateActiveSprintIfNeeded()
   }
@@ -700,91 +871,33 @@ watch(
     }
   }
 )
+
+// Breadcrumbs unificados: Portafolios / Proyecto / Sprint activo
+const breadcrumbItems = computed(() => [
+  { label: 'Portafolios', to: '/dashboard', icon: Layers },
+  {
+    label: currentProject.value.name,
+    to: `/proyecto/${productId.value}/sprints`,
+    title: `Ver todos los sprints de ${currentProject.value.name}`
+  },
+  { label: formattedSprintDisplayTitle.value }
+])
 </script>
 
 <template>
-  <div class="relative flex min-h-screen w-full flex-col md:flex-row bg-[#0B0F17] text-slate-100 overflow-x-hidden">
-    <!-- Fondo oscuro (overlay) móvil para sidebar -->
-    <div
-      v-if="isMobileMenuOpen"
-      class="fixed inset-0 z-40 bg-black bg-opacity-50"
-      @click="isMobileMenuOpen = false"
-    ></div>
-
-    <!-- Barra superior móvil (< 768px) -->
-    <header class="mobile-top-bar sticky top-0 z-30 flex h-14 w-full items-center justify-between border-b border-white/10 bg-[#111827]/95 px-4 backdrop-blur-md md:hidden">
-      <button
-        type="button"
-        title="Abrir menú"
-        class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white"
-        @click="isMobileMenuOpen = true"
-      >
-        <Menu class="h-5 w-5" />
-      </button>
-
-      <RouterLink to="/dashboard" class="flex items-center justify-center">
-        <img
-          :src="epicLogo"
-          alt="EPIC ewallet"
-          class="h-6 w-auto object-contain select-none"
-          draggable="false"
-        />
-      </RouterLink>
-
-      <div class="w-10" />
-    </header>
-
-    <!-- Sidebar Oficial del Sistema -->
-    <Sidebar
-      active-menu="dashboard"
-      :areas-count="areasStore.areas.length"
-      :is-mobile-open="isMobileMenuOpen"
-      @update:is-mobile-open="isMobileMenuOpen = $event"
-    />
-
-    <!-- Contenedor Principal de Métricas -->
-    <main class="relative z-10 flex-1 min-w-0 p-4 sm:p-6 lg:p-8 flex flex-col justify-between max-w-[1440px] mx-auto w-full">
+  <MainLayout
+    v-model:mobile-open="isMobileMenuOpen"
+    active-menu="dashboard"
+    :areas-count="areasStore.areas.length"
+  >
       <NeonTransitionSpinner
         v-if="isTransitioning"
         text="Cargando Dashboard de KPIs del Sprint..."
       />
 
       <div class="space-y-6 w-full">
-        <!-- Barra Superior de Migas de Pan y Badge de Entorno Estático -->
-        <div class="border-b border-white/10 pb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <nav aria-label="Migas de pan" class="flex items-center gap-2 text-xs sm:text-sm font-mono text-slate-300 flex-wrap">
-            <RouterLink
-              to="/dashboard"
-              class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-300 transition-all duration-200 hover:text-white hover:border-[#00E5FF] hover:shadow-[0_0_18px_rgba(0,229,255,0.7)] cursor-pointer"
-            >
-              <Layers class="h-4 w-4 text-slate-400" />
-              <span>Portafolios</span>
-            </RouterLink>
-
-            <span class="text-slate-500 font-mono text-sm px-0.5 select-none">/</span>
-
-            <RouterLink
-              :to="`/proyecto/${productId}/sprints`"
-              class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-300 transition-all duration-200 hover:text-white hover:border-[#00E5FF] hover:shadow-[0_0_18px_rgba(0,229,255,0.7)] cursor-pointer max-w-[220px] truncate"
-              :title="`Ver todos los sprints de ${currentProject.name}`"
-            >
-              {{ currentProject.name }}
-            </RouterLink>
-
-            <span class="text-slate-500 font-mono text-sm px-0.5 select-none">/</span>
-
-            <span
-              class="inline-flex items-center gap-1.5 rounded-lg border border-[#BBF900]/40 bg-[#BBF900]/10 px-3.5 py-1.5 font-bold text-[#BBF900] shadow-[0_0_15px_rgba(187,249,0,0.25)] transition-all duration-200 hover:border-[#00E5FF] hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] max-w-[300px] sm:max-w-lg truncate"
-              :title="formattedSprintDisplayTitle"
-              aria-current="page"
-            >
-              {{ formattedSprintDisplayTitle }}
-            </span>
-          </nav>
-
-          <!-- Indicador Estático de Seguridad de Entorno (anclado a cabecera, sin movimiento flotante en scroll) -->
-          <EnvironmentSafetyBadge />
-        </div>
+        <!-- Barra superior de Breadcrumbs unificada -->
+        <AppBreadcrumbBar :items="breadcrumbItems" />
 
         <!-- ================================================================ -->
         <!-- BANNER SUPERIOR INTACTO: AUDITORÍA DE CAMPOS E INCONSISTENCIAS   -->
@@ -802,9 +915,9 @@ watch(
         <!-- ================================================================ -->
         <!-- CONTENEDOR "2 EN 1": DASHBOARD DE RENDIMIENTO Y SALUD DE SPRINT  -->
         <!-- ================================================================ -->
-        <section class="rounded-2xl border border-white/10 bg-[#171a22]/85 p-4 sm:p-5 backdrop-blur-xl shadow-2xl space-y-5">
+        <section class="rounded-2xl border border-white/[0.07] bg-[#0B0F17]/85 p-4 sm:p-5 backdrop-blur-xl shadow-2xl space-y-5">
           <!-- Cabecera intacta con botón verde lima Actualizar CSV -->
-          <header class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b border-white/10 pb-4">
+          <header class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b border-white/[0.07] pb-4">
             <div class="space-y-2">
               <div class="flex items-center gap-3 flex-wrap">
                 <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
@@ -817,8 +930,8 @@ watch(
                   🔗 Sincronizado vía ClickUp &amp; Web Worker
                 </span>
                 <span class="text-slate-600">•</span>
-                <span class="inline-flex items-center gap-1.5 rounded-full border border-[#BBF900]/50 bg-[#BBF900]/15 px-3 py-0.5 text-[11px] font-mono font-bold text-[#BBF900] shadow-[0_0_14px_rgba(187,249,0,0.35)]">
-                  <span class="h-1.5 w-1.5 rounded-full bg-[#BBF900] animate-pulse" />
+                <span class="inline-flex items-center gap-1.5 rounded-full border border-[#BEF264]/50 bg-[#BEF264]/15 px-3 py-0.5 text-[11px] font-mono font-bold text-[#BEF264] shadow-[0_0_14px_rgba(190,242,100,0.35)]">
+                  <span class="h-1.5 w-1.5 rounded-full bg-[#BEF264] animate-pulse" />
                   {{ currentSprintCycleBadge }}
                 </span>
                 <span class="text-slate-600">•</span>
@@ -841,7 +954,7 @@ watch(
               <button
                 type="button"
                 :disabled="isUpdatingFridayCsv"
-                class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-transparent bg-[#BBF900] px-4 py-2.5 text-xs font-mono font-bold text-black shadow-[0_0_18px_rgba(187,249,0,0.3)] transition-all duration-200 hover:shadow-[0_0_24px_rgba(0,229,255,0.85)] hover:border-[#00E5FF] hover:bg-[#c8ff1a] active:scale-95 disabled:opacity-60 disabled:cursor-wait"
+                class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-transparent bg-[#BEF264] px-4 py-2.5 text-xs font-mono font-bold text-black shadow-[0_0_18px_rgba(190,242,100,0.3)] transition-all duration-200 hover:shadow-[0_0_24px_rgba(34,211,238,0.85)] hover:border-[#22D3EE] hover:bg-[#D9F99D] active:scale-95 disabled:opacity-60 disabled:cursor-wait"
                 @click="triggerCsvUpload"
               >
                 <Loader2 v-if="isUpdatingFridayCsv" class="h-4 w-4 animate-spin" />
@@ -854,21 +967,21 @@ watch(
           <!-- Banner de Resumen Rápido de Conciliación Viernes a Viernes -->
           <div
             v-if="fridayReconciliationBanner"
-            class="relative rounded-2xl border border-[#BBF900]/60 bg-[#BBF900]/[0.08] p-4 sm:p-5 shadow-[0_0_26px_rgba(187,249,0,0.16)] backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            class="relative rounded-2xl border border-[#BEF264]/60 bg-[#BEF264]/[0.08] p-4 sm:p-5 shadow-[0_0_26px_rgba(190,242,100,0.16)] backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4"
           >
             <div class="flex items-start gap-3 min-w-0">
-              <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#BBF900]/50 bg-[#BBF900]/15 text-[#BBF900]">
+              <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#BEF264]/50 bg-[#BEF264]/15 text-[#BEF264]">
                 <CheckCircle2 class="h-5 w-5" />
               </div>
               <div class="space-y-1.5 min-w-0">
-                <p class="text-xs sm:text-sm font-bold text-[#BBF900] leading-snug">
+                <p class="text-xs sm:text-sm font-bold text-[#BEF264] leading-snug">
                   {{ fridayReconciliationBanner.headline }}
                 </p>
                 <div class="flex items-center gap-2 flex-wrap text-[11px] font-mono text-slate-300">
-                  <span class="rounded-md border border-white/10 bg-black/35 px-2 py-0.5">
+                  <span class="rounded-md border border-white/[0.07] bg-black/35 px-2 py-0.5">
                     Archivo: {{ fridayReconciliationBanner.fileName }}
                   </span>
-                  <span class="rounded-md border border-[#00E5FF]/35 bg-[#00E5FF]/10 px-2 py-0.5 text-[#00E5FF]">
+                  <span class="rounded-md border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-2 py-0.5 text-[#22D3EE]">
                     {{ fridayReconciliationBanner.updatedTasksCount }} conciliadas por Task ID
                   </span>
                   <span class="rounded-md border border-emerald-400/35 bg-emerald-400/10 px-2 py-0.5 text-emerald-300">
@@ -880,7 +993,7 @@ watch(
                   >
                     +{{ fridayReconciliationBanner.newColumnsCount }} columnas nuevas ({{ fridayReconciliationBanner.newColumnsNames.join(', ') }})
                   </span>
-                  <span class="rounded-md border border-white/10 bg-black/35 px-2 py-0.5 text-white">
+                  <span class="rounded-md border border-white/[0.07] bg-black/35 px-2 py-0.5 text-white">
                     Total Sprint: {{ fridayReconciliationBanner.totalMergedRows }} tareas
                   </span>
                 </div>
@@ -889,7 +1002,7 @@ watch(
 
             <button
               type="button"
-              class="self-end sm:self-center inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-black/30 text-slate-300 hover:bg-white/10 hover:text-white transition"
+              class="self-end sm:self-center inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.07] bg-black/30 text-slate-300 hover:bg-white/10 hover:text-white transition"
               title="Cerrar resumen de actualización"
               @click="fridayReconciliationBanner = null"
             >
@@ -915,31 +1028,206 @@ watch(
             </button>
           </div>
 
-          <!-- BENTO GRID EJECUTIVO "2 EN 1" (DESPLEGADO SIEMPRE A LA VISTA) -->
+          <!-- ============================================================== -->
+          <!-- SELECTOR DE 2 PESTAÑAS OFICIALES DEL MÓDULO DE SPRINT          -->
+          <!--   1) Panel de Rendimiento y Salud (Bento 7 KPIs)               -->
+          <!--   2) Creación de Nuevas Métricas (Cruces ClickUp)              -->
+          <!-- ============================================================== -->
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-2xl border border-white/[0.07] bg-[#070A0F]/90 p-1.5 shadow-inner">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 w-full">
+              <!-- Pestaña Principal: Bento Grid 2 en 1 (7 KPIs + Métricas Fijadas) -->
+              <button
+                type="button"
+                class="cursor-pointer flex items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition-all duration-300 ease-out"
+                :class="
+                  activeSprintModuleTab === 'bento'
+                    ? 'border border-[var(--epic-accent)]/60 bg-[var(--epic-accent)]/15 text-white shadow-[0_0_20px_color-mix(in_srgb,var(--epic-accent)_30%,transparent)]'
+                    : 'border border-transparent bg-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
+                "
+                @click="activeSprintModuleTab = 'bento'"
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span
+                    class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors"
+                    :class="
+                      activeSprintModuleTab === 'bento'
+                        ? 'border-[var(--epic-accent)]/60 bg-[var(--epic-accent)] text-[#070A0F]'
+                        : 'border-white/[0.07] bg-[#0B0F17] text-slate-400'
+                    "
+                  >
+                    <LayoutGrid class="h-4 w-4" />
+                  </span>
+                  <span class="text-xs sm:text-sm font-extrabold tracking-tight truncate">
+                    Panel de Rendimiento y Salud (Bento 7 KPIs)
+                  </span>
+                </div>
+
+                <div class="flex items-center gap-1.5 shrink-0 font-mono text-[10px] font-bold">
+                  <span
+                    class="rounded-full px-2 py-0.5 border"
+                    :class="
+                      activeSprintModuleTab === 'bento'
+                        ? 'border-[var(--epic-accent)]/50 bg-[#070A0F]/80 text-[var(--epic-accent)]'
+                        : 'border-white/[0.07] bg-[#0B0F17] text-slate-400'
+                    "
+                  >
+                    7 KPIs
+                  </span>
+                  <span
+                    v-if="effectiveEvaluatedCustomMetrics.length > 0"
+                    class="rounded-full border border-[var(--epic-accent)]/45 bg-[var(--epic-accent)]/15 px-2 py-0.5 text-[var(--epic-accent)]"
+                    :title="`${pinnedCustomMetricsCount} fijada(s) globalmente`"
+                  >
+                    +{{ effectiveEvaluatedCustomMetrics.length }} custom
+                  </span>
+                </div>
+              </button>
+
+              <!-- Pestaña Secundaria: Constructor Dinámico + Recomendador Local -->
+              <button
+                type="button"
+                class="cursor-pointer flex items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition-all duration-300 ease-out"
+                :class="
+                  activeSprintModuleTab === 'builder'
+                    ? 'border border-[var(--epic-accent)]/65 bg-[var(--epic-accent)]/15 text-white shadow-[0_0_20px_color-mix(in_srgb,var(--epic-accent)_30%,transparent)]'
+                    : 'border border-transparent bg-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
+                "
+                @click="activeSprintModuleTab = 'builder'"
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span
+                    class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors"
+                    :class="
+                      activeSprintModuleTab === 'builder'
+                        ? 'border-[var(--epic-accent)]/60 bg-[var(--epic-accent)] text-[#070A0F]'
+                        : 'border-white/[0.07] bg-[#0B0F17] text-slate-400'
+                    "
+                  >
+                    <Sparkles class="h-4 w-4" />
+                  </span>
+                  <span class="text-xs sm:text-sm font-extrabold tracking-tight truncate">
+                    Creación de Nuevas Métricas (Cruces ClickUp)
+                  </span>
+                </div>
+
+                <span
+                  class="rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold border shrink-0"
+                  :class="
+                    activeSprintModuleTab === 'builder'
+                      ? 'border-[var(--epic-accent)]/50 bg-[#070A0F]/80 text-[var(--epic-accent)]'
+                      : 'border-white/[0.07] bg-[#0B0F17] text-slate-400'
+                  "
+                >
+                  {{
+                    effectiveEvaluatedCustomMetrics.length > 0
+                      ? `${effectiveEvaluatedCustomMetrics.length} activa(s)`
+                      : 'Cruces & Asistente'
+                  }}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <!-- PESTAÑA 1: BENTO GRID EJECUTIVO "2 EN 1" CONECTADO AL MOTOR LIMPIO -->
           <SprintBentoKpiDashboard
+            v-if="activeSprintModuleTab === 'bento'"
             :rows="activeSprintRows"
             :all-rows="allSprintCsvRows"
+            :core-kpis="effectiveCoreKpis"
+            :column-availability="effectiveColumnAvailability"
+            :evaluated-custom-metrics="effectiveEvaluatedCustomMetrics"
             :has-real-data="hasRealSprintCsv"
             :is-demo-active="isDemoDataActive"
             :squad-label="currentProject.name"
             :product-id="productId"
             :sprint-name="formattedSprintDisplayTitle"
             :last-updated-at="currentSprint?.lastCsvUpdatedAt || ''"
+            @open-builder-tab="activeSprintModuleTab = 'builder'"
+            @toggle-pin-recipe="handleTogglePinCustomRecipe"
+            @remove-custom-recipe="handleRemoveCustomRecipe"
           />
+
+          <!-- PESTAÑA 2: CREACIÓN DE NUEVAS MÉTRICAS (CRUCES CLICKUP + ASISTENTE) -->
+          <div v-else class="space-y-5">
+            <!-- Cabecera de Pestaña 2 + Botón Destacado 'Asistente de Métricas: ¿Qué puedo medir?' -->
+            <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-4 rounded-2xl border border-white/[0.07] bg-[#070A0F]/90 p-4 sm:p-5 shadow-lg">
+              <div class="space-y-1.5 min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="inline-flex items-center gap-1.5 rounded-md border border-[var(--epic-accent)]/50 bg-[var(--epic-accent)]/15 px-2.5 py-0.5 text-[10px] font-mono font-black uppercase tracking-wider text-[var(--epic-accent)]">
+                    <Layers class="h-3 w-3" />
+                    <span>CONSTRUCTOR MULTIDIMENSIONAL CLICKUP</span>
+                  </span>
+
+                  <span class="rounded-full border border-white/[0.07] bg-[#0B0F17] px-2.5 py-0.5 text-[10.5px] font-mono text-slate-300">
+                    {{ activeSprintRows.length }} entregables · {{ effectiveExportFormat }}
+                  </span>
+
+                  <span
+                    v-if="schemaStore.newlyDetectedColumns?.length"
+                    class="inline-flex items-center gap-1 rounded-full border border-[var(--epic-accent)]/45 bg-[var(--epic-accent)]/12 px-2.5 py-0.5 text-[10.5px] font-mono font-bold text-[var(--epic-accent)]"
+                  >
+                    <Sparkles class="h-3 w-3" />
+                    <span>+{{ schemaStore.newlyDetectedColumns.length }} campo(s) nuevo(s) en CSV</span>
+                  </span>
+                </div>
+
+                <h2 class="text-base sm:text-lg font-extrabold text-white tracking-tight">
+                  Creación de Nuevas Métricas y Cruces Dinámicos del Sprint
+                </h2>
+                <p class="text-xs text-slate-400 leading-relaxed max-w-3xl">
+                  Explora las columnas reales detectadas en tu CSV agrupadas por tipo semántico, compara estados específicos cara a cara o consulta al Asistente para pintar nuevas métricas en 1 clic.
+                </p>
+              </div>
+
+              <div class="flex items-center gap-2.5 flex-wrap shrink-0">
+                <MetricAdvisorChatModal
+                  :sprint-id="sprintId"
+                  :sprint-name="formattedSprintDisplayTitle"
+                  :squad-id="productId"
+                  :squad-label="currentProject.name"
+                  :is-web-squad="isAppWebTimeLogged"
+                  :has-real-data="hasRealSprintCsv"
+                  @load-recipe="handleLoadRecipeFromAdvisor"
+                />
+
+                <button
+                  type="button"
+                  class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#0B0F17] px-3.5 py-2.5 text-xs font-mono font-bold text-slate-200 hover:border-[var(--epic-accent)]/60 hover:text-[var(--epic-accent)] transition"
+                  @click="activeSprintModuleTab = 'bento'"
+                >
+                  <ArrowLeft class="h-3.5 w-3.5" />
+                  <span>Panel Bento (7 KPIs)</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Constructor Dinámico de Cruces separado por grupo (`groupedFieldsForUi`) -->
+            <DynamicCrossMetricBuilder
+              ref="crossMetricBuilderRef"
+              :sprint-id="sprintId"
+              :sprint-name="formattedSprintDisplayTitle"
+              :squad-id="productId"
+              :squad-label="currentProject.name"
+              :is-web-squad="isAppWebTimeLogged"
+              :has-real-data="hasRealSprintCsv"
+              @open-advisor="metricsStore.isAdvisorModalOpen = true"
+              @switch-to-bento="activeSprintModuleTab = 'bento'"
+            />
+          </div>
         </section>
 
         <!-- ================================================================ -->
         <!-- SECCIÓN INFERIOR: HIGIENE DE CICLOS + 2 ACORDEONES OPERATIVOS    -->
         <!-- ================================================================ -->
-        <section class="pt-4 border-t border-white/10 space-y-5">
+        <section class="pt-4 border-t border-white/[0.07] space-y-5">
           <!-- Bloque Restaurado: Data Inconclusa / Incongruencias de Otros Tableros y Ciclos -->
           <div
             v-if="hasRealSprintCsv || isDemoDataActive"
             class="rounded-2xl border p-4 sm:p-5 backdrop-blur-xl shadow-xl transition-all duration-300 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
             :class="
               incongruentItems.length > 0
-                ? 'border-amber-500/45 bg-gradient-to-r from-amber-950/35 via-[#111827]/95 to-[#111827]/95 shadow-[0_0_24px_rgba(245,158,11,0.12)]'
-                : 'border-emerald-500/30 bg-[#111827]/90'
+                ? 'border-amber-500/45 bg-gradient-to-r from-amber-950/35 via-[#0B0F17]/95 to-[#0B0F17]/95 shadow-[0_0_24px_rgba(245,158,11,0.12)]'
+                : 'border-emerald-500/30 bg-[#0B0F17]/90'
             "
           >
             <div class="flex items-start gap-3.5 min-w-0">
@@ -958,7 +1246,7 @@ watch(
               <div class="min-w-0 space-y-1.5">
                 <div class="flex items-center gap-2 flex-wrap">
                   <h3 class="text-sm sm:text-base font-extrabold text-white">
-                    Incongruencias ClickUp · Tareas de Otros Tableros y Ciclos
+                    Incongruencias / Tareas de otros tableros o fuera del ciclo
                   </h3>
                   <span
                     class="rounded-full px-2.5 py-0.5 text-[11px] font-mono font-bold border"
@@ -990,7 +1278,7 @@ watch(
                     v-for="rc in incongruenceReasonCards.filter((c) => c.count > 0)"
                     :key="rc.key"
                     type="button"
-                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-black/40 px-2.5 py-1 text-[11px] font-mono font-semibold text-amber-200 hover:bg-amber-500/20 hover:border-amber-300 transition"
+                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-[var(--epic-accent)]/35 bg-black/40 px-2.5 py-1 text-[11px] font-mono font-semibold text-[var(--epic-accent)] hover:bg-[var(--epic-accent)]/20 hover:border-[var(--epic-accent)] transition"
                     @click="openIncongruenceModal(rc.key)"
                   >
                     <span>⚠️ {{ rc.label }}:</span>
@@ -1006,7 +1294,7 @@ watch(
                 class="cursor-pointer inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-mono font-extrabold transition-all duration-300"
                 :class="
                   incongruentItems.length > 0
-                    ? 'border-amber-400/70 bg-amber-400 text-[#0B0F17] shadow-[0_0_18px_rgba(245,158,11,0.4)] hover:bg-amber-300'
+                    ? 'border-[var(--epic-accent)]/70 bg-[var(--epic-accent)] text-[#070A0F] shadow-[0_0_18px_color-mix(in_srgb,var(--epic-accent)_30%,transparent)] hover:brightness-110'
                     : 'border-white/15 bg-white/[0.06] text-slate-200 hover:bg-white/15'
                 "
                 @click="openIncongruenceModal('ALL')"
@@ -1025,7 +1313,7 @@ watch(
           </div>
 
           <!-- 1. Acordeón Operativo: 👥 Detalle y Carga de Trabajo por Desarrollador -->
-          <div class="rounded-2xl border border-white/10 bg-[#111827]/90 backdrop-blur-xl shadow-2xl transition-all duration-300 overflow-hidden">
+          <div class="rounded-2xl border border-white/[0.07] bg-[#0B0F17]/90 backdrop-blur-xl shadow-2xl transition-all duration-300 overflow-hidden">
             <button
               type="button"
               @click="toggleDevelopersDropdown"
@@ -1053,15 +1341,15 @@ watch(
                   Equipo Activo
                 </span>
                 <div
-                  class="flex h-8 w-8 items-center justify-center rounded-lg border border-[#0090FF]/40 bg-[#0090FF]/10 text-[#00E5FF] shadow-[0_0_12px_rgba(0,144,255,0.35)] hover:bg-[#0090FF]/25 hover:border-[#0090FF]/70 hover:shadow-[0_0_16px_rgba(0,144,255,0.5)] transition-all duration-300"
-                  :class="{ 'rotate-180 border-[#00E5FF] text-white shadow-[0_0_16px_rgba(0,229,255,0.6)]': isDevelopersDropdownOpen }"
+                  class="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--epic-accent)]/40 bg-[var(--epic-accent)]/10 text-[var(--epic-accent)] shadow-[0_0_12px_color-mix(in_srgb,var(--epic-accent)_30%,transparent)] hover:bg-[var(--epic-accent)]/25 hover:border-[var(--epic-accent)]/70 hover:shadow-[0_0_16px_color-mix(in_srgb,var(--epic-accent)_30%,transparent)] transition-all duration-300"
+                  :class="{ 'rotate-180 border-[var(--epic-accent)] text-white shadow-[0_0_16px_color-mix(in_srgb,var(--epic-accent)_30%,transparent)]': isDevelopersDropdownOpen }"
                 >
                   <ChevronDown class="h-4 w-4" />
                 </div>
               </div>
             </button>
 
-            <div v-show="isDevelopersDropdownOpen" class="border-t border-white/10 p-5 space-y-6">
+            <div v-if="isDevelopersDropdownOpen" class="border-t border-white/[0.07] p-5 space-y-6">
               <SprintDeveloperCardsSection
                 :rows="activeSprintRows"
                 :all-rows="allSprintCsvRows"
@@ -1071,19 +1359,20 @@ watch(
                 :product-id="productId"
                 :sprint-name="currentSprintName"
                 :sprint-id="sprintId"
+                :is-web-squad="isAppWebTimeLogged"
               />
             </div>
           </div>
 
           <!-- 2. Acordeón Operativo: 📋 Detalle de Lista de Historias de ClickUp Asociadas -->
-          <div class="rounded-2xl border border-white/10 bg-[#111827]/90 backdrop-blur-xl shadow-2xl transition-all duration-300 overflow-hidden">
+          <div class="rounded-2xl border border-white/[0.07] bg-[#0B0F17]/90 backdrop-blur-xl shadow-2xl transition-all duration-300 overflow-hidden">
             <button
               type="button"
               @click="toggleTasksDropdown"
               class="w-full flex items-center justify-between p-5 hover:bg-white/[0.02] transition-colors cursor-pointer text-left select-none"
             >
               <div class="flex items-center gap-3.5">
-                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#BBF900]/30 bg-[#BBF900]/10 text-[#BBF900]">
+                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#BEF264]/30 bg-[#BEF264]/10 text-[#BEF264]">
                   <Table class="h-5 w-5" />
                 </span>
                 <div>
@@ -1100,19 +1389,19 @@ watch(
               </div>
 
               <div class="flex items-center gap-3 shrink-0">
-                <span class="hidden sm:inline-flex text-xs font-mono font-bold px-3 py-1 rounded-full border border-white/10 bg-slate-800 text-slate-300">
+                <span class="hidden sm:inline-flex text-xs font-mono font-bold px-3 py-1 rounded-full border border-white/[0.07] bg-slate-800 text-slate-300">
                   {{ activeSprintRows.length > 0 ? `${activeSprintRows.length} tareas` : 'Auditoría' }}
                 </span>
                 <div
-                  class="flex h-8 w-8 items-center justify-center rounded-lg border border-[#0090FF]/40 bg-[#0090FF]/10 text-[#00E5FF] shadow-[0_0_12px_rgba(0,144,255,0.35)] hover:bg-[#0090FF]/25 hover:border-[#0090FF]/70 hover:shadow-[0_0_16px_rgba(0,144,255,0.5)] transition-all duration-300"
-                  :class="{ 'rotate-180 border-[#00E5FF] text-white shadow-[0_0_16px_rgba(0,229,255,0.6)]': isTasksDropdownOpen }"
+                  class="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--epic-accent)]/40 bg-[var(--epic-accent)]/10 text-[var(--epic-accent)] shadow-[0_0_12px_color-mix(in_srgb,var(--epic-accent)_30%,transparent)] hover:bg-[var(--epic-accent)]/25 hover:border-[var(--epic-accent)]/70 hover:shadow-[0_0_16px_color-mix(in_srgb,var(--epic-accent)_30%,transparent)] transition-all duration-300"
+                  :class="{ 'rotate-180 border-[var(--epic-accent)] text-white shadow-[0_0_16px_color-mix(in_srgb,var(--epic-accent)_30%,transparent)]': isTasksDropdownOpen }"
                 >
                   <ChevronDown class="h-4 w-4" />
                 </div>
               </div>
             </button>
 
-            <div v-show="isTasksDropdownOpen" class="border-t border-white/10 p-5 space-y-4">
+            <div v-if="isTasksDropdownOpen" class="border-t border-white/[0.07] p-5 space-y-4">
               <SprintTraceabilityTableSection
                 :rows="activeSprintRows"
                 :has-real-data="hasRealSprintCsv"
@@ -1127,7 +1416,7 @@ watch(
       <div class="mt-auto p-4 text-center text-xs text-white opacity-90">
         Epic Technology Developers, C.A v 1.0.0
       </div>
-    </main>
+    <template #overlays>
 
     <!-- ================================================================== -->
     <!-- MODAL DE INCONGRUENCIAS CLICKUP / TAREAS DE OTROS TABLEROS Y CICLOS-->
@@ -1139,12 +1428,12 @@ watch(
         @click.self="isIncongruenceModalOpen = false"
       >
         <div
-          class="relative w-[95vw] max-w-6xl max-h-[92vh] flex flex-col rounded-2xl border border-amber-400/35 bg-[#0B0F17] shadow-[0_0_70px_rgba(0,0,0,0.95)] text-slate-100 overflow-hidden"
+          class="relative w-[95vw] max-w-6xl max-h-[92vh] flex flex-col rounded-2xl border border-amber-400/35 bg-[#070A0F] shadow-[0_0_70px_rgba(0,0,0,0.95)] text-slate-100 overflow-hidden"
           role="dialog"
           aria-modal="true"
         >
           <!-- Cabecera -->
-          <div class="flex items-start justify-between gap-4 border-b border-white/10 bg-[#111827] p-4 sm:p-5 pr-14 relative shrink-0">
+          <div class="flex items-start justify-between gap-4 border-b border-white/[0.07] bg-[#0B0F17] p-4 sm:p-5 pr-14 relative shrink-0">
             <div class="space-y-1.5 min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="rounded-md border border-amber-400/50 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-mono font-bold text-amber-300">
@@ -1154,8 +1443,8 @@ watch(
                   class="rounded-full px-3 py-0.5 text-xs font-mono font-black"
                   :class="
                     incongruentItems.length > 0
-                      ? 'bg-amber-400 text-[#0B0F17]'
-                      : 'bg-emerald-400 text-[#0B0F17]'
+                      ? 'bg-amber-400 text-[#070A0F]'
+                      : 'bg-emerald-400 text-[#070A0F]'
                   "
                 >
                   {{ incongruentItems.length }} incongruencia(s)
@@ -1182,7 +1471,7 @@ watch(
           </div>
 
           <!-- Tarjetas de Motivo Interactivas -->
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 border-b border-white/10 bg-[#0e1420] px-4 sm:px-5 py-3 shrink-0">
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 border-b border-white/[0.07] bg-[#0B0F17] px-4 sm:px-5 py-3 shrink-0">
             <button
               v-for="rc in incongruenceReasonCards"
               :key="`mod-rc-${rc.key}`"
@@ -1190,8 +1479,8 @@ watch(
               class="cursor-pointer rounded-xl border p-2.5 text-left transition-all duration-200"
               :class="
                 incSelectedReason === rc.key
-                  ? 'border-amber-400 bg-amber-500/15 shadow-[0_0_15px_rgba(245,158,11,0.25)]'
-                  : 'border-white/10 bg-[#111827]/90 hover:border-white/25'
+                  ? 'border-[var(--epic-accent)] bg-[var(--epic-accent)]/15 shadow-[0_0_15px_color-mix(in_srgb,var(--epic-accent)_30%,transparent)]'
+                  : 'border-white/[0.07] bg-[#0B0F17]/90 hover:border-white/25'
               "
               @click="incSelectedReason = incSelectedReason === rc.key ? 'ALL' : rc.key"
             >
@@ -1202,21 +1491,21 @@ watch(
           </div>
 
           <!-- Barra de Filtros Globales Desbloqueados -->
-          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 border-b border-white/10 bg-[#111827]/80 px-4 sm:px-5 py-3 shrink-0">
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 border-b border-white/[0.07] bg-[#0B0F17]/80 px-4 sm:px-5 py-3 shrink-0">
             <div class="relative flex-1 max-w-md">
               <Search class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <input
                 v-model="incSearchQuery"
                 type="text"
                 placeholder="Buscar Task ID, tarea, responsable, ruta o Sprint..."
-                class="w-full rounded-xl border border-white/10 bg-[#0B0F17] pl-9 pr-3 py-1.5 text-xs font-mono text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F] pl-9 pr-3 py-1.5 text-xs font-mono text-white placeholder-slate-500 focus:border-[var(--epic-accent)] focus:outline-none"
               />
             </div>
 
             <div class="flex items-center gap-2 flex-wrap">
               <select
                 v-model="incSelectedStatus"
-                class="cursor-pointer rounded-xl border border-white/15 bg-[#0B0F17] px-3 py-1.5 text-xs font-mono text-white focus:border-amber-400 focus:outline-none"
+                class="cursor-pointer rounded-xl border border-white/15 bg-[#070A0F] px-3 py-1.5 text-xs font-mono text-white focus:border-[var(--epic-accent)] focus:outline-none"
               >
                 <option value="ALL">Todos los estados ({{ incongruentItems.length }})</option>
                 <option
@@ -1230,7 +1519,7 @@ watch(
 
               <select
                 v-model="incSelectedType"
-                class="cursor-pointer rounded-xl border border-white/15 bg-[#0B0F17] px-3 py-1.5 text-xs font-mono text-white focus:border-amber-400 focus:outline-none"
+                class="cursor-pointer rounded-xl border border-white/15 bg-[#070A0F] px-3 py-1.5 text-xs font-mono text-white focus:border-[var(--epic-accent)] focus:outline-none"
               >
                 <option value="ALL">Todos los tipos</option>
                 <option
@@ -1245,7 +1534,7 @@ watch(
               <button
                 v-if="hasActiveIncongruenceFilter"
                 type="button"
-                class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs font-mono font-bold text-amber-300 hover:bg-amber-500/25 transition"
+                class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-[var(--epic-accent)]/50 bg-[var(--epic-accent)]/15 px-3 py-1.5 text-xs font-mono font-bold text-[var(--epic-accent)] hover:bg-[var(--epic-accent)]/25 transition"
                 @click="resetIncongruenceFilters"
               >
                 <RotateCcw class="h-3.5 w-3.5" />
@@ -1262,18 +1551,18 @@ watch(
           <div class="flex-1 overflow-y-auto p-4 sm:p-5">
             <div
               v-if="filteredIncongruentItems.length > 0"
-              class="overflow-x-auto rounded-xl border border-white/10 bg-[#111827]/80"
+              class="overflow-x-auto rounded-xl border border-white/[0.07] bg-[#0B0F17]/80"
             >
-              <table class="w-full table-fixed text-left text-xs border-collapse">
-                <thead class="border-b border-white/10 bg-[#0B0F17] text-[10px] font-mono uppercase text-slate-400">
+              <table class="min-w-[860px] w-full table-fixed text-left text-xs border-collapse">
+                <thead class="border-b border-white/[0.07] bg-[#070A0F] text-[10px] font-mono uppercase text-slate-400">
                   <tr>
                     <th class="w-[10%] px-2.5 py-2.5">Task ID</th>
                     <th class="w-[24%] px-2.5 py-2.5">Tarea / Relación Padre</th>
                     <th class="w-[13%] px-2 py-2.5">Tipo Agile</th>
                     <th class="w-[13%] px-2 py-2.5">Responsable</th>
                     <th class="w-[12%] px-2 py-2.5 text-center">Estado · %</th>
-                    <th class="w-[20%] px-2.5 py-2.5">Motivo / Ruta ClickUp</th>
-                    <th class="w-[8%] px-2.5 py-2.5 text-right">CLICKUP</th>
+                    <th class="w-[17%] px-2.5 py-2.5">Motivo / Ruta ClickUp</th>
+                    <th class="w-[11%] min-w-[96px] px-2.5 py-2.5 text-right">CLICKUP</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-white/5 font-mono">
@@ -1287,7 +1576,7 @@ watch(
                         :href="item.clickupUrl"
                         target="_blank"
                         rel="noopener noreferrer"
-                        class="font-bold text-[#00E5FF] hover:underline inline-flex items-center gap-1 truncate max-w-full"
+                        class="font-bold text-[#22D3EE] hover:underline inline-flex items-center gap-1 truncate max-w-full"
                       >
                         <span class="truncate">#{{ item.taskId }}</span>
                       </a>
@@ -1334,7 +1623,7 @@ watch(
                         </span>
                         <span
                           v-if="item.extraAssigneesCount > 0"
-                          class="rounded-full border border-[#00E5FF]/40 bg-[#00E5FF]/15 px-1 py-0.2 text-[9.5px] font-bold text-[#00E5FF] shrink-0"
+                          class="rounded-full border border-[#22D3EE]/40 bg-[#22D3EE]/15 px-1 py-0.2 text-[9.5px] font-bold text-[#22D3EE] shrink-0"
                         >
                           +{{ item.extraAssigneesCount }}
                         </span>
@@ -1344,7 +1633,7 @@ watch(
                     <td class="px-2 py-2.5 text-center">
                       <span class="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[10px] font-bold text-slate-200 truncate max-w-full">
                         <span class="truncate">{{ item.statusLabel }}</span>
-                        <span class="text-[#00E5FF] shrink-0">{{ item.progressPct }}%</span>
+                        <span class="text-[#22D3EE] shrink-0">{{ item.progressPct }}%</span>
                       </span>
                     </td>
 
@@ -1362,7 +1651,7 @@ watch(
                         :href="item.clickupUrl"
                         target="_blank"
                         rel="noopener noreferrer"
-                        class="inline-flex items-center justify-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2 py-1 text-[10.5px] font-sans font-bold text-amber-200 hover:bg-amber-500/25 hover:text-white transition"
+                        class="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--epic-accent)]/50 bg-[var(--epic-accent)]/15 px-2 py-1 text-[10.5px] font-sans font-bold text-[var(--epic-accent)] hover:bg-[var(--epic-accent)]/25 hover:text-white transition"
                       >
                         <span>Abrir ↗</span>
                       </a>
@@ -1374,7 +1663,7 @@ watch(
 
             <div
               v-else
-              class="rounded-xl border border-dashed border-white/10 bg-[#111827]/50 py-12 text-center text-xs font-mono text-slate-400 space-y-2"
+              class="rounded-xl border border-dashed border-white/[0.07] bg-[#0B0F17]/50 py-12 text-center text-xs font-mono text-slate-400 space-y-2"
             >
               <p v-if="incongruentItems.length === 0" class="text-emerald-300 font-bold">
                 ✅ 0 incongruencias en el corte actual: todas las tareas pertenecen oficialmente a este Sprint.
@@ -1383,7 +1672,7 @@ watch(
                 <p>No se encontraron incongruencias con el filtro seleccionado.</p>
                 <button
                   type="button"
-                  class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/25 transition"
+                  class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-[var(--epic-accent)]/40 bg-[var(--epic-accent)]/15 px-3 py-1.5 text-xs font-bold text-[var(--epic-accent)] hover:bg-[var(--epic-accent)]/25 transition"
                   @click="resetIncongruenceFilters"
                 >
                   Ver todas ({{ incongruentItems.length }})
@@ -1392,7 +1681,7 @@ watch(
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#111827] px-4 sm:px-5 py-3 text-xs font-mono text-slate-400 shrink-0">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] bg-[#0B0F17] px-4 sm:px-5 py-3 text-xs font-mono text-slate-400 shrink-0">
             <span>🔗 Enlace directo homologado: https://app.clickup.com/t/{Task ID}</span>
             <button
               type="button"
@@ -1405,12 +1694,13 @@ watch(
         </div>
       </div>
     </Teleport>
-  </div>
+    </template>
+  </MainLayout>
 </template>
 
 <style scoped>
 select option {
-  background-color: #111827 !important;
+  background-color: #0B0F17 !important;
   color: #ffffff !important;
 }
 </style>

@@ -37,13 +37,17 @@ import {
   Check
 } from 'lucide-vue-next'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
+import { useUsersStore } from '../stores/usersStore.js'
+import { usePortfolioStore } from '../stores/portfolioStore.js'
+import { useAreasStore } from '../stores/areasStore.js'
 import {
   analyzeCsvPreIngestion,
   resetGlobalIngestionState
 } from '../../infrastructure/csv/CsvIngestionAdapter.js'
 import {
   CSV_EXPORT_MODES,
-  COLUMN_AUDIT_STATES
+  COLUMN_AUDIT_STATES,
+  buildCanonicalHomologatedSprintName
 } from '../../infrastructure/csv/csvIngestionValidator.js'
 import {
   compressForLocalCache,
@@ -71,15 +75,22 @@ const props = defineProps({
     type: String,
     default: 'Proyecto'
   },
+  productId: {
+    type: String,
+    default: ''
+  },
   existingSprints: {
     type: Array,
     default: () => []
   }
 })
 
-const emit = defineEmits(['update:open', 'save', 'delete'])
+const emit = defineEmits(['update:open', 'save', 'save-batch', 'delete'])
 
 const schemaStore = useSchemaCatalogStore()
+const usersStore = useUsersStore()
+const portfolioStore = usePortfolioStore()
+const areasStore = useAreasStore()
 
 const formData = ref({
   name: '',
@@ -120,6 +131,43 @@ const stagedNameError = ref('')
 const draftSprintId = ref('')
 /** Bandera para saber si el Sprint finalmente se guardó y evitar purgar su caché al cerrar el modal */
 const wasSavedSuccessfully = ref(false)
+/** Casilla de confirmación cuando el CSV pertenece a otro Squad distinto al Portafolio actual */
+const confirmCrossSquadOverride = ref(false)
+/** Metadatos retenidos de carga cruzada en modo prueba para no contaminar áreas en usersStore */
+const confirmedCrossSquadMeta = ref(null)
+
+const squadMismatchInfo = computed(
+  () => pendingPreIngestionReview.value?.audit?.squadDetection || null
+)
+
+const isCrossSquadBlocked = computed(() =>
+  Boolean(squadMismatchInfo.value?.hasMismatch && !confirmCrossSquadOverride.value)
+)
+
+// Estado reactivo para Carga Múltiple en Lote (2 o más archivos CSV simultáneos)
+const pendingBatchPreIngestion = ref([])
+const confirmBatchCrossSquadOverride = ref(false)
+const isProcessingBatchCsv = ref(false)
+const batchProgressIndex = ref(0)
+const batchGlobalError = ref('')
+
+const batchMismatchedItems = computed(() =>
+  pendingBatchPreIngestion.value.filter((item) => item.hasSquadMismatch)
+)
+
+const batchMismatchedSquadNames = computed(() =>
+  Array.from(
+    new Set(
+      batchMismatchedItems.value
+        .map((item) => item.detectedSquadName)
+        .filter(Boolean)
+    )
+  )
+)
+
+const isBatchCrossSquadBlocked = computed(() =>
+  Boolean(batchMismatchedItems.value.length > 0 && !confirmBatchCrossSquadOverride.value)
+)
 
 /**
  * Expresión regular para descomponer el string exacto de la columna 'Sprints' (#26) de ClickUp.
@@ -160,7 +208,13 @@ function resolveClickUpSprintDatePair(rawStart, rawEnd, referenceYear) {
     if (startParsed.p0 === endParsed.p0 && startParsed.p1 !== endParsed.p1) {
       isAmerican = true
     } else {
-      isAmerican = false
+      const dmyS = new Date(startParsed.resolvedYear, startParsed.p1 - 1, startParsed.p0)
+      const dmyE = new Date(endParsed.resolvedYear, endParsed.p1 - 1, endParsed.p0)
+      const mdyS = new Date(startParsed.resolvedYear, startParsed.p0 - 1, startParsed.p1)
+      const mdyE = new Date(endParsed.resolvedYear, endParsed.p0 - 1, endParsed.p1)
+      const dmySpan = (dmyE.getTime() - dmyS.getTime()) / 86400000
+      const mdySpan = (mdyE.getTime() - mdyS.getTime()) / 86400000
+      isAmerican = (dmySpan < 0 || dmySpan > 45) && mdySpan >= 0 && mdySpan <= 45
     }
   }
 
@@ -353,30 +407,27 @@ function buildFallbackSprintName(
   projectName,
   existingSprints = [],
   currentSprintId = '',
-  isNew = true
+  isNew = true,
+  exportModeSuffix = '',
+  startIso = '',
+  endIso = '',
+  exportType = ''
 ) {
-  const withoutExt = String(rawFileName || '')
-    .trim()
-    .replace(/\.csv$/i, '')
-    .trim()
-
-  const cleanedFromFile = withoutExt
-    .replace(
-      /^\d{4}[-_]\d{2}[-_]\d{2}(?:[T\s_-]\d{2}[:_-]\d{2}(?:[:_-]\d{2}(?:[._]\d+)?)?Z?)?[\s_-]*/i,
-      ''
-    )
-    .replace(/^[-_\s]+|[-_\s]+$/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  const cleanPortfolio = String(projectName || '').trim() || 'Portafolio'
-  const baseCandidate = cleanedFromFile || `Sprint - ${cleanPortfolio}`
+  const canonicalCandidate = buildCanonicalHomologatedSprintName({
+    rawSprintText: '',
+    fileName: rawFileName,
+    areaName: projectName,
+    startIso,
+    endIso,
+    exportType
+  })
 
   return ensureUniqueSprintCandidate(
-    baseCandidate,
+    canonicalCandidate,
     existingSprints,
     currentSprintId,
-    isNew
+    isNew,
+    exportModeSuffix
   )
 }
 
@@ -391,12 +442,20 @@ function stripSprintBrackets(rawText) {
 }
 
 const detectedClickUpSprintName = computed(() => {
-  const rawDetected = stripSprintBrackets(hydratedCsvBundle.value?.detectedSprintName)
-  if (rawDetected) return rawDetected
-  if (parsedSprintHeaderMeta.value?.formattedName) {
-    return stripSprintBrackets(parsedSprintHeaderMeta.value.formattedName)
-  }
-  return ''
+  const rawDetected = stripSprintBrackets(
+    hydratedCsvBundle.value?.detectedSprintName || parsedSprintHeaderMeta.value?.formattedName || ''
+  )
+  if (!rawDetected) return ''
+  const targetArea =
+    confirmedCrossSquadMeta.value?.detectedSquadName || props.projectName
+  return buildCanonicalHomologatedSprintName({
+    rawSprintText: rawDetected,
+    fileName: uploadedCsvFileName.value,
+    areaName: targetArea,
+    startIso: parsedSprintHeaderMeta.value?.startIso || '',
+    endIso: parsedSprintHeaderMeta.value?.endIso || '',
+    exportType: hydratedCsvBundle.value?.ingestionAudit?.exportType || ''
+  })
 })
 
 const hasHydratedCsvReady = computed(() => {
@@ -456,6 +515,13 @@ function discardUnsavedDraftDataset() {
     schemaStore.clearSchemaContext(draftSprintId.value)
   }
   pendingPreIngestionReview.value = null
+  pendingBatchPreIngestion.value = []
+  confirmBatchCrossSquadOverride.value = false
+  isProcessingBatchCsv.value = false
+  batchProgressIndex.value = 0
+  batchGlobalError.value = ''
+  confirmCrossSquadOverride.value = false
+  confirmedCrossSquadMeta.value = null
   stagedSprintName.value = ''
   stagedNameOrigin.value = ''
   stagedNameError.value = ''
@@ -478,6 +544,13 @@ watch(
       csvUploadError.value = ''
       uploadedCsvFileName.value = ''
       pendingPreIngestionReview.value = null
+      pendingBatchPreIngestion.value = []
+      confirmBatchCrossSquadOverride.value = false
+      isProcessingBatchCsv.value = false
+      batchProgressIndex.value = 0
+      batchGlobalError.value = ''
+      confirmCrossSquadOverride.value = false
+      confirmedCrossSquadMeta.value = null
       stagedSprintName.value = ''
       stagedNameOrigin.value = ''
       stagedNameError.value = ''
@@ -786,7 +859,7 @@ const preIngestionWidescreenModel = computed(() => {
 
   return {
     isAllColumns,
-    formatBadgeLabel: isAllColumns ? 'TODAS LAS COLUMNAS' : 'SOLO VISIBLES',
+    formatBadgeLabel: isAllColumns ? 'TODAS LAS COLUMNAS' : 'SOLO COLUMNAS VISIBLES',
     rawColumnCount,
     includedOperationalCount,
     totalOperationalCount,
@@ -919,6 +992,8 @@ async function stageCsvFileForPreIngestion(file) {
   csvUploadError.value = ''
   nameError.value = ''
   stagedNameError.value = ''
+  confirmCrossSquadOverride.value = false
+  confirmedCrossSquadMeta.value = null
 
   try {
     const rawCsvText = await file.text()
@@ -927,10 +1002,17 @@ async function stageCsvFileForPreIngestion(file) {
     }
 
     const previousRows = resolveExistingSprintRowsForComparison()
+    const knownSquads = [
+      ...(Array.isArray(portfolioStore?.projects) ? portfolioStore.projects : []),
+      ...(Array.isArray(areasStore?.areas) ? areasStore.areas : [])
+    ]
     const audit = analyzeCsvPreIngestion(rawCsvText, {
       fileName: file.name,
       previousRows,
-      targetSprintName: formData.value.name.trim() || undefined
+      existingUsers: Array.isArray(usersStore?.users) ? usersStore.users : [],
+      knownSquads,
+      currentSquadId: props.productId,
+      currentSquadName: props.projectName
     })
 
     // Autodetectar Nombre del Sprint y fechas desde columna 'Sprints' (#26) o archivo CSV
@@ -941,39 +1023,63 @@ async function stageCsvFileForPreIngestion(file) {
     const parsedMeta = parseClickUpSprintMetadata(exactSprintsColumnString)
     const exportShortSuffix =
       audit.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
-        ? 'Todas las columnas'
-        : 'Solo visibles'
+        ? 'TODAS LAS COLUMNAS'
+        : 'SOLO COLUMNAS VISIBLES'
+
+    // Si el CSV pertenece a otro Squad detectado, usar ese Squad en la nomenclatura sugerida
+    const effectiveAreaForNaming =
+      audit.squadDetection?.hasMismatch && audit.squadDetection?.detectedSquadName
+        ? audit.squadDetection.detectedSquadName
+        : props.projectName
 
     const currentTypedName = formData.value.name.trim()
+    const hasManualNewName =
+      props.isNew &&
+      Boolean(currentTypedName) &&
+      (!fallbackCsvSprintName.value || currentTypedName !== fallbackCsvSprintName.value)
+
     let resolvedModalName = ''
     let originLabel = ''
 
-    if (currentTypedName && (!fallbackCsvSprintName.value || currentTypedName !== fallbackCsvSprintName.value)) {
+    if (hasManualNewName && !audit.squadDetection?.hasMismatch) {
       resolvedModalName = stripSprintBrackets(currentTypedName)
       originLabel = 'Definido en el formulario'
     } else if (exactSprintsColumnString || parsedMeta?.formattedName || audit.detectedSprintName) {
-      const candidateFromSprintCol = stripSprintBrackets(
+      const rawCandidateFromSprintCol = stripSprintBrackets(
         exactSprintsColumnString || parsedMeta?.formattedName || audit.detectedSprintName
       )
+      const homologatedCanonicalTitle = buildCanonicalHomologatedSprintName({
+        rawSprintText: rawCandidateFromSprintCol,
+        fileName: file.name,
+        areaName: effectiveAreaForNaming,
+        startIso: parsedMeta?.startIso || '',
+        endIso: parsedMeta?.endIso || '',
+        exportType: audit.exportType
+      })
       resolvedModalName = ensureUniqueSprintCandidate(
-        candidateFromSprintCol,
+        homologatedCanonicalTitle,
         props.existingSprints,
         props.modelValue?.id,
         props.isNew,
         exportShortSuffix
       )
-      originLabel = "Autodetectado desde columna 'Sprints'"
+      originLabel = "Homologado desde columna 'Sprints'"
     } else {
       resolvedModalName = buildFallbackSprintName(
         file.name,
-        props.projectName,
+        effectiveAreaForNaming,
         props.existingSprints,
         props.modelValue?.id,
-        props.isNew
+        props.isNew,
+        exportShortSuffix,
+        parsedMeta?.startIso || '',
+        parsedMeta?.endIso || '',
+        audit.exportType
       )
-      originLabel = 'Autodetectado desde el nombre del archivo CSV'
+      originLabel = 'Homologado desde el archivo CSV'
     }
 
+    fallbackCsvSprintName.value = resolvedModalName
     stagedSprintName.value = resolvedModalName
     stagedNameOrigin.value = originLabel
 
@@ -1004,6 +1110,8 @@ async function stageCsvFileForPreIngestion(file) {
 function cancelStagedCsv() {
   if (isProcessingCsv.value) return
   pendingPreIngestionReview.value = null
+  confirmCrossSquadOverride.value = false
+  confirmedCrossSquadMeta.value = null
   stagedSprintName.value = ''
   stagedNameOrigin.value = ''
   stagedNameError.value = ''
@@ -1027,13 +1135,21 @@ function cancelAndChooseAnotherCsv() {
 
 /**
  * Acción Directa `✓ Aceptar y Crear Sprint` / `✓ Aceptar y Actualizar Sprint`:
- *   1. Valida el nombre editable dentro del propio modal de pre-ingesta.
+ *   1. Valida el nombre editable y la confirmación si el CSV corresponde a otro Squad.
  *   2. Procesa e hidrata el CSV mediante el Web Worker (`ingestCsvForSprintCreation`).
  *   3. Guarda el Sprint inmediatamente con su `ingestionAudit` completo y cierra ambos modales en 1 paso.
  */
 async function acceptPreIngestionAndSaveSprint() {
   const staged = pendingPreIngestionReview.value
-  if (!staged || !staged.rawCsvText || isProcessingCsv.value || props.isSaving) return
+  if (
+    !staged ||
+    !staged.rawCsvText ||
+    isProcessingCsv.value ||
+    props.isSaving ||
+    isCrossSquadBlocked.value
+  ) {
+    return
+  }
 
   stagedNameError.value = ''
   csvUploadError.value = ''
@@ -1055,6 +1171,16 @@ async function acceptPreIngestionAndSaveSprint() {
   }
 
   const { rawCsvText, fileName, previousRows, audit: preAudit, parsedMeta } = staged
+  if (preAudit?.squadDetection?.hasMismatch && confirmCrossSquadOverride.value) {
+    confirmedCrossSquadMeta.value = {
+      isCrossSquadOverride: true,
+      detectedSquadName: preAudit.squadDetection.detectedSquadName || '',
+      detectedSquadId: preAudit.squadDetection.detectedSquadId || ''
+    }
+  } else {
+    confirmedCrossSquadMeta.value = null
+  }
+
   isProcessingCsv.value = true
 
   resetGlobalIngestionState()
@@ -1063,12 +1189,27 @@ async function acceptPreIngestionAndSaveSprint() {
     const targetId = draftSprintId.value || `sprint-${Date.now().toString(36)}`
     draftSprintId.value = targetId
 
-    const workerResult = await schemaStore.ingestCsvForSprintCreation(rawCsvText, {
-      sprintId: targetId,
-      sprintName: cleanChosenName,
-      previousRows,
-      fileName
-    })
+    const isMidSprintFridayUpdate =
+      !props.isNew && Array.isArray(previousRows) && previousRows.length > 0
+
+    const workerResult = isMidSprintFridayUpdate
+      ? await schemaStore.updateActiveSprintCsvMidSprint(targetId, rawCsvText, {
+          sprintName: cleanChosenName,
+          squadId: props.productId || props.projectName,
+          squadName: props.projectName,
+          productId: props.productId,
+          previousRows,
+          fileName
+        })
+      : await schemaStore.ingestCsvForSprintCreation(rawCsvText, {
+          sprintId: targetId,
+          sprintName: cleanChosenName,
+          squadId: props.productId || props.projectName,
+          squadName: props.projectName,
+          productId: props.productId,
+          previousRows,
+          fileName
+        })
 
     if (!workerResult || Number(workerResult.rowCount) === 0) {
       schemaStore.clearSchemaContext(targetId)
@@ -1106,7 +1247,7 @@ async function acceptPreIngestionAndSaveSprint() {
     pendingPreIngestionReview.value = null
     isProcessingCsv.value = false
 
-    // Guardar el Sprint inmediatamente y cerrar ambos modales en un solo paso
+    // Guardar permaneciendo siempre en la lista de Sprints del Portafolio actual
     submitSprintForm(false)
   } catch (err) {
     isProcessingCsv.value = false
@@ -1115,16 +1256,385 @@ async function acceptPreIngestionAndSaveSprint() {
   }
 }
 
+/**
+ * Prepara y valida en lote 2 o más archivos CSV simultáneos asignando nombres homologados únicos.
+ *
+ * @param {Array<File>} rawFiles
+ */
+async function stageMultipleCsvFilesForBatch(rawFiles = []) {
+  const validCsvFiles = Array.from(rawFiles || []).filter((f) => {
+    const low = String(f?.name || '').toLowerCase()
+    return low.endsWith('.csv') || f?.type === 'text/csv'
+  })
+
+  if (validCsvFiles.length === 0) {
+    csvUploadError.value =
+      'Formato no válido. Selecciona o arrastra archivos .csv exportados desde ClickUp.'
+    if (csvDropInputRef.value) csvDropInputRef.value.value = ''
+    return
+  }
+
+  if (validCsvFiles.length === 1) {
+    await stageCsvFileForPreIngestion(validCsvFiles[0])
+    return
+  }
+
+  csvUploadError.value = ''
+  nameError.value = ''
+  batchGlobalError.value = ''
+  confirmBatchCrossSquadOverride.value = false
+  pendingPreIngestionReview.value = null
+
+  const knownSquads = [
+    ...(Array.isArray(portfolioStore?.projects) ? portfolioStore.projects : []),
+    ...(Array.isArray(areasStore?.areas) ? areasStore.areas : [])
+  ]
+  const existingUsersList = Array.isArray(usersStore?.users) ? usersStore.users : []
+
+  // Acumulador de sprints virtuales para garantizar nombres únicos entre archivos del mismo lote
+  const virtualExistingSprints = [...(Array.isArray(props.existingSprints) ? props.existingSprints : [])]
+
+  let defaultEndIso = ''
+  if (todayIso.value) {
+    const d = new Date()
+    d.setDate(d.getDate() + 13)
+    defaultEndIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+
+  const batchItems = []
+  try {
+    for (let idx = 0; idx < validCsvFiles.length; idx += 1) {
+      const file = validCsvFiles[idx]
+      const rawCsvText = await file.text()
+      if (!rawCsvText || !rawCsvText.trim()) {
+        throw new Error(`El archivo «${file.name}» está vacío.`)
+      }
+
+      const audit = analyzeCsvPreIngestion(rawCsvText, {
+        fileName: file.name,
+        previousRows: [],
+        existingUsers: existingUsersList,
+        knownSquads,
+        currentSquadId: props.productId,
+        currentSquadName: props.projectName
+      })
+
+      const exactSprintsColumnString = extractExactSprintsColumnString(
+        rawCsvText,
+        audit.detectedSprintName
+      )
+      const parsedMeta = parseClickUpSprintMetadata(exactSprintsColumnString)
+      const isAllColumns = audit.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
+      const exportShortSuffix = isAllColumns
+        ? 'TODAS LAS COLUMNAS'
+        : 'SOLO COLUMNAS VISIBLES'
+
+      const hasSquadMismatch = Boolean(audit.squadDetection?.hasMismatch)
+      const effectiveAreaForNaming =
+        hasSquadMismatch && audit.squadDetection?.detectedSquadName
+          ? audit.squadDetection.detectedSquadName
+          : props.projectName
+
+      const rawSprintCandidate = stripSprintBrackets(
+        exactSprintsColumnString || parsedMeta?.formattedName || audit.detectedSprintName || ''
+      )
+      const canonicalTitle = buildCanonicalHomologatedSprintName({
+        rawSprintText: rawSprintCandidate,
+        fileName: file.name,
+        areaName: effectiveAreaForNaming,
+        startIso: parsedMeta?.startIso || '',
+        endIso: parsedMeta?.endIso || '',
+        exportType: audit.exportType
+      })
+      const uniqueBatchName = ensureUniqueSprintCandidate(
+        canonicalTitle,
+        virtualExistingSprints,
+        '',
+        true,
+        exportShortSuffix
+      )
+      virtualExistingSprints.push({ id: `temp-${idx}`, name: uniqueBatchName })
+
+      batchItems.push({
+        uid: `batch-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        draftSprintId: `sprint-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        fileName: file.name,
+        rawCsvText,
+        audit,
+        parsedMeta,
+        sprintName: uniqueBatchName,
+        detectedRawSprintName: canonicalTitle,
+        nameError: '',
+        isAllColumns,
+        formatBadgeLabel: exportShortSuffix,
+        rawColumnCount: Number(audit.rawColumnCount || audit.detectedHeaders?.length || 0),
+        validRows: Number(audit.validRowCount || 0),
+        rawRows: Number(audit.rawRowCount || 0),
+        husAndTasksCount: Number(audit.breakdown?.husAndTasksCount ?? 0),
+        bugsCount: Number(audit.breakdown?.bugsCount ?? 0),
+        epicsCount: Number(audit.breakdown?.epicsCount ?? 0),
+        startIso: parsedMeta?.startIso || formData.value.startDate || todayIso.value,
+        endIso: parsedMeta?.endIso || formData.value.endDate || defaultEndIso,
+        hasSquadMismatch,
+        detectedSquadName: audit.squadDetection?.detectedSquadName || '',
+        detectedSquadId: audit.squadDetection?.detectedSquadId || ''
+      })
+    }
+
+    pendingBatchPreIngestion.value = batchItems
+  } catch (err) {
+    pendingBatchPreIngestion.value = []
+    csvUploadError.value =
+      err?.message || 'Error al validar uno de los archivos CSV del lote.'
+  } finally {
+    if (csvDropInputRef.value) {
+      csvDropInputRef.value.value = ''
+    }
+  }
+}
+
+function removeBatchCsvItem(uid) {
+  if (isProcessingBatchCsv.value) return
+  pendingBatchPreIngestion.value = pendingBatchPreIngestion.value.filter(
+    (item) => item.uid !== uid
+  )
+  batchGlobalError.value = ''
+  if (pendingBatchPreIngestion.value.length === 0) {
+    cancelBatchCsv()
+  }
+}
+
+function cancelBatchCsv() {
+  if (isProcessingBatchCsv.value) return
+  pendingBatchPreIngestion.value = []
+  confirmBatchCrossSquadOverride.value = false
+  batchProgressIndex.value = 0
+  batchGlobalError.value = ''
+  if (csvDropInputRef.value) {
+    csvDropInputRef.value.value = ''
+  }
+}
+
+function cancelBatchAndChooseAgain() {
+  if (isProcessingBatchCsv.value) return
+  cancelBatchCsv()
+  nextTick(() => {
+    triggerCsvSelector()
+  })
+}
+
+async function acceptBatchPreIngestionAndSaveAll() {
+  const items = pendingBatchPreIngestion.value
+  if (
+    !Array.isArray(items) ||
+    items.length === 0 ||
+    isProcessingBatchCsv.value ||
+    props.isSaving ||
+    isBatchCrossSquadBlocked.value
+  ) {
+    return
+  }
+
+  batchGlobalError.value = ''
+  let hasValidationErr = false
+  const existingNamesSet = new Set(
+    (props.existingSprints || [])
+      .map((s) => String(s?.name || '').trim().toLowerCase())
+      .filter(Boolean)
+  )
+  const seenInBatch = new Set()
+
+  for (const item of items) {
+    item.nameError = ''
+    const clean = stripSprintBrackets(item.sprintName)
+    item.sprintName = clean
+    if (!clean) {
+      item.nameError = 'El nombre del Sprint es obligatorio.'
+      hasValidationErr = true
+      continue
+    }
+    const low = clean.toLowerCase()
+    if (existingNamesSet.has(low)) {
+      item.nameError = `Ya existe un Sprint llamado «${clean}» en este portafolio.`
+      hasValidationErr = true
+      continue
+    }
+    if (seenInBatch.has(low)) {
+      item.nameError = 'Nombre repetido dentro del mismo lote. Diferéncialo.'
+      hasValidationErr = true
+      continue
+    }
+    seenInBatch.add(low)
+  }
+
+  if (hasValidationErr) return
+
+  isProcessingBatchCsv.value = true
+  batchProgressIndex.value = 0
+  const createdIdsInRun = []
+
+  try {
+    const batchPayloads = []
+
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx]
+      batchProgressIndex.value = idx + 1
+      resetGlobalIngestionState()
+
+      const workerResult = await schemaStore.ingestCsvForSprintCreation(
+        item.rawCsvText,
+        {
+          sprintId: item.draftSprintId,
+          sprintName: item.sprintName,
+          squadId: props.productId || props.projectName,
+          squadName: props.projectName,
+          productId: props.productId,
+          previousRows: [],
+          fileName: item.fileName
+        }
+      )
+
+      if (!workerResult || Number(workerResult.rowCount) === 0) {
+        schemaStore.clearSchemaContext(item.draftSprintId)
+        throw new Error(`No se encontraron tareas válidas en «${item.fileName}».`)
+      }
+
+      createdIdsInRun.push(item.draftSprintId)
+      const effectiveAudit = workerResult.ingestionAudit || item.audit || null
+
+      const existingRecord = schemaStore.sprintsDatasetMap?.[item.draftSprintId]
+      if (existingRecord) {
+        schemaStore.sprintsDatasetMap = {
+          ...schemaStore.sprintsDatasetMap,
+          [item.draftSprintId]: Object.freeze({
+            ...existingRecord,
+            sprintName: item.sprintName,
+            ingestionAudit: effectiveAudit || existingRecord.ingestionAudit || null
+          })
+        }
+      }
+
+      try {
+        if (typeof localStorage !== 'undefined' && Array.isArray(workerResult.prunedRows)) {
+          const utf16 = compressForLocalCache({
+            sprintId: item.draftSprintId,
+            sprintName: item.sprintName,
+            prunedRows: workerResult.prunedRows,
+            newlyDetectedColumns: workerResult.newlyDetectedColumns || [],
+            ingestionAudit: effectiveAudit
+          })
+          if (utf16) {
+            localStorage.setItem(`epic_v1_sprint_utf16:${item.draftSprintId}`, utf16)
+          }
+        }
+      } catch {}
+
+      const startDt = item.startIso ? new Date(item.startIso) : null
+      const endDt = item.endIso ? new Date(item.endIso) : null
+      const rawDiffDays =
+        startDt && endDt && !Number.isNaN(startDt.getTime()) && !Number.isNaN(endDt.getTime())
+          ? Math.ceil((endDt.getTime() - startDt.getTime()) / 86400000) + 1
+          : 14
+      const durationDays = rawDiffDays > 0 ? rawDiffDays : 14
+      const durationText =
+        durationDays === 14
+          ? '2 semanas'
+          : durationDays % 7 === 0
+            ? `${durationDays / 7} semanas`
+            : `${durationDays} días`
+
+      const execSummary = workerResult.executiveSummary || null
+      const computedProgress = Math.min(
+        100,
+        Math.max(0, Math.round(Number(execSummary?.completionRatePercent || 0)))
+      )
+
+      const auditSummaryPayload = effectiveAudit
+        ? {
+            exportType: effectiveAudit.exportType,
+            rawColumnCount: Number(effectiveAudit.rawColumnCount || 0),
+            canonicalTotalCount: Number(effectiveAudit.canonicalTotalCount || 42),
+            canonicalMatchedCount: Number(effectiveAudit.canonicalMatchedCount || 0),
+            detectedHeaders: Array.isArray(effectiveAudit.detectedHeaders)
+              ? effectiveAudit.detectedHeaders
+              : [],
+            missingCanonicalHeaders: Array.isArray(effectiveAudit.missingCanonicalHeaders)
+              ? effectiveAudit.missingCanonicalHeaders
+              : [],
+            validRowCount: Number(effectiveAudit.validRowCount || 0),
+            rawRowCount: Number(effectiveAudit.rawRowCount || 0)
+          }
+        : null
+
+      batchPayloads.push({
+        id: item.draftSprintId,
+        name: item.sprintName,
+        status: 'active',
+        startDate: formatToDisplay(item.startIso),
+        endDate: formatToDisplay(item.endIso),
+        durationDays,
+        durationText,
+        dayText: `Día 1 de ${durationDays}`,
+        goal: formData.value.goal.trim(),
+        description: formData.value.goal.trim(),
+        progress: computedProgress,
+        hasCsvDataset: true,
+        detectedSprintName: item.detectedRawSprintName || item.sprintName,
+        csvExportType: effectiveAudit?.exportType || '',
+        csvColumnCount: Number(effectiveAudit?.rawColumnCount || 0),
+        ingestionAuditSummary: auditSummaryPayload,
+        rowCount: Number(workerResult.rowCount) || 0,
+        compressedDatasetBase64: workerResult.compression?.firestorePayloadBase64 || null,
+        csvTelemetry: workerResult.compression?.firestoreTelemetry || null,
+        lastCsvUpdatedAt: workerResult.processedAt || new Date().toISOString(),
+        lastReconciliationSummary: null,
+        prunedRows: Array.isArray(workerResult.prunedRows) ? workerResult.prunedRows : null,
+        isCrossSquadOverride: Boolean(item.hasSquadMismatch),
+        detectedOriginSquadName: item.detectedSquadName || '',
+        detectedOriginSquadId: item.detectedSquadId || '',
+        metrics: {
+          total: Number(workerResult.rowCount) || 0,
+          totalSubtitle: `${Number(execSummary?.completedTasksCount || 0)} completadas`,
+          qa: Number(execSummary?.totalBugsCount || 0),
+          qaSubtitle: 'Bugs detectados',
+          gitFlow: `${Number(execSummary?.netCleanWeightedPoints || 0)} pts`,
+          gitFlowSubtitle: `${Number(execSummary?.weightedEffectivenessPercent || 0)}% efectividad`,
+          velocity: Number(execSummary?.approvedWeightedPoints || 0)
+        },
+        openAfterSave: false
+      })
+    }
+
+    wasSavedSuccessfully.value = true
+    pendingBatchPreIngestion.value = []
+    confirmBatchCrossSquadOverride.value = false
+    isProcessingBatchCsv.value = false
+    batchProgressIndex.value = 0
+
+    emit('save-batch', batchPayloads)
+  } catch (err) {
+    for (const cid of createdIdsInRun) {
+      schemaStore.clearSchemaContext(cid)
+    }
+    isProcessingBatchCsv.value = false
+    batchProgressIndex.value = 0
+    batchGlobalError.value =
+      err?.message || 'Error procesando el lote de archivos CSV.'
+  }
+}
+
 function onCsvInputChange(event) {
-  const file = event.target?.files?.[0]
-  if (file) {
-    stageCsvFileForPreIngestion(file)
+  const files = Array.from(event.target?.files || [])
+  if (files.length === 1) {
+    stageCsvFileForPreIngestion(files[0])
+  } else if (files.length >= 2) {
+    stageMultipleCsvFilesForBatch(files)
   }
 }
 
 function onCsvDragOver(event) {
   event.preventDefault()
-  if (!isProcessingCsv.value) {
+  if (!isProcessingCsv.value && !isProcessingBatchCsv.value) {
     isDraggingCsv.value = true
   }
 }
@@ -1137,10 +1647,12 @@ function onCsvDragLeave(event) {
 function onCsvDrop(event) {
   event.preventDefault()
   isDraggingCsv.value = false
-  if (isProcessingCsv.value) return
-  const file = event.dataTransfer?.files?.[0]
-  if (file) {
-    stageCsvFileForPreIngestion(file)
+  if (isProcessingCsv.value || isProcessingBatchCsv.value) return
+  const files = Array.from(event.dataTransfer?.files || [])
+  if (files.length === 1) {
+    stageCsvFileForPreIngestion(files[0])
+  } else if (files.length >= 2) {
+    stageMultipleCsvFilesForBatch(files)
   }
 }
 
@@ -1172,6 +1684,8 @@ function removeUploadedCsv() {
     formData.value.name = ''
   }
   pendingPreIngestionReview.value = null
+  confirmCrossSquadOverride.value = false
+  confirmedCrossSquadMeta.value = null
   hydratedCsvBundle.value = null
   parsedSprintHeaderMeta.value = null
   fallbackCsvSprintName.value = ''
@@ -1181,7 +1695,11 @@ function removeUploadedCsv() {
 }
 
 function handleKeyDown(e) {
-  if (e.key === 'Escape' && props.open && !isProcessingCsv.value) {
+  if (e.key === 'Escape' && props.open && !isProcessingCsv.value && !isProcessingBatchCsv.value) {
+    if (pendingBatchPreIngestion.value.length > 0) {
+      cancelBatchCsv()
+      return
+    }
     if (pendingPreIngestionReview.value) {
       cancelStagedCsv()
       return
@@ -1199,7 +1717,7 @@ onUnmounted(() => {
 })
 
 function closeModal() {
-  if (isProcessingCsv.value) return
+  if (isProcessingCsv.value || isProcessingBatchCsv.value) return
   discardUnsavedDraftDataset()
   emit('update:open', false)
 }
@@ -1367,7 +1885,13 @@ function submitSprintForm(openSprintImmediately = false) {
     lastCsvUpdatedAt: hasCsv
       ? csvBundle.processedAt || new Date().toISOString()
       : props.modelValue?.lastCsvUpdatedAt || null,
+    lastReconciliationSummary: csvBundle?.reconciliationAudit
+      ? `Corte actualizado: ${Number(csvBundle.reconciliationAudit.statusChangedCount || 0)} tareas cambiaron de estado, ${Number(csvBundle.reconciliationAudit.newTasksAddedCount || 0)} tareas nuevas agregadas (metadatos previos preservados)`
+      : props.modelValue?.lastReconciliationSummary || null,
     prunedRows: hasCsv && Array.isArray(csvBundle.prunedRows) ? csvBundle.prunedRows : null,
+    isCrossSquadOverride: Boolean(confirmedCrossSquadMeta.value?.isCrossSquadOverride),
+    detectedOriginSquadName: confirmedCrossSquadMeta.value?.detectedSquadName || '',
+    detectedOriginSquadId: confirmedCrossSquadMeta.value?.detectedSquadId || '',
     metrics: sprintMetricsSummary,
     openAfterSave: Boolean(openSprintImmediately)
   })
@@ -1467,11 +1991,12 @@ function handleDelete() {
               </label>
             </div>
 
-            <!-- Input nativo oculto para archivos .csv -->
+            <!-- Input nativo oculto para archivos .csv (individual o en lote múltiple) -->
             <input
               ref="csvDropInputRef"
               type="file"
               accept=".csv,text/csv"
+              multiple
               class="hidden"
               @change="onCsvInputChange"
             />
@@ -1593,10 +2118,10 @@ function handleDelete() {
                   <Upload class="h-5 w-5" />
                 </div>
                 <p class="text-xs font-bold text-white">
-                  Arrastra aquí tu exportación <span class="text-[#A3E635]">.CSV de ClickUp</span> o haz clic para explorar
+                  Arrastra aquí 1 o varios archivos <span class="text-[#A3E635]">.CSV de ClickUp</span> o haz clic para explorar
                 </p>
                 <p class="text-[11px] text-slate-200 max-w-md leading-relaxed">
-                  Abre el <span class="font-mono font-bold text-[#22D3EE]">Validador Pre-Ingesta</span> con inventario completo de campos y creación directa en 1 paso.
+                  Soporta validación individual con <span class="font-mono font-bold text-[#22D3EE]">Validador Pre-Ingesta</span> o carga simultánea en lote (2, 4+ CSVs).
                 </p>
               </div>
             </div>
@@ -1729,29 +2254,8 @@ function handleDelete() {
               </button>
 
               <button
-                v-if="hasHydratedCsvReady"
                 type="submit"
-                :disabled="isSaving || isProcessingCsv || Boolean(pendingPreIngestionReview) || !formData.name.trim()"
-                class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#22D3EE]/55 bg-[#22D3EE]/15 px-4 py-2.5 text-xs font-bold text-[#22D3EE] transition-all hover:bg-[#22D3EE]/25 disabled:opacity-50"
-              >
-                <span>{{ isSaving ? 'Guardando...' : (isNew ? 'Crear y Quedar Aquí' : 'Guardar Cambios') }}</span>
-              </button>
-
-              <button
-                v-if="hasHydratedCsvReady"
-                type="button"
-                :disabled="isSaving || isProcessingCsv || Boolean(pendingPreIngestionReview) || !formData.name.trim()"
-                class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-transparent bg-[#BBF900] px-5 py-2.5 text-xs font-extrabold text-black shadow-[0_0_20px_rgba(34,211,238,0.35),0_0_16px_rgba(187,249,0,0.4)] transition-all hover:bg-[#c8ff1a] active:scale-95 disabled:opacity-50"
-                @click="handleSaveAndGoToSprint"
-              >
-                <span>{{ isSaving ? 'Abriendo Sprint...' : 'Ir al Sprint' }}</span>
-                <ArrowRight class="h-4 w-4 stroke-[2.5]" />
-              </button>
-
-              <button
-                v-else
-                type="submit"
-                :disabled="isSaving || isProcessingCsv || Boolean(pendingPreIngestionReview) || !formData.name.trim()"
+                :disabled="isSaving || isProcessingCsv || isProcessingBatchCsv || Boolean(pendingPreIngestionReview) || pendingBatchPreIngestion.length > 0 || !formData.name.trim()"
                 class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#BBF900] px-5 py-2.5 text-xs font-extrabold text-black shadow-[0_0_18px_rgba(187,249,0,0.35)] transition-all hover:bg-[#c8ff1a] active:scale-95 disabled:opacity-50"
               >
                 <span>{{ isSaving ? 'Guardando...' : (isNew ? '+ Crear Sprint' : 'Guardar Cambios') }}</span>
@@ -1773,7 +2277,7 @@ function handleDelete() {
       @mousedown.self="cancelStagedCsv"
     >
       <div
-        class="relative w-[96vw] max-w-[1660px] min-h-[82vh] max-h-[92vh] p-6 xl:p-8 flex flex-col justify-between gap-5 rounded-2xl overflow-hidden border border-slate-800 bg-[#090d16] shadow-[0_0_80px_rgba(0,0,0,0.95)] text-white"
+        class="relative w-[96vw] max-w-[1660px] min-h-[80vh] max-h-[94vh] p-5 xl:p-7 flex flex-col justify-between gap-4 rounded-2xl overflow-y-auto border border-slate-800 bg-[#090d16] shadow-[0_0_80px_rgba(0,0,0,0.95)] text-white"
         role="dialog"
         aria-modal="true"
       >
@@ -1872,6 +2376,43 @@ function handleDelete() {
               <X class="h-5 w-5" />
             </button>
           </div>
+        </div>
+
+        <!-- ================================================================ -->
+        <!-- 1.B BANNER DE ADVERTENCIA Y CONFIRMACIÓN ANTE CSV DE OTRO SQUAD   -->
+        <!-- ================================================================ -->
+        <div
+          v-if="squadMismatchInfo?.hasMismatch"
+          class="shrink-0 rounded-xl border-2 border-rose-500/85 bg-rose-500/15 px-4 py-3 shadow-[0_0_28px_rgba(244,63,94,0.28)] flex flex-col xl:flex-row xl:items-center justify-between gap-3"
+        >
+          <div class="flex items-start sm:items-center gap-3 min-w-0">
+            <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rose-500/60 bg-rose-500/20 text-rose-400">
+              <AlertTriangle class="h-5 w-5 stroke-[2.2]" />
+            </div>
+            <p class="text-xs sm:text-sm font-bold text-rose-100 leading-snug">
+              Atención: Este CSV corresponde a
+              <span class="text-rose-300 underline decoration-rose-400/80 underline-offset-2">{{ squadMismatchInfo.detectedSquadName }}</span>
+              y estás intentando cargarlo en
+              <span class="text-white underline decoration-rose-400/80 underline-offset-2">{{ projectName }}</span>.
+            </p>
+          </div>
+
+          <label
+            class="inline-flex cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2 text-xs sm:text-sm font-semibold transition select-none shrink-0"
+            :class="
+              confirmCrossSquadOverride
+                ? 'border-rose-400 bg-rose-500/25 text-white shadow-[0_0_16px_rgba(244,63,94,0.3)]'
+                : 'border-rose-400/55 bg-slate-950/90 text-rose-100 hover:border-rose-400'
+            "
+          >
+            <input
+              v-model="confirmCrossSquadOverride"
+              type="checkbox"
+              :disabled="isProcessingCsv"
+              class="h-4 w-4 rounded border-rose-400 bg-slate-950 text-rose-500 accent-rose-500 cursor-pointer focus:ring-0"
+            />
+            <span>Confirmar carga en este portafolio de todos modos (modo prueba)</span>
+          </label>
         </div>
 
         <!-- ================================================================ -->
@@ -2055,8 +2596,13 @@ function handleDelete() {
 
             <button
               type="button"
-              :disabled="isProcessingCsv || isSaving"
-              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#A3E635] px-5 py-2.5 text-sm font-semibold text-black shadow-[0_0_22px_rgba(163,230,53,0.35)] hover:bg-[#bef264] active:scale-95 transition disabled:opacity-50"
+              :disabled="isProcessingCsv || isSaving || isCrossSquadBlocked"
+              :title="
+                isCrossSquadBlocked
+                  ? 'Marca la casilla de confirmación en el aviso superior para continuar en modo prueba'
+                  : undefined
+              "
+              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#A3E635] px-5 py-2.5 text-sm font-semibold text-black shadow-[0_0_22px_rgba(163,230,53,0.35)] hover:bg-[#bef264] active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
               @click="acceptPreIngestionAndSaveSprint"
             >
               <Loader2 v-if="isProcessingCsv || isSaving" class="h-4 w-4 animate-spin text-black" />
@@ -2068,6 +2614,242 @@ function handleDelete() {
                     : isNew
                       ? 'Aceptar y Crear Sprint'
                       : 'Aceptar y Actualizar Sprint'
+                }}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL DE VALIDACIÓN DE LOTE CSV (`2, 4+ archivos listos`)              -->
+  <!-- ====================================================================== -->
+  <Teleport to="body">
+    <div
+      v-if="open && pendingBatchPreIngestion.length > 0"
+      class="fixed inset-0 z-[70] flex items-center justify-center p-4 xl:p-6 bg-black/85 backdrop-blur-md animate-fade-in"
+      @mousedown.self="cancelBatchCsv"
+    >
+      <div
+        class="relative w-[96vw] max-w-5xl max-h-[92vh] p-5 sm:p-7 flex flex-col gap-4 rounded-2xl border border-slate-800 bg-[#090d16] shadow-[0_0_80px_rgba(0,0,0,0.95)] text-white"
+        role="dialog"
+        aria-modal="true"
+      >
+        <!-- 1. Cabecera del Modal de Lote -->
+        <div class="flex items-start justify-between gap-4 border-b border-slate-800 pb-4 shrink-0">
+          <div class="space-y-1.5 min-w-0">
+            <div class="flex items-center gap-3 flex-wrap">
+              <h3 class="inline-flex items-center gap-2.5 text-lg sm:text-xl font-bold text-white tracking-tight">
+                <ShieldCheck class="h-6 w-6 shrink-0 text-[#22D3EE]" />
+                <span>
+                  Validación de Lote CSV ({{ pendingBatchPreIngestion.length }}
+                  {{ pendingBatchPreIngestion.length === 1 ? 'archivo listo' : 'archivos listos' }})
+                </span>
+              </h3>
+
+              <span class="rounded-lg border border-[#A3E635]/40 bg-[#A3E635]/15 text-xs sm:text-sm px-3 py-0.5 font-semibold text-[#A3E635]">
+                {{ projectName }}
+              </span>
+            </div>
+
+            <p class="text-xs text-slate-400">
+              Revisa o ajusta los nombres homologados de cada Sprint antes de crearlos en un solo golpe.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            :disabled="isProcessingBatchCsv"
+            class="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-40"
+            title="Cerrar validación de lote"
+            @click="cancelBatchCsv"
+          >
+            <X class="h-4.5 w-4.5" />
+          </button>
+        </div>
+
+        <!-- 2. Banner Rojo de Advertencia si algún archivo pertenece a otro Squad -->
+        <div
+          v-if="batchMismatchedItems.length > 0"
+          class="shrink-0 rounded-xl border-2 border-rose-500/85 bg-rose-500/15 px-4 py-3 shadow-[0_0_28px_rgba(244,63,94,0.28)] flex flex-col xl:flex-row xl:items-center justify-between gap-3"
+        >
+          <div class="flex items-start sm:items-center gap-3 min-w-0">
+            <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rose-500/60 bg-rose-500/20 text-rose-400">
+              <AlertTriangle class="h-5 w-5 stroke-[2.2]" />
+            </div>
+            <p class="text-xs sm:text-sm font-bold text-rose-100 leading-snug">
+              Atención:
+              {{
+                batchMismatchedItems.length === 1
+                  ? '1 archivo del lote corresponde a'
+                  : `${batchMismatchedItems.length} archivos del lote corresponden a`
+              }}
+              <span class="text-rose-300 underline decoration-rose-400/80 underline-offset-2">{{ batchMismatchedSquadNames.join(', ') }}</span>
+              y estás intentando cargarlos en
+              <span class="text-white underline decoration-rose-400/80 underline-offset-2">{{ projectName }}</span>.
+            </p>
+          </div>
+
+          <label
+            class="inline-flex cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2 text-xs sm:text-sm font-semibold transition select-none shrink-0"
+            :class="
+              confirmBatchCrossSquadOverride
+                ? 'border-rose-400 bg-rose-500/25 text-white shadow-[0_0_16px_rgba(244,63,94,0.3)]'
+                : 'border-rose-400/55 bg-slate-950/90 text-rose-100 hover:border-rose-400'
+            "
+          >
+            <input
+              v-model="confirmBatchCrossSquadOverride"
+              type="checkbox"
+              :disabled="isProcessingBatchCsv"
+              class="h-4 w-4 rounded border-rose-400 bg-slate-950 text-rose-500 accent-rose-500 cursor-pointer focus:ring-0"
+            />
+            <span>Confirmar carga de archivos de otro Squad en modo prueba</span>
+          </label>
+        </div>
+
+        <!-- Error global de procesamiento de lote si ocurre -->
+        <div
+          v-if="batchGlobalError"
+          class="shrink-0 rounded-xl border border-rose-500/60 bg-rose-500/15 px-4 py-2.5 text-xs font-semibold text-rose-200 flex items-center gap-2"
+        >
+          <AlertCircle class="h-4 w-4 shrink-0 text-rose-400" />
+          <span>{{ batchGlobalError }}</span>
+        </div>
+
+        <!-- 3. Lista Compacta de Tarjetas / Filas Resumen por Archivo CSV -->
+        <div class="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
+          <div
+            v-for="(item, idx) in pendingBatchPreIngestion"
+            :key="item.uid"
+            class="rounded-xl border bg-slate-900/70 p-3.5 sm:p-4 transition-all space-y-2.5"
+            :class="
+              item.hasSquadMismatch
+                ? 'border-rose-500/50'
+                : 'border-slate-800 hover:border-slate-700'
+            "
+          >
+            <!-- Fila Superior: Índice, Archivo, Formato, Contadores Rápidos y Quitar -->
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              <div class="flex items-center gap-2 flex-wrap min-w-0">
+                <span class="inline-flex h-6 min-w-[24px] items-center justify-center rounded-md bg-[#22D3EE]/15 border border-[#22D3EE]/40 px-1.5 font-mono text-xs font-bold text-[#22D3EE]">
+                  #{{ idx + 1 }}
+                </span>
+
+                <span
+                  class="text-xs font-mono text-slate-300 truncate max-w-[260px]"
+                  :title="item.fileName"
+                >
+                  {{ item.fileName }}
+                </span>
+
+                <!-- Badge de Formato CSV -->
+                <span
+                  class="inline-flex items-center gap-1 rounded-md border border-white/80 bg-white/10 px-2.5 py-0.5 font-mono text-[10px] font-bold text-white uppercase tracking-wide"
+                >
+                  {{ item.formatBadgeLabel }} • {{ item.rawColumnCount }} cols
+                </span>
+
+                <!-- Indicador si pertenece a otro Squad -->
+                <span
+                  v-if="item.hasSquadMismatch"
+                  class="inline-flex items-center gap-1 rounded-md border border-rose-500/60 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-300"
+                >
+                  Squad detectado: {{ item.detectedSquadName }}
+                </span>
+              </div>
+
+              <!-- Contadores Rápidos + Botón Quitar -->
+              <div class="flex items-center gap-2 flex-wrap justify-end shrink-0">
+                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 font-mono text-[11px] text-slate-200">
+                  Filas: <strong class="text-white">{{ item.validRows }}/{{ item.rawRows }}</strong>
+                </span>
+                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 font-mono text-[11px] text-slate-200">
+                  HUs/Tareas: <strong class="text-[#22D3EE]">{{ item.husAndTasksCount }}</strong>
+                </span>
+                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 font-mono text-[11px] text-slate-200">
+                  Bugs: <strong class="text-[#FF2E54]">{{ item.bugsCount }}</strong>
+                </span>
+                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 font-mono text-[11px] text-slate-200">
+                  Épicas: <strong class="text-[#A3E635]">{{ item.epicsCount }}</strong>
+                </span>
+
+                <button
+                  type="button"
+                  :disabled="isProcessingBatchCsv"
+                  class="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25 hover:text-white disabled:opacity-40"
+                  title="Quitar este archivo de la cola"
+                  @click="removeBatchCsvItem(item.uid)"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                  <span>Quitar</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Fila Inferior: Input Editable del Nombre Homologado del Sprint -->
+            <div class="space-y-1">
+              <div class="flex items-center gap-2.5">
+                <label class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 shrink-0">
+                  Nombre Sprint:
+                </label>
+                <input
+                  v-model="item.sprintName"
+                  type="text"
+                  :disabled="isProcessingBatchCsv"
+                  placeholder="Nombre del Sprint..."
+                  class="flex-1 min-w-0 h-9 rounded-lg border bg-slate-950 px-3 text-xs sm:text-sm font-medium text-white placeholder-slate-500 transition focus:outline-none focus:ring-1"
+                  :class="
+                    item.nameError
+                      ? 'border-rose-500 focus:border-rose-500 focus:ring-rose-500/35'
+                      : 'border-slate-700/90 focus:border-[#22D3EE] focus:ring-[#22D3EE]/30'
+                  "
+                  @input="item.nameError = ''"
+                />
+              </div>
+              <p v-if="item.nameError" class="text-[11px] font-semibold text-rose-400 pl-24">
+                {{ item.nameError }}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. Pie de Acciones del Lote -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-800 pt-4 shrink-0">
+          <p class="text-xs text-slate-400">
+            Al confirmar, permanecerás en la lista de Sprints de <strong class="text-slate-200">{{ projectName }}</strong> con todos los cortes hidratados.
+          </p>
+
+          <div class="flex flex-wrap items-center justify-end gap-3 shrink-0">
+            <button
+              type="button"
+              :disabled="isProcessingBatchCsv || isSaving"
+              class="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-200 hover:border-rose-500/60 hover:bg-rose-500/15 hover:text-white transition disabled:opacity-40"
+              @click="cancelBatchAndChooseAgain"
+            >
+              ✕ Cancelar / Elegir otros CSV
+            </button>
+
+            <button
+              type="button"
+              :disabled="isProcessingBatchCsv || isSaving || isBatchCrossSquadBlocked"
+              :title="
+                isBatchCrossSquadBlocked
+                  ? 'Marca la casilla de confirmación en el aviso superior para continuar'
+                  : undefined
+              "
+              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#A3E635] px-5 py-2.5 text-xs sm:text-sm font-bold text-black shadow-[0_0_22px_rgba(163,230,53,0.35)] hover:bg-[#bef264] active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
+              @click="acceptBatchPreIngestionAndSaveAll"
+            >
+              <Loader2 v-if="isProcessingBatchCsv || isSaving" class="h-4 w-4 animate-spin text-black" />
+              <Check v-else class="h-4 w-4 stroke-[2.8] text-black" />
+              <span>
+                {{
+                  isProcessingBatchCsv
+                    ? `Creando Sprints (${batchProgressIndex}/${pendingBatchPreIngestion.length})...`
+                    : `Aceptar y Crear ${pendingBatchPreIngestion.length} ${pendingBatchPreIngestion.length === 1 ? 'Sprint' : 'Sprints'}`
                 }}
               </span>
             </button>

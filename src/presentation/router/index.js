@@ -104,14 +104,36 @@ router.afterEach((to) => {
 })
 
 /**
+ * Detecta si la página se cargó por un refresco (F5 / Ctrl+R / botón recargar).
+ * Solo se evalúa en la PRIMERA navegación de la sesión del navegador.
+ */
+function detectPageReload() {
+  try {
+    const navEntry = performance.getEntriesByType('navigation')[0]
+    if (navEntry) return navEntry.type === 'reload'
+    return performance.navigation?.type === 1
+  } catch {
+    return false
+  }
+}
+
+let isInitialNavigation = true
+const pageWasReloaded = detectPageReload()
+
+/**
  * Guard global de navegación y autenticación corporativa:
  *   - Protege rutas internas (`meta.requiresAuth`) redirigiendo a `'/'` (`CorporateAuthView`)
  *     si no existe sesión corporativa activa.
  *   - Si el usuario ya cuenta con sesión activa e ingresa a `'/'`, lo conduce directo
  *     a `'/dashboard'`.
+ *   - Al REFRESCAR el navegador en cualquier pantalla interna (Sprints, Métricas,
+ *     Usuarios, Áreas, etc.) siempre vuelve al home del sistema: Portafolios (`/dashboard`).
  */
 router.beforeEach(async (to, from, next) => {
   const authStore = useAuthStore()
+
+  const isFirstNavigation = isInitialNavigation
+  isInitialNavigation = false
 
   if (authStore.isAuthenticated) {
     await authStore.verifyPersistedCorporateSession()
@@ -127,6 +149,16 @@ router.beforeEach(async (to, from, next) => {
 
   if (to.name === 'corporate-auth' && authStore.isAuthenticated) {
     return next({ name: 'dashboard', replace: true })
+  }
+
+  if (
+    isFirstNavigation &&
+    pageWasReloaded &&
+    authStore.isAuthenticated &&
+    to.meta?.requiresAuth &&
+    to.fullPath !== '/dashboard'
+  ) {
+    return next({ path: '/dashboard', replace: true })
   }
 
   next()

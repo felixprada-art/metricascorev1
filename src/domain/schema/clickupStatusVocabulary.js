@@ -754,6 +754,7 @@ const EPIC_TASK_TYPE_VALUES = new Set([
   'epics',
   'epica',
   'epicas',
+  'epica / hito',
   'goal',
   'goals',
   'initiative',
@@ -764,6 +765,7 @@ const BUG_TASK_TYPE_VALUES = new Set([
   'errores',
   'bug',
   'bugs',
+  'bug / error',
   'defecto',
   'defectos',
   'fallo',
@@ -779,7 +781,15 @@ const USER_STORY_TASK_TYPE_VALUES = new Set([
   'user stories',
   'hu',
 ])
-const GENERAL_TASK_TYPE_VALUES = new Set(['task', 'tasks', 'tarea', 'tareas'])
+const GENERAL_TASK_TYPE_VALUES = new Set([
+  'task',
+  'tasks',
+  'tarea',
+  'tareas',
+  'tarea tecnica',
+  'subtask',
+  'subtarea',
+])
 
 /**
  * Salvaguarda de NO-Bug (Nivel 2):

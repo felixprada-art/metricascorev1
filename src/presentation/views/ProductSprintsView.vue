@@ -7,12 +7,13 @@
  *   Gestión y Selección Dinámica de Sprints por Producto del Portafolio EPIC.
  *   - Creación y edición reactiva de Sprints mediante SprintModal.
  *   - Estructura en 3 columnas horizontales por tarjeta de sprint.
- *   - Doble spinner bicolor (#BBF900 / #00E5FF) con transición de 1700ms.
+ *   - Doble spinner bicolor (#BEF264 / #22D3EE) con transición de 1700ms.
  *   - Conexión al Dashboard de KPIs del Sprint (Nivel 3).
  * ============================================================================
  */
 
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import {
   Layers,
@@ -30,25 +31,35 @@ import {
   AlertCircle,
   GripVertical,
   ChevronDown,
-  FileSpreadsheet
+  FileSpreadsheet,
+  BarChart3,
+  Loader2,
+  X
 } from 'lucide-vue-next'
 import { usePortfolioStore } from '../stores/portfolioStore.js'
 import { useAreasStore } from '../stores/areasStore.js'
 import { useSprintsStore } from '../stores/sprintsStore.js'
 import { useUsersStore } from '../stores/usersStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
+import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
 import {
   CSV_EXPORT_MODES,
-  formatSprintCsvBadgeText
+  formatSprintCsvBadgeText,
+  resolveStrictCsvExportMode
 } from '../../infrastructure/csv/csvIngestionValidator.js'
-import Sidebar from '../components/Sidebar.vue'
+import MainLayout from '../layouts/MainLayout.vue'
 import NeonTransitionSpinner from '../components/NeonTransitionSpinner.vue'
 import SprintModal from '../components/SprintModal.vue'
+import MultiSprintComparisonModal from '../components/MultiSprintComparisonModal.vue'
 import SprintParityLabModal from '../components/SprintParityLabModal.vue'
+import SprintParityVerdictModal from '../components/SprintParityVerdictModal.vue'
 import AreaAlertModal from '../components/AreaAlertModal.vue'
 import RestrictedActionModal from '../components/RestrictedActionModal.vue'
-import EnvironmentSafetyBadge from '../components/EnvironmentSafetyBadge.vue'
-import { orderPairSoloVisiblesFirst } from '../../utils/sprintParityComparator.js'
+import AppBreadcrumbBar from '../components/AppBreadcrumbBar.vue'
+import {
+  findAndCompareTwinSprintReadOnly,
+  orderPairSoloVisiblesFirst
+} from '../../utils/sprintParityComparator.js'
 import epicLogo from '@/assets/epic-logo.png'
 
 const route = useRoute()
@@ -59,6 +70,14 @@ const areasStore = useAreasStore()
 const sprintsStore = useSprintsStore()
 const usersStore = useUsersStore()
 const schemaStore = useSchemaCatalogStore()
+const metricsStore = useDynamicMetricsStore()
+
+const {
+  selectedSprintIdsForComparison,
+  multiSprintComparisonSummary,
+  isMultiSprintModalOpen,
+  isComputingMultiSprint
+} = storeToRefs(metricsStore)
 
 const isMobileMenuOpen = ref(false)
 const isTransitioning = ref(true)
@@ -298,53 +317,128 @@ function triggerAlert(title, message, type = 'success') {
 }
 
 // ============================================================================
-// LABORATORIO TEMPORAL QA: COMPARATIVA A/B DE 2 SPRINTS EN VENTANA DIVIDIDA
-// (100% lectura pura en memoria — cero escrituras en localStorage / Firestore)
+// SELECCIÓN MULTI-SPRINT (2+ SPRINTS) Y MODAL COMPARATIVO EJECUTIVO
 // ============================================================================
 const selectedCompareSprintIds = ref([])
 const isParityComparatorOpen = ref(false)
 const parityLeftSprint = ref(null)
 const parityRightSprint = ref(null)
+const isParityVerdictModalOpen = ref(false)
+const activeParityVerdictSummary = ref(null)
+
+function handleOpenFullParityFromVerdict() {
+  isParityVerdictModalOpen.value = false
+  if (parityLeftSprint.value && parityRightSprint.value) {
+    isParityComparatorOpen.value = true
+  }
+}
 
 watch(productId, () => {
+  metricsStore.clearMultiSprintComparisonSelection()
   selectedCompareSprintIds.value = []
   isParityComparatorOpen.value = false
   parityLeftSprint.value = null
   parityRightSprint.value = null
+  isParityVerdictModalOpen.value = false
+  activeParityVerdictSummary.value = null
 })
 
 watch(productSprints, (list) => {
   const validIds = new Set((list || []).map((item) => item.id))
-  const next = selectedCompareSprintIds.value.filter((id) => validIds.has(id))
-  if (next.length !== selectedCompareSprintIds.value.length) {
-    selectedCompareSprintIds.value = next
+
+  const nextMulti = selectedSprintIdsForComparison.value.filter((id) =>
+    validIds.has(id)
+  )
+  if (nextMulti.length !== selectedSprintIdsForComparison.value.length) {
+    selectedSprintIdsForComparison.value = nextMulti
+  }
+
+  const nextParity = selectedCompareSprintIds.value.filter((id) =>
+    validIds.has(id)
+  )
+  if (nextParity.length !== selectedCompareSprintIds.value.length) {
+    selectedCompareSprintIds.value = nextParity
   }
 })
 
+/**
+ * Orden 1-based de selección para comparativa Multi-Sprint (2, 3, 4+ Sprints).
+ */
 function getCompareSelectionOrder(sprintId) {
-  const idx = selectedCompareSprintIds.value.indexOf(sprintId)
+  const idx = selectedSprintIdsForComparison.value.indexOf(sprintId)
   return idx === -1 ? 0 : idx + 1
 }
 
+/**
+ * Alterna la selección múltiple ('Seleccionar para comparar') sin límite de 2 Sprints.
+ */
 function toggleSprintForComparison(sprint) {
   if (!sprint || !sprint.id) return
-  const current = [...selectedCompareSprintIds.value]
-  const existingIdx = current.indexOf(sprint.id)
+  metricsStore.toggleSprintSelectionForComparison(sprint.id)
+  selectedCompareSprintIds.value = selectedSprintIdsForComparison.value.slice(0, 2)
+}
 
-  if (existingIdx !== -1) {
-    current.splice(existingIdx, 1)
-    selectedCompareSprintIds.value = current
+function handleClearMultiSprintSelection() {
+  metricsStore.clearMultiSprintComparisonSelection()
+  selectedCompareSprintIds.value = []
+}
+
+/**
+ * Abre `MultiSprintComparisonModal.vue` calculando en el Web Worker los 7 KPIs Core,
+ * las Métricas Fijadas Globales, las variaciones porcentuales Δ% y las gráficas
+ * interactivas (`Barras | Área | Torta`) para los 2 o más Sprints marcados.
+ */
+async function handleOpenMultiSprintComparisonModal(forceRefresh = false) {
+  const chosenIds = [...selectedSprintIdsForComparison.value]
+  if (chosenIds.length < 2) {
+    triggerAlert(
+      'Selecciona 2 o más Sprints',
+      'Marca «Seleccionar para comparar» en al menos 2 tarjetas de Sprint para abrir la Comparativa Ejecutiva Multi-Sprint.',
+      'warning'
+    )
     return
   }
 
-  if (current.length < 2) {
-    current.push(sprint.id)
-    selectedCompareSprintIds.value = current
+  const all = productSprints.value || []
+  const missingCsvSprints = chosenIds
+    .map((id) => all.find((s) => s.id === id))
+    .filter(
+      (s) =>
+        s &&
+        !s.hasCsvDataset &&
+        !s.compressedDatasetBase64 &&
+        !schemaStore.getSprintDatasetById(s.id)
+    )
+
+  if (missingCsvSprints.length > 0) {
+    const names = missingCsvSprints.map((s) => `«${s.name}»`).join(', ')
+    triggerAlert(
+      'Sprint sin CSV hidratado',
+      `Para comparar métricas reales entre Sprints, todos los ciclos marcados deben tener su archivo CSV de ClickUp cargado. Falta CSV en: ${names}.`,
+      'warning'
+    )
     return
   }
 
-  // Si ya hay 2 seleccionados, reemplaza el #2 para selección ágil sin bloqueo
-  selectedCompareSprintIds.value = [current[0], sprint.id]
+  try {
+    await metricsStore.generateMultiSprintSummaryModal(chosenIds, {
+      productId: productId.value,
+      squadId: productId.value,
+      squadName: currentProject.value.name,
+      sprintRecords: all,
+      forceRefresh: Boolean(forceRefresh)
+    })
+  } catch (err) {
+    triggerAlert(
+      'Error en Comparativa Multi-Sprint',
+      err?.message || 'No se pudo generar el resumen comparativo de los Sprints seleccionados.',
+      'error'
+    )
+  }
+}
+
+function handleRefreshMultiSprintModal() {
+  handleOpenMultiSprintComparisonModal(true)
 }
 
 function handleOpenParityComparator() {
@@ -359,10 +453,15 @@ function handleOpenParityComparator() {
     return
   }
 
-  // Caso 1: Hay 2 Sprints marcados explícitamente con checkbox (#1 Izquierda, #2 Derecha)
-  if (selectedCompareSprintIds.value.length === 2) {
-    const left = all.find((s) => s.id === selectedCompareSprintIds.value[0])
-    const right = all.find((s) => s.id === selectedCompareSprintIds.value[1])
+  const activePair =
+    selectedSprintIdsForComparison.value.length >= 2
+      ? selectedSprintIdsForComparison.value.slice(0, 2)
+      : selectedCompareSprintIds.value
+
+  // Caso 1: Hay al menos 2 Sprints marcados explícitamente (#1 Izquierda, #2 Derecha)
+  if (activePair.length === 2) {
+    const left = all.find((s) => s.id === activePair[0])
+    const right = all.find((s) => s.id === activePair[1])
     if (left && right) {
       parityLeftSprint.value = left
       parityRightSprint.value = right
@@ -373,33 +472,21 @@ function handleOpenParityComparator() {
 
   // Caso 2: Atajo inteligente cuando el portafolio tiene exactamente 2 Sprints cargados
   if (all.length === 2) {
-    if (selectedCompareSprintIds.value.length === 0) {
-      const [orderedLeft, orderedRight] = orderPairSoloVisiblesFirst(
-        all[0],
-        all[1],
-        { schemaStore }
-      )
-      selectedCompareSprintIds.value = [orderedLeft.id, orderedRight.id]
-      parityLeftSprint.value = orderedLeft
-      parityRightSprint.value = orderedRight
-      isParityComparatorOpen.value = true
-      return
-    }
-
-    if (selectedCompareSprintIds.value.length === 1) {
-      const first = all.find((s) => s.id === selectedCompareSprintIds.value[0]) || all[0]
-      const second = all.find((s) => s.id !== first.id) || all[1]
-      selectedCompareSprintIds.value = [first.id, second.id]
-      parityLeftSprint.value = first
-      parityRightSprint.value = second
-      isParityComparatorOpen.value = true
-      return
-    }
+    const [orderedLeft, orderedRight] = orderPairSoloVisiblesFirst(
+      all[0],
+      all[1],
+      { schemaStore }
+    )
+    selectedCompareSprintIds.value = [orderedLeft.id, orderedRight.id]
+    parityLeftSprint.value = orderedLeft
+    parityRightSprint.value = orderedRight
+    isParityComparatorOpen.value = true
+    return
   }
 
   triggerAlert(
-    'Selecciona 2 Sprints para Comparativa',
-    'Marca la casilla en la esquina superior izquierda de 2 tarjetas de Sprint (#1 Izquierda y #2 Derecha) para abrir la comparativa lado a lado.',
+    'Selecciona 2 Sprints para Paridad A/B',
+    'Marca «Seleccionar para comparar» en 2 tarjetas de Sprint para abrir la ventana dividida QA A/B.',
     'warning'
   )
 }
@@ -436,24 +523,35 @@ function openEditSprintModal(sprint) {
 
 /**
  * Resuelve el badge de formato y cantidad de campos CSV para cada tarjeta de Sprint
- * (`TODAS LAS COLUMNAS • 42 campos` vs `SOLO VISIBLES • 11 campos`).
+ * (`TODAS LAS COLUMNAS • 42 campos` vs `SOLO COLUMNAS VISIBLES • 15 campos`).
  */
 function resolveSprintCsvFormatBadge(sprint) {
   if (!sprint || !sprint.hasCsvDataset) return null
 
-  let exportType =
-    sprint.csvExportType || sprint.ingestionAuditSummary?.exportType || ''
   let colCount = Number(
     sprint.csvColumnCount || sprint.ingestionAuditSummary?.rawColumnCount || 0
   )
+  let detectedHeaders = Array.isArray(sprint.ingestionAuditSummary?.detectedHeaders)
+    ? sprint.ingestionAuditSummary.detectedHeaders
+    : []
+  let exportType =
+    sprint.csvExportType || sprint.ingestionAuditSummary?.exportType || ''
 
-  if (!exportType || colCount <= 0) {
+  if (!exportType || colCount <= 0 || detectedHeaders.length === 0) {
     const cachedRecord = schemaStore.getSprintDatasetById(sprint.id)
     const audit = cachedRecord?.ingestionAudit
     if (audit) {
       exportType = exportType || audit.exportType || ''
       colCount = colCount || Number(audit.rawColumnCount || 0)
+      if (detectedHeaders.length === 0 && Array.isArray(audit.detectedHeaders)) {
+        detectedHeaders = audit.detectedHeaders
+      }
     }
+  }
+
+  if (colCount > 0 || detectedHeaders.length > 0) {
+    const normSet = new Set(detectedHeaders.map((h) => String(h || '').trim().toLowerCase()))
+    exportType = resolveStrictCsvExportMode(colCount || detectedHeaders.length, normSet)
   }
 
   if (!exportType) return null
@@ -485,16 +583,50 @@ async function handleSaveSprint(payload) {
     return
   }
 
+  const previousSprintSnapshot = isNewSprint.value
+    ? null
+    : { ...(selectedSprintToEdit.value || {}) }
+  const didUploadCsvInSave = isNewSprint.value
+    ? Boolean(
+        sprintPayload.hasCsvDataset ||
+          sprintPayload.compressedDatasetBase64 ||
+          (Array.isArray(sprintPayload.prunedRows) && sprintPayload.prunedRows.length > 0)
+      )
+    : Boolean(
+        (Array.isArray(sprintPayload.prunedRows) && sprintPayload.prunedRows.length > 0) ||
+          (!previousSprintSnapshot?.hasCsvDataset && sprintPayload.hasCsvDataset) ||
+          (sprintPayload.compressedDatasetBase64 &&
+            sprintPayload.compressedDatasetBase64 !==
+              previousSprintSnapshot?.compressedDatasetBase64) ||
+          (sprintPayload.lastReconciliationSummary &&
+            sprintPayload.lastReconciliationSummary !==
+              previousSprintSnapshot?.lastReconciliationSummary) ||
+          (sprintPayload.csvUploadedAt &&
+            sprintPayload.csvUploadedAt !== previousSprintSnapshot?.csvUploadedAt)
+      )
+
+  const isCrossSquadTestMode = Boolean(sprintPayload.isCrossSquadOverride)
+  const uploadedPrunedRows =
+    Array.isArray(sprintPayload?.prunedRows) && sprintPayload.prunedRows.length > 0
+      ? sprintPayload.prunedRows
+      : null
+  const storePayload = isCrossSquadTestMode
+    ? { ...sprintPayload, prunedRows: null }
+    : sprintPayload
+
   isSavingSprint.value = true
   try {
     let savedSprint = null
     if (isNewSprint.value) {
       savedSprint = await sprintsStore.createNewSprint({
-        ...sprintPayload,
+        ...storePayload,
         productId: productId.value
       })
     } else {
-      savedSprint = await sprintsStore.updateSprint(sprintPayload.id, sprintPayload)
+      savedSprint = await sprintsStore.updateSprint(storePayload.id, storePayload)
+      if (savedSprint?.id) {
+        metricsStore.invalidateSprintCaches(savedSprint.id)
+      }
     }
 
     isSprintModalOpen.value = false
@@ -509,15 +641,20 @@ async function handleSaveSprint(payload) {
         sprintDatasetObj = await schemaStore.hydrateSprintFromFirestorePayload(
           savedSprint.id,
           savedSprint.compressedDatasetBase64,
-          { sprintName: savedSprint.name }
+          {
+            sprintName: savedSprint.name,
+            squadId: productId.value,
+            squadName: currentProject.value?.name,
+            productId: productId.value
+          }
         )
       } catch (e) {
         console.warn('Error al hidratar dataset para sincronizar usuarios:', e)
       }
     }
 
-    const targetDataset = Array.isArray(sprintPayload?.prunedRows) && sprintPayload.prunedRows.length > 0
-      ? sprintPayload.prunedRows
+    const targetDataset = uploadedPrunedRows
+      ? uploadedPrunedRows
       : Array.isArray(sprintDatasetObj?.prunedRows) && sprintDatasetObj.prunedRows.length > 0
         ? sprintDatasetObj.prunedRows
         : Array.isArray(schemaStore.prunedRows)
@@ -525,26 +662,72 @@ async function handleSaveSprint(payload) {
           : []
 
     if (targetDataset.length > 0 && savedSprint) {
+      // En modo prueba con CSV de otro Squad, jamás contaminar ni mover desarrolladores al portafolio receptor equivocado
+      const safeUserSyncAreaTarget = isCrossSquadTestMode
+        ? sprintPayload.detectedOriginSquadId ||
+          sprintPayload.detectedOriginSquadName ||
+          'area-general'
+        : productId.value
+
       await usersStore.syncDevelopersFromCsv(
         targetDataset,
         savedSprint.name || savedSprint.id,
-        productId.value
+        safeUserSyncAreaTarget,
+        { sprintId: savedSprint.id, forceRegisterFromCsv: !isCrossSquadTestMode }
       ).catch((err) => console.warn('Error sincronizando desarrolladores del CSV:', err))
     }
 
-    // Si el usuario pulsó 'Ir al Sprint' tras pre-hidratar el CSV con el Worker, navegar directo a métricas
-    if (openAfterSave && savedSprint?.id) {
-      schemaStore.activateSprintDataset(savedSprint.id)
-      navigateToSprintMetrics(savedSprint.id)
-      return
+    // Detección automática de Sprint gemelo al subir CSV dentro del mismo Portafolio
+    if (didUploadCsvInSave && savedSprint?.id) {
+      try {
+        const twinParity = findAndCompareTwinSprintReadOnly(
+          savedSprint,
+          productSprints.value,
+          {
+            schemaStore,
+            portfolioName: currentProject.value.name,
+            productId: productId.value,
+            targetFallbackRows: targetDataset,
+            targetFallbackAudit:
+              sprintPayload.ingestionAuditSummary ||
+              sprintDatasetObj?.ingestionAudit ||
+              null
+          }
+        )
+        if (twinParity?.verdictSummary) {
+          schemaStore.activateSprintDataset?.(savedSprint.id)
+          parityLeftSprint.value = twinParity.leftSprint
+          parityRightSprint.value = twinParity.rightSprint
+          selectedCompareSprintIds.value = [
+            twinParity.leftSprint.id,
+            twinParity.rightSprint.id
+          ]
+          activeParityVerdictSummary.value = twinParity.verdictSummary
+          isParityVerdictModalOpen.value = true
+          return
+        }
+      } catch (parityErr) {
+        console.warn('Error evaluando paridad automática de Sprints gemelos:', parityErr)
+      }
+    }
+
+    // Activar el dataset en memoria permaneciendo siempre en la pantalla actual de Sprints del Portafolio
+    if (savedSprint?.id && sprintPayload.hasCsvDataset) {
+      schemaStore.activateSprintDataset?.(savedSprint.id)
     }
 
     if (isNewSprint.value) {
       triggerAlert(
         'Sprint Creado Con Éxito',
         sprintPayload.hasCsvDataset
-          ? `El sprint «${sprintPayload.name}» fue creado e hidratado con ${sprintPayload.rowCount || 0} tareas de ClickUp. Pulsa «Ir al Sprint» para ver las métricas.`
+          ? `El sprint «${sprintPayload.name}» fue creado e hidratado con ${sprintPayload.rowCount || 0} tareas de ClickUp.`
           : `El sprint «${sprintPayload.name}» fue registrado e inicializado para ${currentProject.value.name}.`,
+        'success'
+      )
+    } else if (sprintPayload.lastReconciliationSummary) {
+      triggerAlert(
+        'Corte Semanal CSV Conciliado',
+        sprintPayload.lastReconciliationSummary,
         'success'
       )
     } else {
@@ -556,6 +739,176 @@ async function handleSaveSprint(payload) {
     }
   } catch (err) {
     triggerAlert('Error al guardar', err?.message || 'No se pudo guardar el sprint.', 'error')
+  } finally {
+    isSavingSprint.value = false
+  }
+}
+
+/**
+ * Crea secuencialmente múltiples Sprints cargados en lote desde CSV permaneciendo
+ * siempre en `ProductSprintsView.vue`, sincronizando desarrolladores sin contaminar
+ * células y abriendo `SprintParityVerdictModal` si el lote contiene un par gemelo.
+ */
+async function handleSaveBatchSprints(batchPayloads = []) {
+  if (!Array.isArray(batchPayloads) || batchPayloads.length === 0) return
+
+  isSavingSprint.value = true
+  isSprintModalOpen.value = false
+
+  try {
+    const createdMetaList = []
+
+    for (const rawItem of batchPayloads) {
+      const { openAfterSave: _unusedOpen, ...itemPayload } = rawItem || {}
+      const isCrossSquadTestMode = Boolean(itemPayload.isCrossSquadOverride)
+      const uploadedRows =
+        Array.isArray(itemPayload.prunedRows) && itemPayload.prunedRows.length > 0
+          ? itemPayload.prunedRows
+          : []
+      const storePayload = isCrossSquadTestMode
+        ? { ...itemPayload, prunedRows: null }
+        : itemPayload
+
+      const savedSprint = await sprintsStore.createNewSprint({
+        ...storePayload,
+        productId: productId.value
+      })
+
+      if (!savedSprint?.id) continue
+
+      let sprintDatasetObj = schemaStore.getSprintDatasetById(savedSprint.id)
+      if (
+        (!sprintDatasetObj ||
+          !Array.isArray(sprintDatasetObj.prunedRows) ||
+          sprintDatasetObj.prunedRows.length === 0) &&
+        savedSprint.compressedDatasetBase64
+      ) {
+        try {
+          sprintDatasetObj = await schemaStore.hydrateSprintFromFirestorePayload(
+            savedSprint.id,
+            savedSprint.compressedDatasetBase64,
+            {
+              sprintName: savedSprint.name,
+              squadId: productId.value,
+              squadName: currentProject.value?.name,
+              productId: productId.value
+            }
+          )
+        } catch (e) {
+          console.warn('Error hidratando sprint del lote para sincronizar usuarios:', e)
+        }
+      }
+
+      const effectiveRows =
+        uploadedRows.length > 0
+          ? uploadedRows
+          : Array.isArray(sprintDatasetObj?.prunedRows)
+            ? sprintDatasetObj.prunedRows
+            : []
+
+      if (effectiveRows.length > 0) {
+        const safeUserSyncAreaTarget = isCrossSquadTestMode
+          ? itemPayload.detectedOriginSquadId ||
+            itemPayload.detectedOriginSquadName ||
+            'area-general'
+          : productId.value
+
+        await usersStore
+          .syncDevelopersFromCsv(
+            effectiveRows,
+            savedSprint.name || savedSprint.id,
+            safeUserSyncAreaTarget,
+            { sprintId: savedSprint.id, forceRegisterFromCsv: !isCrossSquadTestMode }
+          )
+          .catch((err) => console.warn('Error sincronizando desarrolladores en lote:', err))
+      }
+
+      createdMetaList.push({
+        savedSprint,
+        rows: effectiveRows,
+        auditSummary:
+          itemPayload.ingestionAuditSummary || sprintDatasetObj?.ingestionAudit || null
+      })
+    }
+
+    if (createdMetaList.length === 0) return
+
+    const lastCreated = createdMetaList[createdMetaList.length - 1]
+    schemaStore.activateSprintDataset?.(lastCreated.savedSprint.id)
+
+    // 1. Si solo quedó 1 archivo en el lote, verificar gemelo contra los Sprints del Portafolio
+    if (createdMetaList.length === 1) {
+      const onlyItem = createdMetaList[0]
+      const twinSingle = findAndCompareTwinSprintReadOnly(
+        onlyItem.savedSprint,
+        productSprints.value,
+        {
+          schemaStore,
+          portfolioName: currentProject.value.name,
+          productId: productId.value,
+          targetFallbackRows: onlyItem.rows,
+          targetFallbackAudit: onlyItem.auditSummary
+        }
+      )
+      if (twinSingle?.verdictSummary) {
+        parityLeftSprint.value = twinSingle.leftSprint
+        parityRightSprint.value = twinSingle.rightSprint
+        selectedCompareSprintIds.value = [
+          twinSingle.leftSprint.id,
+          twinSingle.rightSprint.id
+        ]
+        activeParityVerdictSummary.value = twinSingle.verdictSummary
+        isParityVerdictModalOpen.value = true
+        return
+      }
+    }
+
+    // 2. Si el lote subido incluye un par gemelo del mismo Sprint (`Solo Visibles` + `Todas las Columnas`), abrir `SprintParityVerdictModal`
+    const batchSprintsOnly = createdMetaList.map((m) => m.savedSprint)
+    for (let i = createdMetaList.length - 1; i >= 0; i -= 1) {
+      const candidateMeta = createdMetaList[i]
+      const twinInBatch = findAndCompareTwinSprintReadOnly(
+        candidateMeta.savedSprint,
+        batchSprintsOnly,
+        {
+          schemaStore,
+          portfolioName: currentProject.value.name,
+          productId: productId.value,
+          targetFallbackRows: candidateMeta.rows,
+          targetFallbackAudit: candidateMeta.auditSummary
+        }
+      )
+      if (twinInBatch?.verdictSummary) {
+        parityLeftSprint.value = twinInBatch.leftSprint
+        parityRightSprint.value = twinInBatch.rightSprint
+        selectedCompareSprintIds.value = [
+          twinInBatch.leftSprint.id,
+          twinInBatch.rightSprint.id
+        ]
+        activeParityVerdictSummary.value = twinInBatch.verdictSummary
+        isParityVerdictModalOpen.value = true
+        return
+      }
+    }
+
+    // 3. Si son varios Sprints distintos (ej. 4 Sprints históricos para evolución), dejarlos listos para `Comparar Sprints`
+    const createdIds = batchSprintsOnly.map((s) => s.id).filter(Boolean)
+    if (createdIds.length >= 2) {
+      selectedSprintIdsForComparison.value = createdIds
+      selectedCompareSprintIds.value = createdIds.slice(0, 2)
+    }
+
+    triggerAlert(
+      'Lote de Sprints Creado Con Éxito',
+      `Se crearon e hidrataron ${createdMetaList.length} Sprints en ${currentProject.value.name}. Ya están seleccionados y listos para usar «Comparar Sprints».`,
+      'success'
+    )
+  } catch (err) {
+    triggerAlert(
+      'Error al guardar lote',
+      err?.message || 'No se pudieron crear todos los Sprints del lote.',
+      'error'
+    )
   } finally {
     isSavingSprint.value = false
   }
@@ -579,9 +932,18 @@ function handleRequestDeleteSprint(sprint) {
 async function handleAdminDeleteSprint(sprint) {
   if (!sprint?.id) return
   try {
+    await usersStore.unassignSprintFromAllUsers(
+      sprint.id,
+      [sprint.name, sprint.detectedSprintName].filter(Boolean)
+    )
     await sprintsStore.deleteSprint(sprint.id)
-    await usersStore.unassignSprintFromAllUsers(sprint.id, sprint.name)
     schemaStore.clearSchemaContext(sprint.id)
+    metricsStore.invalidateSprintCaches(sprint.id)
+    if (selectedSprintIdsForComparison.value.includes(sprint.id)) {
+      selectedSprintIdsForComparison.value = selectedSprintIdsForComparison.value.filter(
+        (id) => id !== sprint.id
+      )
+    }
     isRestrictedModalOpen.value = false
     restrictedSprint.value = null
     triggerAlert(
@@ -631,50 +993,20 @@ function navigateToSprintMetrics(sprintId) {
   }
   router.push(`/proyecto/${productId.value}/sprints/${targetId}`)
 }
+
+// Breadcrumbs unificados: Portafolios / Proyecto
+const breadcrumbItems = computed(() => [
+  { label: 'Portafolios', to: '/dashboard', icon: Layers },
+  { label: currentProject.value.name }
+])
 </script>
 
 <template>
-  <div class="relative flex min-h-screen w-full flex-col md:flex-row bg-[#111319] text-slate-100 overflow-x-hidden">
-    <!-- Fondo oscuro (overlay) móvil para sidebar -->
-    <div
-      v-if="isMobileMenuOpen"
-      class="fixed inset-0 z-40 bg-black bg-opacity-50"
-      @click="isMobileMenuOpen = false"
-    ></div>
-
-    <!-- Barra superior móvil (< 768px) -->
-    <header class="mobile-top-bar sticky top-0 z-30 flex h-14 w-full items-center justify-between border-b border-white/10 bg-[#16181f]/95 px-4 backdrop-blur-md md:hidden">
-      <button
-        type="button"
-        title="Abrir menú"
-        class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white"
-        @click="isMobileMenuOpen = true"
-      >
-        <Menu class="h-5 w-5" />
-      </button>
-
-      <RouterLink to="/dashboard" class="flex items-center justify-center">
-        <img
-          :src="epicLogo"
-          alt="EPIC ewallet"
-          class="h-6 w-auto object-contain select-none"
-          draggable="false"
-        />
-      </RouterLink>
-
-      <div class="w-10" />
-    </header>
-
-    <!-- Sidebar Oficial del Sistema -->
-    <Sidebar
-      active-menu="dashboard"
-      :areas-count="areasStore.areas.length"
-      :is-mobile-open="isMobileMenuOpen"
-      @update:is-mobile-open="isMobileMenuOpen = $event"
-    />
-
-    <!-- Contenedor Principal de la Vista -->
-    <main class="relative z-10 flex-1 min-w-0 p-4 sm:p-6 lg:p-8 flex flex-col justify-between max-w-[1440px] mx-auto w-full">
+  <MainLayout
+    v-model:mobile-open="isMobileMenuOpen"
+    active-menu="dashboard"
+    :areas-count="areasStore.areas.length"
+  >
       <!-- ====================================================================
            1. DOBLE SPINNER BICOLOR GRANDE (1.7s / 1700ms)
            ==================================================================== -->
@@ -687,34 +1019,11 @@ function navigateToSprintMetrics(sprintId) {
            2. VISTA DE SPRINTS DINÁMICA CON CAPACIDAD DE CREACIÓN
            ==================================================================== -->
       <div v-else class="space-y-6 w-full">
-        <!-- Barra Superior de Migas de Pan Estilo Etiquetas y Badge de Entorno Estático -->
-        <div class="border-b border-white/10 pb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <nav aria-label="Migas de pan" class="flex items-center gap-2 text-xs sm:text-sm font-mono text-slate-300 flex-wrap">
-            <RouterLink
-              to="/dashboard"
-              class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-300 transition-all duration-200 hover:text-white hover:border-[#00E5FF] hover:shadow-[0_0_18px_rgba(0,229,255,0.7)] cursor-pointer"
-            >
-              <Layers class="h-4 w-4 text-slate-400" />
-              <span>Portafolios</span>
-            </RouterLink>
-
-            <span class="text-slate-500 font-mono text-sm px-0.5 select-none">/</span>
-
-            <span
-              class="inline-flex items-center gap-1.5 rounded-lg border border-[#BBF900]/40 bg-[#BBF900]/10 px-3.5 py-1.5 font-bold text-[#BBF900] shadow-[0_0_15px_rgba(187,249,0,0.25)] transition-all duration-200 hover:border-[#00E5FF] hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] max-w-[280px] sm:max-w-md truncate"
-              :title="currentProject.name"
-              aria-current="page"
-            >
-              {{ currentProject.name }}
-            </span>
-          </nav>
-
-          <!-- Indicador Estático de Seguridad de Entorno -->
-          <EnvironmentSafetyBadge />
-        </div>
+        <!-- Barra superior de Breadcrumbs unificada -->
+        <AppBreadcrumbBar :items="breadcrumbItems" />
 
         <!-- CONTENEDOR 1: Encabezado / Identificador Técnico del Producto (Estilo Jira / DevOps) -->
-        <header class="rounded-2xl border border-white/10 bg-[#171a22]/90 p-5 sm:p-7 backdrop-blur-xl shadow-xl">
+        <header class="rounded-2xl border border-white/[0.07] bg-[#0B0F17] p-5 sm:p-7 backdrop-blur-xl shadow-xl">
           <div class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
             <!-- Bloque Izquierdo: Título y Metadatos Técnicos -->
             <div class="space-y-3.5 max-w-2xl">
@@ -727,27 +1036,27 @@ function navigateToSprintMetrics(sprintId) {
               <!-- Badges de Identificador Técnico Estilo Jira / DevOps -->
               <div class="flex items-center gap-2.5 flex-wrap text-xs font-mono">
                 <!-- 1. Key del Proyecto Jira/DevOps en Cian con Glow -->
-                <span class="inline-flex items-center gap-1.5 rounded-lg border border-[#00E5FF]/40 bg-[#00E5FF]/10 px-3 py-1 font-bold text-[#00E5FF] shadow-[0_0_12px_rgba(0,229,255,0.25)]">
+                <span class="inline-flex items-center gap-1.5 rounded-lg border border-[#22D3EE]/45 bg-[#22D3EE]/12 px-3 py-1 font-bold text-[#22D3EE] shadow-[0_0_12px_rgba(34,211,238,0.22)]">
                   <span>{{ projectJiraKey }}</span>
                 </span>
 
                 <!-- 2. Tag de Arquitectura del Producto -->
                 <span
                   v-if="currentProject.tag"
-                  class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1 font-semibold text-slate-300 text-[11px] tracking-wider uppercase"
+                  class="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[#070A0F] px-3 py-1 font-semibold text-slate-300 text-[11px] tracking-wider uppercase"
                 >
                   {{ currentProject.tag }}
                 </span>
               </div>
 
               <p class="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                Gestión operativa y planificación de ciclos de entrega. Configura los Sprints del producto para habilitar la captura de métricas y análisis de KPIs en el portafolio.
+                Gestión operativa y planificación de ciclos de entrega. Marca 2 o más Sprints en «Seleccionar para comparar» para contrastar lado a lado los 7 KPIs Core, métricas fijadas y gráficas interactivas.
               </p>
             </div>
 
             <!-- Bloque Derecho: 4 Cajas de Gestión Operativa (Sin métricas redundantes) -->
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3.5 w-full lg:w-auto shrink-0">
-              <div class="rounded-xl border border-white/10 bg-[#0d0f14]/80 p-3 sm:p-4 text-center min-w-[85px] sm:min-w-[105px]">
+              <div class="rounded-xl border border-white/[0.07] bg-[#070A0F] p-3 sm:p-4 text-center min-w-[85px] sm:min-w-[105px]">
                 <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   Total Sprints
                 </p>
@@ -757,27 +1066,27 @@ function navigateToSprintMetrics(sprintId) {
                 <p class="text-[10px] text-slate-500 mt-0.5">Registrados</p>
               </div>
 
-              <div class="rounded-xl border border-white/10 bg-[#0d0f14]/80 p-3 sm:p-4 text-center min-w-[85px] sm:min-w-[105px]">
+              <div class="rounded-xl border border-white/[0.07] bg-[#070A0F] p-3 sm:p-4 text-center min-w-[85px] sm:min-w-[105px]">
                 <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   Sprint Activo
                 </p>
-                <p class="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-[#BBF900]">
+                <p class="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-[#BEF264]">
                   {{ headerSprintSummary.active }}
                 </p>
                 <p class="text-[10px] text-slate-500 mt-0.5">En ejecución</p>
               </div>
 
-              <div class="rounded-xl border border-white/10 bg-[#0d0f14]/80 p-3 sm:p-4 text-center min-w-[85px] sm:min-w-[105px]">
+              <div class="rounded-xl border border-white/[0.07] bg-[#070A0F] p-3 sm:p-4 text-center min-w-[85px] sm:min-w-[105px]">
                 <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   Planificados
                 </p>
-                <p class="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-[#00E5FF]">
+                <p class="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-[#22D3EE]">
                   {{ headerSprintSummary.planned }}
                 </p>
                 <p class="text-[10px] text-slate-500 mt-0.5">En espera</p>
               </div>
 
-              <div class="rounded-xl border border-white/10 bg-[#0d0f14]/80 p-3 sm:p-4 text-center min-w-[85px] sm:min-w-[105px]">
+              <div class="rounded-xl border border-white/[0.07] bg-[#070A0F] p-3 sm:p-4 text-center min-w-[85px] sm:min-w-[105px]">
                 <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   Sprint Cerrado
                 </p>
@@ -790,10 +1099,10 @@ function navigateToSprintMetrics(sprintId) {
           </div>
         </header>
 
-        <!-- CONTENEDOR 2: Espacio de Trabajo de Sprints (Filtros + Drag & Drop + Paginador) -->
-        <section class="rounded-2xl border border-white/10 bg-[#161922]/90 p-5 sm:p-6 backdrop-blur-xl shadow-2xl space-y-5">
-          <!-- Barra Superior: Filtros por Pestaña + Buscador + Botón + Nuevo Sprint con Glow -->
-          <div class="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4 border-b border-white/10 pb-4">
+        <!-- CONTENEDOR 2: Espacio de Trabajo de Sprints (Filtros + Selección Multi-Sprint + Drag & Drop + Paginador) -->
+        <section class="rounded-2xl border border-white/[0.07] bg-[#0B0F17] p-5 sm:p-6 backdrop-blur-xl shadow-2xl space-y-5">
+          <!-- Barra Superior: Filtros por Pestaña + Buscador + Comparativa Multi-Sprint (2+) + Botón Nuevo Sprint -->
+          <div class="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-4 border-b border-white/[0.07] pb-4">
             <!-- Pestañas de Filtrado con Efecto Glow -->
             <div class="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0 no-scrollbar">
               <!-- 1. Todos -->
@@ -801,11 +1110,11 @@ function navigateToSprintMetrics(sprintId) {
                 type="button"
                 class="cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap transition-all duration-200 flex items-center gap-1.5"
                 :class="activeTab === 'all'
-                  ? 'border border-[#BBF900] bg-[#BBF900] text-black font-bold shadow-[0_0_15px_rgba(187,249,0,0.35)] hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] hover:border-[#00E5FF] hover:bg-[#00E5FF]'
-                  : 'bg-white/[0.03] border border-white/10 text-slate-300 hover:bg-white/[0.08] hover:text-white hover:border-[#00E5FF]/70 hover:shadow-[0_0_18px_rgba(0,229,255,0.4)]'"
+                  ? 'border border-[#BEF264] bg-[#BEF264] text-[#070A0F] font-bold shadow-[0_0_15px_rgba(190,242,100,0.35)] hover:shadow-[0_0_22px_rgba(34,211,238,0.85)] hover:border-[#22D3EE] hover:bg-[#22D3EE]'
+                  : 'bg-[#070A0F] border border-white/[0.07] text-slate-300 hover:bg-white/[0.06] hover:text-white hover:border-[#22D3EE]/70'"
                 @click="activeTab = 'all'"
               >
-                <span class="h-1.5 w-1.5 rounded-full" :class="activeTab === 'all' ? 'bg-black' : 'bg-[#00E5FF]'" />
+                <span class="h-1.5 w-1.5 rounded-full" :class="activeTab === 'all' ? 'bg-[#070A0F]' : 'bg-[#22D3EE]'" />
                 <span>Todos ({{ counts.all }})</span>
               </button>
 
@@ -814,11 +1123,11 @@ function navigateToSprintMetrics(sprintId) {
                 type="button"
                 class="cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap transition-all duration-200 flex items-center gap-1.5"
                 :class="activeTab === 'active'
-                  ? 'border border-[#BBF900] bg-[#BBF900] text-black font-bold shadow-[0_0_15px_rgba(187,249,0,0.35)] hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] hover:border-[#00E5FF] hover:bg-[#00E5FF]'
-                  : 'bg-white/[0.03] border border-white/10 text-slate-300 hover:bg-white/[0.08] hover:text-white hover:border-[#00E5FF]/70 hover:shadow-[0_0_18px_rgba(0,229,255,0.4)]'"
+                  ? 'border border-[#BEF264] bg-[#BEF264] text-[#070A0F] font-bold shadow-[0_0_15px_rgba(190,242,100,0.35)] hover:shadow-[0_0_22px_rgba(34,211,238,0.85)] hover:border-[#22D3EE] hover:bg-[#22D3EE]'
+                  : 'bg-[#070A0F] border border-white/[0.07] text-slate-300 hover:bg-white/[0.06] hover:text-white hover:border-[#22D3EE]/70'"
                 @click="activeTab = 'active'"
               >
-                <span class="h-1.5 w-1.5 rounded-full" :class="activeTab === 'active' ? 'bg-black' : 'bg-[#BBF900]'" />
+                <span class="h-1.5 w-1.5 rounded-full" :class="activeTab === 'active' ? 'bg-[#070A0F]' : 'bg-[#BEF264]'" />
                 <span>En curso (Activo)</span>
               </button>
 
@@ -827,11 +1136,11 @@ function navigateToSprintMetrics(sprintId) {
                 type="button"
                 class="cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap transition-all duration-200 flex items-center gap-1.5"
                 :class="activeTab === 'planned'
-                  ? 'border border-[#BBF900] bg-[#BBF900] text-black font-bold shadow-[0_0_15px_rgba(187,249,0,0.35)] hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] hover:border-[#00E5FF] hover:bg-[#00E5FF]'
-                  : 'bg-white/[0.03] border border-white/10 text-slate-300 hover:bg-white/[0.08] hover:text-white hover:border-[#00E5FF]/70 hover:shadow-[0_0_18px_rgba(0,229,255,0.4)]'"
+                  ? 'border border-[#BEF264] bg-[#BEF264] text-[#070A0F] font-bold shadow-[0_0_15px_rgba(190,242,100,0.35)] hover:shadow-[0_0_22px_rgba(34,211,238,0.85)] hover:border-[#22D3EE] hover:bg-[#22D3EE]'
+                  : 'bg-[#070A0F] border border-white/[0.07] text-slate-300 hover:bg-white/[0.06] hover:text-white hover:border-[#22D3EE]/70'"
                 @click="activeTab = 'planned'"
               >
-                <span class="h-1.5 w-1.5 rounded-full" :class="activeTab === 'planned' ? 'bg-black' : 'bg-amber-400'" />
+                <span class="h-1.5 w-1.5 rounded-full" :class="activeTab === 'planned' ? 'bg-[#070A0F]' : 'bg-amber-400'" />
                 <span>Planificados</span>
               </button>
 
@@ -840,59 +1149,139 @@ function navigateToSprintMetrics(sprintId) {
                 type="button"
                 class="cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap transition-all duration-200 flex items-center gap-1.5"
                 :class="activeTab === 'closed'
-                  ? 'border border-[#BBF900] bg-[#BBF900] text-black font-bold shadow-[0_0_15px_rgba(187,249,0,0.35)] hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] hover:border-[#00E5FF] hover:bg-[#00E5FF]'
-                  : 'bg-white/[0.03] border border-white/10 text-slate-300 hover:bg-white/[0.08] hover:text-white hover:border-[#00E5FF]/70 hover:shadow-[0_0_18px_rgba(0,229,255,0.4)]'"
+                  ? 'border border-[#BEF264] bg-[#BEF264] text-[#070A0F] font-bold shadow-[0_0_15px_rgba(190,242,100,0.35)] hover:shadow-[0_0_22px_rgba(34,211,238,0.85)] hover:border-[#22D3EE] hover:bg-[#22D3EE]'
+                  : 'bg-[#070A0F] border border-white/[0.07] text-slate-300 hover:bg-white/[0.06] hover:text-white hover:border-[#22D3EE]/70'"
                 @click="activeTab = 'closed'"
               >
-                <span class="h-1.5 w-1.5 rounded-full" :class="activeTab === 'closed' ? 'bg-black' : 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.7)]'" />
+                <span class="h-1.5 w-1.5 rounded-full" :class="activeTab === 'closed' ? 'bg-[#070A0F]' : 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.7)]'" />
                 <span>Finalizados</span>
               </button>
             </div>
 
-            <!-- Buscador, Comparativa QA A/B y Botón Nuevo Sprint con Doble Glow Neón -->
-            <div class="flex items-center gap-3 flex-wrap sm:flex-nowrap">
-              <div class="relative flex-1 sm:w-64">
+            <!-- Buscador + Botón Comparativa Multi-Sprint (2+) + QA A/B + Botón Nuevo Sprint -->
+            <div class="flex items-center gap-2.5 flex-wrap">
+              <div class="relative flex-1 sm:w-56 min-w-[180px]">
                 <Search class="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <input
                   v-model="sprintSearchQuery"
                   type="text"
                   placeholder="Buscar por nombre, meta..."
-                  class="w-full rounded-xl border border-white/10 bg-[#0e1117] py-2 pr-3 pl-8 text-xs text-white placeholder-slate-500 transition focus:border-[#00E5FF] focus:shadow-[0_0_15px_rgba(0,229,255,0.35)] focus:outline-none"
+                  class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F] py-2 pr-3 pl-8 text-xs text-white placeholder-slate-500 transition focus:border-[#22D3EE] focus:shadow-[0_0_15px_rgba(34,211,238,0.35)] focus:outline-none"
                 />
               </div>
 
-              <!-- Botón Temporal QA: Comparativa A/B en Ventana Dividida -->
+              <!-- BOTÓN PRINCIPAL MULTI-SPRINT (2+ SPRINTS): Abre MultiSprintComparisonModal.vue -->
+              <div v-if="sprints.length > 0" class="inline-flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  :disabled="selectedSprintIdsForComparison.length < 2 || isComputingMultiSprint"
+                  class="inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs transition-all duration-200 shrink-0"
+                  :class="
+                    selectedSprintIdsForComparison.length >= 2
+                      ? 'cursor-pointer border border-[#22D3EE] bg-[#22D3EE] font-extrabold text-[#070A0F] shadow-[0_0_22px_rgba(34,211,238,0.55)] hover:bg-[#BEF264] hover:border-[#BEF264] hover:shadow-[0_0_24px_rgba(190,242,100,0.7)] active:scale-95'
+                      : 'cursor-not-allowed border border-white/15 bg-[#070A0F] font-semibold text-slate-400 opacity-75'
+                  "
+                  :title="
+                    selectedSprintIdsForComparison.length >= 2
+                      ? `Abrir Comparativa Multi-Sprint (${selectedSprintIdsForComparison.length} Sprints seleccionados: 7 KPIs + Métricas Fijadas + Gráficas)`
+                      : 'Marca «Seleccionar para comparar» en 2 o más tarjetas de Sprint para habilitar la comparativa Multi-Sprint'
+                  "
+                  @click="handleOpenMultiSprintComparisonModal(false)"
+                >
+                  <Loader2
+                    v-if="isComputingMultiSprint"
+                    class="h-3.5 w-3.5 animate-spin text-[#070A0F]"
+                  />
+                  <BarChart3 v-else class="h-3.5 w-3.5" />
+                  <span>
+                    {{
+                      selectedSprintIdsForComparison.length >= 2
+                        ? `Comparar Sprints (${selectedSprintIdsForComparison.length})`
+                        : `Comparar Sprints (${selectedSprintIdsForComparison.length}/2+)`
+                    }}
+                  </span>
+                </button>
+
+                <button
+                  v-if="selectedSprintIdsForComparison.length > 0"
+                  type="button"
+                  class="cursor-pointer inline-flex h-8 w-8 items-center justify-center rounded-xl border border-white/15 bg-[#070A0F] text-slate-300 hover:border-rose-500/50 hover:text-rose-300 transition"
+                  title="Limpiar selección de Sprints para comparar"
+                  @click="handleClearMultiSprintSelection"
+                >
+                  <X class="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <!-- Botón Secundario QA A/B (Ventana Dividida de Paridad CSV) -->
               <button
-                v-if="sprints.length > 0"
+                v-if="sprints.length >= 2"
                 type="button"
-                class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs transition-all duration-200 active:scale-95 shrink-0"
-                :class="[
-                  selectedCompareSprintIds.length === 2
-                    ? 'border border-[#00E5FF] bg-[#00E5FF] font-extrabold text-slate-950 shadow-[0_0_22px_rgba(0,229,255,0.7)] hover:bg-[#BBF900] hover:border-[#BBF900] hover:shadow-[0_0_24px_rgba(187,249,0,0.8)]'
-                    : sprints.length === 2
-                      ? 'border border-[#00E5FF]/60 bg-[#00E5FF]/12 font-bold text-[#00E5FF] shadow-[0_0_14px_rgba(0,229,255,0.22)] hover:bg-[#00E5FF] hover:text-slate-950 hover:shadow-[0_0_22px_rgba(0,229,255,0.65)]'
-                      : 'border border-white/15 bg-[#121723] font-semibold text-slate-200 hover:border-[#00E5FF]/70 hover:text-[#00E5FF] hover:shadow-[0_0_16px_rgba(0,229,255,0.35)]'
-                ]"
-                :title="
-                  selectedCompareSprintIds.length === 2
-                    ? 'Abrir ventana dividida comparando los 2 Sprints seleccionados (#1 Izquierda vs. #2 Derecha)'
-                    : sprints.length === 2
-                      ? 'Atajo directo: clic para comparar automáticamente ambos Sprints (Solo Visibles vs. Todas las Columnas)'
-                      : 'Selecciona 2 Sprints en las tarjetas para abrir la comparativa A/B en ventana dividida'
-                "
+                class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#070A0F] px-3 py-2 text-xs font-semibold text-slate-300 transition-all duration-200 hover:border-[#22D3EE]/70 hover:text-[#22D3EE] active:scale-95 shrink-0"
+                title="Laboratorio QA A/B en ventana dividida (2 Sprints)"
                 @click="handleOpenParityComparator"
               >
-                <span>🧪 Comparativa ({{ selectedCompareSprintIds.length }}/2)</span>
+                <span>🧪 Paridad A/B</span>
               </button>
 
               <button
                 v-if="sprints.length > 0"
                 type="button"
-                class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-transparent bg-[#BBF900] px-4 py-2 text-xs font-bold text-black shadow-[0_0_18px_rgba(187,249,0,0.4)] transition-all duration-200 hover:bg-[#00E5FF] hover:border-[#00E5FF] hover:shadow-[0_0_25px_rgba(0,229,255,0.9)] active:scale-95 shrink-0"
+                class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-transparent bg-[#BEF264] px-4 py-2 text-xs font-bold text-[#070A0F] shadow-[0_0_18px_rgba(190,242,100,0.35)] transition-all duration-200 hover:bg-[#22D3EE] hover:border-[#22D3EE] hover:shadow-[0_0_25px_rgba(34,211,238,0.85)] active:scale-95 shrink-0"
                 @click="openCreateSprintModal"
               >
                 <Plus class="h-4 w-4 stroke-[2.5]" />
                 <span>Nuevo Sprint</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Franja de Estado de Selección Multi-Sprint (visible cuando hay 1+ Sprints marcados) -->
+          <div
+            v-if="selectedSprintIdsForComparison.length > 0"
+            class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs transition-all"
+            :class="
+              selectedSprintIdsForComparison.length >= 2
+                ? 'border-[#22D3EE]/45 bg-[#070A0F] text-slate-100 shadow-[0_0_20px_rgba(34,211,238,0.12)]'
+                : 'border-white/15 bg-[#070A0F]/80 text-slate-300'
+            "
+          >
+            <div class="flex items-center gap-2.5 flex-wrap">
+              <span
+                class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 font-mono text-[11px] font-extrabold"
+                :class="
+                  selectedSprintIdsForComparison.length >= 2
+                    ? 'bg-[#BEF264] text-[#070A0F]'
+                    : 'bg-white/10 text-slate-200'
+                "
+              >
+                {{ selectedSprintIdsForComparison.length }}
+                {{ selectedSprintIdsForComparison.length === 1 ? 'SPRINT MARCADO' : 'SPRINTS MARCADOS' }}
+              </span>
+              <span v-if="selectedSprintIdsForComparison.length === 1" class="text-slate-300">
+                Marca al menos <strong class="text-[#22D3EE]">1 Sprint adicional</strong> en «Seleccionar para comparar» para habilitar la comparativa Multi-Sprint.
+              </span>
+              <span v-else class="text-slate-200">
+                Listos para contrastar los <strong class="text-[#BEF264]">7 KPIs Core</strong>, métricas fijadas globales y gráficas interactivas (cero listados de tareas).
+              </span>
+            </div>
+
+            <div class="flex items-center gap-2 shrink-0">
+              <button
+                v-if="selectedSprintIdsForComparison.length >= 2"
+                type="button"
+                class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg bg-[#BEF264] px-3.5 py-1.5 text-xs font-extrabold text-[#070A0F] hover:bg-[#22D3EE] transition"
+                @click="handleOpenMultiSprintComparisonModal(false)"
+              >
+                <BarChart3 class="h-3.5 w-3.5" />
+                <span>Abrir Comparativa Multi-Sprint</span>
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg border border-white/15 bg-[#0B0F17] px-3 py-1.5 text-xs font-semibold text-slate-300 hover:text-white transition"
+                @click="handleClearMultiSprintSelection"
+              >
+                Limpiar selección
               </button>
             </div>
           </div>
@@ -906,14 +1295,14 @@ function navigateToSprintMetrics(sprintId) {
               class="relative overflow-hidden rounded-2xl p-5 sm:p-6 backdrop-blur-xl transition-all duration-200"
               :class="[
                 draggedSprintId === sprint.id ? 'opacity-40 scale-[0.98]' : '',
-                dragOverSprintId === sprint.id ? 'ring-2 ring-[#00E5FF] shadow-[0_0_30px_rgba(0,229,255,0.4)] border-[#00E5FF]' : '',
+                dragOverSprintId === sprint.id ? 'ring-2 ring-[#22D3EE] shadow-[0_0_30px_rgba(34,211,238,0.4)] border-[#22D3EE]' : '',
                 getCompareSelectionOrder(sprint.id) > 0
-                  ? 'border-2 !border-rose-500 ring-2 ring-rose-500/70 bg-[#221319]/95 shadow-[0_0_34px_rgba(244,63,94,0.35)]'
+                  ? 'border-2 !border-[#22D3EE] ring-2 ring-[#22D3EE]/55 bg-[#070A0F] shadow-[0_0_32px_rgba(34,211,238,0.22)]'
                   : sprint.status === 'active'
-                    ? 'border-2 border-[#BBF900] bg-[#171a22]/95 shadow-[0_0_35px_rgba(187,249,0,0.15)]'
+                    ? 'border-2 border-[#BEF264] bg-[#070A0F]/95 shadow-[0_0_35px_rgba(190,242,100,0.14)]'
                     : sprint.status === 'closed'
-                      ? 'border-2 border-rose-500/80 bg-[#171a22]/95 shadow-[0_0_30px_rgba(244,63,94,0.18)]'
-                      : 'border-2 border-dashed border-amber-400/50 bg-[#171a22]/70 shadow-[0_0_25px_rgba(251,191,36,0.12)]'
+                      ? 'border-2 border-rose-500/80 bg-[#070A0F]/95 shadow-[0_0_30px_rgba(244,63,94,0.16)]'
+                      : 'border-2 border-dashed border-amber-400/50 bg-[#070A0F]/80 shadow-[0_0_25px_rgba(251,191,36,0.12)]'
               ]"
               @dragstart="onSprintDragStart($event, sprint.id)"
               @dragover.prevent="onSprintDragOver(sprint.id)"
@@ -922,57 +1311,61 @@ function navigateToSprintMetrics(sprintId) {
               @dragend="onSprintDragEnd"
             >
               <div class="flex flex-col lg:flex-row items-center justify-between gap-6 lg:gap-8">
-                <!-- Columna Izquierda: Info, Fechas, Título, Progreso -->
+                <!-- Columna Izquierda: Selección Multi-Sprint, Info, Fechas, Título -->
                 <div class="w-full lg:flex-1 space-y-3 min-w-0">
                   <div class="flex items-center gap-2.5 flex-wrap">
-                    <!-- Checkbox Compacto en Esquina Superior Izquierda para Selección A/B (#1 / #2) -->
+                    <!-- Casilla de Selección Múltiple (2+ Sprints): 'Seleccionar para comparar' -->
                     <button
                       type="button"
                       draggable="false"
-                      class="inline-flex h-6 items-center justify-center rounded-md transition-all duration-200 cursor-pointer shrink-0 select-none active:scale-95"
+                      class="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold transition-all duration-200 cursor-pointer shrink-0 select-none active:scale-95"
                       :class="[
                         getCompareSelectionOrder(sprint.id) > 0
-                          ? 'gap-1 border-2 border-rose-500 bg-rose-500 px-2 font-mono text-[11px] font-extrabold text-white shadow-[0_0_14px_rgba(244,63,94,0.65)] hover:bg-rose-600'
-                          : 'w-6 border border-white/25 bg-white/[0.04] text-transparent hover:border-rose-500 hover:bg-rose-500/10 hover:shadow-[0_0_12px_rgba(244,63,94,0.4)]'
+                          ? 'border border-[#22D3EE] bg-[#22D3EE]/15 text-[#22D3EE] shadow-[0_0_14px_rgba(34,211,238,0.3)]'
+                          : 'border border-white/20 bg-[#0B0F17] text-slate-300 hover:border-[#22D3EE] hover:text-[#22D3EE]'
                       ]"
                       :title="
-                        getCompareSelectionOrder(sprint.id) === 1
-                          ? 'Seleccionado #1 (Parte 1 · Lado Izquierdo) — Clic para desmarcar'
-                          : getCompareSelectionOrder(sprint.id) === 2
-                            ? 'Seleccionado #2 (Parte 2 · Lado Derecho) — Clic para desmarcar'
-                            : 'Seleccionar Sprint para Comparativa A/B'
+                        getCompareSelectionOrder(sprint.id) > 0
+                          ? `Sprint #${getCompareSelectionOrder(sprint.id)} seleccionado para comparar — Clic para desmarcar`
+                          : 'Seleccionar para comparar en el modal Multi-Sprint (2 o más Sprints)'
                       "
-                      aria-label="Seleccionar Sprint para Comparativa A/B"
+                      aria-label="Seleccionar para comparar"
                       @mousedown.stop
                       @click.stop="toggleSprintForComparison(sprint)"
                     >
-                      <template v-if="getCompareSelectionOrder(sprint.id) === 1">
-                        <Check class="h-3.5 w-3.5 stroke-[3] shrink-0" />
-                        <span>#1</span>
-                      </template>
-                      <template v-else-if="getCompareSelectionOrder(sprint.id) === 2">
-                        <Check class="h-3.5 w-3.5 stroke-[3] shrink-0" />
-                        <span>#2</span>
-                      </template>
+                      <span
+                        v-if="getCompareSelectionOrder(sprint.id) > 0"
+                        class="inline-flex h-4 min-w-[18px] items-center justify-center rounded bg-[#BEF264] px-1 font-mono text-[10px] font-extrabold text-[#070A0F]"
+                      >
+                        #{{ getCompareSelectionOrder(sprint.id) }}
+                      </span>
                       <span
                         v-else
-                        class="h-3.5 w-3.5 rounded-[3px] border border-slate-400/80 pointer-events-none"
+                        class="h-3.5 w-3.5 rounded-[3px] border border-slate-400/80 pointer-events-none shrink-0"
                       />
+                      <span>
+                        {{
+                          getCompareSelectionOrder(sprint.id) > 0
+                            ? 'Seleccionado para comparar'
+                            : 'Seleccionar para comparar'
+                        }}
+                      </span>
                     </button>
 
                     <!-- Botón de Arrastre en la caja del sprint -->
                     <span
-                      class="inline-flex items-center justify-center h-6 w-6 rounded-md border border-white/10 bg-white/[0.04] text-slate-400 hover:text-[#00E5FF] hover:border-[#00E5FF]/60 hover:bg-[#00E5FF]/10 hover:shadow-[0_0_12px_rgba(0,229,255,0.4)] cursor-grab active:cursor-grabbing transition-all shrink-0 select-none"
+                      class="inline-flex items-center justify-center h-7 w-7 rounded-lg border border-white/[0.07] bg-[#0B0F17] text-slate-400 hover:text-[#22D3EE] hover:border-[#22D3EE]/60 hover:bg-[#22D3EE]/10 cursor-grab active:cursor-grabbing transition-all shrink-0 select-none"
                       title="Arrastrar para mover la caja del sprint (subir o bajar con la página)"
                       draggable="true"
                       @dragstart.stop="onSprintDragStart($event, sprint.id)"
                     >
                       <GripVertical class="h-3.5 w-3.5 stroke-[2.2] pointer-events-none" />
                     </span>
-                    <!-- Badges de Estado Homologados con Glow y Letras no en negritas -->
+
+                    <!-- Badges de Estado Homologados con Glow -->
                     <span
                       v-if="sprint.status === 'active'"
-                      class="badge-sprint-active inline-flex items-center rounded-full bg-[#BBF900] px-3 py-0.5 text-[10px] font-medium text-black uppercase tracking-wider"
+                      class="badge-sprint-active inline-flex items-center rounded-full bg-[#BEF264] px-3 py-0.5 text-[10px] font-medium text-[#070A0F] uppercase tracking-wider"
                     >
                       SPRINT ACTIVO
                     </span>
@@ -990,12 +1383,12 @@ function navigateToSprintMetrics(sprintId) {
                     </span>
                     <span
                       v-else
-                      class="inline-flex items-center rounded-full bg-slate-800/80 border border-white/10 px-3 py-0.5 text-[10px] font-medium text-slate-300 uppercase tracking-wider"
+                      class="inline-flex items-center rounded-full bg-slate-800/80 border border-white/[0.07] px-3 py-0.5 text-[10px] font-medium text-slate-300 uppercase tracking-wider"
                     >
                       {{ sprint.status || 'SIN ESTADO' }}
                     </span>
 
-                    <!-- Badge de Formato y Cantidad de Campos CSV (Homologado: Letra blanca en negrita y borde blanco más grueso) -->
+                    <!-- Badge de Formato y Cantidad de Campos CSV -->
                     <span
                       v-if="resolveSprintCsvFormatBadge(sprint)"
                       class="inline-flex items-center gap-1.5 rounded-full border-2 border-white bg-white/10 px-3 py-0.5 text-[10px] font-mono font-bold text-white uppercase tracking-wider shadow-[0_0_10px_rgba(255,255,255,0.12)]"
@@ -1029,7 +1422,7 @@ function navigateToSprintMetrics(sprintId) {
                     class="w-full inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-transparent px-4 py-3 text-xs font-bold transition-all duration-300 active:scale-95 text-center"
                     :class="
                       sprint.status === 'active'
-                        ? 'bg-[#BBF900] text-black shadow-[0_0_18px_rgba(187,249,0,0.35)] hover:shadow-[0_0_25px_rgba(0,229,255,0.95)] hover:bg-[#00E5FF] hover:border-[#00E5FF]'
+                        ? 'bg-[#BEF264] text-[#070A0F] shadow-[0_0_18px_rgba(190,242,100,0.35)] hover:shadow-[0_0_25px_rgba(34,211,238,0.95)] hover:bg-[#22D3EE] hover:border-[#22D3EE]'
                         : sprint.status === 'closed'
                           ? 'border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:border-rose-400 hover:text-white hover:shadow-[0_0_20px_rgba(244,63,94,0.6)] hover:bg-rose-500/20'
                           : 'border border-amber-400/40 bg-amber-400/10 text-amber-300 hover:border-amber-400 hover:text-white hover:shadow-[0_0_20px_rgba(251,191,36,0.6)] hover:bg-amber-400/20'
@@ -1043,7 +1436,7 @@ function navigateToSprintMetrics(sprintId) {
                   <!-- Botón Secundario: Configurar Sprint con Hover Glow Cian -->
                   <button
                     type="button"
-                    class="w-full inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-2.5 text-xs font-medium text-slate-300 transition-all duration-200 hover:border-[#00E5FF] hover:text-white hover:shadow-[0_0_18px_rgba(0,229,255,0.5)] hover:bg-white/[0.08] text-center"
+                    class="w-full inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/[0.07] bg-[#0B0F17] px-4 py-2.5 text-xs font-medium text-slate-300 transition-all duration-200 hover:border-[#22D3EE] hover:text-white hover:shadow-[0_0_18px_rgba(34,211,238,0.5)] hover:bg-white/[0.08] text-center"
                     @click="openEditSprintModal(sprint)"
                   >
                     <Settings class="h-3.5 w-3.5 text-slate-400" />
@@ -1057,9 +1450,9 @@ function navigateToSprintMetrics(sprintId) {
           <!-- Empty State Central (Visible únicamente cuando sprints.length === 0) -->
           <div
             v-else-if="sprints.length === 0"
-            class="rounded-2xl border border-white/10 bg-[#171a22]/70 p-12 text-center flex flex-col items-center justify-center"
+            class="rounded-2xl border border-white/[0.07] bg-[#070A0F] p-12 text-center flex flex-col items-center justify-center"
           >
-            <div class="h-12 w-12 rounded-2xl border border-white/10 bg-white/[0.03] flex items-center justify-center text-slate-400 mb-3">
+            <div class="h-12 w-12 rounded-2xl border border-white/[0.07] bg-[#0B0F17] flex items-center justify-center text-slate-400 mb-3">
               <Layers class="h-6 w-6 stroke-[1.8]" />
             </div>
             <h4 class="text-base font-bold text-white">
@@ -1070,7 +1463,7 @@ function navigateToSprintMetrics(sprintId) {
             </p>
             <button
               type="button"
-              class="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#BBF900] px-4 py-2 text-xs font-bold text-black shadow-[0_0_18px_rgba(187,249,0,0.35)] transition-all duration-200 hover:bg-[#00E5FF] hover:border-[#00E5FF] hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] active:scale-95"
+              class="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#BEF264] px-4 py-2 text-xs font-bold text-[#070A0F] shadow-[0_0_18px_rgba(190,242,100,0.35)] transition-all duration-200 hover:bg-[#22D3EE] hover:border-[#22D3EE] hover:shadow-[0_0_22px_rgba(34,211,238,0.85)] active:scale-95"
               @click="openCreateSprintModal"
             >
               <Plus class="h-4 w-4 stroke-[2.5]" />
@@ -1089,7 +1482,7 @@ function navigateToSprintMetrics(sprintId) {
           <!-- Pie de Paginación Numérico Homologado Exacto a la Página 3 -->
           <footer
             v-if="totalFilteredCount > 0"
-            class="flex flex-col sm:flex-row items-center justify-between border-t border-white/10 bg-black/40 px-5 py-3.5 text-xs font-mono text-slate-400 gap-4 rounded-xl"
+            class="flex flex-col sm:flex-row items-center justify-between border-t border-white/[0.07] bg-[#070A0F] px-5 py-3.5 text-xs font-mono text-slate-400 gap-4 rounded-xl"
           >
             <!-- 1. Extremo Izquierdo: Contador de Sprints -->
             <div class="text-slate-400 shrink-0">
@@ -1101,7 +1494,7 @@ function navigateToSprintMetrics(sprintId) {
               <button
                 type="button"
                 :disabled="currentPage === 1"
-                class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700/70 bg-[#161a23] px-2.5 text-xs font-mono text-slate-300 hover:border-[#00E5FF] hover:text-[#00E5FF] hover:shadow-[0_0_12px_rgba(0,229,255,0.4)] transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700/70 bg-[#0B0F17] px-2.5 text-xs font-mono text-slate-300 hover:border-[#22D3EE] hover:text-[#22D3EE] hover:shadow-[0_0_12px_rgba(34,211,238,0.4)] transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 @click="currentPage--"
               >
                 <span>&larr; Anterior</span>
@@ -1114,8 +1507,8 @@ function navigateToSprintMetrics(sprintId) {
                 class="h-7 w-7 rounded-md text-xs font-mono font-bold transition-all cursor-pointer flex items-center justify-center"
                 :class="[
                   page === currentPage
-                    ? 'bg-[#00E5FF] text-black shadow-[0_0_15px_rgba(0,229,255,0.65)]'
-                    : 'border border-slate-700/70 bg-[#161a23] text-slate-300 hover:border-[#00E5FF] hover:text-[#00E5FF] hover:shadow-[0_0_12px_rgba(0,229,255,0.4)]'
+                    ? 'bg-[#22D3EE] text-[#070A0F] shadow-[0_0_15px_rgba(34,211,238,0.65)]'
+                    : 'border border-slate-700/70 bg-[#0B0F17] text-slate-300 hover:border-[#22D3EE] hover:text-[#22D3EE] hover:shadow-[0_0_12px_rgba(34,211,238,0.4)]'
                 ]"
                 @click="currentPage = page"
               >
@@ -1125,7 +1518,7 @@ function navigateToSprintMetrics(sprintId) {
               <button
                 type="button"
                 :disabled="currentPage === totalPages"
-                class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700/70 bg-[#161a23] px-2.5 text-xs font-mono text-slate-300 hover:border-[#00E5FF] hover:text-[#00E5FF] hover:shadow-[0_0_12px_rgba(0,229,255,0.4)] transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                class="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700/70 bg-[#0B0F17] px-2.5 text-xs font-mono text-slate-300 hover:border-[#22D3EE] hover:text-[#22D3EE] hover:shadow-[0_0_12px_rgba(34,211,238,0.4)] transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 @click="currentPage++"
               >
                 <span>Siguiente &rarr;</span>
@@ -1138,7 +1531,7 @@ function navigateToSprintMetrics(sprintId) {
               <div class="relative">
                 <select
                   v-model="sprintsPerPage"
-                  class="h-7 rounded-md border border-slate-700/70 bg-[#161a23] pl-2.5 pr-6 text-xs text-white focus:border-[#00E5FF] focus:shadow-[0_0_12px_rgba(0,229,255,0.4)] focus:outline-none appearance-none cursor-pointer font-bold"
+                  class="h-7 rounded-md border border-slate-700/70 bg-[#0B0F17] pl-2.5 pr-6 text-xs text-white focus:border-[#22D3EE] focus:shadow-[0_0_12px_rgba(34,211,238,0.4)] focus:outline-none appearance-none cursor-pointer font-bold"
                 >
                   <option :value="5">5</option>
                   <option :value="10">10</option>
@@ -1155,7 +1548,7 @@ function navigateToSprintMetrics(sprintId) {
       <div class="mt-auto p-4 text-center text-xs text-white opacity-90">
         Epic Technology Developers, C.A v 1.0.0
       </div>
-    </main>
+    <template #overlays>
 
     <!-- Modal de Creación / Configuración de Sprints -->
     <SprintModal
@@ -1164,9 +1557,23 @@ function navigateToSprintMetrics(sprintId) {
       :is-new="isNewSprint"
       :is-saving="isSavingSprint"
       :project-name="currentProject.name"
+      :product-id="productId"
       :existing-sprints="productSprints"
       @save="handleSaveSprint"
+      @save-batch="handleSaveBatchSprints"
       @delete="handleRequestDeleteSprint"
+    />
+
+    <!-- Modal Comparativo Ejecutivo Multi-Sprint (2+ Sprints: SOLO MÉTRICAS Y GRÁFICOS) -->
+    <MultiSprintComparisonModal
+      :open="isMultiSprintModalOpen"
+      :summary="multiSprintComparisonSummary"
+      :is-loading="isComputingMultiSprint"
+      :portfolio-name="currentProject.name"
+      :product-id="productId"
+      :sprint-records="productSprints"
+      @close="metricsStore.closeMultiSprintSummaryModal()"
+      @refresh-comparison="handleRefreshMultiSprintModal"
     />
 
     <!-- Modal de Acción Restringida con Clave Maestra 123456 (Seguridad de Sprints) -->
@@ -1186,6 +1593,15 @@ function navigateToSprintMetrics(sprintId) {
       @update:open="alertModalState.open = $event"
     />
 
+    <!-- Modal de Veredicto Inmediato al detectar Sprints Gemelos -->
+    <SprintParityVerdictModal
+      :open="isParityVerdictModalOpen"
+      :verdict-summary="activeParityVerdictSummary"
+      :portfolio-name="currentProject.name"
+      @close="isParityVerdictModalOpen = false"
+      @open-full-comparison="handleOpenFullParityFromVerdict"
+    />
+
     <!-- Modal Temporal QA: Comparador A/B en Ventana Dividida (100% Lectura en Memoria) -->
     <SprintParityLabModal
       :open="isParityComparatorOpen"
@@ -1193,9 +1609,11 @@ function navigateToSprintMetrics(sprintId) {
       :sprint-right="parityRightSprint"
       :all-project-sprints="productSprints"
       :portfolio-name="currentProject.name"
+      :product-id="productId"
       @close="isParityComparatorOpen = false"
     />
-  </div>
+    </template>
+  </MainLayout>
 </template>
 
 <style scoped>
@@ -1206,10 +1624,10 @@ function navigateToSprintMetrics(sprintId) {
 @keyframes glow-pulse-cyan {
   0%,
   100% {
-    box-shadow: 0 0 8px rgba(0, 229, 255, 0.3), 0 0 15px rgba(187, 249, 0, 0.25);
+    box-shadow: 0 0 8px rgba(34,211,238, 0.3), 0 0 15px rgba(190,242,100, 0.25);
   }
   50% {
-    box-shadow: 0 0 25px rgba(0, 229, 255, 0.95), 0 0 38px rgba(0, 229, 255, 0.55);
+    box-shadow: 0 0 25px rgba(34,211,238, 0.95), 0 0 38px rgba(34,211,238, 0.55);
   }
 }
 

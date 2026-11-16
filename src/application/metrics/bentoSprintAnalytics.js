@@ -40,12 +40,18 @@
  */
 
 import {
+  isAppWebSquad,
+} from '../../domain/schema/clickupSchemaConstants.js'
+import {
   classifyClickUpTaskType,
   normalizeClickUpVocabularyKey,
 } from '../../domain/schema/clickupStatusVocabulary.js'
 import {
+  calculateConstructionDays,
   parseClickUpDate,
   resolveDatasetExportAnchorDate,
+  resolveExplicitDevEndDate,
+  resolveExplicitStartDate,
   stripOrdinalDateSuffixes,
 } from '../../domain/schema/dateResolutionPolicy.js'
 import { normalizeTaskId } from '../../domain/schema/taskHierarchy.js'
@@ -530,11 +536,9 @@ export function parseClickUpTimeLoggedMinutes(rawDuration) {
  */
 export function formatMinutesAsHoursMinutes(minutes) {
   const safe = Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes) : 0
-  if (safe === 0) return '0h 0m'
   const h = Math.floor(safe / 60)
   const m = safe % 60
-  if (h === 0) return `${m}m`
-  return `${h}h ${String(m).padStart(2, '0')}m`
+  return `${h}h ${m}m`
 }
 
 /**
@@ -575,39 +579,16 @@ function pickColumnInsensitive(row, candidateNames) {
  * @returns {boolean}
  */
 export function isTimeLoggedActiveForContext({
+  squadId = '',
   squadName = '',
   productId = '',
-  sprintName = '',
-  rows = [],
 } = {}) {
-  const combinedContext = `${squadName} ${productId} ${sprintName}`
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-
-  // Exclusión absoluta en Backend, Blockchain y App Mobile
-  const isBackendOrBlockchainOrMobile =
-    /\b(?:backend|blockchain|mobile|app\s*mobile|movil|android|ios)\b/i.test(combinedContext)
-
-  if (isBackendOrBlockchainOrMobile) {
-    return false
-  }
-
-  // Activación universal en todo el Squad App Web
-  if (/\b(?:app\s*web|portal\s*web|frontend|web)\b/i.test(combinedContext)) {
-    return true
-  }
-
-  const safeRows = Array.isArray(rows) ? rows : []
-  return safeRows.some((r) => {
-    const direct = parseClickUpTimeLoggedMinutes(
-      pickColumnInsensitive(r, ['Time Logged', 'time_logged'])
-    )
-    if (direct > 0) return true
-    const rolled = parseClickUpTimeLoggedMinutes(
-      pickColumnInsensitive(r, ['Time Logged Rolled Up', 'time_logged_rolled_up'])
-    )
-    return rolled > 0
+  // Regla estricta de dominio: Horas invertidas SOLO activas para el Squad App Web
+  // (jamás contaminada por palabras en sprintName en Backend, Blockchain o App Mobile)
+  return isAppWebSquad({
+    squadId,
+    squadName,
+    productId,
   })
 }
 
@@ -625,7 +606,9 @@ export function isTimeLoggedActiveForContext({
  * @param {Array<Object>} universeRows
  * @returns {{
  *   rowByTaskId: Map<string, Object>,
+ *   parentMinutesById: Map<string, number>,
  *   childrenMinutesByParentId: Map<string, number>,
+ *   childMinutesSumByParent: Map<string, number>,
  *   childrenRowsByParentId: Map<string, Array<Object>>
  * }}
  */
@@ -634,6 +617,7 @@ export function buildParentChildHoursIndex(universeRows = []) {
     ? universeRows.filter((r) => r && typeof r === 'object')
     : []
   const rowByTaskId = new Map()
+  const parentMinutesById = new Map()
   const parentIdByChildId = new Map()
   const childrenRowsByParentId = new Map()
   const childrenMinutesByParentId = new Map()
@@ -642,6 +626,13 @@ export function buildParentChildHoursIndex(universeRows = []) {
     const tid = normalizeTaskId(r['Task ID'] ?? r.task_id ?? r.taskId ?? r.id)
     if (tid) {
       rowByTaskId.set(tid, r)
+      const ownDirect = parseClickUpTimeLoggedMinutes(
+        pickColumnInsensitive(r, ['Time Logged', 'time_logged'])
+      )
+      const ownRolled = parseClickUpTimeLoggedMinutes(
+        pickColumnInsensitive(r, ['Time Logged Rolled Up', 'time_logged_rolled_up'])
+      )
+      parentMinutesById.set(tid, ownDirect > 0 ? ownDirect : ownRolled)
     }
   }
 
@@ -697,7 +688,9 @@ export function buildParentChildHoursIndex(universeRows = []) {
 
   return {
     rowByTaskId,
+    parentMinutesById,
     childrenMinutesByParentId,
+    childMinutesSumByParent: childrenMinutesByParentId,
     childrenRowsByParentId,
   }
 }
@@ -1317,7 +1310,9 @@ export function extractAvailableMonthsFromRows(rows = []) {
         stripOrdinalDateSuffixes(pickColumnInsensitive(row, ['Start Date', 'Date Started']))
       ) ||
       parseClickUpDate(
-        stripOrdinalDateSuffixes(pickColumnInsensitive(row, ['Due Date', 'Date Created']))
+        stripOrdinalDateSuffixes(
+          pickColumnInsensitive(row, ['Date Done', 'Date Updated', 'Date Created'])
+        )
       )
 
     if (!refDate) continue
@@ -1383,7 +1378,9 @@ export function filterRowsByTimeWindow(rows = [], filter = {}) {
         )
       ),
       parseClickUpDate(
-        stripOrdinalDateSuffixes(pickColumnInsensitive(row, ['Due Date', 'Date Created']))
+        stripOrdinalDateSuffixes(
+          pickColumnInsensitive(row, ['Date Done', 'Date Updated', 'Date Created'])
+        )
       ),
     ].filter(Boolean)
 
@@ -1463,28 +1460,17 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
       '—'
     )
 
-    const startDateRaw = stripOrdinalDateSuffixes(
-      pickColumnInsensitive(row, ['Start Date', 'Start Date Text', 'Date Started'])
-    )
-    const desEndDateRaw = stripOrdinalDateSuffixes(
-      pickColumnInsensitive(row, ['Fecha de Fin (DES) (date)', 'Fecha de Fin (DES)'])
-    )
     const dueDateRaw = stripOrdinalDateSuffixes(
       pickColumnInsensitive(row, ['Due Date', 'Due Date Text'])
     )
-    const fallbackDoneRaw = stripOrdinalDateSuffixes(
-      pickColumnInsensitive(row, ['Date Done', 'Date Done Text'])
-    )
 
-    const startDateObj = parseClickUpDate(startDateRaw)
-    const desEndDateObj = parseClickUpDate(desEndDateRaw) || parseClickUpDate(fallbackDoneRaw)
+    // Paridad exacta (Δ 0): exclusivamente 'Start Date' explícita + 'Fecha de Fin (DES)' explícita
+    const startDateObj = resolveExplicitStartDate(row)
+    const desEndDateObj = resolveExplicitDevEndDate(row)
     const dueDateObj = parseClickUpDate(dueDateRaw)
 
-    // Días de construcción: Start Date -> Fecha de Fin (DES)
-    let buildDays = null
-    if (startDateObj && desEndDateObj && desEndDateObj.getTime() >= startDateObj.getTime()) {
-      buildDays = round1((desEndDateObj.getTime() - startDateObj.getTime()) / MS_PER_DAY)
-    }
+    // Días de construcción: Start Date explícita -> Fecha de Fin (DES) explícita
+    const buildDays = calculateConstructionDays(row)
 
     // Días de espera post-desarrollo: Fecha de Fin (DES) -> Fecha de corte CSV (en los 3 tramos críticos)
     let waitDays = null
@@ -1569,6 +1555,7 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
       hasActiveHours: timeLoggedMinutes > 0,
       timeLoggedFormatted: formatMinutesAsHoursMinutes(timeLoggedMinutes),
       parentId: parentId || '',
+      parentName: parentStoryName,
       parentStoryName,
       parentUrl,
       parentPrimaryAssignee: parentAssignees.primary,
@@ -1799,11 +1786,15 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
     (t) => t.statusInfo.bottleneckStage === 'en_revision'
   )
   const inReviewWithoutApprover = inReviewTasks.filter((t) => !t.hasMrApprover)
+  const allTasksWithMrApprover = normalizedTasks.filter((t) => t.hasMrApprover)
   const mrApproverCoveredTasks = allBottleneckTasks.filter((t) => t.hasMrApprover)
-  const mrApproverCoveragePct =
-    allBottleneckTasks.length > 0
+  const isMrColumnEmptyInCsv = allTasksWithMrApprover.length === 0
+  const mrCoverageStatus = isMrColumnEmptyInCsv ? 'SIN_DATOS_CSV' : 'DISPONIBLE'
+  const mrApproverCoveragePct = isMrColumnEmptyInCsv
+    ? null
+    : allBottleneckTasks.length > 0
       ? round1((mrApproverCoveredTasks.length / allBottleneckTasks.length) * 100)
-      : 100
+      : round1((allTasksWithMrApprover.length / normalizedTasks.length) * 100)
 
   const bottleneckStages = stageDefs.map((sd) => {
     const stageTasks = normalizedTasks.filter((t) => t.statusInfo.bottleneckStage === sd.key)
@@ -1869,13 +1860,21 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
     }
   })
 
+  const complexityDataMissing = normalizedTasks.every((t) => t.complexity === 'Sin estimar')
+
   const kpi5WaitingAndDifficulty = {
     cutoffFormatted,
     avgWaitDays: avgBottleneckWaitDays,
     totalWaitingCount: allBottleneckTasks.length,
     waitingPctOfSprint: pctOfTotal(allBottleneckTasks.length),
     inReviewWithoutApproverCount: inReviewWithoutApprover.length,
+    mrCoverageStatus,
+    mrCoveragePercent: mrApproverCoveragePct,
+    missingMrCount: isMrColumnEmptyInCsv
+      ? normalizedTasks.length
+      : normalizedTasks.length - allTasksWithMrApprover.length,
     mrApproverCoveragePct,
+    complexityDataMissing,
     stages: bottleneckStages,
     complexityLevels: COMPLEXITY_LEVELS,
     sprintByComplexity,
@@ -1997,12 +1996,8 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
   // KPI 7 — ERRORES Y QUIÉN LOS RESUELVE (Task Type = Error — Cantidad y %)
   // ==========================================================================
   const totalBugs = bugsTasks.length
-  const resolvedBugs = bugsTasks.filter(
-    (b) => b.statusInfo.isApproved || b.statusInfo.canonical === 'listo para qa' || b.statusInfo.canonical === 'en qa'
-  )
-  const openBugs = bugsTasks.filter(
-    (b) => !(b.statusInfo.isApproved || b.statusInfo.canonical === 'listo para qa' || b.statusInfo.canonical === 'en qa')
-  )
+  const resolvedBugs = bugsTasks.filter((b) => b.statusInfo.isFinalStretch)
+  const openBugs = bugsTasks.filter((b) => !b.statusInfo.isFinalStretch)
   const crossSupportBugs = bugsTasks.filter((b) => b.isCrossSupport)
   const unassignedBugs = bugsTasks.filter((b) => b.assignees.isUnassigned)
 
@@ -2024,11 +2019,7 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
       }
       const entry = bugByDevMap.get(owner)
       entry.total += 1
-      if (
-        bug.statusInfo.isApproved ||
-        bug.statusInfo.canonical === 'listo para qa' ||
-        bug.statusInfo.canonical === 'en qa'
-      ) {
+      if (bug.statusInfo.isFinalStretch) {
         entry.resolved += 1
       } else {
         entry.open += 1

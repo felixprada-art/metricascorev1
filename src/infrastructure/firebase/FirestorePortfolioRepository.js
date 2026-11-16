@@ -21,7 +21,11 @@ import {
   writeBatch,
   onSnapshot
 } from 'firebase/firestore'
-import { db } from './config.js'
+import { db, resolveFirestoreDb } from './config.js'
+
+function getFirestoreInstance() {
+  return resolveFirestoreDb() || db || null
+}
 import {
   normalizePortfolioDevelopers,
   resolveAreaCategory,
@@ -237,13 +241,14 @@ export class FirestorePortfolioRepository {
    * @returns {Function} Función para cancelar la suscripción (unsubscribe)
    */
   subscribeToAreas(onUpdate, onError) {
-    if (!db) {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) {
       if (typeof onError === 'function') {
         onError(new Error('Firestore no está configurado en el ambiente actual.'))
       }
       return () => {}
     }
-    const colRef = collection(db, AREAS_COLLECTION)
+    const colRef = collection(activeDb, AREAS_COLLECTION)
 
     return onSnapshot(
       colRef,
@@ -275,9 +280,11 @@ export class FirestorePortfolioRepository {
    * Siembra atómica en Firestore de las 5 células base oficiales.
    */
   async seedDefaultAreas() {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return
     for (const item of SEED_AREAS) {
       const targetId = item.id
-      const docRef = doc(db, AREAS_COLLECTION, targetId)
+      const docRef = doc(activeDb, AREAS_COLLECTION, targetId)
       await setDoc(docRef, item, { merge: true })
     }
   }
@@ -286,7 +293,11 @@ export class FirestorePortfolioRepository {
    * Consulta las células de la colección `areas`. Si está vacía, realiza un seed inicial.
    */
   async getAreas() {
-    const snapshot = await getDocs(collection(db, AREAS_COLLECTION))
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) {
+      return SEED_AREAS.map((item) => mapAreaDocToItem(item.id, item)).filter(Boolean)
+    }
+    const snapshot = await getDocs(collection(activeDb, AREAS_COLLECTION))
     if (snapshot.empty) {
       await this.seedDefaultAreas()
       return SEED_AREAS.map((item) => mapAreaDocToItem(item.id, item)).filter(Boolean)
@@ -323,8 +334,11 @@ export class FirestorePortfolioRepository {
     }
 
     const targetId = String(payload.id || `area-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
-    const docRef = doc(db, AREAS_COLLECTION, targetId)
-    await setDoc(docRef, firestoreDoc, { merge: true })
+    const activeDb = getFirestoreInstance()
+    if (activeDb) {
+      const docRef = doc(activeDb, AREAS_COLLECTION, targetId)
+      await setDoc(docRef, firestoreDoc, { merge: true })
+    }
     return mapAreaDocToItem(targetId, firestoreDoc)
   }
 
@@ -372,10 +386,14 @@ export class FirestorePortfolioRepository {
       firestoreUpdate.isDefault = payload.isDefault
     }
 
-    const docRef = doc(db, AREAS_COLLECTION, String(areaId))
-    await setDoc(docRef, firestoreUpdate, { merge: true })
+    const cleanAreaId = String(areaId ?? '').trim()
+    const activeDb = getFirestoreInstance()
+    if (activeDb && cleanAreaId) {
+      const docRef = doc(activeDb, AREAS_COLLECTION, cleanAreaId)
+      await setDoc(docRef, firestoreUpdate, { merge: true })
+    }
 
-    return mapAreaDocToItem(String(areaId), {
+    return mapAreaDocToItem(cleanAreaId, {
       ...payload,
       ...firestoreUpdate
     })
@@ -386,12 +404,14 @@ export class FirestorePortfolioRepository {
    */
   async updateAreasSortOrder(orderedAreas = []) {
     if (orderedAreas.length === 0) return
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return
 
-    const batch = writeBatch(db)
+    const batch = writeBatch(activeDb)
     orderedAreas.forEach((item, index) => {
       if (!item?.id) return
       const sortIndex = typeof item.sortIndex === 'number' ? item.sortIndex : index
-      const docRef = doc(db, AREAS_COLLECTION, String(item.id))
+      const docRef = doc(activeDb, AREAS_COLLECTION, String(item.id))
       batch.set(docRef, { sortIndex }, { merge: true })
     })
 
@@ -410,9 +430,42 @@ export class FirestorePortfolioRepository {
       throw new Error('Área predeterminada no se puede borrar sin autorización de Administrador')
     }
 
-    const docRef = doc(db, AREAS_COLLECTION, cleanId)
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return cleanId
+
+    const docRef = doc(activeDb, AREAS_COLLECTION, cleanId)
     await deleteDoc(docRef)
     return cleanId
+  }
+
+  /**
+   * Limpia en Firestore todos los desarrolladores cacheados en los documentos de `areas`
+   * dejándolas en `0 miembros` durante `Refrescar Caché DEV`.
+   */
+  async clearAllAreasDevelopers() {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return 0
+    try {
+      const snap = await getDocs(collection(activeDb, AREAS_COLLECTION))
+      if (snap.empty) return 0
+      const batch = writeBatch(activeDb)
+      snap.docs.forEach((docSnap) => {
+        batch.set(
+          doc(activeDb, AREAS_COLLECTION, docSnap.id),
+          {
+            developers: [],
+            techLead: 'Sin asignar',
+            techLeadRole: ''
+          },
+          { merge: true }
+        )
+      })
+      await batch.commit()
+      return snap.size
+    } catch (e) {
+      console.warn('Error limpiando developers de areas en Firestore:', e)
+      return 0
+    }
   }
 
   /**
@@ -420,9 +473,12 @@ export class FirestorePortfolioRepository {
    * reinsertando únicamente los elementos faltantes y purgando duplicados innecesarios.
    */
   async restoreDefaultAreas() {
-    const snapshot = await getDocs(collection(db, AREAS_COLLECTION))
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return SEED_AREAS.map((a) => ({ ...a }))
+
+    const snapshot = await getDocs(collection(activeDb, AREAS_COLLECTION))
     const existingDocs = snapshot.docs
-    const batch = writeBatch(db)
+    const batch = writeBatch(activeDb)
 
     for (const area of SEED_AREAS) {
       const targetKey = normalizeProjectSemanticKey(area.name)
@@ -432,10 +488,9 @@ export class FirestorePortfolioRepository {
         return d.id === area.id || normalizeProjectSemanticKey(data.name) === targetKey
       })
 
-      const docRef = doc(db, AREAS_COLLECTION, area.id)
+      const docRef = doc(activeDb, AREAS_COLLECTION, area.id)
 
       if (exactDoc) {
-        // Ya existe con ID canónico: asegurar estado activo y default sin alterar su color o personalización previa
         batch.set(
           docRef,
           {
@@ -445,7 +500,6 @@ export class FirestorePortfolioRepository {
           { merge: true }
         )
       } else {
-        // Elemento faltante: se reinserta con su configuración oficial canónica
         batch.set(
           docRef,
           {
@@ -467,7 +521,6 @@ export class FirestorePortfolioRepository {
         )
       }
 
-      // Eliminar duplicados con IDs alternativos
       for (const match of matchingDocs) {
         if (match.id !== area.id) {
           batch.delete(match.ref)
@@ -484,13 +537,17 @@ export class FirestorePortfolioRepository {
   // ==========================================================================
 
   async getAreasKpisSettings() {
-    const docRef = doc(db, SETTINGS_COLLECTION, AREAS_KPIS_DOC_ID)
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return null
+    const docRef = doc(activeDb, SETTINGS_COLLECTION, AREAS_KPIS_DOC_ID)
     const snap = await getDoc(docRef)
     return snap.exists() ? snap.data().items || null : null
   }
 
   async saveAreasKpisSettings(kpisList = []) {
-    const docRef = doc(db, SETTINGS_COLLECTION, AREAS_KPIS_DOC_ID)
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return kpisList
+    const docRef = doc(activeDb, SETTINGS_COLLECTION, AREAS_KPIS_DOC_ID)
     await setDoc(docRef, { items: kpisList }, { merge: true })
     return kpisList
   }
@@ -499,22 +556,15 @@ export class FirestorePortfolioRepository {
   // 3. PORTAFOLIO DE PROYECTOS (COLECCIÓN INDEPENDIENTE: `squads`)
   // ==========================================================================
 
-  /**
-   * Suscripción reactiva en tiempo real (onSnapshot) a la colección `squads`.
-   * Permite sincronización bidireccional instantánea de proyectos entre dispositivos.
-   *
-   * @param {Function} onUpdate Callback que recibe la lista de proyectos normalizados
-   * @param {Function} [onError] Callback opcional en caso de error de red
-   * @returns {Function} Función para cancelar la suscripción (unsubscribe)
-   */
   subscribeToProjects(onUpdate, onError) {
-    if (!db) {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) {
       if (typeof onError === 'function') {
         onError(new Error('Firestore no está configurado en el ambiente actual.'))
       }
       return () => {}
     }
-    const colRef = collection(db, SQUADS_COLLECTION)
+    const colRef = collection(activeDb, SQUADS_COLLECTION)
 
     return onSnapshot(
       colRef,
@@ -524,7 +574,7 @@ export class FirestorePortfolioRepository {
           .filter(Boolean)
 
         const changes = snapshot.docChanges().map((change) => ({
-          type: change.type, // 'added' | 'modified' | 'removed'
+          type: change.type,
           id: change.doc.id,
           data: mapSquadDocToPortfolioItem(change.doc.id, change.doc.data())
         }))
@@ -541,7 +591,9 @@ export class FirestorePortfolioRepository {
   }
 
   async getDashboardProjects() {
-    const snapshot = await getDocs(collection(db, SQUADS_COLLECTION))
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return []
+    const snapshot = await getDocs(collection(activeDb, SQUADS_COLLECTION))
     if (snapshot.empty) return []
 
     return snapshot.docs.map((docSnap) =>
@@ -573,7 +625,13 @@ export class FirestorePortfolioRepository {
       firestoreDoc.sortIndex = projectPayload.sortIndex
     }
 
-    const docRef = await addDoc(collection(db, SQUADS_COLLECTION), firestoreDoc)
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) {
+      const localId = String(projectPayload.id || `squad-${Date.now()}`)
+      return mapSquadDocToPortfolioItem(localId, firestoreDoc)
+    }
+
+    const docRef = await addDoc(collection(activeDb, SQUADS_COLLECTION), firestoreDoc)
     return mapSquadDocToPortfolioItem(docRef.id, firestoreDoc)
   }
 
@@ -616,10 +674,14 @@ export class FirestorePortfolioRepository {
       firestoreUpdate.isDefault = projectPayload.isDefault
     }
 
-    const docRef = doc(db, SQUADS_COLLECTION, String(projectId))
-    await setDoc(docRef, firestoreUpdate, { merge: true })
+    const cleanProjId = String(projectId ?? '').trim()
+    const activeDb = getFirestoreInstance()
+    if (activeDb && cleanProjId) {
+      const docRef = doc(activeDb, SQUADS_COLLECTION, cleanProjId)
+      await setDoc(docRef, firestoreUpdate, { merge: true })
+    }
 
-    return mapSquadDocToPortfolioItem(String(projectId), {
+    return mapSquadDocToPortfolioItem(cleanProjId, {
       ...projectPayload,
       ...firestoreUpdate
     })
@@ -627,13 +689,15 @@ export class FirestorePortfolioRepository {
 
   async updateProjectsSortOrder(orderedItems = []) {
     if (orderedItems.length === 0) return
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return
 
-    const batch = writeBatch(db)
+    const batch = writeBatch(activeDb)
     orderedItems.forEach((item, index) => {
       if (!item?.id) return
       const sortIndex =
         typeof item.sortIndex === 'number' ? item.sortIndex : index
-      const docRef = doc(db, SQUADS_COLLECTION, String(item.id))
+      const docRef = doc(activeDb, SQUADS_COLLECTION, String(item.id))
       batch.set(docRef, { sortIndex }, { merge: true })
     })
 
@@ -648,27 +712,27 @@ export class FirestorePortfolioRepository {
       throw new Error('Proyecto predeterminado no se puede borrar sin autorización de Administrador')
     }
 
-    const docRef = doc(db, SQUADS_COLLECTION, cleanId)
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return cleanId
+
+    const docRef = doc(activeDb, SQUADS_COLLECTION, cleanId)
     await deleteDoc(docRef)
     return cleanId
   }
 
-  /**
-   * Restaura los proyectos oficiales predeterminados del portafolio en Cloud Firestore,
-   * asignando los códigos secuenciales oficiales (001 a 005) y purgando duplicados
-   * y tarjetas obsoletas que no pertenecen al portafolio base actual.
-   */
   async restoreDefaultPortfolio() {
-    const snapshot = await getDocs(collection(db, SQUADS_COLLECTION))
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return DEFAULT_PORTFOLIO_PROJECTS.map((p) => ({ ...p }))
+
+    const snapshot = await getDocs(collection(activeDb, SQUADS_COLLECTION))
     const existingDocs = snapshot.docs
-    const batch = writeBatch(db)
+    const batch = writeBatch(activeDb)
 
     const canonicalIds = DEFAULT_PORTFOLIO_PROJECTS.map((p) => p.id)
     const baseSemanticKeys = DEFAULT_PORTFOLIO_PROJECTS.map((p) =>
       normalizeProjectSemanticKey(p.name)
     )
 
-    // Slugs y claves semánticas de proyectos retirados del portafolio base
     const obsoleteSlugs = [
       'squad-atc',
       'squad-capacitacion',
@@ -678,7 +742,6 @@ export class FirestorePortfolioRepository {
     ]
     const obsoleteSemanticKeys = ['atc', 'capacitacion', 'incidentes', 'qa', 'devops']
 
-    // 1. Purgar proyectos obsoletos y duplicados no canónicos en Firestore
     for (const docSnap of existingDocs) {
       const docId = docSnap.id
       const data = docSnap.data()
@@ -698,9 +761,8 @@ export class FirestorePortfolioRepository {
       }
     }
 
-    // 2. Insertar o actualizar de forma determinista los 5 proyectos base oficiales
     for (const project of DEFAULT_PORTFOLIO_PROJECTS) {
-      const docRef = doc(db, SQUADS_COLLECTION, project.id)
+      const docRef = doc(activeDb, SQUADS_COLLECTION, project.id)
       batch.set(
         docRef,
         {
@@ -723,7 +785,9 @@ export class FirestorePortfolioRepository {
   }
 
   async getDashboardKPIs() {
-    const snapshot = await getDocs(collection(db, KPIS_COLLECTION))
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return []
+    const snapshot = await getDocs(collection(activeDb, KPIS_COLLECTION))
     if (snapshot.empty) return []
 
     return snapshot.docs.map((docSnap) => ({
@@ -733,13 +797,17 @@ export class FirestorePortfolioRepository {
   }
 
   async getDashboardHeader() {
-    const docRef = doc(db, SETTINGS_COLLECTION, HEADER_DOC_ID)
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return null
+    const docRef = doc(activeDb, SETTINGS_COLLECTION, HEADER_DOC_ID)
     const docSnap = await getDoc(docRef)
     return docSnap.exists() ? docSnap.data() : null
   }
 
   async saveDashboardHeader(headerPayload) {
-    const docRef = doc(db, SETTINGS_COLLECTION, HEADER_DOC_ID)
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return headerPayload
+    const docRef = doc(activeDb, SETTINGS_COLLECTION, HEADER_DOC_ID)
     await setDoc(docRef, headerPayload, { merge: true })
     return headerPayload
   }
@@ -755,11 +823,12 @@ export class FirestorePortfolioRepository {
    * @returns {Function} Unsubscribe
    */
   subscribeToUsers(onUpdate, onError) {
-    if (!db) {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) {
       if (typeof onError === 'function') onError(new Error('Firestore no configurado.'))
       return () => {}
     }
-    const colRef = collection(db, USERS_COLLECTION)
+    const colRef = collection(activeDb, USERS_COLLECTION)
     return onSnapshot(
       colRef,
       (snapshot) => {
@@ -776,55 +845,99 @@ export class FirestorePortfolioRepository {
   }
 
   async createUser(userData) {
-    const userId = userData.id || `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-    const docRef = doc(db, USERS_COLLECTION, userId)
+    const userId = String(
+      userData?.id || `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    ).trim()
     const payload = {
       ...userData,
       id: userId,
       updatedAt: new Date().toISOString()
     }
+    const activeDb = getFirestoreInstance()
+    if (!activeDb || !userId) return payload
+
+    const docRef = doc(activeDb, USERS_COLLECTION, userId)
     await setDoc(docRef, payload, { merge: true })
     return payload
   }
 
   async updateUser(userId, updates) {
-    const docRef = doc(db, USERS_COLLECTION, userId)
+    const cleanId = String(userId ?? '').trim()
     const payload = {
       ...updates,
       updatedAt: new Date().toISOString()
     }
+    const activeDb = getFirestoreInstance()
+    if (!activeDb || !cleanId) return { id: cleanId, ...payload }
+
+    const docRef = doc(activeDb, USERS_COLLECTION, cleanId)
     await setDoc(docRef, payload, { merge: true })
-    return { id: userId, ...payload }
+    return { id: cleanId, ...payload }
   }
 
   async deleteUser(userId) {
-    const docRef = doc(db, USERS_COLLECTION, userId)
+    const cleanId = String(userId ?? '').trim()
+    if (!cleanId) return null
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return cleanId
+
+    const docRef = doc(activeDb, USERS_COLLECTION, cleanId)
     await deleteDoc(docRef)
-    return userId
+    return cleanId
   }
 
   async deleteMultipleUsers(userIds) {
-    if (!Array.isArray(userIds) || userIds.length === 0) return []
-    const batch = writeBatch(db)
-    userIds.forEach((id) => {
-      const docRef = doc(db, USERS_COLLECTION, id)
-      batch.delete(docRef)
-    })
-    await batch.commit()
-    return userIds
+    const cleanIds = (Array.isArray(userIds) ? userIds : [])
+      .map((id) => String(id ?? '').trim())
+      .filter(Boolean)
+    if (cleanIds.length === 0) return []
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return cleanIds
+
+    const CHUNK_SIZE = 400
+    for (let i = 0; i < cleanIds.length; i += CHUNK_SIZE) {
+      const slice = cleanIds.slice(i, i + CHUNK_SIZE)
+      try {
+        const batch = writeBatch(activeDb)
+        slice.forEach((id) => {
+          batch.delete(doc(activeDb, USERS_COLLECTION, id))
+        })
+        await batch.commit()
+      } catch {
+        await Promise.allSettled(
+          slice.map((id) => deleteDoc(doc(activeDb, USERS_COLLECTION, id)))
+        )
+      }
+    }
+    return cleanIds
   }
 
   async purgeAllUsersCollection() {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return 0
     try {
-      const colRef = collection(db, USERS_COLLECTION)
+      const colRef = collection(activeDb, USERS_COLLECTION)
       const snap = await getDocs(colRef)
       if (snap.empty) return 0
-      const batch = writeBatch(db)
-      snap.docs.forEach((docSnap) => {
-        batch.delete(docSnap.ref)
-      })
-      await batch.commit()
-      return snap.size
+      const docIds = snap.docs
+        .map((docSnap) => String(docSnap.id || '').trim())
+        .filter(Boolean)
+      const CHUNK_SIZE = 400
+      for (let i = 0; i < docIds.length; i += CHUNK_SIZE) {
+        const slice = docIds.slice(i, i + CHUNK_SIZE)
+        try {
+          const batch = writeBatch(activeDb)
+          slice.forEach((id) => {
+            batch.delete(doc(activeDb, USERS_COLLECTION, id))
+          })
+          await batch.commit()
+        } catch {
+          await Promise.allSettled(
+            slice.map((id) => deleteDoc(doc(activeDb, USERS_COLLECTION, id)))
+          )
+        }
+      }
+      return docIds.length
     } catch (e) {
       console.warn('Error purgando colección users en Firestore:', e)
       return 0
@@ -832,35 +945,57 @@ export class FirestorePortfolioRepository {
   }
 
   async updateUsersSortOrder(usersList) {
-    const batch = writeBatch(db)
+    if (!Array.isArray(usersList) || usersList.length === 0) return
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return
+
+    const batch = writeBatch(activeDb)
     usersList.forEach((user, index) => {
-      const docRef = doc(db, USERS_COLLECTION, user.id)
-      batch.update(docRef, { sortIndex: index })
+      const cleanId = String(user?.id ?? '').trim()
+      if (!cleanId) return
+      const docRef = doc(activeDb, USERS_COLLECTION, cleanId)
+      batch.set(docRef, { sortIndex: index }, { merge: true })
     })
     await batch.commit()
   }
 
   async batchSeedUsers(usersList) {
-    const batch = writeBatch(db)
-    usersList.forEach((user) => {
-      const docRef = doc(db, USERS_COLLECTION, user.id)
-      batch.set(docRef, {
-        ...user,
-        updatedAt: new Date().toISOString()
-      }, { merge: true })
-    })
-    await batch.commit()
+    if (!Array.isArray(usersList) || usersList.length === 0) return
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return
+
+    const CHUNK_SIZE = 400
+    for (let i = 0; i < usersList.length; i += CHUNK_SIZE) {
+      const slice = usersList.slice(i, i + CHUNK_SIZE)
+      const batch = writeBatch(activeDb)
+      slice.forEach((user) => {
+        const cleanId = String(user?.id ?? '').trim()
+        if (!cleanId) return
+        const docRef = doc(activeDb, USERS_COLLECTION, cleanId)
+        batch.set(
+          docRef,
+          {
+            ...user,
+            id: cleanId,
+            updatedAt: new Date().toISOString()
+          },
+          { merge: true }
+        )
+      })
+      await batch.commit()
+    }
   }
 
   /**
    * Suscripción en tiempo real a la colección de roles/especialidades.
    */
   subscribeToRoles(onUpdate, onError) {
-    if (!db) {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) {
       if (typeof onError === 'function') onError(new Error('Firestore no configurado.'))
       return () => {}
     }
-    const colRef = collection(db, ROLES_COLLECTION)
+    const colRef = collection(activeDb, ROLES_COLLECTION)
     return onSnapshot(
       colRef,
       (snapshot) => {
@@ -877,41 +1012,66 @@ export class FirestorePortfolioRepository {
   }
 
   async createRole(roleData) {
-    const roleId = roleData.id || `role-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-    const docRef = doc(db, ROLES_COLLECTION, roleId)
+    const roleId = String(
+      roleData?.id || `role-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    ).trim()
     const payload = {
       ...roleData,
       id: roleId,
       updatedAt: new Date().toISOString()
     }
+    const activeDb = getFirestoreInstance()
+    if (!activeDb || !roleId) return payload
+
+    const docRef = doc(activeDb, ROLES_COLLECTION, roleId)
     await setDoc(docRef, payload, { merge: true })
     return payload
   }
 
   async updateRole(roleId, updates) {
-    const docRef = doc(db, ROLES_COLLECTION, roleId)
+    const cleanId = String(roleId ?? '').trim()
     const payload = {
       ...updates,
       updatedAt: new Date().toISOString()
     }
+    const activeDb = getFirestoreInstance()
+    if (!activeDb || !cleanId) return { id: cleanId, ...payload }
+
+    const docRef = doc(activeDb, ROLES_COLLECTION, cleanId)
     await setDoc(docRef, payload, { merge: true })
-    return { id: roleId, ...payload }
+    return { id: cleanId, ...payload }
   }
 
   async deleteRole(roleId) {
-    const docRef = doc(db, ROLES_COLLECTION, roleId)
+    const cleanId = String(roleId ?? '').trim()
+    if (!cleanId) return null
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return cleanId
+
+    const docRef = doc(activeDb, ROLES_COLLECTION, cleanId)
     await deleteDoc(docRef)
-    return roleId
+    return cleanId
   }
 
   async batchSeedRoles(rolesList) {
-    const batch = writeBatch(db)
+    if (!Array.isArray(rolesList) || rolesList.length === 0) return
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return
+
+    const batch = writeBatch(activeDb)
     rolesList.forEach((role) => {
-      const docRef = doc(db, ROLES_COLLECTION, role.id)
-      batch.set(docRef, {
-        ...role,
-        updatedAt: new Date().toISOString()
-      }, { merge: true })
+      const cleanId = String(role?.id ?? '').trim()
+      if (!cleanId) return
+      const docRef = doc(activeDb, ROLES_COLLECTION, cleanId)
+      batch.set(
+        docRef,
+        {
+          ...role,
+          id: cleanId,
+          updatedAt: new Date().toISOString()
+        },
+        { merge: true }
+      )
     })
     await batch.commit()
   }
@@ -921,11 +1081,12 @@ export class FirestorePortfolioRepository {
   // ==========================================================================
 
   subscribeToSprints(onUpdate, onError) {
-    if (!db) {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) {
       if (typeof onError === 'function') onError(new Error('Firestore no configurado.'))
       return () => {}
     }
-    const colRef = collection(db, SPRINTS_COLLECTION)
+    const colRef = collection(activeDb, SPRINTS_COLLECTION)
     return onSnapshot(
       colRef,
       (snapshot) => {
@@ -943,44 +1104,71 @@ export class FirestorePortfolioRepository {
   }
 
   async createSprint(sprintData) {
-    const sprintId = sprintData.id || `sprint-${Date.now()}`
-    const docRef = doc(db, SPRINTS_COLLECTION, sprintId)
+    const sprintId = String(sprintData?.id || `sprint-${Date.now()}`).trim()
     const payload = {
       ...sprintData,
       id: sprintId,
       updatedAt: new Date().toISOString()
     }
+    const activeDb = getFirestoreInstance()
+    if (!activeDb || !sprintId) return payload
+
+    const docRef = doc(activeDb, SPRINTS_COLLECTION, sprintId)
     await setDoc(docRef, payload, { merge: true })
     return payload
   }
 
   async updateSprint(sprintId, updates) {
-    const docRef = doc(db, SPRINTS_COLLECTION, sprintId)
+    const cleanId = String(sprintId ?? '').trim()
     const payload = {
       ...updates,
       updatedAt: new Date().toISOString()
     }
+    const activeDb = getFirestoreInstance()
+    if (!activeDb || !cleanId) return { id: cleanId, ...payload }
+
+    const docRef = doc(activeDb, SPRINTS_COLLECTION, cleanId)
     await setDoc(docRef, payload, { merge: true })
-    return { id: sprintId, ...payload }
+    return { id: cleanId, ...payload }
   }
 
   async deleteSprint(sprintId) {
-    const docRef = doc(db, SPRINTS_COLLECTION, sprintId)
+    const cleanId = String(sprintId ?? '').trim()
+    if (!cleanId) return null
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return cleanId
+
+    const docRef = doc(activeDb, SPRINTS_COLLECTION, cleanId)
     await deleteDoc(docRef)
-    return sprintId
+    return cleanId
   }
 
   async purgeAllSprintsCollection() {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return 0
     try {
-      const colRef = collection(db, SPRINTS_COLLECTION)
+      const colRef = collection(activeDb, SPRINTS_COLLECTION)
       const snap = await getDocs(colRef)
       if (snap.empty) return 0
-      const batch = writeBatch(db)
-      snap.docs.forEach((docSnap) => {
-        batch.delete(docSnap.ref)
-      })
-      await batch.commit()
-      return snap.size
+      const docIds = snap.docs
+        .map((docSnap) => String(docSnap.id || '').trim())
+        .filter(Boolean)
+      const CHUNK_SIZE = 400
+      for (let i = 0; i < docIds.length; i += CHUNK_SIZE) {
+        const slice = docIds.slice(i, i + CHUNK_SIZE)
+        try {
+          const batch = writeBatch(activeDb)
+          slice.forEach((id) => {
+            batch.delete(doc(activeDb, SPRINTS_COLLECTION, id))
+          })
+          await batch.commit()
+        } catch {
+          await Promise.allSettled(
+            slice.map((id) => deleteDoc(doc(activeDb, SPRINTS_COLLECTION, id)))
+          )
+        }
+      }
+      return docIds.length
     } catch (e) {
       console.warn('Error purgando colección sprints en Firestore:', e)
       return 0

@@ -5,23 +5,24 @@
  * Capa: Presentation / Components (Gobernanza de Cuentas Corporativas)
  * Descripción:
  *   Panel administrativo protegido por el PIN maestro del sistema para auditar
- *   y gestionar las cuentas `@epicapp.io` almacenadas en `epic_users_registry`.
+ *   y gobernar las cuentas `@epicapp.io` almacenadas en `epic_users_registry`.
  *
- *   Reglas Estrictas Implementadas:
+ *   Reglas Estrictas de Negocio y Diseño:
  *     1. Protegido por el PIN del sistema (`STEALTH_SUPER_ADMIN_DEFAULT_PASS`).
- *        Mientras no se valide el PIN, no consulta ni renderiza el padrón.
+ *        Mientras `isRegistryPinUnlocked` sea `false`, ni consulta ni renderiza
+ *        el padrón de usuarios.
  *     2. Oculta SIEMPRE al SuperAdmin (`admin@epicapp.io`) aplicando doble
- *        filtrado de dominio (`filterStealthSuperAdminsFromList` +
- *        `!isStealthSuperAdminEmail`).
- *     3. Al hacer clic sobre cualquier usuario registrado abre el inspector
- *        ejecutivo con las 3 operaciones oficiales:
+ *        blindaje (`filterStealthSuperAdminsFromList` + `!isStealthSuperAdminEmail`).
+ *     3. Al clicar sobre cualquier usuario registrado despliega el inspector
+ *        ejecutivo con las operaciones oficiales:
+ *          - Validar correo manualmente (cuando `emailVerified === false`)
  *          - Reenviar correo de reseteo de clave (`sendPasswordResetFromAdmin`)
- *          - Bloquear / Desbloquear (`toggleBlockCorporateUserFromAdmin`)
+ *          - Bloquear / Desbloquear acceso (`toggleBlockCorporateUserFromAdmin`)
  *          - Eliminar Definitivamente (`deleteCorporateUserPermanentlyFromAdmin`,
- *            invocando la Cloud Function `deleteCorporateAuthUser` para liberar
- *            al 100% el correo `@epicapp.io`).
- *     4. Paleta oscura ejecutiva EPIC (`#090c10`, `#0e1217`, `#0090FF`,
- *        `#00E5FF`, `#BBF900`, esmeralda, ámbar y carmesí) con 0% tonos morados.
+ *            invocando la Cloud Function `deleteCorporateAuthUser` + Firestore
+ *            para liberar al 100% el correo `@epicapp.io`).
+ *     4. Paleta oscura ejecutiva `#070A0F` / `#0B0F17` con acentos lima `#BEF264`
+ *        y cian `#22D3EE` (cero tonos morados).
  * ============================================================================
  */
 
@@ -54,9 +55,9 @@ import {
   Users,
   X,
 } from 'lucide-vue-next'
-import Sidebar from './Sidebar.vue'
+import MainLayout from '../layouts/MainLayout.vue'
 import FirestoreMaintenanceModal from './FirestoreMaintenanceModal.vue'
-import EnvironmentSafetyBadge from './EnvironmentSafetyBadge.vue'
+import AppBreadcrumbBar from './AppBreadcrumbBar.vue'
 import epicLogo from '@/assets/epic-logo.png'
 import { useAuthStore } from '../../state/useAuthStore.js'
 import { useAreasStore } from '../stores/areasStore.js'
@@ -103,7 +104,7 @@ const statusFilter = ref('ALL') // 'ALL' | 'ACTIVE' | 'BLOCKED'
 // Usuario seleccionado al clicar una fila/tarjeta para ejecutar acciones
 const selectedUserUid = ref(null)
 const isConfirmingPermanentDelete = ref(false)
-const activeAdminOperation = ref(null) // 'reset' | 'block' | 'delete' | null
+const activeAdminOperation = ref(null) // 'verify' | 'reset' | 'block' | 'delete' | null
 const modalFeedback = ref({ type: '', text: '' })
 const isFirestoreMaintenanceOpen = ref(false)
 
@@ -274,9 +275,6 @@ async function handleManuallyVerifyUser() {
       type: result.success ? 'success' : 'error',
       text: result.message,
     }
-    if (result.success && selectedUser.value) {
-      selectedUser.value.emailVerified = true
-    }
   } finally {
     activeAdminOperation.value = null
   }
@@ -405,99 +403,28 @@ function computeEmailInitials(email) {
   }
   return localPart.slice(0, 2).toUpperCase()
 }
+
+// Breadcrumbs unificados: Portafolios / Usuarios Registrados
+const breadcrumbItems = computed(() => [
+  { label: 'Portafolios', to: '/dashboard', icon: Layers },
+  { label: `Usuarios Registrados (@${ALLOWED_CORPORATE_DOMAIN})` }
+])
 </script>
 
 <template>
-  <div
-    :class="
-      embedded
-        ? 'w-full text-slate-100 font-sans'
-        : 'relative flex min-h-screen w-full flex-col md:flex-row bg-[#090c10] text-slate-100 overflow-x-hidden font-sans'
-    "
+  <MainLayout
+    v-model:mobile-open="isMobileMenuOpen"
+    :bare="embedded"
+    active-menu="registered-users"
+    :areas-count="areasStore.areas.length"
   >
-    <!-- Envoltura de Navegación Principal cuando opera como vista independiente -->
-    <template v-if="!embedded">
-      <div
-        v-if="isMobileMenuOpen"
-        class="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs md:hidden"
-        @click="isMobileMenuOpen = false"
-      />
-
-      <header
-        class="sticky top-0 z-30 flex h-14 w-full items-center justify-between border-b border-white/10 bg-[#0e1014]/90 px-4 backdrop-blur-md md:hidden"
-      >
-        <button
-          type="button"
-          title="Abrir menú"
-          class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white"
-          @click="isMobileMenuOpen = true"
-        >
-          <Menu class="h-5 w-5" />
-        </button>
-
-        <RouterLink to="/dashboard" class="flex items-center justify-center">
-          <img
-            :src="epicLogo"
-            alt="EPIC ewallet"
-            class="h-6 w-auto object-contain select-none"
-            draggable="false"
-          />
-        </RouterLink>
-
-        <div class="h-10 w-10 shrink-0" aria-hidden="true" />
-      </header>
-
-      <Sidebar
-        active-menu="registered-users"
-        :areas-count="areasStore.areas.length"
-        :is-mobile-open="isMobileMenuOpen"
-        @update:is-mobile-open="isMobileMenuOpen = $event"
-      />
-    </template>
-
-    <!-- ======================================================================
-         CONTENIDO PRINCIPAL DEL PADRÓN DE USUARIOS REGISTRADOS
-         ====================================================================== -->
-    <main
-      :class="
-        embedded
-          ? 'space-y-6'
-          : 'min-w-0 flex-1 overflow-x-hidden w-full max-w-full px-4 py-5 sm:px-6 md:px-8 box-border space-y-6 flex flex-col'
-      "
-    >
-      <!-- Encabezado y Migas de Pan Ejecutivas -->
-      <div
-        class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-white/[0.06] pb-4"
-      >
-        <nav
-          aria-label="Migas de pan"
-          class="flex items-center gap-2 text-xs sm:text-sm font-mono text-slate-300 flex-wrap"
-        >
-          <RouterLink
-            to="/dashboard"
-            class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-300 transition-all duration-200 hover:text-white hover:border-[#00E5FF] hover:shadow-[0_0_18px_rgba(0,229,255,0.55)]"
-          >
-            <Layers class="h-4 w-4 text-slate-400" />
-            <span>Portafolios</span>
-          </RouterLink>
-
-          <span class="text-slate-500 font-mono text-sm px-0.5 select-none">/</span>
-
-          <span
-            class="inline-flex items-center gap-1.5 rounded-lg border border-[#0090FF]/40 bg-[#0090FF]/10 px-3.5 py-1.5 font-bold text-white shadow-[0_0_15px_rgba(0,144,255,0.25)]"
-            aria-current="page"
-          >
-            <ShieldCheck class="h-4 w-4 text-[#00E5FF]" />
-            <span>Usuarios Registrados (@{{ ALLOWED_CORPORATE_DOMAIN }})</span>
-          </span>
-        </nav>
-
-        <!-- Controles Superiores y Badge de Entorno Estático -->
-        <div class="flex items-center gap-2 flex-wrap">
+    <div class="flex w-full flex-1 flex-col space-y-6">
+      <!-- Barra superior de Breadcrumbs unificada + controles del padrón -->
+      <AppBreadcrumbBar :items="breadcrumbItems">
           <div v-if="isRegistryPinUnlocked" class="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 transition-all hover:bg-emerald-500/20 hover:text-emerald-200"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#BEF264]/35 bg-[#BEF264]/10 px-3.5 py-1.5 text-xs font-semibold text-[#BEF264] transition-all hover:bg-[#BEF264]/20 hover:text-white"
               @click="isFirestoreMaintenanceOpen = true"
             >
               <Database class="h-3.5 w-3.5" />
@@ -507,7 +434,7 @@ function computeEmailInitials(email) {
             <button
               type="button"
               :disabled="isRegistryLoading"
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#0090FF]/40 bg-[#0090FF]/10 px-3.5 py-1.5 text-xs font-semibold text-cyan-200 transition-all hover:bg-[#0090FF]/20 hover:border-[#00E5FF] disabled:opacity-50"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#22D3EE]/40 bg-[#22D3EE]/10 px-3.5 py-1.5 text-xs font-semibold text-[#22D3EE] transition-all hover:bg-[#22D3EE]/20 hover:text-white disabled:opacity-50"
               @click="refreshRegistrySafely"
             >
               <RefreshCw
@@ -526,10 +453,7 @@ function computeEmailInitials(email) {
               <span>Bloquear con PIN</span>
             </button>
           </div>
-
-          <EnvironmentSafetyBadge />
-        </div>
-      </div>
+    </AppBreadcrumbBar>
 
       <!-- ====================================================================
            ESTADO 1: COMPUERTA DE SEGURIDAD PROTEGIDA CON EL PIN DEL SISTEMA
@@ -540,10 +464,10 @@ function computeEmailInitials(email) {
         class="my-auto mx-auto w-full max-w-md py-10"
       >
         <div
-          class="rounded-2xl border border-amber-400/30 bg-[#0e1217]/95 p-6 sm:p-8 text-center shadow-[0_0_50px_-12px_rgba(251,191,36,0.22)] backdrop-blur-xl"
+          class="rounded-2xl border border-[#22D3EE]/30 bg-[#0B0F17]/95 p-6 sm:p-8 text-center shadow-[0_24px_56px_-12px_rgba(0,0,0,0.8),0_0_32px_rgba(34,211,238,0.14)] backdrop-blur-xl"
         >
           <div
-            class="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-400/35 bg-amber-400/10 text-amber-300 shadow-[0_0_28px_rgba(251,191,36,0.28)]"
+            class="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-[#22D3EE]/35 bg-[#22D3EE]/10 text-[#22D3EE] shadow-[0_0_24px_rgba(34,211,238,0.25)]"
           >
             <Lock class="h-8 w-8 stroke-[2.2]" />
           </div>
@@ -555,7 +479,9 @@ function computeEmailInitials(email) {
             Sección Protegida · Usuarios Registrados
           </h1>
           <p class="mt-2 text-xs sm:text-sm leading-relaxed text-slate-400">
-            Ingrese el <strong class="text-amber-300">PIN del sistema</strong> para auditar las cuentas corporativas <span class="font-mono text-slate-200">@{{ ALLOWED_CORPORATE_DOMAIN }}</span>, gestionar bloqueos o liberar correos.
+            Ingrese el <strong class="text-[#BEF264]">PIN del sistema</strong> para auditar las cuentas corporativas
+            <span class="font-mono text-[#22D3EE]">@{{ ALLOWED_CORPORATE_DOMAIN }}</span>,
+            gestionar bloqueos o liberar correos.
           </p>
 
           <form class="mt-5 space-y-3 text-left" @submit.prevent="handleUnlockWithPin">
@@ -571,7 +497,7 @@ function computeEmailInitials(email) {
                 :type="showPinInput ? 'text' : 'password'"
                 placeholder="PIN maestro del sistema"
                 autocomplete="off"
-                class="w-full rounded-xl border border-white/10 bg-[#090c10] py-2.5 pl-10 pr-10 text-sm text-white placeholder-slate-500 transition focus:border-amber-400/60 focus:outline-none"
+                class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F] py-2.5 pl-10 pr-10 text-sm text-white placeholder-slate-500 transition focus:border-[#22D3EE] focus:ring-1 focus:ring-[#22D3EE]/45 focus:outline-none"
                 @input="pinError = ''"
               />
 
@@ -591,7 +517,7 @@ function computeEmailInitials(email) {
 
             <button
               type="submit"
-              class="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#BBF900] px-5 py-2.5 text-xs sm:text-sm font-bold text-slate-950 shadow-[0_0_22px_rgba(187,249,0,0.28)] transition hover:bg-[#c6ff1a]"
+              class="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#BEF264] px-5 py-2.5 text-xs sm:text-sm font-bold text-[#070A0F] shadow-[0_0_22px_rgba(190,242,100,0.28)] transition hover:bg-[#d2f982]"
             >
               <Unlock class="h-4 w-4" />
               <span>Desbloquear Usuarios Registrados</span>
@@ -601,20 +527,20 @@ function computeEmailInitials(email) {
       </section>
 
       <!-- ====================================================================
-           ESTADO 2: PANEL DESBLOQUEADO DE CUENTAS @epicapp.io
+           ESTADO 2: PANEL DESBLOQUEADO DE CUENTAS @epicapp.io (SIN SUPERADMIN)
            ==================================================================== -->
       <template v-else>
-        <!-- Tarjetas Ejecutivas de Resumen (0% morado) -->
+        <!-- Tarjetas Ejecutivas de Resumen (#0B0F17, 0% morado) -->
         <section class="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div
-            class="rounded-2xl border border-white/10 bg-[#0e1217]/95 p-4 sm:p-5 shadow-lg"
+            class="rounded-2xl border border-white/[0.07] bg-[#0B0F17]/95 p-4 sm:p-5 shadow-lg"
           >
             <div class="flex items-center justify-between">
               <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
                 Cuentas Registradas
               </span>
               <div
-                class="flex h-9 w-9 items-center justify-center rounded-xl border border-[#0090FF]/35 bg-[#0090FF]/10 text-[#0090FF]"
+                class="flex h-9 w-9 items-center justify-center rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/10 text-[#22D3EE]"
               >
                 <Users class="h-4.5 w-4.5" />
               </div>
@@ -628,19 +554,19 @@ function computeEmailInitials(email) {
           </div>
 
           <div
-            class="rounded-2xl border border-emerald-500/25 bg-[#0e1217]/95 p-4 sm:p-5 shadow-lg"
+            class="rounded-2xl border border-[#BEF264]/25 bg-[#0B0F17]/95 p-4 sm:p-5 shadow-lg"
           >
             <div class="flex items-center justify-between">
               <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
                 Usuarios Activos
               </span>
               <div
-                class="flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-400"
+                class="flex h-9 w-9 items-center justify-center rounded-xl border border-[#BEF264]/35 bg-[#BEF264]/10 text-[#BEF264]"
               >
                 <UserCheck class="h-4.5 w-4.5" />
               </div>
             </div>
-            <p class="mt-2 text-2xl sm:text-3xl font-black text-emerald-400">
+            <p class="mt-2 text-2xl sm:text-3xl font-black text-[#BEF264]">
               {{ activeCount }}
             </p>
             <p class="mt-1 text-[11px] text-slate-400">
@@ -649,7 +575,7 @@ function computeEmailInitials(email) {
           </div>
 
           <div
-            class="rounded-2xl border border-rose-500/25 bg-[#0e1217]/95 p-4 sm:p-5 shadow-lg"
+            class="rounded-2xl border border-rose-500/25 bg-[#0B0F17]/95 p-4 sm:p-5 shadow-lg"
           >
             <div class="flex items-center justify-between">
               <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
@@ -673,15 +599,15 @@ function computeEmailInitials(email) {
         <!-- Notificaciones Globales de Operaciones -->
         <div
           v-if="authSuccessMessage && !selectedUser"
-          class="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200"
+          class="flex items-center justify-between gap-3 rounded-xl border border-[#BEF264]/40 bg-[#BEF264]/10 px-4 py-3 text-xs text-[#ecfccb]"
         >
           <div class="flex items-center gap-2.5">
-            <CheckCircle2 class="h-4 w-4 shrink-0 text-emerald-400" />
+            <CheckCircle2 class="h-4 w-4 shrink-0 text-[#BEF264]" />
             <span>{{ authSuccessMessage }}</span>
           </div>
           <button
             type="button"
-            class="cursor-pointer text-emerald-300 hover:text-white"
+            class="cursor-pointer text-[#BEF264] hover:text-white"
             @click="authStore.clearAuthMessages()"
           >
             <X class="h-4 w-4" />
@@ -707,7 +633,7 @@ function computeEmailInitials(email) {
 
         <!-- Barra de Búsqueda y Filtros de Estado -->
         <section
-          class="rounded-2xl border border-white/10 bg-[#0e1217]/95 p-4 sm:p-5 shadow-xl"
+          class="rounded-2xl border border-white/[0.07] bg-[#0B0F17]/95 p-4 sm:p-5 shadow-xl"
         >
           <div
             class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
@@ -719,18 +645,18 @@ function computeEmailInitials(email) {
               <input
                 v-model="searchQuery"
                 type="search"
-                :placeholder="`Buscar empleado por correo @${ALLOWED_CORPORATE_DOMAIN} o UID...`"
-                class="w-full rounded-xl border border-white/10 bg-[#090c10] py-2.5 pl-10 pr-4 text-xs sm:text-sm text-white placeholder-slate-500 transition focus:border-[#0090FF] focus:outline-none"
+                :placeholder="`Buscar colaborador por correo @${ALLOWED_CORPORATE_DOMAIN} o UID...`"
+                class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F] py-2.5 pl-10 pr-4 text-xs sm:text-sm text-white placeholder-slate-500 transition focus:border-[#22D3EE] focus:outline-none"
               />
             </div>
 
-            <div class="flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#090c10] p-1">
+            <div class="flex items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#070A0F] p-1">
               <button
                 type="button"
                 class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
                 :class="
                   statusFilter === 'ALL'
-                    ? 'bg-[#0090FF]/20 text-white border border-[#0090FF]/40'
+                    ? 'bg-[#22D3EE]/15 text-white border border-[#22D3EE]/45'
                     : 'text-slate-400 hover:text-white'
                 "
                 @click="statusFilter = 'ALL'"
@@ -742,7 +668,7 @@ function computeEmailInitials(email) {
                 class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
                 :class="
                   statusFilter === 'ACTIVE'
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    ? 'bg-[#BEF264]/15 text-[#BEF264] border border-[#BEF264]/40'
                     : 'text-slate-400 hover:text-white'
                 "
                 @click="statusFilter = 'ACTIVE'"
@@ -765,7 +691,10 @@ function computeEmailInitials(email) {
           </div>
 
           <p class="mt-3 text-[11px] text-slate-400">
-            Haga clic sobre cualquier usuario registrado para <strong class="text-slate-200">reenviar correo de reseteo de clave</strong>, <strong class="text-slate-200">bloquear / desbloquear</strong> su acceso o <strong class="text-slate-200">eliminarlo definitivamente</strong>.
+            Haga clic sobre cualquier usuario registrado para
+            <strong class="text-slate-200">reenviar correo de reseteo de clave</strong>,
+            <strong class="text-slate-200">bloquear / desbloquear</strong> su acceso o
+            <strong class="text-slate-200">eliminarlo definitivamente</strong> liberando el correo vía Cloud Function.
           </p>
 
           <!-- Estado Cargando -->
@@ -773,14 +702,14 @@ function computeEmailInitials(email) {
             v-if="isRegistryLoading"
             class="mt-6 flex flex-col items-center justify-center py-12 text-slate-400"
           >
-            <Loader2 class="h-7 w-7 animate-spin text-[#0090FF]" />
+            <Loader2 class="h-7 w-7 animate-spin text-[#22D3EE]" />
             <p class="mt-3 text-xs">Consultando cuentas registradas en Cloud Firestore...</p>
           </div>
 
           <!-- Estado Vacío -->
           <div
             v-else-if="filteredUsers.length === 0"
-            class="mt-6 rounded-xl border border-dashed border-white/10 bg-[#090c10]/60 py-12 text-center"
+            class="mt-6 rounded-xl border border-dashed border-white/[0.07] bg-[#070A0F]/75 py-12 text-center"
           >
             <Users class="mx-auto h-8 w-8 text-slate-500" />
             <p class="mt-3 text-sm font-semibold text-slate-300">
@@ -791,13 +720,13 @@ function computeEmailInitials(email) {
             </p>
           </div>
 
-          <!-- Listado Interactivo de Usuarios Registrados -->
+          <!-- Listado Interactivo de Usuarios Registrados (SuperAdmin oculto al 100%) -->
           <div v-else class="mt-4 divide-y divide-white/[0.06]">
             <button
               v-for="user in (filteredUsers || [])"
               :key="user?.uid || user?.email"
               type="button"
-              class="group flex w-full cursor-pointer flex-col gap-3 rounded-xl px-3.5 py-3.5 text-left transition-all duration-150 hover:bg-[#0090FF]/[0.08] sm:flex-row sm:items-center sm:justify-between"
+              class="group flex w-full cursor-pointer flex-col gap-3 rounded-xl px-3.5 py-3.5 text-left transition-all duration-150 hover:bg-[#22D3EE]/[0.07] sm:flex-row sm:items-center sm:justify-between"
               @click="openUserActionsModal(user)"
             >
               <div class="flex items-center gap-3.5 min-w-0">
@@ -807,7 +736,7 @@ function computeEmailInitials(email) {
                   :class="
                     user?.status === CORPORATE_USER_STATUS.BLOCKED
                       ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-                      : 'border-[#0090FF]/40 bg-[#0090FF]/10 text-[#00E5FF]'
+                      : 'border-[#22D3EE]/40 bg-[#22D3EE]/10 text-[#22D3EE]'
                   "
                 >
                   {{ computeEmailInitials(user?.email) }}
@@ -815,7 +744,7 @@ function computeEmailInitials(email) {
 
                 <div class="min-w-0 flex-1">
                   <div class="flex flex-wrap items-center gap-2">
-                    <span class="truncate font-mono text-sm font-semibold text-white group-hover:text-[#00E5FF]">
+                    <span class="truncate font-mono text-sm font-semibold text-white group-hover:text-[#22D3EE]">
                       {{ user?.email }}
                     </span>
 
@@ -825,7 +754,7 @@ function computeEmailInitials(email) {
                       :class="
                         user?.status === CORPORATE_USER_STATUS.BLOCKED
                           ? 'border border-rose-500/40 bg-rose-500/15 text-rose-300'
-                          : 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                          : 'border border-[#BEF264]/40 bg-[#BEF264]/12 text-[#BEF264]'
                       "
                     >
                       <span
@@ -833,7 +762,7 @@ function computeEmailInitials(email) {
                         :class="
                           user?.status === CORPORATE_USER_STATUS.BLOCKED
                             ? 'bg-rose-400'
-                            : 'bg-emerald-400'
+                            : 'bg-[#BEF264]'
                         "
                       />
                       {{
@@ -848,7 +777,7 @@ function computeEmailInitials(email) {
                       class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
                       :class="
                         user?.emailVerified
-                          ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300'
+                          ? 'border-[#22D3EE]/35 bg-[#22D3EE]/10 text-[#22D3EE]'
                           : 'border-amber-400/30 bg-amber-400/10 text-amber-300'
                       "
                     >
@@ -874,7 +803,7 @@ function computeEmailInitials(email) {
                 </div>
               </div>
 
-              <div class="flex items-center justify-end gap-2 text-xs font-semibold text-[#0090FF] group-hover:text-[#00E5FF]">
+              <div class="flex items-center justify-end gap-2 text-xs font-semibold text-[#22D3EE] group-hover:text-[#BEF264]">
                 <span>Gestionar cuenta</span>
                 <ChevronRight class="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
               </div>
@@ -882,7 +811,9 @@ function computeEmailInitials(email) {
           </div>
         </section>
       </template>
-    </main>
+    </div>
+
+    <template #overlays>
 
     <!-- ======================================================================
          MODAL EJECUTIVO DE GOBERNANZA AL CLICAR UN USUARIO REGISTRADO
@@ -905,7 +836,7 @@ function computeEmailInitials(email) {
             role="dialog"
             aria-modal="true"
             aria-labelledby="manage-corporate-user-title"
-            class="relative w-full max-w-lg rounded-2xl border border-white/10 bg-[#0e1217]/95 p-6 shadow-[0_24px_64px_rgba(0,0,0,0.85),0_0_32px_rgba(0,144,255,0.16)] backdrop-blur-xl text-slate-100"
+            class="relative w-full max-w-lg rounded-2xl border border-white/[0.07] bg-[#0B0F17]/95 p-6 shadow-[0_24px_64px_rgba(0,0,0,0.85),0_0_32px_rgba(34,211,238,0.16)] backdrop-blur-xl text-slate-100"
           >
             <!-- Botón Cerrar -->
             <button
@@ -919,13 +850,13 @@ function computeEmailInitials(email) {
             </button>
 
             <!-- Encabezado con Identidad de la Cuenta -->
-            <div class="flex items-start gap-3.5 border-b border-white/10 pb-4 pr-8">
+            <div class="flex items-start gap-3.5 border-b border-white/[0.07] pb-4 pr-8">
               <div
                 class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border text-sm font-bold"
                 :class="
                   selectedUser.status === CORPORATE_USER_STATUS.BLOCKED
                     ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-                    : 'border-[#0090FF]/40 bg-[#0090FF]/10 text-[#00E5FF]'
+                    : 'border-[#22D3EE]/40 bg-[#22D3EE]/10 text-[#22D3EE]'
                 "
               >
                 {{ computeEmailInitials(selectedUser.email) }}
@@ -944,7 +875,7 @@ function computeEmailInitials(email) {
                     :class="
                       selectedUser.status === CORPORATE_USER_STATUS.BLOCKED
                         ? 'border border-rose-500/40 bg-rose-500/15 text-rose-300'
-                        : 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border border-[#BEF264]/40 bg-[#BEF264]/12 text-[#BEF264]'
                     "
                   >
                     {{
@@ -953,12 +884,11 @@ function computeEmailInitials(email) {
                         : 'Activo'
                     }}
                   </span>
-                  <!-- Píldora de Verificación en Modal -->
                   <span
                     class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
                     :class="
                       selectedUser.emailVerified
-                        ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300'
+                        ? 'border-[#22D3EE]/35 bg-[#22D3EE]/10 text-[#22D3EE]'
                         : 'border-amber-400/30 bg-amber-400/10 text-amber-300'
                     "
                   >
@@ -978,7 +908,7 @@ function computeEmailInitials(email) {
             </div>
 
             <!-- Metadatos Auditables -->
-            <div class="mt-4 grid grid-cols-2 gap-3 rounded-xl border border-white/[0.07] bg-[#090c10] p-3.5 text-xs">
+            <div class="mt-4 grid grid-cols-2 gap-3 rounded-xl border border-white/[0.07] bg-[#070A0F] p-3.5 text-xs">
               <div>
                 <span class="block text-[11px] text-slate-500">Fecha de registro</span>
                 <span class="mt-0.5 block font-medium text-slate-200">
@@ -999,7 +929,7 @@ function computeEmailInitials(email) {
               class="mt-4 rounded-xl border px-3.5 py-2.5 text-xs"
               :class="
                 modalFeedback.type === 'success'
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                  ? 'border-[#BEF264]/40 bg-[#BEF264]/10 text-[#ecfccb]'
                   : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
               "
             >
@@ -1015,47 +945,47 @@ function computeEmailInitials(email) {
                 v-if="!selectedUser.emailVerified"
                 type="button"
                 :disabled="Boolean(activeAdminOperation)"
-                class="flex w-full cursor-pointer items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-3 text-left text-xs sm:text-sm font-semibold text-emerald-200 transition hover:border-emerald-400 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                class="flex w-full cursor-pointer items-center justify-between rounded-xl border border-[#BEF264]/40 bg-[#BEF264]/12 px-4 py-3 text-left text-xs sm:text-sm font-semibold text-[#BEF264] transition hover:border-[#BEF264] hover:bg-[#BEF264]/20 disabled:cursor-not-allowed disabled:opacity-50"
                 @click="handleManuallyVerifyUser"
               >
                 <span class="inline-flex items-center gap-2.5">
                   <Loader2
                     v-if="activeAdminOperation === 'verify'"
-                    class="h-4 w-4 animate-spin text-emerald-400"
+                    class="h-4 w-4 animate-spin text-[#BEF264]"
                   />
-                  <ShieldCheck v-else class="h-4 w-4 text-emerald-400" />
+                  <ShieldCheck v-else class="h-4 w-4 text-[#BEF264]" />
                   <span>Validar Correo y Autorizar Acceso</span>
                 </span>
-                <span class="text-[11px] font-mono text-emerald-300/80">Aprobación Admin</span>
+                <span class="text-[11px] font-mono text-[#BEF264]/80">Aprobación Admin</span>
               </button>
 
               <div
                 v-else
-                class="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300"
+                class="flex items-center justify-between rounded-xl border border-[#BEF264]/30 bg-[#BEF264]/10 px-4 py-2.5 text-xs text-[#BEF264]"
               >
                 <span class="inline-flex items-center gap-2">
-                  <CheckCircle2 class="h-4 w-4 text-emerald-400" />
+                  <CheckCircle2 class="h-4 w-4 text-[#BEF264]" />
                   <span>Correo corporativo verificado y autorizado</span>
                 </span>
-                <span class="text-[11px] font-mono text-emerald-400/80">Acceso Habilitado</span>
+                <span class="text-[11px] font-mono text-[#BEF264]/80">Acceso Habilitado</span>
               </div>
 
               <!-- 1. Reenviar correo de reseteo de clave -->
               <button
                 type="button"
                 :disabled="Boolean(activeAdminOperation)"
-                class="flex w-full cursor-pointer items-center justify-between rounded-xl border border-[#0090FF]/35 bg-[#0090FF]/10 px-4 py-3 text-left text-xs sm:text-sm font-semibold text-cyan-200 transition hover:border-[#00E5FF] hover:bg-[#0090FF]/20 disabled:cursor-not-allowed disabled:opacity-50"
+                class="flex w-full cursor-pointer items-center justify-between rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-4 py-3 text-left text-xs sm:text-sm font-semibold text-[#22D3EE] transition hover:border-[#22D3EE] hover:bg-[#22D3EE]/20 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
                 @click="handleSendPasswordReset"
               >
                 <span class="inline-flex items-center gap-2.5">
                   <Loader2
                     v-if="activeAdminOperation === 'reset'"
-                    class="h-4 w-4 animate-spin text-[#00E5FF]"
+                    class="h-4 w-4 animate-spin text-[#22D3EE]"
                   />
-                  <KeyRound v-else class="h-4 w-4 text-[#00E5FF]" />
+                  <KeyRound v-else class="h-4 w-4 text-[#22D3EE]" />
                   <span>Reenviar correo de reseteo de clave</span>
                 </span>
-                <span class="text-[11px] font-mono text-cyan-300/80">Firebase Auth</span>
+                <span class="text-[11px] font-mono text-[#22D3EE]/80">Firebase Auth</span>
               </button>
 
               <!-- 2. Bloquear / Desbloquear -->
@@ -1065,7 +995,7 @@ function computeEmailInitials(email) {
                 class="flex w-full cursor-pointer items-center justify-between rounded-xl border px-4 py-3 text-left text-xs sm:text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50"
                 :class="
                   selectedUser.status === CORPORATE_USER_STATUS.BLOCKED
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+                    ? 'border-[#BEF264]/40 bg-[#BEF264]/10 text-[#BEF264] hover:bg-[#BEF264]/20'
                     : 'border-amber-400/40 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20'
                 "
                 @click="handleToggleUserBlock"
@@ -1077,7 +1007,7 @@ function computeEmailInitials(email) {
                   />
                   <Unlock
                     v-else-if="selectedUser.status === CORPORATE_USER_STATUS.BLOCKED"
-                    class="h-4 w-4 text-emerald-400"
+                    class="h-4 w-4 text-[#BEF264]"
                   />
                   <Ban v-else class="h-4 w-4 text-amber-300" />
                   <span>
@@ -1121,7 +1051,7 @@ function computeEmailInitials(email) {
               <!-- Confirmación explícita de eliminación definitiva -->
               <div
                 v-else
-                class="rounded-xl border border-rose-500/50 bg-rose-950/35 p-4 space-y-3"
+                class="rounded-xl border border-rose-500/50 bg-[#070A0F] p-4 space-y-3"
               >
                 <div class="flex items-start gap-2.5 text-xs text-rose-200">
                   <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
@@ -1136,7 +1066,7 @@ function computeEmailInitials(email) {
                   <button
                     type="button"
                     :disabled="activeAdminOperation === 'delete'"
-                    class="cursor-pointer rounded-lg border border-white/10 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5"
+                    class="cursor-pointer rounded-lg border border-white/[0.07] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5"
                     @click="isConfirmingPermanentDelete = false"
                   >
                     Cancelar
@@ -1168,5 +1098,6 @@ function computeEmailInitials(email) {
       v-if="isRegistryPinUnlocked"
       v-model="isFirestoreMaintenanceOpen"
     />
-  </div>
+    </template>
+  </MainLayout>
 </template>

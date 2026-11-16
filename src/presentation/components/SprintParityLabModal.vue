@@ -60,6 +60,10 @@ const props = defineProps({
     type: String,
     default: 'Portafolio',
   },
+  productId: {
+    type: String,
+    default: '',
+  },
 })
 
 const emit = defineEmits(['close'])
@@ -138,6 +142,7 @@ const leftSnapshot = computed(() => {
   return loadSprintParitySnapshotReadOnly(resolvedLeftEntity.value, {
     schemaStore,
     portfolioName: props.portfolioName,
+    productId: props.productId,
   })
 })
 
@@ -146,6 +151,7 @@ const rightSnapshot = computed(() => {
   return loadSprintParitySnapshotReadOnly(resolvedRightEntity.value, {
     schemaStore,
     portfolioName: props.portfolioName,
+    productId: props.productId,
   })
 })
 
@@ -746,9 +752,13 @@ function downloadSplitMarkdownFile() {
                       <div class="flex items-center gap-2.5 text-sm font-mono font-normal text-slate-400 flex-wrap">
                         <span><span class="font-medium text-slate-300">{{ devRow.left.totalTasks }}</span> tareas</span>
                         <span class="text-slate-600">·</span>
-                        <span>{{ devRow.left.storiesCount }} HUs</span>
+                        <span class="text-[#22D3EE] font-medium">{{ devRow.left.progressPercent }}%</span>
                         <span class="text-slate-600">·</span>
                         <span class="text-rose-300">{{ devRow.left.bugsCount }} Bugs</span>
+                        <template v-if="splitComparison.left.isWebSquad && devRow.left.formattedHours">
+                          <span class="text-slate-600">·</span>
+                          <span class="text-[#22D3EE]">{{ devRow.left.formattedHours }}</span>
+                        </template>
                         <span class="text-slate-600">·</span>
                         <span class="text-[#A3E635] font-medium">{{ devRow.left.netCleanPoints }} pts</span>
                       </div>
@@ -778,9 +788,13 @@ function downloadSplitMarkdownFile() {
                       <div class="flex items-center gap-2.5 text-sm font-mono font-normal text-slate-400 flex-wrap">
                         <span><span class="font-medium text-slate-300">{{ devRow.right.totalTasks }}</span> tareas</span>
                         <span class="text-slate-600">·</span>
-                        <span>{{ devRow.right.storiesCount }} HUs</span>
+                        <span class="text-[#22D3EE] font-medium">{{ devRow.right.progressPercent }}%</span>
                         <span class="text-slate-600">·</span>
                         <span class="text-rose-300">{{ devRow.right.bugsCount }} Bugs</span>
+                        <template v-if="splitComparison.right.isWebSquad && devRow.right.formattedHours">
+                          <span class="text-slate-600">·</span>
+                          <span class="text-[#22D3EE]">{{ devRow.right.formattedHours }}</span>
+                        </template>
                         <span class="text-slate-600">·</span>
                         <span class="text-[#A3E635] font-medium">{{ devRow.right.netCleanPoints }} pts</span>
                       </div>
@@ -891,7 +905,7 @@ function downloadSplitMarkdownFile() {
 
                       <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-sm font-normal text-slate-400">
                         <div><span>Fuente Tipo:</span> <span class="text-slate-300">{{ tRow.left.classificationSource }}</span></div>
-                        <div><span>Status:</span> <span class="text-slate-300">{{ tRow.left.statusLabel }}</span></div>
+                        <div><span>Status:</span> <span class="text-slate-300">{{ tRow.left.statusLabel }} ({{ tRow.left.progressPercent ?? 0 }}%)</span></div>
                         <div><span>Assignee:</span> <span class="text-slate-300">{{ tRow.left.assigneeSummary }}</span></div>
                         <div><span>Parent ID:</span> <span class="text-slate-300">{{ tRow.left.parentSummary }}</span></div>
                         <div><span>Complejidad:</span> <span class="text-slate-300">{{ tRow.left.complexity }} ({{ tRow.left.points }} pts)</span></div>
@@ -961,7 +975,7 @@ function downloadSplitMarkdownFile() {
 
                       <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-sm font-normal text-slate-400">
                         <div><span>Fuente Tipo:</span> <span class="text-slate-300">{{ tRow.right.classificationSource }}</span></div>
-                        <div><span>Status:</span> <span class="text-slate-300">{{ tRow.right.statusLabel }}</span></div>
+                        <div><span>Status:</span> <span class="text-slate-300">{{ tRow.right.statusLabel }} ({{ tRow.right.progressPercent ?? 0 }}%)</span></div>
                         <div><span>Assignee:</span> <span class="text-slate-300">{{ tRow.right.assigneeSummary }}</span></div>
                         <div><span>Parent ID:</span> <span class="text-slate-300">{{ tRow.right.parentSummary }}</span></div>
                         <div><span>Complejidad:</span> <span class="text-slate-300">{{ tRow.right.complexity }} ({{ tRow.right.points }} pts)</span></div>

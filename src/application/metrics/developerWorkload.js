@@ -124,6 +124,10 @@ export function distributeRowsToDevelopers(rows, ctx) {
  */
 export function resolveEffectiveDeliverables(bucket) {
   const rows = Array.isArray(bucket?.deliverableRows) ? bucket.deliverableRows : []
+  const officialActive = rows.filter(
+    (r) => r.isOfficialSprintTask !== false && r.incongruenceType !== 'TAREA_ARCHIVADA'
+  )
+  if (officialActive.length > 0) return officialActive
   const nonArchived = rows.filter((r) => r.incongruenceType !== 'TAREA_ARCHIVADA')
   return nonArchived.length > 0 ? nonArchived : rows
 }

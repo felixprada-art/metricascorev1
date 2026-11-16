@@ -22,6 +22,7 @@ import {
 import {
   CSV_EXPORT_MODES,
   COLUMN_AUDIT_STATES,
+  resolveStrictCsvExportMode,
 } from '../infrastructure/csv/csvIngestionValidator.js'
 import {
   buildIngestionAuditFromRows,
@@ -38,6 +39,8 @@ import {
 import {
   DEFAULT_COMPLEXITY_WEIGHTS,
   extractRawTaskType,
+  isAppWebSquad,
+  resolveOfficialStatusProgress,
 } from '../domain/schema/clickupSchemaConstants.js'
 import {
   extractRowTaskId,
@@ -45,9 +48,10 @@ import {
   normalizeTaskId,
 } from '../domain/schema/taskHierarchy.js'
 import {
+  calculateConstructionDays,
   parseClickUpDate,
   resolveCreatedDate,
-  resolveEffectiveEndDate,
+  resolveExplicitDevEndDate,
   resolveExplicitStartDate,
 } from '../domain/schema/dateResolutionPolicy.js'
 import { splitAssignees } from '../domain/entities/User.js'
@@ -97,7 +101,7 @@ function readLocalStorageReadOnly(key) {
 }
 
 /**
- * Convierte el modo de exportación canónico a etiqueta corta legible.
+ * Convierte el modo de exportación canónico a etiqueta legible estricta.
  *
  * @param {string} exportType
  * @returns {string}
@@ -105,12 +109,24 @@ function readLocalStorageReadOnly(key) {
 export function formatShortExportMode(exportType) {
   if (!exportType) return 'SIN FORMATO'
   if (exportType === CSV_EXPORT_MODES.ALL_COLUMNS) return 'TODAS LAS COLUMNAS'
-  if (exportType === CSV_EXPORT_MODES.VISIBLE_COLUMNS) return 'SOLO VISIBLES'
+  if (exportType === CSV_EXPORT_MODES.VISIBLE_COLUMNS) return 'SOLO COLUMNAS VISIBLES'
   return String(exportType).toUpperCase()
 }
 
+function evaluateStrictExportModeFromSummary(auditLike, fallbackColCount = 0, fallbackMode = '') {
+  const headers = Array.isArray(auditLike?.detectedHeaders) ? auditLike.detectedHeaders : []
+  const totalCols = Number(auditLike?.rawColumnCount || headers.length || fallbackColCount || 0)
+  if (headers.length > 0 || totalCols > 0) {
+    const normSet = new Set(headers.map((h) => String(h || '').trim().toLowerCase()))
+    return resolveStrictCsvExportMode(totalCols, normSet, auditLike?.headerMeta?.presentKeys || null)
+  }
+  return fallbackMode || auditLike?.exportType || ''
+}
+
 /**
- * Detecta en modo lectura pura el tipo de exportación de una entidad Sprint.
+ * Detecta en modo lectura pura el tipo de exportación de una entidad Sprint
+ * exigiendo `totalColumns >= 28` (o presencia simultánea de `Date Created` + `Date Closed`)
+ * para clasificar como `TODAS LAS COLUMNAS`.
  *
  * @param {Object} sprint
  * @param {Object} [options={}]
@@ -118,30 +134,49 @@ export function formatShortExportMode(exportType) {
  */
 export function detectSprintExportModeReadOnly(sprint, { schemaStore = null } = {}) {
   if (!sprint) return ''
-  const direct =
-    sprint.csvExportType || sprint.ingestionAuditSummary?.exportType || ''
-  if (direct) return direct
 
   const cleanId = String(sprint.id || '').trim()
   if (
     schemaStore?.activeSprintId === cleanId &&
-    schemaStore?.ingestionAudit?.exportType
+    schemaStore?.ingestionAudit
   ) {
-    return schemaStore.ingestionAudit.exportType
+    const evaluated = evaluateStrictExportModeFromSummary(
+      schemaStore.ingestionAudit,
+      sprint.csvColumnCount
+    )
+    if (evaluated) return evaluated
   }
+
   const mapAudit = schemaStore?.sprintsDatasetMap?.[cleanId]?.ingestionAudit
-  if (mapAudit?.exportType) return mapAudit.exportType
+  if (mapAudit) {
+    const evaluated = evaluateStrictExportModeFromSummary(mapAudit, sprint.csvColumnCount)
+    if (evaluated) return evaluated
+  }
+
+  if (sprint.ingestionAuditSummary || Number(sprint.csvColumnCount || 0) > 0) {
+    const evaluated = evaluateStrictExportModeFromSummary(
+      sprint.ingestionAuditSummary,
+      sprint.csvColumnCount,
+      sprint.csvExportType
+    )
+    if (evaluated) return evaluated
+  }
 
   const cachedUtf16 = readLocalStorageReadOnly(
     `${LOCAL_CACHE_SPRINT_KEY_PREFIX}${cleanId}`
   )
   if (cachedUtf16) {
     const unpacked = decompressFromLocalCache(cachedUtf16)
-    if (unpacked?.ingestionAudit?.exportType) {
-      return unpacked.ingestionAudit.exportType
+    if (unpacked?.ingestionAudit) {
+      const evaluated = evaluateStrictExportModeFromSummary(
+        unpacked.ingestionAudit,
+        sprint.csvColumnCount
+      )
+      if (evaluated) return evaluated
     }
   }
-  return ''
+
+  return sprint.csvExportType || sprint.ingestionAuditSummary?.exportType || ''
 }
 
 /**
@@ -210,11 +245,8 @@ function toComparableDateKey(rawOrDate) {
 
 function extractComparableDates(row) {
   const startDt = resolveExplicitStartDate(row)
-  const devEndRaw =
-    row?.['Fecha de Fin (DES) (date)'] ??
-    row?.['Fecha de Fin (DES)'] ??
-    ''
-  const devEndDt = hasMeaningfulValue(devEndRaw) ? parseClickUpDate(devEndRaw) : null
+  const devEndDt = resolveExplicitDevEndDate(row)
+  const buildDays = calculateConstructionDays(row)
   const createdDt = resolveCreatedDate(row)
   const closedRaw =
     row?.['Date Closed'] ??
@@ -224,7 +256,7 @@ function extractComparableDates(row) {
     ''
   const closedDt = hasMeaningfulValue(closedRaw)
     ? parseClickUpDate(closedRaw)
-    : resolveEffectiveEndDate(row)
+    : null
 
   const start = toComparableDateKey(startDt)
   const devEnd = toComparableDateKey(devEndDt)
@@ -234,12 +266,14 @@ function extractComparableDates(row) {
   const parts = []
   if (start) parts.push(`Ini: ${start}`)
   if (devEnd) parts.push(`Fin DES: ${devEnd}`)
+  if (buildDays !== null) parts.push(`${buildDays}d`)
   if (closed && closed !== devEnd) parts.push(`Cierre: ${closed}`)
   if (!start && !devEnd && !closed && created) parts.push(`Creada: ${created}`)
 
   return {
     start,
     devEnd,
+    buildDays,
     created,
     closed,
     signature: `s:${start}|d:${devEnd}|c:${closed}`,
@@ -323,6 +357,22 @@ function extractComparableAssignees(row) {
   }
 }
 
+function extractComparableMrApprovers(row) {
+  const raw =
+    row?.['Aprobador MR'] ??
+    row?.['MR Approver'] ??
+    row?.mrApprover ??
+    row?.aprobadorMr ??
+    ''
+  const list = splitAssignees(raw)
+    .map((a) => String(a ?? '').trim())
+    .filter(Boolean)
+  return {
+    key: list.map((n) => n.toLowerCase()).sort().join('|'),
+    summary: list.length > 0 ? list.join(', ') : 'Sin aprobador',
+  }
+}
+
 /**
  * Construye el descriptor completo de una fila individual lista para la tabla
  * dividida y la exportación Markdown.
@@ -334,7 +384,11 @@ function buildTaskBreakdownItem(row) {
   const taskId = extractRowTaskId(row) || 'SIN-ID'
   const title = extractTaskTitle(row)
   const typeDesc = classifyClickUpTaskType(row)
-  const rawExplicit = String(extractRawTaskType(row) ?? '').trim()
+  const rawExplicit = String(
+    row && Object.prototype.hasOwnProperty.call(row, 'rawTaskType')
+      ? row.rawTaskType
+      : (extractRawTaskType(row) ?? '')
+  ).trim()
   const isExplicitType = hasMeaningfulValue(rawExplicit)
 
   let shortType = 'Task'
@@ -351,6 +405,7 @@ function buildTaskBreakdownItem(row) {
   }
 
   const statusDesc = resolveClickUpStatusDescriptor(row)
+  const progressPercent = resolveOfficialStatusProgress(row?.['Status'] ?? row?.status)
   const assigneeInfo = extractComparableAssignees(row)
   const hierInfo = extractComparableHierarchy(row)
   const complexity = normalizeComplexityLevel(
@@ -364,6 +419,7 @@ function buildTaskBreakdownItem(row) {
       )
   const datesInfo = extractComparableDates(row)
   const tagsInfo = extractComparableTags(row)
+  const mrApproverInfo = extractComparableMrApprovers(row)
 
   return {
     taskId,
@@ -380,9 +436,12 @@ function buildTaskBreakdownItem(row) {
       : 'Heurística',
     statusKey: statusDesc.key,
     statusLabel: statusDesc.displayLabel,
+    progressPercent,
     assigneeKey: assigneeInfo.key,
     assigneeInherited: assigneeInfo.inherited,
     assigneeSummary: assigneeInfo.summary,
+    mrApproverKey: mrApproverInfo.key,
+    mrApproverSummary: mrApproverInfo.summary,
     parentId: hierInfo.parentId,
     parentSignature: hierInfo.signature,
     parentSummary: hierInfo.summary,
@@ -405,15 +464,30 @@ function buildTaskBreakdownItem(row) {
  * @param {Object} [options={}]
  * @param {Object} [options.schemaStore=null]
  * @param {string} [options.portfolioName='Portafolio']
+ * @param {string} [options.productId='']
+ * @param {Array<Object>|null} [options.fallbackRows=null]
+ * @param {Object|null} [options.fallbackAudit=null]
  * @returns {Object|null} Instantánea analítica completa del Sprint
  */
 export function loadSprintParitySnapshotReadOnly(
   sprint,
-  { schemaStore = null, portfolioName = 'Portafolio' } = {}
+  {
+    schemaStore = null,
+    portfolioName = 'Portafolio',
+    productId = '',
+    fallbackRows = null,
+    fallbackAudit = null,
+  } = {}
 ) {
   if (!sprint || !sprint.id) return null
 
   const cleanId = String(sprint.id).trim()
+  const resolvedProductId = String(productId || sprint.productId || '').trim()
+  const isWebSquad = isAppWebSquad({
+    squadId: resolvedProductId,
+    squadName: portfolioName,
+    productId: resolvedProductId,
+  })
   let sourceRows = null
   let savedAudit = null
   let sprintLabel = sprint.detectedSprintName || sprint.name || cleanId
@@ -464,14 +538,23 @@ export function loadSprintParitySnapshotReadOnly(
     }
   }
 
+  // 5. Respaldo directo en memoria cuando se evalúa inmediatamente tras subir el CSV
+  if (!sourceRows && Array.isArray(fallbackRows) && fallbackRows.length > 0) {
+    sourceRows = fallbackRows
+    savedAudit = fallbackAudit || sprint.ingestionAuditSummary || null
+  }
+
   if (!Array.isArray(sourceRows) || sourceRows.length === 0) {
     return null
   }
 
-  // Reprocesamiento puro sobre clones en memoria
+  // Reprocesamiento puro sobre clones en memoria conectado al contexto real del Squad
   const freshRows = reprocessStoredSprintRows(sourceRows, {
     targetSprintName: sprintLabel,
     previousAudit: savedAudit,
+    squadId: resolvedProductId,
+    squadName: portfolioName,
+    productId: resolvedProductId,
   })
 
   const audit =
@@ -484,24 +567,33 @@ export function loadSprintParitySnapshotReadOnly(
   const advanced = runAllAdvancedMetrics(freshRows, {
     sprintId: cleanId,
     sprintName: sprintLabel,
+    squadId: resolvedProductId,
+    squadName: portfolioName,
+    productId: resolvedProductId,
+    isWebSquad,
   })
 
   const typeSummary = summarizeRowsByTaskType(freshRows)
+  const coreKpis = advanced?.coreKpis || {}
+  const coreSummary = advanced?.coreSummary || {}
   const exec = advanced?.executiveSummary || {}
   const kpis = advanced?.kpis || {}
 
-  const exportType =
-    audit?.exportType ||
-    sprint.csvExportType ||
-    sprint.ingestionAuditSummary?.exportType ||
-    ''
-  const shortFormat = formatShortExportMode(exportType)
   const rawColumnCount = Number(
     audit?.rawColumnCount ||
       sprint.csvColumnCount ||
       sprint.ingestionAuditSummary?.rawColumnCount ||
       0
   )
+  const exportType = evaluateStrictExportModeFromSummary(
+    audit,
+    rawColumnCount,
+    audit?.exportType ||
+      sprint.csvExportType ||
+      sprint.ingestionAuditSummary?.exportType ||
+      ''
+  )
+  const shortFormat = formatShortExportMode(exportType)
 
   const inventory = Array.isArray(audit?.fieldInventory) ? audit.fieldInventory : []
   const presentFields = inventory
@@ -532,21 +624,55 @@ export function loadSprintParitySnapshotReadOnly(
       detail: 'Ausente',
     }))
 
+  const kpi01 = coreKpis.kpi01 || {}
+  const kpi02 = coreKpis.kpi02 || {}
+  const kpi03 = coreKpis.kpi03 || {}
+  const kpi04 = coreKpis.kpi04 || {}
+  const kpi05 = coreKpis.kpi05 || {}
+  const kpi06 = coreKpis.kpi06 || {}
+  const kpi07 = coreKpis.kpi07 || {}
+
   const leadObj = kpis.adv01LeadTime || {}
   const leadDays =
     leadObj.evaluatedTasksCount > 0
       ? Number(leadObj.globalMedianDays ?? leadObj.globalAverageDays ?? 0)
       : 0
 
-  const bugsObj = kpis.adv02Bugs || {}
   const impactObj = kpis.adv03WeightedImpact || {}
-  const mrObj = kpis.adv04MrBottlenecks || {}
   const depObj = kpis.adv05Dependencies || {}
-  const reworkObj = kpis.adv06Rework || {}
 
-  const husTasksCount =
-    Number(typeSummary.userStoriesCount || 0) + Number(typeSummary.tasksCount || 0)
-  const totalBugsCount = Number(exec.totalBugsCount ?? typeSummary.bugsCount ?? 0)
+  const officialTotalCount = Number(kpi05.totalTasksCount ?? freshRows.length)
+  const deliverableTotalCount = Number(
+    kpi01.totalTasksCount ?? exec.totalTasksCount ?? typeSummary.nonEpicRowsCount ?? 0
+  )
+  const huCategoryCount = Number(
+    kpi05.byCategory?.['Historia de Usuario']?.count ?? typeSummary.userStoriesCount ?? 0
+  )
+  const techTaskCategoryCount = Number(
+    kpi05.byCategory?.['Tarea Técnica']?.count ?? typeSummary.tasksCount ?? 0
+  )
+  const husTasksCount = huCategoryCount + techTaskCategoryCount
+  const epicsCount = Number(
+    kpi05.byCategory?.['Épica / Hito']?.count ?? typeSummary.epicsCount ?? 0
+  )
+  const totalBugsCount = Number(
+    kpi07.totalReportedBugs ?? exec.totalBugsCount ?? typeSummary.bugsCount ?? 0
+  )
+  const unifiedGeneralProgress = Number(
+    kpi01.weightedProgressPercent ??
+      coreSummary.kpi01GeneralProgressPercent ??
+      exec.generalProgressPercent ??
+      0
+  )
+  const unifiedReadyToDeliver = Number(
+    kpi02.readyToDeliverPercent ?? coreSummary.kpi02ReadyToDeliverPercent ?? 0
+  )
+  const stoppedPercent = Number(kpi04.stoppedPercent ?? 0)
+  const stoppedCount = Number(kpi04.stoppedTasksCount ?? 0)
+  const isMrMissing = (kpi03.mrCoverageStatus || 'SIN_DATOS_CSV') === 'SIN_DATOS_CSV'
+  const mrSubLabel = isMrMissing
+    ? 'MR sin datos (SIN_DATOS_CSV)'
+    : `Cobertura MR: ${Number(kpi03.mrCoveragePercent ?? 0)}%`
 
   const versionsDetected = audit?.extractedTagsSummary?.versions || []
   const platformsDetected = audit?.extractedTagsSummary?.platforms || []
@@ -555,52 +681,62 @@ export function loadSprintParitySnapshotReadOnly(
     {
       key: 'totalTasks',
       label: 'Total Tareas',
-      numeric: freshRows.length,
-      display: `${freshRows.length}`,
-      sub: `${exec.totalTasksCount ?? typeSummary.nonEpicRowsCount} entregables activos`,
+      numeric: officialTotalCount,
+      display: `${officialTotalCount}`,
+      sub: `${deliverableTotalCount} entregables evaluables · ${freshRows.length} filas CSV`,
       unit: '',
       decimals: 0,
-      expectedMetaCols: [],
+      expectedMetaCols: ['sprints'],
     },
     {
       key: 'totalBugs',
       label: 'Total Bugs',
       numeric: totalBugsCount,
       display: `${totalBugsCount}`,
-      sub: `${bugsObj.resolvedBugsCount || 0} resueltos · ${bugsObj.openBugsCount || 0} abiertos`,
+      sub: `${kpi07.resolvedBugsCount || 0} resueltos · ${kpi07.openBugsCount || 0} abiertos`,
       unit: '',
       decimals: 0,
-      expectedMetaCols: [],
+      expectedMetaCols: ['taskType', 'sprints'],
     },
     {
       key: 'husAndTasks',
       label: 'HUs / Tareas',
       numeric: husTasksCount,
       display: `${husTasksCount}`,
-      sub: `${typeSummary.userStoriesCount} HUs · ${typeSummary.tasksCount} Tasks`,
+      sub: `${huCategoryCount} Historias · ${techTaskCategoryCount} Tareas Técnicas`,
       unit: '',
       decimals: 0,
-      expectedMetaCols: [],
+      expectedMetaCols: ['taskType', 'sprints'],
     },
     {
       key: 'epics',
-      label: 'Épicas',
-      numeric: Number(typeSummary.epicsCount || 0),
-      display: `${Number(typeSummary.epicsCount || 0)}`,
-      sub: 'Hitos / Contenedores',
+      label: 'Épicas / Hitos',
+      numeric: epicsCount,
+      display: `${epicsCount}`,
+      sub: `${kpi05.containerEpicsWithSubtasksCount || 0} contenedoras · ${kpi05.directDeliverableEpicsCount ?? epicsCount} directas`,
       unit: '',
       decimals: 0,
-      expectedMetaCols: [],
+      expectedMetaCols: ['taskType', 'parentId', 'sprints'],
     },
     {
       key: 'completionRate',
       label: '% Avance General',
-      numeric: Number(exec.completionRatePercent || 0),
-      display: `${Number(exec.completionRatePercent || 0)}%`,
-      sub: `${exec.completedTasksCount || 0}/${exec.totalTasksCount || 0} aprobadas en prod.`,
+      numeric: unifiedGeneralProgress,
+      display: `${unifiedGeneralProgress}%`,
+      sub: `${kpi01.completedTasksCount || 0}/${deliverableTotalCount} aprobadas (100%) · Escala oficial (PR Aprob.=70%)`,
       unit: '%',
       decimals: 1,
-      expectedMetaCols: [],
+      expectedMetaCols: ['parentId', 'sprints'],
+    },
+    {
+      key: 'readyToDeliver',
+      label: '% Listo para Entregar',
+      numeric: unifiedReadyToDeliver,
+      display: `${unifiedReadyToDeliver}%`,
+      sub: `${kpi02.readyToDeliverCount || 0}/${deliverableTotalCount} en recta final (Aprobado + Listo QA + PR Aprobado)`,
+      unit: '%',
+      decimals: 1,
+      expectedMetaCols: ['parentId', 'sprints'],
     },
     {
       key: 'cleanValuePoints',
@@ -610,17 +746,17 @@ export function loadSprintParitySnapshotReadOnly(
       sub: `Aprob: ${exec.approvedWeightedPoints || 0} pts · Bugs: ${exec.bugsWeightedPoints || 0} pts (${exec.weightedEffectivenessPercent || 0}% efect.)`,
       unit: 'pts',
       decimals: 1,
-      expectedMetaCols: ['complexity'],
+      expectedMetaCols: ['complexity', 'parentId', 'sprints'],
     },
     {
       key: 'constructionLeadTime',
       label: 'Tiempo Real de Construcción',
       numeric: Number(leadDays.toFixed(1)),
       display: `${Number(leadDays.toFixed(1))} días`,
-      sub: `${leadObj.evaluatedTasksCount || 0} tareas medidas con fechas`,
+      sub: `${leadObj.evaluatedTasksCount || 0} tareas medidas (Start Date → Fin DES)`,
       unit: 'días',
       decimals: 1,
-      expectedMetaCols: ['startDate', 'devEndDate', 'dateClosed'],
+      expectedMetaCols: ['startDate', 'devEndDate'],
     },
     {
       key: 'platformTagsShare',
@@ -630,42 +766,98 @@ export function loadSprintParitySnapshotReadOnly(
       sub: `${depObj.tasksWithPlatformDependencyCount || 0} con plataforma · ${versionsDetected.length} versión(es) [${platformsDetected.join(', ') || 'Sin tags'}]`,
       unit: '%',
       decimals: 1,
-      expectedMetaCols: ['tags'],
+      expectedMetaCols: ['tags', 'sprints'],
     },
     {
       key: 'qaRejectionsRework',
-      label: 'Devueltas / Rechazos QA',
-      numeric: Number(reworkObj.globalReworkRatePercent || 0),
-      display: `${Number(reworkObj.globalReworkRatePercent || 0)}% (${reworkObj.rejectedInQaCount || 0})`,
-      sub: `${reworkObj.rejectedInQaCount || 0}/${reworkObj.totalQaEvaluatedTasks || 0} en QA · Rechazo MR: ${mrObj.globalRejectionRatePercent || 0}%`,
+      label: 'Impedimentos / Gobernanza MR',
+      numeric: stoppedPercent,
+      display: `${stoppedPercent}% (${stoppedCount})`,
+      sub: `${kpi04.rejectedCount || 0} rechaz. · ${kpi04.blockedCount || 0} bloq. · ${kpi04.pausedCount || 0} paus. · ${mrSubLabel}`,
       unit: '%',
       decimals: 1,
-      expectedMetaCols: ['mrApprover'],
+      expectedMetaCols: ['parentId', 'sprints', 'mrApprover'],
     },
   ]
 
-  const developerRows = (Array.isArray(impactObj.byDeveloper) ? impactObj.byDeveloper : []).map(
-    (dev) => {
-      const stories = Number(dev.totalAssignedStoriesCount || 0)
-      const bugs = Number(dev.bugsCount || 0)
-      return {
-        developer: dev.developer || 'Sin asignar',
-        totalTasks: stories + bugs,
-        storiesCount: stories,
-        bugsCount: bugs,
-        approvedStoriesCount: Number(dev.approvedStoriesCount || 0),
-        netCleanPoints: Number(dev.netCleanPoints || 0),
-        effectivenessPercent: Number(dev.effectivenessPercent || 0),
-      }
-    }
+  // Regla de exclusividad absoluta: Horas registradas SOLO visibles cuando el Squad es App Web
+  if (isWebSquad) {
+    const totalHoursDec = Number(kpi04.totalHoursDecimal || 0)
+    kpiCatalog.push({
+      key: 'webHoursLogged',
+      label: 'Horas Invertidas (App Web)',
+      numeric: totalHoursDec,
+      display: kpi04.totalHoursFormatted || '0h 0m',
+      sub: `Media: ${kpi04.averageHoursFormatted || '0h 0m'} · Recta final: ${kpi04.readyHoursPercent || 0}%`,
+      unit: 'h',
+      decimals: 2,
+      expectedMetaCols: ['timeLogged', 'parentId', 'sprints'],
+    })
+  }
+
+  const impactDevMap = new Map(
+    (Array.isArray(impactObj.byDeveloper) ? impactObj.byDeveloper : []).map((d) => [
+      String(d.developer || 'Sin asignar')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim(),
+      d,
+    ])
   )
+
+  const kpi06Devs = Array.isArray(kpi06.developers) ? kpi06.developers : []
+  const developerRows =
+    kpi06Devs.length > 0
+      ? kpi06Devs.map((d06) => {
+          const normKey = String(d06.developer || d06.name || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .trim()
+          const imp = impactDevMap.get(normKey) || {}
+          const bugs = Array.isArray(d06.tasks)
+            ? d06.tasks.filter((t) => t.agileTaskType === 'Bug / Error').length
+            : Number(imp.bugsCount || 0)
+          const totalAssigned = Number(d06.totalAssignedCount ?? d06.totalTasks ?? 0)
+          const stories = Math.max(0, totalAssigned - bugs)
+          return {
+            developer: d06.developer || d06.name || 'Sin responsable',
+            totalTasks: totalAssigned,
+            storiesCount: stories,
+            bugsCount: bugs,
+            approvedStoriesCount: Number(d06.approvedCount ?? imp.approvedStoriesCount ?? 0),
+            progressPercent: Number(d06.progressPercent || 0),
+            netCleanPoints: Number(imp.netCleanPoints || 0),
+            effectivenessPercent: Number(imp.effectivenessPercent || 0),
+            formattedHours: isWebSquad ? d06.formattedHours || '0h 0m' : null,
+          }
+        })
+      : (Array.isArray(impactObj.byDeveloper) ? impactObj.byDeveloper : []).map((dev) => {
+          const stories = Number(dev.totalAssignedStoriesCount || 0)
+          const bugs = Number(dev.bugsCount || 0)
+          return {
+            developer: dev.developer || 'Sin asignar',
+            totalTasks: stories + bugs,
+            storiesCount: stories,
+            bugsCount: bugs,
+            approvedStoriesCount: Number(dev.approvedStoriesCount || 0),
+            progressPercent: 0,
+            netCleanPoints: Number(dev.netCleanPoints || 0),
+            effectivenessPercent: Number(dev.effectivenessPercent || 0),
+            formattedHours: null,
+          }
+        })
 
   const tasks = freshRows.map((row) => buildTaskBreakdownItem(row))
 
   return {
     id: cleanId,
     name: sprint.name || sprintLabel,
+    detectedSprintName: sprint.detectedSprintName || audit?.detectedSprintName || '',
     portfolioName,
+    productId: resolvedProductId,
+    isWebSquad,
     startDate: sprint.startDate || '',
     endDate: sprint.endDate || '',
     exportType,
@@ -684,9 +876,59 @@ export function loadSprintParitySnapshotReadOnly(
     kpiCatalog,
     developerRows,
     tasks,
+    coreKpis,
+    coreSummary,
     executiveSummary: exec,
     kpis,
   }
+}
+
+const HEADER_REGEX_BY_FIELD_KEY = Object.freeze({
+  status: /^(status|estado)$/i,
+  assignee: /^(assignee|assignees|personas?\s+asignadas?)$/i,
+  parentId: /^(parent\s*id|id\s*padre)$/i,
+  complexity: /complejidad|complexity/i,
+  startDate: /^(start\s*date(\s*text)?|fecha\s*(de\s*)?inicio)$/i,
+  devEndDate: /fecha\s*de\s*fin\s*\(?des\)?|fin\s*des/i,
+  dateCreated: /^(date\s*created(\s*text)?|fecha\s*(de\s*)?creaci[oó]n)$/i,
+  dateClosed: /^(date\s*(closed|done)(\s*text)?|fecha\s*(de\s*)?cierre)$/i,
+  tags: /^(tags?|etiquetas?)$/i,
+  taskType: /^(task\s*type|tipo\s*de\s*tarea|type|tipo)$/i,
+  mrApprover: /aprobador\s*mr|mr\s*approver/i,
+  timeLogged: /time\s*logged|tiempo\s*registrado|horas\s*invertidas/i,
+  sprints: /^sprints?(\s*list)?$/i,
+})
+
+function hasPhysicalHeaderInAudit(audit, fieldKey) {
+  const rx = HEADER_REGEX_BY_FIELD_KEY[fieldKey]
+  if (rx && Array.isArray(audit?.detectedHeaders) && audit.detectedHeaders.length > 0) {
+    if (audit.detectedHeaders.some((h) => rx.test(String(h || '').trim()))) {
+      return true
+    }
+  }
+  if (Array.isArray(audit?.fieldInventory)) {
+    const inv = audit.fieldInventory.find((f) => f.key === fieldKey)
+    if (inv) return inv.state !== COLUMN_AUDIT_STATES.MISSING
+  }
+  return false
+}
+
+function isColumnPresentInBothAudits(auditLeft, auditRight, fieldKey) {
+  if (fieldKey === 'taskType') {
+    const findState = (a) =>
+      Array.isArray(a?.fieldInventory)
+        ? a.fieldInventory.find((f) => f.key === 'taskType')?.state || ''
+        : ''
+    const stL = findState(auditLeft)
+    const stR = findState(auditRight)
+    if (stL && stR) {
+      return stL === COLUMN_AUDIT_STATES.WITH_DATA && stR === COLUMN_AUDIT_STATES.WITH_DATA
+    }
+  }
+  return (
+    hasPhysicalHeaderInAudit(auditLeft, fieldKey) &&
+    hasPhysicalHeaderInAudit(auditRight, fieldKey)
+  )
 }
 
 function isFieldMissingOrEmptyAsymmetric(auditLeft, auditRight, fieldKey) {
@@ -696,13 +938,55 @@ function isFieldMissingOrEmptyAsymmetric(auditLeft, auditRight, fieldKey) {
   }
   const stL = findState(auditLeft)
   const stR = findState(auditRight)
-  if (!stL || !stR) return false
-  const missingL = stL === COLUMN_AUDIT_STATES.MISSING
-  const missingR = stR === COLUMN_AUDIT_STATES.MISSING
-  if (missingL !== missingR) return true
-  // Para Task Type / Type: ClickUp exporta `Type` presente pero 100% vacía en Solo Visibles
-  if (fieldKey === 'taskType' && stL !== stR) return true
-  return false
+  if (stL && stR) {
+    const missingL = stL === COLUMN_AUDIT_STATES.MISSING
+    const missingR = stR === COLUMN_AUDIT_STATES.MISSING
+    if (missingL !== missingR) return true
+    // Para Task Type / Type: ClickUp exporta `Type` presente pero 100% vacía en Solo Visibles
+    if (fieldKey === 'taskType' && stL !== stR) return true
+    return false
+  }
+  const hasL = hasPhysicalHeaderInAudit(auditLeft, fieldKey)
+  const hasR = hasPhysicalHeaderInAudit(auditRight, fieldKey)
+  return hasL !== hasR
+}
+
+function collectOmittedShortExportColumns(leftSnap, rightSnap) {
+  const auditL = leftSnap?.audit
+  const auditR = rightSnap?.audit
+  const omittedSet = new Set()
+
+  const auxiliaryChecks = [
+    { key: 'tags', label: 'Tags' },
+    { key: 'dateCreated', label: 'Date Created' },
+    { key: 'dateClosed', label: 'Date Closed' },
+    { key: 'taskType', label: 'Task Type' },
+    { key: 'mrApprover', label: 'Aprobador MR' },
+    { key: 'sprints', label: 'Sprints' },
+  ]
+  if (leftSnap?.isWebSquad || rightSnap?.isWebSquad) {
+    auxiliaryChecks.push({ key: 'timeLogged', label: 'Time Logged' })
+  }
+
+  for (const item of auxiliaryChecks) {
+    if (isFieldMissingOrEmptyAsymmetric(auditL, auditR, item.key)) {
+      omittedSet.add(item.label)
+    }
+  }
+
+  const invL = Array.isArray(leftSnap?.inventory) ? leftSnap.inventory : []
+  const invMapR = new Map((rightSnap?.inventory || []).map((f) => [f.key, f]))
+  for (const fL of invL) {
+    const fR = invMapR.get(fL.key)
+    if (!fR) continue
+    const missingL = fL.state === COLUMN_AUDIT_STATES.MISSING
+    const missingR = fR.state === COLUMN_AUDIT_STATES.MISSING
+    if (missingL !== missingR) {
+      omittedSet.add(fL.label)
+    }
+  }
+
+  return Array.from(omittedSet)
 }
 
 function formatSignedDelta(delta, unit = '', decimals = 0) {
@@ -822,8 +1106,10 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
     storiesCount: 0,
     bugsCount: 0,
     approvedStoriesCount: 0,
+    progressPercent: 0,
     netCleanPoints: 0,
     effectivenessPercent: 0,
+    formattedHours: null,
   })
 
   const alignedDeveloperRows = devOrder.map(({ norm, displayName }) => {
@@ -831,23 +1117,36 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
     const dR = rightDevMap.get(norm) || emptyDev(displayName)
     const deltaTasks = dR.totalTasks - dL.totalTasks
     const deltaBugs = dR.bugsCount - dL.bugsCount
+    const deltaProg = Number((dR.progressPercent - dL.progressPercent).toFixed(1))
     const deltaPts = Number((dR.netCleanPoints - dL.netCleanPoints).toFixed(1))
+    const hoursDiff =
+      Boolean(leftSnap.isWebSquad || rightSnap.isWebSquad) &&
+      (dL.formattedHours || '0h 0m') !== (dR.formattedHours || '0h 0m')
     const hasDiff =
       deltaTasks !== 0 ||
       deltaBugs !== 0 ||
+      Math.abs(deltaProg) >= 0.01 ||
       Math.abs(deltaPts) >= 0.01 ||
-      dL.approvedStoriesCount !== dR.approvedStoriesCount
+      dL.approvedStoriesCount !== dR.approvedStoriesCount ||
+      hoursDiff
 
     const onlyPointsOrParentDiff =
       hasDiff &&
-      ((deltaTasks === 0 && deltaBugs === 0 && isAsym('complexity')) ||
-        (deltaTasks !== 0 && isAsym('parentId')))
+      !hoursDiff &&
+      ((deltaTasks === 0 && deltaBugs === 0 && Math.abs(deltaProg) < 0.01 && isAsym('complexity')) ||
+        ((deltaTasks !== 0 || Math.abs(deltaProg) >= 0.01) && (isAsym('parentId') || isAsym('sprints') || isAsym('mrApprover'))))
 
     const deltaChips = []
     if (deltaTasks !== 0) deltaChips.push(`Δ ${formatSignedDelta(deltaTasks)} tareas`)
     if (deltaBugs !== 0) deltaChips.push(`Δ ${formatSignedDelta(deltaBugs)} bugs`)
+    if (Math.abs(deltaProg) >= 0.01) {
+      deltaChips.push(`Δ ${formatSignedDelta(deltaProg, '%', 1)}`)
+    }
     if (Math.abs(deltaPts) >= 0.01) {
       deltaChips.push(`Δ ${formatSignedDelta(deltaPts, 'pts', 1)}`)
+    }
+    if (hoursDiff) {
+      deltaChips.push(`Δ Horas (${dL.formattedHours || '0h 0m'} → ${dR.formattedHours || '0h 0m'})`)
     }
 
     return {
@@ -936,11 +1235,17 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
   const classificationMismatches = []
   const fieldMismatches = []
   const presenceMismatches = []
+  const sharedColumnDiffMap = new Map()
+  const addSharedColDiff = (label) => {
+    sharedColumnDiffMap.set(label, (sharedColumnDiffMap.get(label) || 0) + 1)
+  }
+  const isColInBoth = (fieldKey) => isColumnPresentInBothAudits(auditL, auditR, fieldKey)
 
   let macroTypeDiscrepancyCount = 0
   let subtypeEquivalenceCount = 0
   let unexpectedFieldDiffTasksCount = 0
   let expectedMetaFieldDiffTasksCount = 0
+  let sharedColumnDiffCellsCount = 0
 
   const enrichedTaskRows = alignedTaskRows.map((entry, idx) => {
     const { matchMode, left: tL, right: tR } = entry
@@ -982,6 +1287,8 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
 
     // ID distinto (emparejada por título)
     if (matchMode === 'NORMALIZED_TITLE' && tL.taskId !== tR.taskId) {
+      sharedColumnDiffCellsCount += 1
+      addSharedColDiff('Task ID')
       diffBadges.push({
         field: 'Task ID',
         label: `Δ ID: #${tL.taskId} → #${tR.taskId}`,
@@ -995,9 +1302,10 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
       })
     }
 
-    // Clasificación de Tipo (Task, Bug, HU, Épica)
+    // Clasificación de Tipo (HU vs Bug vs Task vs Épica)
     const macroDiff = tL.macroKey !== tR.macroKey
-    const granularDiff = tL.granularKey !== tR.granularKey
+    const shortTypeDiff = tL.shortType !== tR.shortType
+    const granularDiff = shortTypeDiff || tL.granularKey !== tR.granularKey
     if (granularDiff) {
       const expectedSubtype = !macroDiff && isAsym('taskType')
       if (macroDiff) {
@@ -1010,21 +1318,27 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
         label: `Δ Tipo: ${tL.shortType} → ${tR.shortType}`,
         tone: macroDiff ? 'rose' : expectedSubtype ? 'amber' : 'rose',
       })
-      classificationMismatches.push({
-        taskId: tL.taskId,
-        title: tR.title || tL.title,
-        leftType: tL.shortType,
-        leftGranular: tL.granularLabel,
-        leftSource: tL.classificationSource,
-        rightType: tR.shortType,
-        rightGranular: tR.granularLabel,
-        rightSource: tR.classificationSource,
-        isMacroDiscrepancy: macroDiff,
-      })
+      if (shortTypeDiff || macroDiff) {
+        classificationMismatches.push({
+          taskId: tL.taskId,
+          title: tR.title || tL.title,
+          leftType: tL.shortType,
+          leftGranular: tL.granularLabel,
+          leftSource: tL.classificationSource,
+          rightType: tR.shortType,
+          rightGranular: tR.granularLabel,
+          rightSource: tR.classificationSource,
+          isMacroDiscrepancy: macroDiff,
+        })
+      }
     }
 
-    // Status homologado
+    // Status homologado (presente en ambos CSV)
     if (tL.statusKey !== tR.statusKey) {
+      if (!isAsym('status')) {
+        sharedColumnDiffCellsCount += 1
+        addSharedColDiff('Status')
+      }
       diffBadges.push({
         field: 'Status',
         label: `Δ Status: ${tL.statusLabel} → ${tR.statusLabel}`,
@@ -1045,6 +1359,10 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
         ((tL.assigneeInherited && tR.assigneeKey === 'sin asignar') ||
           (tR.assigneeInherited && tL.assigneeKey === 'sin asignar'))
       const expectedAssig = inheritedParentAsym || isAsym('assignee')
+      if (isColInBoth('assignee') && !inheritedParentAsym) {
+        sharedColumnDiffCellsCount += 1
+        addSharedColDiff('Assignee')
+      }
       diffBadges.push({
         field: 'Assignee',
         label: `Δ Assignee: ${tL.assigneeSummary} → ${tR.assigneeSummary}`,
@@ -1062,6 +1380,10 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
     // Parent ID / Jerarquía
     if (tL.parentSignature !== tR.parentSignature) {
       const expectedParent = isAsym('parentId')
+      if (isColInBoth('parentId') && tL.parentId !== tR.parentId) {
+        sharedColumnDiffCellsCount += 1
+        addSharedColDiff('Parent ID')
+      }
       diffBadges.push({
         field: 'Parent ID',
         label: `Δ Jerarquía: ${tL.parentSummary} → ${tR.parentSummary}`,
@@ -1078,6 +1400,10 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
     // Complejidad
     if (tL.complexity !== tR.complexity) {
       const expectedComp = isAsym('complexity')
+      if (isColInBoth('complexity')) {
+        sharedColumnDiffCellsCount += 1
+        addSharedColDiff('Complejidad')
+      }
       diffBadges.push({
         field: 'Complejidad',
         label: `Δ Complejidad: ${tL.complexity} (${tL.points}p) → ${tR.complexity} (${tR.points}p)`,
@@ -1091,11 +1417,25 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
       })
     }
 
-    // Fechas
+    // Fechas (Start Date, Fecha de Fin DES y Date Closed opcional)
     if (tL.datesSignature !== tR.datesSignature) {
       const startDiff = tL.datesObj.start !== tR.datesObj.start
       const devEndDiff = tL.datesObj.devEnd !== tR.datesObj.devEnd
       const closedDiff = tL.datesObj.closed !== tR.datesObj.closed
+
+      if (startDiff && isColInBoth('startDate')) {
+        sharedColumnDiffCellsCount += 1
+        addSharedColDiff('Start Date')
+      }
+      if (devEndDiff && isColInBoth('devEndDate')) {
+        sharedColumnDiffCellsCount += 1
+        addSharedColDiff('Fecha de Fin (DES)')
+      }
+      if (closedDiff && isColInBoth('dateClosed')) {
+        sharedColumnDiffCellsCount += 1
+        addSharedColDiff('Date Closed')
+      }
+
       const expectedDates =
         (!startDiff || isAsym('startDate')) &&
         (!devEndDiff || isAsym('devEndDate')) &&
@@ -1113,9 +1453,33 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
       })
     }
 
-    // Tags / Versiones
+    // Aprobador MR (cuando está presente en ambos CSV)
+    if (tL.mrApproverKey !== tR.mrApproverKey) {
+      const expectedMr = isAsym('mrApprover')
+      if (isColInBoth('mrApprover')) {
+        sharedColumnDiffCellsCount += 1
+        addSharedColDiff('Aprobador MR')
+      }
+      diffBadges.push({
+        field: 'Aprobador MR',
+        label: `Δ MR: ${tL.mrApproverSummary} → ${tR.mrApproverSummary}`,
+        tone: expectedMr ? 'amber' : 'rose',
+      })
+      fieldDiffDetails.push({
+        field: 'Aprobador MR',
+        leftVal: tL.mrApproverSummary,
+        rightVal: tR.mrApproverSummary,
+        isExpectedMeta: expectedMr,
+      })
+    }
+
+    // Tags / Versiones (salvaguarda crítica: omitido en vista corta NO rompe paridad)
     if (tL.tagsSignature !== tR.tagsSignature) {
       const expectedTags = isAsym('tags')
+      if (isColInBoth('tags')) {
+        sharedColumnDiffCellsCount += 1
+        addSharedColDiff('Tags')
+      }
       diffBadges.push({
         field: 'Tags',
         label: 'Δ Tags / Versión',
@@ -1143,7 +1507,7 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
     }
 
     const hasDiff = diffBadges.length > 0
-    const hasCriticalDiscrepancy = macroDiff || hasUnexpectedFieldDiff
+    const hasCriticalDiscrepancy = shortTypeDiff || macroDiff || hasUnexpectedFieldDiff
 
     return {
       rowKey,
@@ -1158,8 +1522,153 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
     }
   })
 
-  // 5. Semáforo Global
-  const hasKpiDiscrepancy = alignedKpiRows.some((k) => k.deltaTone === 'rose')
+  // 5. Resumen Estructurado de Veredicto Estricto (`verdictSummary`: PARIDAD OK vs SIN PARIDAD)
+  const CORE_VERDICT_KPI_KEYS = new Set([
+    'totalTasks',
+    'totalBugs',
+    'husAndTasks',
+    'epics',
+    'completionRate',
+    'readyToDeliver',
+    'cleanValuePoints',
+    'constructionLeadTime',
+    'qaRejectionsRework',
+    'webHoursLogged',
+  ])
+
+  const failedCoreKpiRows = alignedKpiRows.filter((k) => {
+    if (!k.hasDiff) return false
+    if (CORE_VERDICT_KPI_KEYS.has(k.key)) return true
+    if (k.key === 'platformTagsShare' && isColInBoth('tags')) return true
+    return false
+  })
+
+  const diffDeveloperRows = alignedDeveloperRows.filter((d) => d.hasDiff)
+  const failedKpisCount =
+    failedCoreKpiRows.length + (diffDeveloperRows.length > 0 ? 1 : 0)
+
+  const rowCountDiff = Math.abs(leftSnap.rowCount - rightSnap.rowCount)
+  const presenceDiscrepancyCount = Math.max(presenceMismatches.length, rowCountDiff)
+  const inconsistentFieldsCount =
+    sharedColumnDiffCellsCount +
+    presenceDiscrepancyCount +
+    classificationMismatches.length
+
+  const omittedColumns = collectOmittedShortExportColumns(leftSnap, rightSnap)
+
+  const isParityOk =
+    failedKpisCount === 0 &&
+    leftSnap.rowCount === rightSnap.rowCount &&
+    presenceMismatches.length === 0 &&
+    classificationMismatches.length === 0 &&
+    sharedColumnDiffCellsCount === 0
+
+  const verdictReasons = []
+  if (!isParityOk) {
+    // 1) Hasta 2 KPIs troncales prioritarios primero para visibilidad ejecutiva inmediata
+    const priorityOrder = [
+      'completionRate',
+      'totalTasks',
+      'totalBugs',
+      'husAndTasks',
+      'epics',
+      'readyToDeliver',
+      'cleanValuePoints',
+      'constructionLeadTime',
+      'qaRejectionsRework',
+      'webHoursLogged',
+      'platformTagsShare',
+    ]
+    const sortedFailedKpis = [...failedCoreKpiRows].sort(
+      (a, b) => priorityOrder.indexOf(a.key) - priorityOrder.indexOf(b.key)
+    )
+    const headlineKpis = sortedFailedKpis.slice(0, 2)
+    const remainingKpis = sortedFailedKpis.slice(2)
+
+    for (const k of headlineKpis) {
+      verdictReasons.push(
+        `${k.label} varía de ${k.leftDisplay} a ${k.rightDisplay} (${k.deltaText})`
+      )
+    }
+
+    // 2) Filas faltantes / sobrantes
+    if (rowCountDiff > 0) {
+      verdictReasons.push(
+        `${rowCountDiff} ${rowCountDiff === 1 ? 'fila adicional' : 'filas adicionales'} en uno de los archivos (${leftSnap.rowCount} vs ${rightSnap.rowCount} tareas)`
+      )
+    } else if (presenceMismatches.length > 0) {
+      verdictReasons.push(
+        `${presenceMismatches.length} ${presenceMismatches.length === 1 ? 'tarea no coincide' : 'tareas no coinciden'} en Task ID ni título entre ambos archivos`
+      )
+    }
+
+    // 3) Incongruencias de clasificación (HU vs Bug vs Task vs Épica)
+    if (classificationMismatches.length > 0) {
+      const uniquePairs = Array.from(
+        new Set(classificationMismatches.map((c) => `${c.leftType} vs ${c.rightType}`))
+      )
+      const pairSample = uniquePairs.slice(0, 2).join(', ')
+      const taskTypeCause = isAsym('taskType') ? ' por falta de columna Task Type' : ''
+      verdictReasons.push(
+        classificationMismatches.length === 1
+          ? `1 tarea cambió de clasificación (${pairSample})${taskTypeCause}`
+          : `${classificationMismatches.length} tareas cambiaron de clasificación (${pairSample})${taskTypeCause}`
+      )
+    }
+
+    // 4) Diferencias reales en columnas presentes en ambos CSVs
+    for (const [colLabel, count] of sharedColumnDiffMap.entries()) {
+      if (count <= 0) continue
+      verdictReasons.push(
+        count === 1
+          ? `1 tarea tiene diferente ${colLabel} entre ambos CSV`
+          : `${count} tareas tienen diferente ${colLabel} entre ambos CSV`
+      )
+    }
+
+    // 5) Resto de KPIs con variación + distribución por desarrollador
+    for (const k of remainingKpis) {
+      verdictReasons.push(
+        `${k.label} varía de ${k.leftDisplay} a ${k.rightDisplay} (${k.deltaText})`
+      )
+    }
+
+    if (diffDeveloperRows.length > 0) {
+      verdictReasons.push(
+        diffDeveloperRows.length === 1
+          ? `1 desarrollador presenta variación en carga o % de avance (${diffDeveloperRows[0].developer})`
+          : `${diffDeveloperRows.length} desarrolladores presentan variación en carga o % de avance`
+      )
+    }
+  }
+
+  const completionKpiRow = alignedKpiRows.find((k) => k.key === 'completionRate')
+  const verdictSummary = {
+    isParityOk,
+    statusCode: isParityOk ? 'PARITY_OK' : 'NO_PARITY',
+    title: isParityOk ? 'PARIDAD VERIFICADA · Δ 0' : 'SIN PARIDAD DETECTADA',
+    badgeLabel: isParityOk ? 'Δ 0 EN INDICADORES CLAVE' : 'SIN PARIDAD',
+    failedKpisCount,
+    inconsistentFieldsCount,
+    reasons: verdictReasons,
+    omittedColumns,
+    meta: {
+      rowCount: leftSnap.rowCount,
+      rightRowCount: rightSnap.rowCount,
+      progressDisplay: completionKpiRow?.leftDisplay || '0%',
+      developersCount: alignedDeveloperRows.length,
+      leftName: leftSnap.name,
+      rightName: rightSnap.name,
+      leftFormat: leftSnap.shortFormat,
+      rightFormat: rightSnap.shortFormat,
+      isFormatPair:
+        leftSnap.exportType &&
+        rightSnap.exportType &&
+        leftSnap.exportType !== rightSnap.exportType,
+    },
+  }
+
+  // 6. Semáforo Global (sincronizado con verdictSummary)
   const hasAnyDiff =
     alignedKpiRows.some((k) => k.hasDiff) ||
     alignedFieldStates.some((f) => f.hasDiff) ||
@@ -1169,44 +1678,22 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
   let semaphoreReason =
     '100% de coincidencia en filas, clasificación de tipos, estados, KPIs y metadatos operativos.'
 
-  if (
-    presenceMismatches.length > 0 ||
-    macroTypeDiscrepancyCount > 0 ||
-    hasKpiDiscrepancy ||
-    unexpectedFieldDiffTasksCount > 0
-  ) {
+  if (!isParityOk) {
     semaphoreState = PARITY_SEMAPHORE_STATES.DISCREPANCY
-    const parts = []
-    if (presenceMismatches.length > 0) {
-      parts.push(`${presenceMismatches.length} tarea(s) sin paridad de presencia`)
-    }
-    if (macroTypeDiscrepancyCount > 0) {
-      parts.push(
-        `${macroTypeDiscrepancyCount} incongruencia(s) de clasificación (Bug ↔ Task/HU/Épica)`
-      )
-    }
-    if (hasKpiDiscrepancy) {
-      const kpiNames = alignedKpiRows
-        .filter((k) => k.deltaTone === 'rose')
-        .map((k) => k.label)
-      parts.push(`diferencia en KPI(s): ${kpiNames.join(', ')}`)
-    }
-    if (unexpectedFieldDiffTasksCount > 0) {
-      parts.push(`${unexpectedFieldDiffTasksCount} tarea(s) con discrepancias directas de campos`)
-    }
-    semaphoreReason = `Se detectó: ${parts.join(' · ')}.`
-  } else if (hasAnyDiff || subtypeEquivalenceCount > 0 || expectedMetaFieldDiffTasksCount > 0) {
+    semaphoreReason =
+      verdictReasons.length > 0
+        ? `Se detectó: ${verdictReasons.slice(0, 4).join(' · ')}.`
+        : 'Se detectaron discrepancias en KPIs troncales, clasificación o campos compartidos.'
+  } else if (hasAnyDiff || omittedColumns.length > 0 || expectedMetaFieldDiffTasksCount > 0) {
     semaphoreState = PARITY_SEMAPHORE_STATES.EXPECTED_VARIATION
-    const asymLabels = alignedFieldStates
-      .filter((f) => f.hasDiff)
-      .map((f) => f.label)
-    semaphoreReason = `Conteos funcionales (Tareas, Bugs, HUs/Tareas, Épicas y % Avance) cuadran al 100%. Las variaciones responden únicamente a columnas asimétricas entre exportaciones (${asymLabels.join(', ') || 'metadatos opcionales'}).`
+    semaphoreReason = `Conteos funcionales (Tareas, Bugs, HUs/Tareas, Épicas, % Avance y carga por desarrollador) cuadran al 100% (Δ 0). Las únicas diferencias provienen de columnas no incluidas en la vista corta (${omittedColumns.join(', ') || 'metadatos opcionales'}).`
   }
 
   return {
     generatedAt: new Date().toISOString(),
     left: leftSnap,
     right: rightSnap,
+    verdictSummary,
     semaphore: {
       ...PARITY_SEMAPHORE_META[semaphoreState],
       reason: semaphoreReason,
@@ -1225,6 +1712,8 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
       diffKpisCount: alignedKpiRows.filter((k) => k.hasDiff).length,
       diffDevsCount: alignedDeveloperRows.filter((d) => d.hasDiff).length,
       diffFieldsCount: alignedFieldStates.filter((f) => f.hasDiff).length,
+      failedCoreKpisCount: failedKpisCount,
+      inconsistentFieldsCount,
     },
   }
 }
@@ -1268,16 +1757,20 @@ function renderSingleSprintMarkdownSection(partNumber, snap) {
   lines.push(
     ``,
     `### Distribución de Carga por Desarrollador (Sprint ${partNumber})`,
-    `| Desarrollador | Total Tareas | HUs / Tasks | Bugs | Aprobadas | Valor Limpio (pts) | % Efectividad |`,
-    `| :--- | :---: | :---: | :---: | :---: | :---: | :---: |`
+    snap.isWebSquad
+      ? `| Desarrollador | Total Tareas | HUs / Tasks | Bugs | Aprobadas | % Avance Oficial | Horas (App Web) | Valor Limpio (pts) |`
+      : `| Desarrollador | Total Tareas | HUs / Tasks | Bugs | Aprobadas | % Avance Oficial | Valor Limpio (pts) | % Efectividad |`,
+    `| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |`
   )
 
   if (snap.developerRows.length === 0) {
-    lines.push(`| _Sin desarrolladores detectados_ | 0 | 0 | 0 | 0 | 0 pts | 0% |`)
+    lines.push(`| _Sin desarrolladores detectados_ | 0 | 0 | 0 | 0 | 0% | ${snap.isWebSquad ? '0h 0m' : '0 pts'} | ${snap.isWebSquad ? '0 pts' : '0%'} |`)
   } else {
     for (const d of snap.developerRows) {
       lines.push(
-        `| **${sanitizeMdCell(d.developer)}** | ${d.totalTasks} | ${d.storiesCount} | ${d.bugsCount} | ${d.approvedStoriesCount} | ${d.netCleanPoints} pts | ${d.effectivenessPercent}% |`
+        snap.isWebSquad
+          ? `| **${sanitizeMdCell(d.developer)}** | ${d.totalTasks} | ${d.storiesCount} | ${d.bugsCount} | ${d.approvedStoriesCount} | ${d.progressPercent}% | ${sanitizeMdCell(d.formattedHours || '0h 0m')} | ${d.netCleanPoints} pts |`
+          : `| **${sanitizeMdCell(d.developer)}** | ${d.totalTasks} | ${d.storiesCount} | ${d.bugsCount} | ${d.approvedStoriesCount} | ${d.progressPercent}% | ${d.netCleanPoints} pts | ${d.effectivenessPercent}% |`
       )
     }
   }
@@ -1291,7 +1784,7 @@ function renderSingleSprintMarkdownSection(partNumber, snap) {
 
   for (const t of snap.tasks) {
     lines.push(
-      `| \`#${sanitizeMdCell(t.taskId)}\` | ${sanitizeMdCell(t.title)} | **${sanitizeMdCell(t.shortType)}** | ${sanitizeMdCell(t.classificationSource)} | ${sanitizeMdCell(t.statusLabel)} | ${sanitizeMdCell(t.assigneeSummary)} | ${sanitizeMdCell(t.parentSummary)} | ${t.points} pts (${sanitizeMdCell(t.complexity)}) | ${sanitizeMdCell(t.datesSummary)} | ${sanitizeMdCell(t.tagsSummary)} |`
+      `| \`#${sanitizeMdCell(t.taskId)}\` | ${sanitizeMdCell(t.title)} | **${sanitizeMdCell(t.shortType)}** | ${sanitizeMdCell(t.classificationSource)} | ${sanitizeMdCell(t.statusLabel)} (${t.progressPercent ?? 0}%) | ${sanitizeMdCell(t.assigneeSummary)} | ${sanitizeMdCell(t.parentSummary)} | ${t.points} pts (${sanitizeMdCell(t.complexity)}) | ${sanitizeMdCell(t.datesSummary)} | ${sanitizeMdCell(t.tagsSummary)} |`
     )
   }
 
@@ -1388,4 +1881,284 @@ export function buildTwoPartSplitMarkdownReport(comparison) {
   }
 
   return [part1, `---`, part2, `---`, part3Lines.join('\n')].join('\n\n')
+}
+
+const TWIN_SHORT_MONTHS = Object.freeze([
+  'ene',
+  'feb',
+  'mar',
+  'abr',
+  'may',
+  'jun',
+  'jul',
+  'ago',
+  'sep',
+  'oct',
+  'nov',
+  'dic',
+])
+
+function normalizeInlineDateRangeForTwin(rawParenContent) {
+  const clean = String(rawParenContent || '').trim()
+  if (!clean) return ''
+
+  const slashMatch = clean.match(
+    /^(\d{1,2})[/.-](\d{1,2})(?:[/.-]\d{2,4})?\s*(?:[-–—]|al?)\s*(\d{1,2})[/.-](\d{1,2})(?:[/.-]\d{2,4})?$/i
+  )
+  if (slashMatch) {
+    const a0 = Number.parseInt(slashMatch[1], 10)
+    const a1 = Number.parseInt(slashMatch[2], 10)
+    const b0 = Number.parseInt(slashMatch[3], 10)
+    const b1 = Number.parseInt(slashMatch[4], 10)
+    const isAmerican =
+      a1 > 12 || b1 > 12 || (a0 <= 12 && b0 <= 12 && a0 === b0 && a1 !== b1)
+    const d1 = isAmerican ? a1 : a0
+    const m1 = isAmerican ? a0 : a1
+    const d2 = isAmerican ? b1 : b0
+    const m2 = isAmerican ? b0 : b1
+    if (m1 >= 1 && m1 <= 12 && m2 >= 1 && m2 <= 12) {
+      return `${d1} ${TWIN_SHORT_MONTHS[m1 - 1]} ${d2} ${TWIN_SHORT_MONTHS[m2 - 1]}`
+    }
+  }
+
+  return clean.replace(/\bal?\b/gi, ' ')
+}
+
+/**
+ * Normaliza el nombre base de un Sprint ignorando el segmento `- {Área}` y el sufijo
+ * `— SOLO COLUMNAS VISIBLES` (además de `TODAS LAS COLUMNAS`, copias y tildes) para
+ * detectar con precisión Sprints gemelos dentro del mismo Portafolio.
+ *
+ * @param {unknown} rawName
+ * @returns {string}
+ */
+export function normalizeSprintBaseNameForTwinMatch(rawName) {
+  let clean = String(rawName ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\[\]]/g, '')
+    .toLowerCase()
+    .trim()
+
+  if (!clean) return ''
+
+  // 1. Remover sufijos de modo de exportación (`— SOLO COLUMNAS VISIBLES`, `— TODAS LAS COLUMNAS`) y desambiguadores `(2)`
+  clean = clean
+    .replace(
+      /\s*[—–-]+\s*(?:solo\s+columnas\s+visibles|solo\s+visibles|columnas\s+visibles|vista\s+corta|todas\s+las\s+columnas|todas\s+columnas|all\s+columns|visible\s+columns).*$/i,
+      ''
+    )
+    .replace(/\s*\(\d+\)\s*$/, '')
+    .trim()
+
+  // 2. Separar paréntesis de fechas al final si existe y remover el segmento `- {Área}` tras `Sprint {N}`
+  let normalizedDates = ''
+  const parenMatch = clean.match(/^(.*?)\s*[({]\s*([^(){}]+?)\s*[)}]\s*$/)
+  if (parenMatch) {
+    clean = parenMatch[1].trim()
+    normalizedDates = normalizeInlineDateRangeForTwin(parenMatch[2])
+  }
+
+  // Ignorar el segmento `- {Área}` en `Sprint {N} - {Área}`
+  const sprintPrefixMatch = clean.match(/^(sprint\s*#?0*\d+)(?:\s*[-–—:]+\s*.+)?$/i)
+  if (sprintPrefixMatch) {
+    clean = sprintPrefixMatch[1]
+  } else {
+    clean = clean.replace(
+      /\b(backend(?:\s*core)?|back\s*end|app\s*web|web\s*app|frontend(?:\s*web)?|web|app\s*mobile|mobile\s*app|app\s*movil|mobile|movil|blockchain|dinacode|dina\s*code|sae|qa(?:\s*&\s*testing)?|devops|infraestructura)\b/g,
+      ' '
+    )
+  }
+
+  const combined = normalizedDates ? `${clean} ${normalizedDates}` : clean
+
+  return combined
+    .replace(
+      /\b(solo\s+columnas\s+visibles|solo\s+visibles|columnas\s+visibles|vista\s+corta|todas\s+las\s+columnas|todas\s+columnas|all\s+columns|visible\s+columns|visibles|todas|completo|completa)\b/g,
+      ' '
+    )
+    .replace(/\b\d+\s*(campos?|cols?|columnas?)\b/g, ' ')
+    .replace(/\b(copia|copy|paridad|comparativa)\b/g, ' ')
+    .replace(/\b0+(\d+)\b/g, '$1')
+    .replace(/[\s—–\-_•·()\[\]:/|#]+/g, ' ')
+    .trim()
+}
+
+function normalizeSprintBoundDateKey(rawDate) {
+  const raw = String(rawDate ?? '').trim()
+  if (!raw) return ''
+  const parsedKey = toComparableDateKey(raw)
+  return parsedKey || raw.toLowerCase()
+}
+
+function hasSameSprintDateRange(sprintA, sprintB) {
+  const startA = normalizeSprintBoundDateKey(sprintA?.startDate)
+  const endA = normalizeSprintBoundDateKey(sprintA?.endDate)
+  const startB = normalizeSprintBoundDateKey(sprintB?.startDate)
+  const endB = normalizeSprintBoundDateKey(sprintB?.endDate)
+  return Boolean(startA && endA && startB && endB && startA === startB && endA === endB)
+}
+
+function computeTaskIdOverlapStats(targetSnap, candidateSnap) {
+  const extractIds = (snap) =>
+    new Set(
+      (Array.isArray(snap?.tasks) ? snap.tasks : [])
+        .map((t) => String(t?.taskId || '').trim())
+        .filter((id) => id && id !== 'SIN-ID')
+    )
+
+  const targetIds = extractIds(targetSnap)
+  const candIds = extractIds(candidateSnap)
+  if (targetIds.size === 0 || candIds.size === 0) {
+    return { sharedCount: 0, ratioVsTarget: 0, effectiveRatio: 0 }
+  }
+
+  let sharedCount = 0
+  for (const id of targetIds) {
+    if (candIds.has(id)) sharedCount += 1
+  }
+
+  const ratioVsTarget = sharedCount / targetIds.size
+  const ratioVsCandidate = sharedCount / candIds.size
+  const effectiveRatio =
+    sharedCount >= 2 ? Math.max(ratioVsTarget, ratioVsCandidate) : ratioVsTarget
+
+  return {
+    sharedCount,
+    ratioVsTarget,
+    effectiveRatio,
+  }
+}
+
+/**
+ * Busca automáticamente en memoria si el Sprint recién creado/actualizado con CSV tiene
+ * un Sprint gemelo en el mismo Portafolio (>= 50% de Task IDs compartidos, mismo nombre
+ * base normalizado o mismo rango de fechas) y ejecuta la comparativa estricta de paridad.
+ *
+ * @param {Object} uploadedSprint - Entidad Sprint recién guardada
+ * @param {Array<Object>} portfolioSprints - Lista de Sprints del mismo Portafolio
+ * @param {Object} [options={}]
+ * @returns {Object|null} Resultado `{ leftSprint, rightSprint, comparison, verdictSummary }` o `null`
+ */
+export function findAndCompareTwinSprintReadOnly(
+  uploadedSprint,
+  portfolioSprints,
+  options = {}
+) {
+  if (!uploadedSprint?.id || !Array.isArray(portfolioSprints)) return null
+
+  const uploadedId = String(uploadedSprint.id).trim()
+  const otherSprints = portfolioSprints.filter(
+    (s) => s && String(s.id || '').trim() && String(s.id).trim() !== uploadedId
+  )
+  if (otherSprints.length === 0) return null
+
+  const targetSnap = loadSprintParitySnapshotReadOnly(uploadedSprint, {
+    schemaStore: options.schemaStore || null,
+    portfolioName: options.portfolioName || 'Portafolio',
+    productId: options.productId || uploadedSprint.productId || '',
+    fallbackRows: options.targetFallbackRows || null,
+    fallbackAudit: options.targetFallbackAudit || null,
+  })
+  if (!targetSnap) return null
+
+  const targetBaseName = normalizeSprintBaseNameForTwinMatch(
+    uploadedSprint.name || targetSnap.name
+  )
+  const targetDetectedBase = normalizeSprintBaseNameForTwinMatch(
+    uploadedSprint.detectedSprintName || targetSnap.detectedSprintName
+  )
+
+  let bestMatch = null
+
+  for (const cand of otherSprints) {
+    const candSnap = loadSprintParitySnapshotReadOnly(cand, {
+      schemaStore: options.schemaStore || null,
+      portfolioName: options.portfolioName || 'Portafolio',
+      productId: options.productId || cand.productId || '',
+    })
+    if (!candSnap) continue
+
+    const overlap = computeTaskIdOverlapStats(targetSnap, candSnap)
+    const hasTaskOverlap50 = overlap.effectiveRatio >= 0.5
+
+    const candBaseName = normalizeSprintBaseNameForTwinMatch(cand.name || candSnap.name)
+    const candDetectedBase = normalizeSprintBaseNameForTwinMatch(
+      cand.detectedSprintName || candSnap.detectedSprintName
+    )
+    const hasBaseNameMatch =
+      (targetBaseName.length >= 3 &&
+        targetBaseName !== 'sprint' &&
+        targetBaseName === candBaseName) ||
+      (targetDetectedBase.length >= 3 &&
+        targetDetectedBase !== 'sprint' &&
+        targetDetectedBase === candDetectedBase)
+
+    const hasDateRangeMatch = hasSameSprintDateRange(uploadedSprint, cand)
+
+    if (!hasTaskOverlap50 && !hasBaseNameMatch && !hasDateRangeMatch) {
+      continue
+    }
+
+    const matchedBy = []
+    if (hasTaskOverlap50) matchedBy.push('TASK_IDS_OVERLAP')
+    if (hasBaseNameMatch) matchedBy.push('NORMALIZED_NAME')
+    if (hasDateRangeMatch) matchedBy.push('DATE_RANGE')
+
+    const isComplementaryFormat =
+      Boolean(targetSnap.exportType && candSnap.exportType) &&
+      targetSnap.exportType !== candSnap.exportType
+    const recencyTs = cand.updatedAt
+      ? new Date(cand.updatedAt).getTime()
+      : cand.createdAt
+        ? new Date(cand.createdAt).getTime()
+        : 0
+
+    const score =
+      overlap.effectiveRatio * 100 +
+      (hasBaseNameMatch ? 35 : 0) +
+      (hasDateRangeMatch ? 25 : 0) +
+      (isComplementaryFormat ? 15 : 0)
+
+    if (
+      !bestMatch ||
+      score > bestMatch.score ||
+      (score === bestMatch.score && recencyTs > bestMatch.recencyTs)
+    ) {
+      bestMatch = {
+        sprint: cand,
+        snap: candSnap,
+        overlap,
+        matchedBy,
+        score,
+        recencyTs,
+      }
+    }
+  }
+
+  if (!bestMatch) return null
+
+  const [orderedLeftSprint, orderedRightSprint] = orderPairSoloVisiblesFirst(
+    bestMatch.sprint,
+    uploadedSprint,
+    { schemaStore: options.schemaStore || null }
+  )
+
+  const leftIsExisting = String(orderedLeftSprint.id) === String(bestMatch.sprint.id)
+  const leftSnap = leftIsExisting ? bestMatch.snap : targetSnap
+  const rightSnap = leftIsExisting ? targetSnap : bestMatch.snap
+
+  const comparison = compareSprintsSplitParity(leftSnap, rightSnap)
+  if (!comparison) return null
+
+  return {
+    leftSprint: orderedLeftSprint,
+    rightSprint: orderedRightSprint,
+    existingSprint: bestMatch.sprint,
+    uploadedSprint,
+    matchedBy: bestMatch.matchedBy,
+    overlapPercent: Math.round(bestMatch.overlap.effectiveRatio * 100),
+    comparison,
+    verdictSummary: comparison.verdictSummary,
+  }
 }

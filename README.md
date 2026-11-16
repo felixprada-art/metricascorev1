@@ -1,24 +1,30 @@
-# EPIC Gestión de Métricas y recursos
+# EPIC Gestión de Métricas y Recursos — Arquitectura VERSIÓN 1 (`v 1.0.0`)
 
-Plataforma web modular de alto rendimiento para el monitoreo continuo, visualización multigráfica de KPIs ágiles, cruces dinámicos de datos, gestión de squads y análisis de reportes exportados de ClickUp, construida bajo los principios de **Clean Architecture** con **Vue.js 3**, **Pinia (`shallowRef` + `LRUCache`)**, **Tailwind CSS v4**, **Web Workers (`Comlink` + `LZ-String`)**, **Firebase Authentication (`@epicapp.io`)**, **Cloud Functions (Gen 2)** y persistencia en tiempo real en **Google Cloud Firestore**.
+Plataforma web corporativa modular de alto rendimiento para el monitoreo ejecutivo de Sprints, visualización multigráfica Bento Grid "2 en 1", cruces dinámicos multidimensionales de ClickUp, comparativa ejecutiva Multi-Sprint y gestión de células de ingeniería. Construida bajo **Clean Architecture** con **Vue.js 3**, **Pinia (`shallowRef` + `LRUCache(50)`)**, **Tailwind CSS v4**, **Web Workers (`Comlink`)**, **Compresión LZW al ~88% (`lz-string`)**, **ApexCharts + Chart.js**, **Firebase Authentication (`@epicapp.io`)**, **Cloud Functions (Gen 2)** y persistencia reactiva en **Google Cloud Firestore**.
 
 ---
 
-## 1. Descripción General del Proyecto
+## 1. Descripción General del Proyecto (Arquitectura VERSIÓN 1)
 
-**EPIC** es una solución corporativa orientada a líderes técnicos, directores de ingeniería y gerentes de producto que centraliza la salud y el progreso operativo de múltiples equipos técnicos (Backend, Web, Mobile, QA, Blockchain, SRE, etc.).
+**EPIC (`Epic Technology Developers, C.A v 1.0.0`)** centraliza la salud operativa, velocidad de entrega, cuellos de botella y trazabilidad de los equipos técnicos (**Backend Core**, **Blockchain**, **App Mobile**, **App Web**, **QA** y **SAE**) sobre paleta oscura ejecutiva estricta (`#0B0F17` / `#111827`) con acentos lima (`#BEF264`) y cian (`#22D3EE`) — **0% tonos morados o violetas**.
 
-### Capacidades Principales
-- **Autenticación Corporativa Exclusiva (`@epicapp.io`) y Gobernanza por PIN**: Portal raíz unificado con validación de dominio fijo en el campo de correo, verificación de email, entrada silenciosa de SuperAdmin (`admin@epicapp.io`) y padrón administrativo protegido por PIN (`123456`) con bloqueo, reseteo de clave y borrado definitivo en Auth + Firestore.
-- **Motor Analítico Vectorial $O(N)$ en Web Worker y Compresión LZW**: Ingesta y conciliación semanal ("Viernes a Viernes") de las 42 columnas de ClickUp (excluyendo `Due Date`), cálculo fuera del hilo principal de los 9 KPIs maestros (incluyendo el KPI 09 de Higiene, Control e Incongruencias ClickUp), Constructor Dinámico de Métricas, Asistente Recomendador y compresión al ~88% en Base64/UTF-16.
-- **Sistema de Auditoría e Incongruencias ClickUp sin Pérdida de Datos**: Detección del Sprint Objetivo por moda estadística y soporte de rollovers (`"Sprint 7, Sprint 8"`), preservación del 100% de filas en memoria y etiquetado no destructivo de incongruencias (`SIN_SPRINT_ASIGNADO`, `SUBTAREA_HUERFANA`, `OTRO_SPRINT`, `TAREA_ARCHIVADA`) con trazabilidad completa de rutas ClickUp (`Space ➔ Folder ➔ List`).
-- **Arquitectura de 9 KPIs en 3 Bloques con Colapsadores y Drag & Drop (`⠿`)**: 3 bloques temáticos de 3 KPIs (Velocidad/Calidad, Flujo/Plataformas y Validación/Higiene) con colapsadores por grupo, colapsadores individuales de tarjeta a modo compacto y manijas de arrastre con persistencia local.
-- **Panel de Portafolio Centralizado**: Vista unificada del estado de squads, capacidades asignadas, estados activos e indicadores críticos.
-- **Persistencia en la Nube en Tiempo Real**: Conectado directamente a Cloud Firestore como única fuente de verdad; sin almacenamiento volátil ni mocks locales para datos de negocio.
-- **Reordenamiento Nativo por Arrastre (Drag & Drop)**: Permite priorizar tarjetas visualmente, actualizando de forma optimista la interfaz y persistiendo atómicamente el índice de ordenamiento (`sortIndex`) mediante lotes de escritura (`writeBatch`) en Firestore.
-- **Personalización Visual**: Modales con selector interactivo de íconos semánticos (`lucide-vue-next`) y paletas ejecutivas oscuras con acentos Verde Lima (`#BBF900`), Azul Corporativo (`#0090FF`), Cyan (`#00E5FF`), Ámbar (`#F59E0B`) y Coral (`#EF4444`) estrictamente libres de tonos morados o violetas.
-- **Ingesta de Datos ClickUp**: Adaptadores dedicados para parsear, perfilar dinámicamente e interpretar reportes tabulares en formato CSV.
-- **Experiencia de Usuario Responsiva Universal**: Interfaz optimizada con media queries estándar para teléfonos móviles, tablets y monitores ultrawide, con sidebar colapsable en escritorio y *off-canvas drawer* en pantallas táctiles.
+### Pilares de la Arquitectura VERSIÓN 1
+- **Clean Architecture + Web Worker (`Comlink`) + Compresión al ~88% (`lz-string`)**:
+  - Separación estricta en 5 capas (`domain` ➔ `application` ➔ `infrastructure` ➔ `state` ➔ `presentation`) con `0%` dependencias externas en `src/domain/`.
+  - Procesamiento pesado fuera del hilo principal (`MetricsEngine.worker.js` expuesto vía `Comlink`), Pinia con `shallowRef()` para no hacer *deep-proxy* sobre miles de filas CSV, `LRUCache(50)` $O(1)$ para conmutación instantánea de gráficas y compresión LZW Base64 (Firestore $< 1\text{ MB}$) + UTF-16 (`localStorage` a `0ms`).
+- **Paridad Dual de CSV, Candados `SIN_DATOS_CSV` y Conciliación Semanal Viernes a Viernes**:
+  - Paridad matemática idéntica entre exportaciones ClickUp **`SOLO COLUMNAS VISIBLES`** y **`TODAS LAS COLUMNAS`**, excluyendo estrictamente `'Due Date'` y aplicando escala oficial de avance (`PR Aprobado = 70%`, `Listo para QA = 90%`, `Aprobado = 100%`).
+  - Candados de disponibilidad por columna (`columnAvailability` con estado `SIN_DATOS_CSV`): jamás muestra contradicciones como `'MR al 100%'` cuando el CSV carece de aprobadores (exhibe `'MR sin datos'`) ni donas grises mudas al faltar estimación (`'Complejidad no cargada en ClickUp'`).
+  - Conciliación semanal no destructiva indexada por `'Task ID'` (`reconcileWeeklyCsvUpdate`), preservando metadatos previos y emitiendo el aviso ejecutivo: *`'Corte actualizado: X tareas cambiaron de estado, Y tareas nuevas agregadas (metadatos previos preservados)'`*.
+- **Bento Grid "2 en 1" con los 7 KPIs Reales, Horas Exclusivas en App Web, Bugs con Apoyo Cruzado e Incongruencias**:
+  - **Pestaña 1 (`Panel de Rendimiento y Salud — Bento 7 KPIs`)**: `KPI 01` Avance General, `KPI 02` Listo para Entregar + Estado del Trabajo (`Barras | Área | Torta`), `KPI 03` Tiempos de Espera y Dificultad, `KPI 04` Frenos y Urgencias / Horas Invertidas, `KPI 05` ¿En qué se trabaja? (`Historia de Usuario`, `Épica / Hito`, `Tarea Técnica`, `Bug / Error`), `KPI 06` Ritmo por Persona (100% altura derecha) y `KPI 07` Errores y Quién los Resuelve con detección de **`🤝 Apoyo cruzado`** vía `Parent ID`.
+  - **Curvas Estilo Video con Glow SVG y Sombreado de Filtros**: Filtro `<feGaussianBlur>`, degradado vertical (`35%` a `0%`), 4 temas reactivos libres de morados (`Cyber Neón`, `Menta Limón`, `Sunset Fuego`, `Ice Oceano`) y leyendas interactivas (`100%` serie activa / `25%` resto).
+  - **Regla Estricta de Horas (`Time Logged`) Exclusiva en `App Web`**: Consolidación inteligente padre/subtareas y píldora cian `'Horas invertidas: Xh Ym'` activa únicamente en `App Web` (oculta al 100% en `Backend`, `Blockchain` y `App Mobile`).
+  - **Modales Auditables Blindados (`z-[9999]`, `max-w-6xl w-[95vw]`) + Bloque de Incongruencias**: Nunca son tapados por el badge de entorno, nunca cortan la columna `CLICKUP` (`Abrir ↗`), inicializan selectores desbloqueados en `'ALL'` y destacan el bloque ámbar **`'Incongruencias / Tareas de otros tableros o fuera del ciclo'`** junto a los 2 acordeones inferiores (Desarrolladores y Trazabilidad).
+- **Comparador Multi-Sprint (`2+` Sprints), Constructor Dinámico por Tipo, Chat Recomendador (Pre-IA Fase 1) y Login Corporativo `@epicapp.io`**:
+  - **Comparativa Ejecutiva Multi-Sprint (`MultiSprintComparisonModal.vue`)**: Selección múltiple en tarjetas de Sprints (`2+`), gráficas `Barras | Área | Torta`, variaciones porcentuales ($\Delta\%$) de los 7 KPIs y métricas globales fijadas, y botón `'Analizar Sprints Seleccionados'` (**100% ejecutivo: cero listas de tareas**).
+  - **Pestaña 2 (`DynamicCrossMetricBuilder.vue` + `MetricAdvisorChatModal.vue`)**: Campos del CSV agrupados visualmente por tipo (`Fecha`, `Estado y Categoría`, `Numéricos y Tiempo`, `Usuarios`, `Etiquetas/Squads` y `Campos Nuevos`), acciones `'+ Crear y Pintar en el Sprint'` / `'Fijar como Métrica Global'` y Chat Recomendador local conectado a `askLocalMetricAdvisor` con contrato asíncrono `askAdvisor` listo para LLM en Fase 2.
+  - **Login Corporativo `@epicapp.io` + SuperAdmin Invisible + `'Usuarios Registrados'` con PIN**: Formulario raíz unificado (`CorporateAuthView.vue`) donde `admin@epicapp.io` ingresa sin pestañas extras, mensajes exactos de `AUTH_MESSAGES` y padrón administrativo en el pie del Sidebar (`RegisteredUsersView.vue`) protegido por PIN para bloquear/desbloquear, reenviar reseteo y eliminar definitivamente vía Cloud Function (`deleteCorporateAuthUser`).
 
 ---
 
@@ -27,139 +33,148 @@ Plataforma web modular de alto rendimiento para el monitoreo continuo, visualiza
 | Tecnología | Versión | Rol en el Sistema |
 | :--- | :--- | :--- |
 | **Vue.js** | `^3.5.13` | Framework reactivo principal utilizando **Composition API** (`<script setup>`) |
-| **Vite** | `^6.2.0` | Herramienta de compilación, empaquetado (*bundler*) y servidor de desarrollo HMR ultra-rápido |
-| **Tailwind CSS** | `^4.0.9` | Framework de diseño utilitario de última generación (`@tailwindcss/vite`), configurado para efectos de cristal (*glassmorphism*), gradientes y diseño responsivo |
-| **Pinia** | `^3.0.1` | Gestión de estado global reactiva, modular y blindada con `shallowRef()` + `LRUCache` |
-| **Vue Router** | `^4.5.0` | Enrutador SPA con modo HTML5 History y guards de autenticación corporativa |
-| **Papa Parse** | `^5.7.0` | Motor de procesamiento y parseo bidireccional de archivos CSV delimitados |
-| **Lodash-es** | `^4.18.1` | Poda temprana de memoria, manipulación inmutable y agrupación vectorizada $O(N)$ en ESM |
-| **LZ-String** | `^1.5.0` | Algoritmo de compresión extrema para payloads analíticos JSON al 88% en Base64/UTF-16 |
-| **Comlink** | `^4.4.2` | Comunicación RPC asíncrona y tipada con Web Workers para procesamiento fuera del hilo principal |
-| **Chart.js & Vue-ChartJS** | `^4.6.1` / `^5.3.4` | Motor de renderizado vectorial de gráficos reactivos (Burndown/Líneas, Torta/Doughnut y Barras) |
-| **Firebase JS SDK** | `^11.4.0` | Integración directa con **Firebase Authentication**, **Cloud Firestore**, **Cloud Functions** y **Firebase Hosting** |
-| **Firebase Admin & Functions** | `^12.7.0` / `^6.1.0` | Función serverless Gen 2 (`deleteCorporateAuthUser`) para baja integral de cuentas en Auth y Firestore |
-| **Lucide Vue Next** | `^1.0.0` | Biblioteca de iconografía vectorial semántica y personalizable |
+| **Vite** | `^6.2.0` | Bundler ESM, soporte nativo de Web Workers y servidor HMR con pre-empaquetado determinista |
+| **Tailwind CSS** | `^4.0.9` | Sistema de diseño utilitario (`@tailwindcss/vite`) sobre paleta ejecutiva `#0B0F17` / `#111827` |
+| **Pinia** | `^3.0.1` | Capa de estado reactivo blindada con `shallowRef()` y `LRUCache(50)` |
+| **Vue Router** | `^4.5.0` | Enrutador SPA en 3 niveles con guards de sesión corporativa `@epicapp.io` |
+| **Comlink** | `^4.4.2` | Puente RPC asíncrono con `MetricsEngine.worker.js` fuera del hilo principal |
+| **LZ-String** | `^1.5.0` | Compresión LZW al ~88% en Base64 (Firestore $< 1\text{ MB}$) y UTF-16 (`localStorage` `0ms`) |
+| **Papa Parse** | `^5.7.0` | Parseo tolerante y tipado de exportaciones CSV de ClickUp (Visibles vs Todas las Columnas) |
+| **Lodash-es** | `^4.18.1` | Agrupación y reducción funcional $O(N)$ en el pipeline de métricas dinámicas |
+| **ApexCharts & Vue3-ApexCharts** | `^5.8.2` / `^1.11.3` | Motor gráfico interactivo del Bento Grid y Constructor Dinámico con curvas suaves, Glow SVG y sombreado de series |
+| **Chart.js & Vue-ChartJS** | `^4.5.1` / `^5.3.3` | Motor gráfico vectorial reactivo del Comparador Ejecutivo Multi-Sprint (`Barras | Área | Torta`) |
+| **Firebase JS SDK** | `^11.4.0` | Integración con **Firebase Authentication**, **Cloud Firestore**, **Cloud Functions** y **Hosting** |
+| **Firebase Admin & Functions** | `^12.7.0` / `^6.1.0` | Cloud Function Gen 2 (`deleteCorporateAuthUser`) para baja definitiva en Auth + Firestore |
+| **Lucide Vue Next** | `^1.0.0` | Biblioteca de iconografía técnica vectorial |
 
 ---
 
-## 3. Arquitectura Modular (Clean Architecture)
+## 3. Arquitectura Modular (Clean Architecture — VERSIÓN 1)
 
-El proyecto implementa una arquitectura limpia por capas desacopladas, asegurando que las reglas de negocio del dominio permanezcan agnósticas a los frameworks visuales y a los proveedores de infraestructura externa.
+El sistema desacopla rigurosamente las reglas de negocio puras de los adaptadores externos, el hilo de cómputo en segundo plano y la capa visual:
 
 ```text
-sistema-de-metricas/
+metricascorev1/
 ├── functions/                  # Cloud Functions Administrativas (Firebase Gen 2 / firebase-admin)
-│   ├── index.js                # Callable deleteCorporateAuthUser (baja integral Auth + Firestore)
-│   └── package.json            # Manifiesto de dependencias serverless (firebase-admin, firebase-functions)
+│   ├── index.js                # Callable deleteCorporateAuthUser (liberación definitiva de correo @epicapp.io)
+│   └── package.json            # Manifiesto serverless (firebase-admin, firebase-functions)
 ├── public/                     # Activos estáticos públicos
 ├── src/
-│   ├── domain/                 # CAPA 1: Reglas de Negocio Puras
+│   ├── domain/                 # CAPA 1: Reglas de Negocio Puras (0% dependencias externas)
 │   │   ├── auth/
-│   │   │   └── corporateAuthPolicy.js     # Dominio exclusivo @epicapp.io, SuperAdmin invisible y mensajes canónicos
+│   │   │   └── corporateAuthPolicy.js     # Dominio @epicapp.io, SuperAdmin invisible (admin@epicapp.io) y AUTH_MESSAGES
 │   │   ├── constants/
-│   │   │   └── sprintConstants.js         # Constantes de estado de Sprints (ACTIVE, CLOSED, PLANNED)
+│   │   │   └── sprintConstants.js         # Estados canónicos de ciclo (ACTIVE, CLOSED, PLANNED)
 │   │   ├── entities/
-│   │   │   ├── Metric.js                  # Entidad inmutable para métricas y agregaciones
-│   │   │   ├── Portfolio.js               # Entidad de Squad/Proyecto y reglas de ordenamiento
-│   │   │   ├── Sprint.js                  # Entidad inmutable de Sprint por producto y sanitizadores
-│   │   │   └── User.js                    # Entidad de usuario, catálogo de avatares, roles y validaciones
+│   │   │   ├── Metric.js                  # Entidad inmutable para métricas
+│   │   │   ├── Portfolio.js               # Entidad de Squad/Proyecto (001-005) y reglas de ordenamiento
+│   │   │   ├── Sprint.js                  # Entidad de Sprint por producto y sanitizadores
+│   │   │   └── User.js                    # Entidad de integrante técnico, avatares DiceBear y normalización de nombres
 │   │   ├── recipes/
-│   │   │   └── CustomMetricRecipe.js      # Entidad inmutable y validador de recetas dinámicas y métricas fijadas
+│   │   │   └── CustomMetricRecipe.js      # Receta inmutable y validador de cruces dinámicos y métricas globales fijadas
 │   │   └── schema/
-│   │       ├── clickupSchemaConstants.js   # Esquema oficial de 42 columnas ClickUp, moda estadística de Sprint con soporte de rollovers y exclusión de Due Date (#11)
-│   │       ├── clickupStatusVocabulary.js  # Vocabulario canónico de 10 etapas de flujo (Backlog, Rechazado, Progreso, Pausado, Bloqueado, Review, PR Aprobado, Cola QA, En QA, Aprobado), alias O(1) y tipificación de tareas/épicas
-│   │       ├── dateResolutionPolicy.js     # Parser verbal ClickUp (ordinales, am/pm, offset), Date Done como salida de dev y nulidad estricta (null vs 0)
-│   │       └── taskHierarchy.js            # Diagnóstico de pertenencia al Sprint, jerarquía padre/subtarea, etiquetado no destructivo de incongruencias y clickupPath (Space ➔ Folder ➔ List)
+│   │       ├── clickupSchemaConstants.js   # Esquema de 42 columnas ClickUp, moda de Sprint, rollovers, exclusión de Due Date y App Web
+│   │       ├── clickupStatusVocabulary.js  # Escala oficial (PR Aprobado = 70%, Listo QA = 90%, Aprobado = 100%) y nomenclatura Agile
+│   │       ├── dateResolutionPolicy.js     # Limpieza de sufijos ordinales ClickUp, Date Done como salida de dev y cero Due Date
+│   │       ├── developerOrdering.js        # Ordenamiento determinista de carga operativa y alerta Sin responsable al pie
+│   │       └── taskHierarchy.js            # Jerarquía padre/subtarea, apoyo cruzado por Parent ID e incongruencias ClickUp
 │   │
-│   ├── application/            # CAPA 2: Casos de Uso y Motor Analítico (Orquestación)
+│   ├── application/            # CAPA 2: Casos de Uso, Calculadoras O(N) y Motor Recomendador
 │   │   ├── dynamic-builder/
-│   │   │   ├── DynamicMetricPipeline.js           # Pipeline O(N) de 4 etapas (FilterResolver, RowDerivation, MultiDimensionalGrouper, AggregationReducer)
-│   │   │   └── LocalMetricRecommendationEngine.js # Motor conversacional basado en datos CSV (Fase 1) con contrato asíncrono askAdvisor listo para IA (Fase 2)
+│   │   │   ├── DynamicMetricPipeline.js           # Pipeline O(N) de 4 etapas (Filter, RowDerivation, MultiDimGrouper, Reducer)
+│   │   │   └── LocalMetricRecommendationEngine.js # Asesor local basado en datos CSV (Pre-IA Fase 1) con interfaz async askAdvisor
 │   │   ├── metrics/
-│   │   │   ├── CoreAgileMetricsCalculatorPart1.js # Calculadora O(N) Parte 1 (ADV-01 Lead Time, ADV-02 Bugs, ADV-03 Impacto Ponderado, ADV-04 Fricción MR, ADV-09 Incongruencias ClickUp)
-│   │   │   ├── CoreAgileMetricsCalculatorPart2.js # Calculadora O(N) Parte 2 (ADV-05 Dependencias, ADV-06 Retrabajo, ADV-07 Brecha Post-Dev, ADV-08 Cola + Series Chart.js)
-│   │   │   └── MetricsEngineOrchestrator.js       # Orquestador de Sprint con segmentación oficial vs. incongruencias (KPI 09) y Resumen Ejecutivo Comparativo Multi-Sprint
+│   │   │   ├── CoreAgileMetricsCalculatorPart1.js # Calculadora O(N) Parte 1 (Avance, Tiempos, Bugs con Apoyo Cruzado, Fricción MR e Incongruencias)
+│   │   │   ├── CoreAgileMetricsCalculatorPart2.js # Calculadora O(N) Parte 2 (Dependencias, Retrabajo, Espera Post-Dev y Cola)
+│   │   │   ├── MetricsEngineOrchestrator.js       # Orquestador de los 7 KPIs Core V1, candados SIN_DATOS_CSV y Comparativa Multi-Sprint
+│   │   │   ├── bentoSprintAnalytics.js            # Analítica homologada Bento, consolidación padre/hijas de horas en App Web y URLs ClickUp
+│   │   │   └── developerWorkload.js               # Fuente única de reparto por dev sin duplicar Épicas contenedoras
 │   │   └── useCases/
-│   │       ├── getPortfolioDataUseCase.js   # Consulta de proyectos y KPIs
-│   │       ├── managePortfolioUseCases.js   # Mutaciones (creación, edición, D&D, borrado)
-│   │       └── metricUseCases.js            # Lógica de cálculo y exportación de métricas
+│   │       ├── getPortfolioDataUseCase.js         # Consulta de portafolio y KPIs
+│   │       ├── managePortfolioUseCases.js         # Mutaciones de portafolio y Drag & Drop
+│   │       └── metricUseCases.js                  # Utilidades de exportación de métricas
 │   │
-│   ├── infrastructure/         # CAPA 3: Adaptadores y Servicios Externos
+│   ├── infrastructure/         # CAPA 3: Adaptadores, Compresión LZW, Auditoría CSV y Web Worker
 │   │   ├── auth/
-│   │   │   └── FirebaseAuthAdapter.js       # Autenticación corporativa @epicapp.io, colección epic_users_registry y superadmin oculto
+│   │   │   └── FirebaseAuthAdapter.js       # Firebase Auth + epic_users_registry + invocación a deleteCorporateAuthUser
 │   │   ├── compression/
-│   │   │   └── PayloadCompressionService.js # Compresión LZW extrema Base64 (Firestore) y UTF-16 (LocalCache) con telemetría
+│   │   │   └── PayloadCompressionService.js # Compresión ~88% lz-string Base64 (Firestore) y UTF-16 (LocalCache 0ms)
 │   │   ├── csv/
-│   │   │   ├── CsvIngestionAdapter.js       # Ingesta tipada PapaParse, sanitización de corchetes, enlaces a ClickUp (Workspace 90131576816), poda de Due Date y conciliación Viernes a Viernes
-│   │   │   ├── csvIngestionValidator.js     # Validador de formatos CSV (Todas las columnas vs Solo Visibles), auditoría de ocupación de 15 campos operativos e inventario canónico
-│   │   │   ├── DynamicSchemaProfiler.js     # Perfilador O(N*M) de esquema dinámico y agrupación visual de campos
-│   │   │   └── csvAdapter.js                # Parser/Serializador CSV legado
+│   │   │   ├── CsvIngestionAdapter.js       # Ingesta PapaParse, paridad Visibles vs Todas, poda de Due Date y conciliación Viernes a Viernes
+│   │   │   ├── csvIngestionValidator.js     # Matriz de auditoría de 15 campos clave, estados WITH_DATA/EMPTY/MISSING y anomalías
+│   │   │   ├── DynamicSchemaProfiler.js     # Perfilador O(N*M), columnAvailability (SIN_DATOS_CSV) y groupedFieldsForUi
+│   │   │   └── csvAdapter.js                # Serializador auxiliar CSV
 │   │   ├── firebase/
-│   │   │   ├── config.js                    # Inicialización del SDK de Firebase (Firestore & Auth)
-│   │   │   └── FirestorePortfolioRepository.js # Repositorio Firestore unificado (squads, areas, users, roles)
-│   │   ├── repositories/
-│   │   │   └── metricRepository.js          # Repositorio de métricas
+│   │   │   ├── config.js                    # Configuración centralizada del SDK de Firebase
+│   │   │   └── FirestorePortfolioRepository.js # Repositorio unificado Cloud Firestore
 │   │   ├── storage/
-│   │   │   └── clientSessionHygiene.js      # Limpieza automática de localStorage/sessionStorage por huella de entorno y cierre forzado
+│   │   │   ├── cacheVersion.js              # Versionado e invalidación selectiva de cachés derivadas
+│   │   │   └── clientSessionHygiene.js      # Higiene automática de sesión al cerrar o cambiar entorno
 │   │   └── workers/
-│   │       ├── MetricsEngine.worker.js      # Web Worker dedicado con Comlink expose (CSV, conciliación viernes a viernes, 9 KPIs, comparador y asesor)
-│   │       └── MetricsWorkerClient.js       # Cliente Singleton con Comlink wrap y sanitización Structured Clone (getMetricsWorker)
+│   │       ├── MetricsEngine.worker.js      # Web Worker con Comlink.expose (ingesta, conciliación viernes, recetas, multi-sprint y asesor)
+│   │       └── MetricsWorkerClient.js       # Singleton Comlink.wrap con clonación estructurada segura
 │   │
-│   ├── state/                  # CAPA DE ESTADO BLINDADO: Pinia con shallowRef() + LRUCache(50)
-│   │   ├── lruCacheHelper.js         # Caché LRU O(1) de hasta 50 entradas para memoización instantánea
-│   │   ├── useSchemaCatalogStore.js  # Estado de prunedRows (con diagnóstico), schemaCatalog, groupedFieldsForUi e ingesta/conciliación semanal CSV
-│   │   ├── useDynamicMetricsStore.js # Estado de los 9 KPIs reales, recetas fijas globales, comparador Multi-Sprint y Chat Recomendador
-│   │   └── useAuthStore.js           # Sesión corporativa @epicapp.io, SuperAdmin silencioso y gestión administrativa de usuarios
+│   ├── state/                  # CAPA 4: Estado Reactivo Blindado (Pinia + shallowRef + LRUCache)
+│   │   ├── lruCacheHelper.js         # Caché LRU O(1) (maxEntries = 50)
+│   │   ├── useSchemaCatalogStore.js  # shallowRef para prunedRows, schemaCatalog, groupedFieldsForUi, columnAvailability e incongruentTasks
+│   │   ├── useDynamicMetricsStore.js # shallowRef para coreKpisResult (7 KPIs), recetas globales, Multi-Sprint y askAdvisor
+│   │   └── useAuthStore.js           # Sesión corporativa @epicapp.io, SuperAdmin silencioso y gobernanza por PIN
 │   │
-│   ├── presentation/           # CAPA 4: Interfaz de Usuario y Estado Visual
+│   ├── presentation/           # CAPA 5: Vistas, Bento Grid, Modales Auditables y Componentes UI
 │   │   ├── router/
-│   │   │   └── index.js        # Enrutador Vue Router en 3 niveles (Portafolio, Sprints, Métricas)
+│   │   │   └── index.js        # Enrutador SPA con guard de autenticación corporativa
 │   │   ├── stores/
-│   │   │   ├── portfolioStore.js  # Store de Pinia para portafolio corporativo (`squads`)
-│   │   │   ├── areasStore.js      # Store de Pinia para células técnicas (`areas` + LocalStorage)
-│   │   │   ├── usersStore.js      # Store de Pinia para personal técnico (`users` y `user_roles`)
-│   │   │   ├── sprintsStore.js    # Store de Pinia para sprints reactivos por producto
-│   │   │   └── metricsStore.js    # Store de Pinia para métricas locales
+│   │   │   ├── portfolioStore.js  # Portafolio corporativo (`squads`)
+│   │   │   ├── areasStore.js      # Células técnicas (`areas`)
+│   │   │   ├── usersStore.js      # Integrantes técnicos y sincronización automática desde CSV
+│   │   │   ├── sprintsStore.js    # Sprints por producto con re-hidratación instantánea UTF-16 / Base64
+│   │   │   └── metricsStore.js    # Preferencias locales auxiliares
+│   │   ├── utils/
+│   │   │   └── systemFlush.js     # Refresco en caliente de cachés derivadas sin pérdida de datos
 │   │   ├── components/
-│   │   │   ├── sprints/                       # Subcomponentes modulares de Rendimiento y Trazabilidad (Nivel 3)
-│   │   │   │   ├── SprintChartsDropdownSection.vue    # Panel ejecutivo de 5 gráficas globales SVG (Dona general con pop-out, carga dev en paralelo, complejidad, calidad/bugs y cierre vs épicas contenedoras)
-│   │   │   │   ├── SprintDeveloperCardsSection.vue    # Fichas dinámicas por dev con bloque colapsable de tareas inconclusas fuera de sprint
-│   │   │   │   └── SprintTraceabilityTableSection.vue # Grilla de 11 columnas con píldoras de higiene (todas, oficiales, incongruencias) y ruta ClickUp
-│   │   │   ├── AreaAlertModal.vue             # Modal unificado de avisos, advertencias y confirmaciones
-│   │   │   ├── AreaModal.vue                  # Modal de configuración de células técnicas
-│   │   │   ├── AreaTeamModal.vue              # Modal interactivo de detalle de equipo y personal asignado a la célula
-│   │   │   ├── BaseProtectionConfirmModal.vue # Modal de blindaje y PIN para proteger/desproteger proyectos base
-│   │   │   ├── EnvironmentSafetyBadge.vue     # Badge discreto de entorno (DEV / STAGING) en esquina superior derecha alineado a la separación
-│   │   │   ├── NeonTransitionSpinner.vue      # Spinner de transición bicolor limpio ultrarrápido (400ms) con marca de agua EPIC
-│   │   │   ├── PortfolioModal.vue             # Modal de creación y configuración de proyectos (ID, descripción, estado)
-│   │   │   ├── ProjectStatusConfirmModal.vue  # Modal de confirmación y PIN para pausar o reactivar proyectos
-│   │   │   ├── RegisteredUsersView.vue        # Padrón corporativo @epicapp.io protegido con PIN (bloqueo, reseteo y borrado definitivo)
-│   │   │   ├── RestrictedActionModal.vue      # Modal de seguridad para acciones críticas con PIN de admin
-│   │   │   ├── Sidebar.vue                    # Barra lateral responsiva con colapso, sesión activa e ítem "Usuarios Registrados"
-│   │   │   ├── SprintModal.vue                # Modal de creación/edición de Sprints con validador pre-ingesta CSV panorámico, matriz de 15 campos y acción directa
-│   │   │   └── SprintParityLabModal.vue       # Modal panorámico en ventana dividida (50%/50%) para auditoría de paridad A/B, acordeones colapsables y exportación .md
+│   │   │   ├── sprints/
+│   │   │   │   ├── SprintBentoKpiDashboard.vue        # Bento Grid "2 en 1" de los 7 KPIs reales, Glow SVG y modales auditables z-[9999]
+│   │   │   │   ├── SprintDynamicMetricsBuilderTab.vue # Pestaña 2 integrada (Asistente Recomendador + Constructor Dinámico)
+│   │   │   │   ├── SprintDeveloperCardsSection.vue    # Acordeón 1: Fichas y modales por desarrollador con horas exclusivas en App Web
+│   │   │   │   ├── SprintTraceabilityTableSection.vue # Acordeón 2: Tabla de historias ClickUp con % oficial y enlace directo
+│   │   │   │   ├── SprintIngestionAuditSection.vue    # Banner y modal de Auditoría de Campos e Inconsistencias del CSV
+│   │   │   │   └── CsvAuditMatrixView.vue             # Matriz visual de ocupación de 15 campos clave y 42 columnas canónicas
+│   │   │   ├── DynamicCrossMetricBuilder.vue    # Constructor multidimensional con campos agrupados por tipo y fijación global
+│   │   │   ├── MetricAdvisorChatModal.vue       # Chat Recomendador basado en datos CSV (Pre-IA Fase 1) con chips rápidos
+│   │   │   ├── MultiSprintComparisonModal.vue   # Comparador ejecutivo de 2+ Sprints (SOLO métricas, Δ% y gráficas)
+│   │   │   ├── RegisteredUsersView.vue          # Padrón @epicapp.io protegido con PIN (oculta siempre a admin@epicapp.io)
+│   │   │   ├── Sidebar.vue                      # Navegación lateral oscura con acceso inferior 'Usuarios Registrados' con PIN
+│   │   │   ├── SprintModal.vue                  # Creación/edición de Sprint con autodetección de título/fechas y pre-ingesta CSV
+│   │   │   ├── SprintParityLabModal.vue         # Laboratorio de paridad A/B (Solo Visibles vs Todas las Columnas)
+│   │   │   ├── EnvironmentSafetyBadge.vue       # Badge discreto ENTORNO: DEV / STAGING sin colisión con modales z-[9999]
+│   │   │   ├── FirestoreMaintenanceModal.vue    # Mantenimiento y compactación segura Dry-Run de Firestore
+│   │   │   ├── AreaModal.vue / AreaTeamModal.vue / AreaAlertModal.vue
+│   │   │   ├── PortfolioModal.vue / BaseProtectionConfirmModal.vue / ProjectStatusConfirmModal.vue
+│   │   │   ├── RestrictedActionModal.vue        # Verificación de PIN administrativo
+│   │   │   └── NeonTransitionSpinner.vue        # Spinner de transición corporativo bicolor (#BEF264 / #22D3EE)
 │   │   └── views/
-│   │       ├── CorporateAuthView.vue  # Vista raíz ('/') de Login, Registro (@epicapp.io fijo + checklist verde) y Recuperar Contraseña
-│   │       ├── DashboardView.vue      # Nivel 1: Tablero principal de portafolio y áreas de ingeniería
-│   │       ├── UsersView.vue          # Panel de gestión de usuarios, avatares, roles y asignación
-│   │       ├── ProductSprintsView.vue # Nivel 2: Gestión de Sprints por producto con estado CSV hidratado y botón 'Ir al Sprint'
-│   │       └── SprintMetricsView.vue  # Nivel 3: Dashboard de 9 KPIs en 3 bloques colapsados por defecto, lectura fiel de bugs locales, D&D, caja de incongruencias y corte viernes
+│   │       ├── CorporateAuthView.vue  # Login tradicional, Registro @epicapp.io y Recuperación (con entrada invisible de SuperAdmin)
+│   │       ├── DashboardView.vue      # Nivel 1: Portafolio de proyectos y células técnicas
+│   │       ├── UsersView.vue          # Gestión de personal técnico, roles y avatares
+│   │       ├── ProductSprintsView.vue # Nivel 2: Sprints por producto con selección múltiple (2+) para comparar
+│   │       └── SprintMetricsView.vue  # Nivel 3: Dashboard Bento Grid "2 en 1", Pestaña 2 Constructor, Corte Viernes e Incongruencias
 │   │
 │   ├── utils/
-│   │   └── sprintParityComparator.js # Motor puro en memoria de solo lectura para auditoría y cruce de paridad A/B en ventana dividida
+│   │   └── sprintParityComparator.js  # Comparador puro de paridad A/B entre exportaciones CSV
 │   ├── constants/
-│   │   └── accentConstants.js  # Paleta de colores neón y catálogo de íconos técnicos Lucide
-│   ├── assets/                 # Logotipos corporativos optimizados (PNG transparente)
-│   ├── App.vue                 # Componente raíz de montaje
-│   ├── main.js                 # Punto de entrada de la aplicación
-│   └── style.css               # Estilos globales y utilidades de Tailwind CSS v4
+│   │   └── accentConstants.js         # Paleta ejecutiva sin tonos morados e iconografía Lucide
+│   ├── assets/                        # Logotipos institucionales EPIC
+│   ├── App.vue                        # Raíz de montaje SPA
+│   ├── main.js                        # Bootstrap Vue 3 + Pinia + Router + Higiene de caché
+│   └── style.css                      # Variables globales y Tailwind CSS v4
 │
 ├── scripts/
-│   └── purge-production-data.mjs # Script seguro (--dry-run / --execute) de limpieza de datos fake preservando catálogos base
-├── .env                        # Variables de entorno locales (credenciales de Firebase)
-├── firebase.json               # Configuración de despliegue y rewrites SPA en Firebase Hosting
-├── package.json                # Definición de dependencias y scripts de ejecución
-└── vite.config.js              # Configuración de plugins de Vite
+│   ├── firestoreCleanup.mjs           # Auditoría y compactación segura de documentos Firestore
+│   └── purge-production-data.mjs      # Limpieza controlada (--dry-run / --execute)
+├── .env                               # Credenciales de entorno Firebase
+├── firebase.json                      # Reglas de despliegue SPA en Firebase Hosting
+├── package.json                       # Manifiesto oficial v 1.0.0
+└── vite.config.js                     # Configuración de Vite con optimizeDeps determinista
 ```
 
 ---
@@ -255,69 +270,48 @@ sistema-de-metricas/
       - Cada tarjeta de sprint es arrastrable (`draggable="true"`) mediante el tirador `GripVertical`.
       - Efecto visual de arrastre: opacidad atenuada en la tarjeta en movimiento y marco iluminado `ring-2 ring-[#00E5FF] shadow-[0_0_30px_rgba(0,229,255,0.4)]` sobre la posición destino.
       - El nuevo orden se persiste atómicamente mediante `sprintsStore.reorderSprints` tanto en `localStorage` como en Cloud Firestore con su campo `sortIndex`.
+    - **Selección Múltiple (`2+` Sprints) y Comparador Ejecutivo (`MultiSprintComparisonModal.vue`)**:
+      - Cada tarjeta de Sprint incluye el selector interactivo **`Seleccionar para comparar`**.
+      - Al marcar **2 o más Sprints**, se activa la barra comparativa con el botón **`Comparar Sprints (N)`** que abre [`MultiSprintComparisonModal.vue`](file:///src/presentation/components/MultiSprintComparisonModal.vue).
+      - Renderiza comparativa ejecutiva lado a lado de los 7 KPIs reales y métricas globales fijadas con variaciones porcentuales ($\Delta\%$), gráficas `Barras | Área | Torta` y botón `'Analizar Sprints Seleccionados'` (**regla inquebrantable: cero listas de tareas**).
     - **Tarjetas Ejecutivas de Sprint Limpias y Despejadas**:
-      - Se eliminaron las 3 cajas intermedias de métricas preliminares (`TAREAS CSV`, `BUGS QA`, `VALOR LIMPIO`) y la etiqueta accesoria `● CSV HIDRATADO (N)` para evitar redundancia y mantener una interfaz completamente despejada. La tarjeta ofrece ahora máxima amplitud visual para el nombre del sprint, descripción/objetivo, fechas y badges de estado homologados.
-      - **Distribución Ejecutiva Optimizada**: Arquitectura de 2 bloques limpios (`flex flex-col lg:flex-row items-center justify-between gap-6 lg:gap-8`), con la información completa a la izquierda (`flex-1`) y los botones de acción directos a la derecha (`w-[220px]` con `Ir al Sprint` y `Configurar Sprint`).
+      - Máxima amplitud visual para el nombre del sprint, rango de fechas autodetectado, badge del modo de exportación CSV (`SOLO COLUMNAS VISIBLES` vs `TODAS LAS COLUMNAS`) y botones directos `Ir al Sprint` y `Configurar Sprint`.
     - **Paginación Homologada a la Pantalla 3**:
-      - Pie de paginación numérico con indicador `Mostrando X-Y de Z sprints`.
-      - Botonera `← Anterior`, números de página con estado activo en cian `#00E5FF` con shadow neón y `Siguiente →`.
-      - Selector de densidad de visualización: `Sprints por página: [5, 10, 20]`.
+      - Pie de paginación numérico con indicador `Mostrando X-Y de Z sprints`, botonera `← Anterior` / `Siguiente →` y selector `Sprints por página: [5, 10, 20]`.
     - **Control Condicional de Botones de Creación (UX Exclusiva)**:
-      - Si `sprints.length === 0`: Oculta el botón superior derecho `+ Nuevo Sprint` y muestra únicamente el Empty State central con el botón `+ Crear Sprint`.
-      - Si `sprints.length > 0`: Oculta el Empty State central y muestra únicamente el botón `+ Nuevo Sprint` arriba a la derecha.
-    - **Efectos de Resplandor Neón (Glow) Generalizados**:
-      - Botones primarios (`+ Nuevo Sprint`, `+ Crear Sprint`, `Ir al Sprint`): Halo verde neón con transición a cian en hover.
-      - Botones secundarios (`Ir al Sprint (Histórico)`, `Configurar Sprint`): Halo holográfico cian en hover.
-      - Pestañas y paginador: Resplandor neón dinámico en elementos seleccionados.
+      - Si `sprints.length === 0`: Muestra únicamente el Empty State central con el botón `+ Crear Sprint`.
+      - Si `sprints.length > 0`: Muestra únicamente el botón `+ Nuevo Sprint` arriba a la derecha.
 - **Modal Dinámico de Sprints con Dropzone CSV Integrada ([`SprintModal.vue`](file:///src/presentation/components/SprintModal.vue))**:
-  - **Dropzone CSV de ClickUp y Extracción Automática de Título y Fechas**: Cabecera depurada (sin leyendas accesorias ni badge de LZW, conservando los badges dinámicos de `tareas listas`, `% avance` y `columnas dinámicas`). Al procesar el CSV, extrae el string exacto de la columna `'Sprints'` (#26) (ej. `[Sprint 9 - Backend (19/10-6/11)]`), separa mediante expresión regular el **Nombre Base**, **Fecha de Inicio** y **Fecha de Cierre**, autocompleta el input del nombre como `"[Nombre Base] ([FechaInicio] al [FechaFin])"` y asigna directamente los Date Pickers (`FECHA INICIO` y `FECHA CIERRE`) convirtiendo las fechas con el año actual en objetos `Date` válidos.
-  - **Autocompletado de Respaldo por Nombre de Archivo CSV**: Cuando el dataset procesado carece de la columna `#26` (`Sprints`) o viene vacía, el sistema activa la función de fallback `buildFallbackSprintName(fileName, portfolioName)`. Esta remueve automáticamente el prefijo de marca de tiempo ISO exportado por ClickUp (`YYYY-MM-DDTHH_MM_SS.sssZ`) y la extensión `.csv` (ej. `2026-11-14T14_15_39.113Z Epic - Desarrollo De...csv` ➔ `Epic - Desarrollo De...`), rellenando de inmediato el campo de nombre del sprint, manteniéndolo 100% editable por el usuario y habilitando al instante el botón de navegación.
-  - **Navegación Directa Pre-Hidratada (`Ir al Sprint →`)**: Cuando el CSV ha sido procesado en el formulario, habilita el CTA primario **`Ir al Sprint →`** (junto a **`Crear y Quedar Aquí`**) que guarda el Sprint y abre de inmediato [`SprintMetricsView.vue`](file:///src/presentation/views/SprintMetricsView.vue) ya hidratado a `0ms`.
-  - Formulario Dark Glassmorphism con selector de fechas nativo (`<input type="date">` con `[color-scheme:dark]`).
-  - Selector de "Estado del Ciclo" con 3 estados homologados: `En Planificación` (ámbar), `En curso (Activo)` (verde lima) y `Cerrado` (rojo coral con resplandor neón `shadow-[0_0_15px_rgba(244,63,94,0.3)]`).
-  - Validación estricta que prohíbe crear sprints con fechas pasadas (`startDate >= hoy`), control anti-duplicados por nombre en tiempo real y limpieza automática de borradores (`clearSchemaContext`) si el modal se cancela sin guardar.
-  - Cálculo automático de duración en días y semanas (`calculatedDurationDays` y `calculatedDurationText`).
+  - **Dropzone CSV de ClickUp, Autodetección de Título/Fechas y Pre-Ingesta**: Extrae el nombre y rango del ciclo desde la columna `'Sprints'` (o fallback limpio por nombre de archivo), audita los 15 campos clave y abre la vista hidratada en `0ms` al confirmar.
   - Eliminación protegida mediante PIN maestro de Administrador (`123456`) a través de `RestrictedActionModal.vue`.
-- **Purga Total de Datos Demo y Cero Cableados**:
-  - Eliminado el banner amarillo de construcción en Pantalla 2 para ganar amplitud visual.
-  - Sprints de prueba cableados eliminados: el sistema solo muestra los ciclos creados por el usuario.
 
 #### [`views/SprintMetricsView.vue`](file:///src/presentation/views/SprintMetricsView.vue)
-- **Función**: Vista de Nivel 3 de navegación que presenta el Dashboard de Rendimiento y Salud de Sprint de alta fidelidad visual (`/proyecto/:productId/sprints/:sprintId`), hidratado en tiempo real por el motor analítico del Web Worker cuando el Sprint cuenta con CSV real de ClickUp.
-- **Características Clave**:
-  - **Hidratación Instantánea (`0ms`) y Descompresión Automática desde Firestore**: Al abrir un Sprint creado desde `SprintModal.vue` (`'Ir al Sprint'`) activa inmediatamente su dataset en memoria (`activateSprintDataset`), y en recargas o sesiones remotas descomprime automáticamente `compressedDatasetBase64` desde Firestore re-ejecutando el pipeline en el Web Worker.
-  - **Botón `"🔄 Actualizar CSV (Corte Semanal / Viernes)"` y Conciliación por `'Task ID'`**: Al subir el CSV del viernes siguiente en el mismo Sprint, invoca `useSchemaCatalogStore.updateActiveSprintCsvMidSprint(sprintId, rawCsvText)`, concilia las tareas previas contra las nuevas por `'Task ID'` (#13), actualiza sus nuevos estados, incorpora tareas/columnas nuevas, recalcula los 9 KPIs + gráficos inferiores, sincroniza el snapshot comprimido en Firestore y despliega el banner ejecutivo: *"Corte actualizado: X tareas cambiaron de estado y Y tareas/columnas nuevas fueron incorporadas"*.
-  - **Doble Spinner Bicolor Ultrarrápido de 400ms con Logo Gigante**: Despliega la transición corporativa con el texto dinámico *"Cargando Dashboard de KPIs del Sprint..."* sobre la marca de agua ampliada de EPIC a 400ms para una navegación instantánea, fluida y sin fricciones.
-  - **Migas de Pan en 3 Niveles con Tags y Separador `/`**: Enlaces estructurados en etiquetas individuales (`Portafolio / [Proyecto] / [Nombre Real del Sprint o Columna #26]`) con hover glow cian en cada nivel y truncamiento responsivo.
-  - **Ocultación Automática del Banner "DATA DEMO"**: Cuando el Sprint posee CSV real hidratado (`hasRealSprintCsv`), el aviso `DATA DEMO` se oculta automáticamente dando paso a la telemetría real del ciclo.
-  - **Cabecera Depurada con Botones Estandarizados**: Título *"Dashboard de Rendimiento y Salud de Sprint"*, badge del ciclo activo con resplandor neón pulsante, botón primario **`🔄 Actualizar CSV (Corte Semanal / Viernes)`** (o **`📥 Cargar CSV Inicial del Sprint`** si el ciclo estaba vacío) y controles de modo demo únicamente cuando el Sprint aún no posee CSV real.
-  - **Subcomponentes Inferiores Conectados en Vivo al CSV Real**: [`SprintChartsDropdownSection.vue`](file:///src/presentation/components/sprints/SprintChartsDropdownSection.vue) (panel ejecutivo de 5 gráficas globales SVG nativas: Panorama General pop-out, Carga Dev en paralelo, Complejidad, Calidad/Bugs y Avance vs Épicas Contenedoras; con selector de modo Pipeline de ingeniería vs Matriz de cruce), [`SprintDeveloperCardsSection.vue`](file:///src/presentation/components/sprints/SprintDeveloperCardsSection.vue) (fichas por dev con bloque colapsable `⚠️ X Inconclusas / Fuera de Sprint` y ruta `Folder ➔ List`) y [`SprintTraceabilityTableSection.vue`](file:///src/presentation/components/sprints/SprintTraceabilityTableSection.vue) (grilla con 11 columnas, enlaces directos ClickUp con workspace corporativo `90131576816`, píldoras de filtro rápido de higiene y columna `HIGIENE / RUTA CLICKUP`).
-  - **Regla Estricta de Carga Limpia (Todas las Cajas Colapsadas por Defecto)**:
-    Al ingresar al dashboard, los 3 bloques principales de KPIs, los 3 desplegables complementarios (Gráficos, Desarrolladores y Trazabilidad) y la caja de incongruencias inician obligatoriamente **plegados y colapsados** (`ref(false)`). El usuario despliega únicamente la sección de su interés con un clic, eliminando sobrecarga visual y garantizando navegación ágil.
-  - **Arquitectura Ejecutiva de 9 Bloques de KPIs en 3 Grupos Temáticos con Colapsadores y Drag & Drop**:
-    Los 9 KPIs están estructurados en 3 bloques temáticos de 3 KPIs cada uno, donde cada bloque posee un cabezal colapsable con chevron animado (`rotate-180`) y badge de bloque:
-    - **Bloque 1 • Velocidad, Calidad y Avance de Historias (KPIs 01 - 03)**:
-      1. **KPI 01 • TIEMPO DE CICLO › Tiempo Real de Construcción**: Duración real de construcción según dificultad (4,2 días prom., Meta: < 4,5d, Semáforo: `● EN META`). Desglose por dificultad en 4 cajas amplias (Baja, Media, Alta, Crítica).
-      2. **KPI 02 • CALIDAD Y ESTABILIDAD › Volumen y Corrección de Errores**: Volumen de incidencias activas vs. velocidad de corrección (48 bugs totales, 69% resueltos, MTTR 1,2d, SLA MTTR: < 1,5d, Semáforo: `▲ ATENCIÓN`). Tasa por desarrollador y desglose interactivo por versión de app.
-      3. **KPI 03 • EFICIENCIA PONDERADA › Rendimiento de Entrega vs. Calidad**: Historias entregadas frente a errores ponderados por complejidad (94,2% de ratio ponderado, Meta: > 90%, Semáforo: `● ÓPTIMO`). 42 puntos de valor entregados sin retrabajo crítico.
-    - **Bloque 2 • Flujo Técnico, Plataformas y Rechazos QA (KPIs 04 - 06)**:
-      4. **KPI 04 • FLUJO DE MERGE REQUESTS › Fricción en Revisiones de Código**: Tiempo de espera y tasa de rechazo en revisiones de código (18,4 h retención, 14% rechazo, SLA: < 24h, Semáforo: `▲ FRICCIÓN`). Estado de tickets en revisión técnica y aprobados por revisor.
-      5. **KPI 05 • DEPENDENCIAS › Bloqueos por Dependencias de Plataforma**: Capacidad del sprint consumida por dependencias entre plataformas técnicas (28% del sprint, Meta: < 30%, Semáforo: `● CONTROLADO`). Distribución limpia sin morados en cuadrícula 2x2: `#ios`, `#android`, `#qa` y `#sae`.
-      6. **KPI 06 • CONTROL DE RETRABAJO › Tasa de Retrabajo en Pruebas QA**: Proporción de tickets devueltos por fallos técnicos o funcionales detectados en pruebas (12,5% tasa de rechazo, Tolerancia: < 15%, Semáforo: `● ÓPTIMO`). Desglose por complejidad.
-    - **Bloque 3 • Carga de Validación, Tiempos de Espera e Higiene de Datos (KPIs 07 - 09)**:
-      7. **KPI 07 • VELOCIDAD DE CERTIFICACIÓN › Tiempo Muerto Post-Desarrollo**: Días promedio que un ticket espera entre el fin de código y la aprobación final en QA/MR (+2,8 días desfase promedio, Meta: < 3,0d, Semáforo: `▲ ATENCIÓN`). Pipeline lineal en 3 etapas: Revisión Técnica, PR Aprobado y Pruebas QA.
-      8. **KPI 08 • LATENCIA EN BACKLOG › Tiempo de Espera en el Backlog**: Días promedio que un ticket espera en el backlog antes de que un desarrollador inicie su construcción (3,4 días espera, SLA: < 4,0d, Semáforo: `● EN TIEMPO`). Clasificación por prioridad ClickUp (Urgente, Alta, Normal, Sin Prioridad).
-      9. **KPI 09 • HIGIENE Y CONTROL CLICKUP › Data Inconclusa / Incongruencias ClickUp**: Total de tareas fuera del alcance oficial del Sprint y porcentaje sobre el total del archivo CSV. Semáforo ámbar (`#F59E0B`) / coral (`#EF4444`) con 4 sub-cajas clickeables con modal interactivo: **Sin Sprint Asignado**, **Subtareas Huérfanas** (sin padre en sprint), **De Otro Sprint** y **Archivadas en ClickUp**.
-  - **Caja Colapsable y Arrastrable "Detalle de Incongruencias del Sprint (Para corrección en ClickUp)"**:
-    Panel dedicado visible cuando se detectan incongruencias en el CSV exportado, mostrando una tabla interactiva con `Task ID` (enlace ClickUp), `Nombre de Tarea`, `Asignado`, `Causa de Incongruencia` (badge ámbar), `Ruta en ClickUp` (`Space ➔ Folder ➔ List`) y botón de acción directa `Corregir` para subsanar el ticket en la plataforma de origen.
-  - **Colapsadores Individuales de Tarjeta (Modo Compacto)**:
-    Cada una de las 9 tarjetas de KPI dispone de su propio botón colapsador (`ChevronDown`) para plegar la vista en una franja horizontal compacta que muestra únicamente el título y el guarismo clave, reduciendo drásticamente el espacio vertical cuando el usuario desea inspeccionar métricas puntuales.
-  - **Botón Estándar de Drag & Drop con Auto-Scroll Vertical (`GripVertical` `⠿`)**:
-    Presente en cada tarjeta y en la caja de incongruencias, permitiendo reordenar dinámicamente tanto las cajas como los KPIs con desplazamiento vertical automático y persistencia en `localStorage` (`epic_sprint_kpi_order_v1`).
-  - **Regla Estricta de Diseño Cromático (0% Morados / Violetas)**:
-    Paleta corporativa ejecutiva basada rigurosamente en Verde Lima (`#BBF900`), Cian neón (`#00E5FF`), Azul (`#0EA5E9`), Verde esmeralda (`#10B981`), Ámbar (`#F59E0B`), Coral/Rojo (`#EF4444`) y fondos oscuros (`#111319`, `#161a23`).
-  - **Jerarquía Tipográfica y Estética Reforzada en Títulos de Métricas**: Títulos principales ampliados y destacados (`text-xl sm:text-2xl font-black text-white tracking-tight leading-snug drop-shadow-sm`) con guarismos gigantes (`text-5xl font-black`) para una lectura clara e inmediata en menos de 2 segundos.
-  - **Integración con Sidebar Oficial**: Renderiza el panel operativo utilizando el componente `Sidebar.vue` corporativo.
+- **Función**: Vista de Nivel 3 (`/proyecto/:productId/sprints/:sprintId`) que conecta el **Bento Grid "2 en 1"** directamente al motor limpio (`useDynamicMetricsStore` y `useSchemaCatalogStore`) sin cálculos locales duplicados.
+- **Características Clave (Arquitectura VERSIÓN 1)**:
+  - **Banner Superior Intacto `"Auditoría de Campos e Inconsistencias del CSV"` (`SprintIngestionAuditSection.vue`)**: Exhibe si el corte corresponde a `SOLO COLUMNAS VISIBLES` o `TODAS LAS COLUMNAS` y despliega la matriz completa de 15 campos clave + anomalías.
+  - **Botón `"🔄 Actualizar CSV (Corte Semanal / Viernes)"` y Conciliación No Destructiva por `'Task ID'`**: Al cargar el CSV de un viernes posterior sobre el mismo Sprint, ejecuta `reconcileWeeklyCsvUpdate` en el Web Worker, preserva metadatos previos, recalcula los 7 KPIs y despliega el aviso ejecutivo: *`'Corte actualizado: X tareas cambiaron de estado, Y tareas nuevas agregadas (metadatos previos preservados)'`*.
+  - **Navegación en 2 Pestañas de Módulo**:
+    1. **Pestaña Principal — `'Panel de Rendimiento y Salud (Bento 7 KPIs)'` (`SprintBentoKpiDashboard.vue`, abre siempre en Panel Completo)**:
+       - **Fila Superior (4 cajas)**:
+         - `KPI 01` **Avance General**: `%` ponderado oficial (`PR Aprobado = 70%`, `Listo para QA = 90%`, `Aprobado = 100%`), mediana, desviación estándar y activas/total.
+         - `KPI 02` **Listo para Entregar**: `%` y cantidad de entregables aprobados + en QA/PR.
+         - `KPI 03` **Tiempos de Espera (Días)**: Protegido con candado `mrCoverageStatus === 'SIN_DATOS_CSV'` mostrando badge ámbar/gris **`'MR sin datos'`** (jamás `'MR al 100%'` en columnas vacías).
+         - `KPI 04` **Frenos y Urgencias** (o **`'Horas Invertidas'`** exclusivamente en `App Web`).
+       - **Cuerpo Principal sin huecos vacíos (8 cols + 4 cols al 100% de altura)**:
+         - Izquierda (`8 cols`): `KPI 02` **Estado del Trabajo** (`Barras | Área | Torta` + checkboxes de los 9 estados reales de ClickUp) + `KPI 05` **¿En qué se trabaja?** (4 píldoras `Historia de Usuario`, `Épica / Hito`, `Tarea Técnica`, `Bug / Error` con `Cant. (%)`).
+         - Derecha (`4 cols` estirada al 100%): `KPI 06` **Ritmo por Persona** (horas visibles únicamente en `App Web` y alerta `'Sin responsable'` al pie).
+       - **Fila Inferior (6 cols + 6 cols)**:
+         - Izquierda (`6 cols`): `KPI 03` **Espera y Dificultad** (barras horizontales con Glow; si `complexityDataMissing === true`, muestra **`'Complejidad no cargada en ClickUp'`** en lugar de una dona gris vacía).
+         - Derecha (`6 cols`): `KPI 07` **Errores y Quién los Resuelve** (abiertos vs resueltos, responsable asignado, módulo/tarea padre e insignia **`🤝 Apoyo cruzado`** cuando `Parent ID` pertenece a otro desarrollador).
+       - **Gráficas con Glow SVG y Sombreado de Filtros**: Curvas suaves con `<feGaussianBlur>`, degradado vertical (`35%` a `0%`), 4 temas libres de morados (`Cyber Neón`, `Menta Limón`, `Sunset Fuego`, `Ice Oceano`) y leyendas interactivas (`100%` serie activa / `25%` resto).
+    2. **Pestaña Secundaria — `'Creación de Nuevas Métricas (Cruces ClickUp)'` (`SprintDynamicMetricsBuilderTab.vue`)**:
+       - Integra **`DynamicCrossMetricBuilder.vue`** (campos separados por grupo `groupedFieldsForUi`: Fecha, Estado y Categoría, Numéricos y Tiempo ocultando horas fuera de `App Web`, Usuarios, Etiquetas/Squads y Campos Nuevos; botones `'+ Crear y Pintar en el Sprint'` y `'Fijar como Métrica Global'` con selector `Barras | Área | Torta`) y **`MetricAdvisorChatModal.vue`** (`'Asistente de Métricas: ¿Qué puedo medir?'` conectado a `askLocalMetricAdvisor` con chips rápidos).
+  - **Modales Auditables Blindados (`z-[9999]`, `max-w-6xl w-[95vw]`)**:
+    - El badge `ENTORNO: DEV / STAGING` jamás tapa el botón `X` de cierre y la última columna `CLICKUP` (`Abrir ↗`) nunca se corta a la derecha (`min-w-[860px]`).
+    - Inicializan siempre en `selectedStatus = 'ALL'` (`Todos los estados (N)`) y `selectedType = 'ALL'` (`Todos los tipos`) usando `.toLowerCase().trim()`, con pre-filtro removible con 1 clic cuando se ingresa desde un estado o sub-métrica puntual y píldora cian `'Horas invertidas: Xh Ym'` activa solo en `App Web`.
+  - **Bloque Destacado de Incongruencias ClickUp + 2 Acordeones Operativos Inferiores**:
+    - Bloque ámbar/coral **`'Incongruencias / Tareas de otros tableros o fuera del ciclo'`** alimentado por `incongruentTasks` con motivo exacto y enlace `Abrir en ClickUp ↗`.
+    - Conserva intactos los 2 acordeones inferiores: **`👥 Detalle y Carga de Trabajo por Desarrollador`** (`SprintDeveloperCardsSection.vue`) y **`📋 Detalle de Lista de Historias de ClickUp Asociadas`** (`SprintTraceabilityTableSection.vue`).
 
 #### [`router/index.js`](file:///src/presentation/router/index.js)
 - **Función**: Configuración central del enrutador SPA con Vue Router en modo HTML5 History y control de acceso corporativo conectado a `useAuthStore`.
@@ -2018,7 +2012,35 @@ flowchart TD
 
 ---
 
-## 8. Control de Versiones y Protocolo de Despliegue
+### 7.45. Consolidación Oficial — Arquitectura VERSIÓN 1 (`v 1.0.0`)
+Consolidación integral de las 5 capas de **Clean Architecture** (`domain`, `application`, `infrastructure`, `state`, `presentation`) para la **VERSIÓN 1** del Proyecto EPIC:
+
+1. **Clean Architecture con Web Worker (`Comlink`), Compresión al ~88% (`lz-string`) y Stores con `shallowRef`**:
+   - **`src/domain/` (`0%` dependencias externas)**: Vocabulario y escala oficial de ClickUp (`PR Aprobado = 70%`, `Listo para QA = 90%`, `Aprobado = 100%`), exclusión estricta de `'Due Date'`, jerarquía padre/subtarea con no duplicación de Épicas contenedoras, recetas inmutables (`CustomMetricRecipe.js`) y política de acceso corporativo (`corporateAuthPolicy.js`).
+   - **`src/infrastructure/workers/` (`MetricsEngine.worker.js` + `MetricsWorkerClient.js`)**: Expone vía `Comlink` el pipeline completo fuera del hilo principal: `processRawCsvFullPipeline`, `reconcileWeeklyCsvUpdate`, `evaluateCustomRecipe`, `computeMultiSprintComparison` y `askLocalMetricAdvisor`.
+   - **`PayloadCompressionService.js` (`lz-string`)**: Compresión LZW al ~88% en Base64 para documentos Cloud Firestore ($< 1\text{ MB}$) y UTF-16 para hidratación instantánea en `0ms` desde `localStorage`.
+   - **`src/state/` (`useSchemaCatalogStore.js` + `useDynamicMetricsStore.js` + `lruCacheHelper.js`)**: Uso estricto de `shallowRef()` para `prunedRows`, `schemaCatalog`, `groupedFieldsForUi`, `columnAvailability`, `incongruentTasks`, `coreKpisResult` y `multiSprintComparisonSummary`, respaldado por `LRUCache(50)` $O(1)$.
+
+2. **Paridad Dual de CSV (`SOLO VISIBLES` vs `TODAS LAS COLUMNAS`), Candados `SIN_DATOS_CSV` y Conciliación Semanal**:
+   - Paridad exacta entre exportaciones de columnas visibles y exportaciones completas de 42 columnas de ClickUp.
+   - Candados `SIN_DATOS_CSV` en `DynamicSchemaProfiler.js` / `MetricsEngineOrchestrator.js`: cuando una columna crítica viene vacía o ausente en el CSV, el dashboard muestra estados explícitos (**`'MR sin datos'`** en `KPI 03` y **`'Complejidad no cargada en ClickUp'`** en Espera y Dificultad) eliminando falsos `'MR al 100%'` o donas grises mudas.
+   - Conciliación semanal **Viernes a Viernes** no destructiva indexada por `'Task ID'` (`updateActiveSprintCsvMidSprint`), preservando metadatos previos y mostrando el aviso ejecutivo: *`'Corte actualizado: X tareas cambiaron de estado, Y tareas nuevas agregadas (metadatos previos preservados)'`*.
+
+3. **Bento Grid "2 en 1" con los 7 KPIs Reales, Horas Exclusivas en `App Web`, Bugs con Apoyo Cruzado, Modales `z-[9999]` e Incongruencias**:
+   - **`SprintBentoKpiDashboard.vue`**: Renderiza sin huecos vacíos `KPI 01` Avance General, `KPI 02` Listo para Entregar + Estado del Trabajo (`Barras | Área | Torta`), `KPI 03` Tiempos de Espera y Dificultad, `KPI 04` Frenos y Urgencias (u Horas Invertidas en `App Web`), `KPI 05` ¿En qué se trabaja? (`Historia de Usuario`, `Épica / Hito`, `Tarea Técnica`, `Bug / Error`), `KPI 06` Ritmo por Persona (100% altura derecha) y `KPI 07` Errores y Quién los Resuelve con insignia **`🤝 Apoyo cruzado`** (`Parent ID`).
+   - **Curvas con Glow SVG y Sombreado de Filtros**: Filtro `<feGaussianBlur>`, degradado vertical `35%` a `0%`, temas libres de tonos morados sobre fondo `#0B0F17` / `#111827` con acentos lima `#BEF264` y cian `#22D3EE`, y sombreado interactivo en leyendas (`100%` serie activa / `25%` resto).
+   - **Horas (`Time Logged`) Exclusivas en `App Web`**: Visibles únicamente en `App Web` (tarjetas, `KPI 04`, `KPI 06` y píldora cian `'Horas invertidas: Xh Ym'` en modales) y ocultas al 100% en `Backend`, `Blockchain` y `App Mobile`.
+   - **Modales Auditables Blindados (`z-[9999]`, `max-w-6xl w-[95vw]`)**: Jamás quedan cubiertos por `ENTORNO: DEV / STAGING`, nunca cortan la columna `CLICKUP` (`Abrir ↗`), inician desbloqueados en `selectedStatus = 'ALL'` / `selectedType = 'ALL'` (`.toLowerCase().trim()`) y admiten pre-filtro removible con 1 clic.
+   - **Bloque Operativo de Incongruencias + 2 Acordeones Inferiores**: Bloque destacado **`'Incongruencias / Tareas de otros tableros o fuera del ciclo'`** junto a `SprintDeveloperCardsSection.vue` y `SprintTraceabilityTableSection.vue`.
+
+4. **Comparador Multi-Sprint (`2+` Sprints), Constructor Dinámico por Tipo, Chat Recomendador (Pre-IA Fase 1) y Login Corporativo `@epicapp.io`**:
+   - **`MultiSprintComparisonModal.vue`**: Comparación lado a lado de `2+` Sprints con gráficas `Barras | Área | Torta`, variaciones porcentuales ($\Delta\%$) de los 7 KPIs y métricas fijadas globales, y análisis ejecutivo (**cero listas de tareas**).
+   - **Pestaña 2 (`DynamicCrossMetricBuilder.vue` + `MetricAdvisorChatModal.vue`)**: Campos agrupados visualmente por tipo (`groupedFieldsForUi`), selector propio `Barras | Área | Torta`, botones `'+ Crear y Pintar en el Sprint'` / `'Fijar como Métrica Global'` y Chat Recomendador conectado a `askLocalMetricAdvisor` con interfaz asíncrona `askAdvisor` lista para conectar un LLM en Fase 2 sin tocar la UI.
+   - **Autenticación Corporativa `@epicapp.io` (`CorporateAuthView.vue` + `RegisteredUsersView.vue`)**: Login tradicional unificado con ingreso silencioso de SuperAdmin (`admin@epicapp.io` sin pestañas extras), mensajes canónicos `AUTH_MESSAGES`, acceso `'Usuarios Registrados'` al pie del Sidebar protegido por PIN (ocultando siempre al SuperAdmin) y borrado definitivo liberando el correo vía Cloud Function (`deleteCorporateAuthUser`).
+
+---
+
+## 8. Control de Versiones, Respaldo y Protocolo de Despliegue
 
 ### 8.1. Scripts de Compilación y Ejecución Local
 Antes de enviar cambios al repositorio remoto o desplegar a los ambientes cloud, ejecute los comandos oficiales parametrizados en `package.json`:
@@ -2027,7 +2049,7 @@ Antes de enviar cambios al repositorio remoto o desplegar a los ambientes cloud,
 # Servidor de desarrollo local Vite
 npm run dev
 
-# Comprobación de compilación de producción
+# Comprobación de compilación de producción (cero errores de capas / bundles)
 npm run build
 
 # Compilación dirigida por ambiente
@@ -2056,4 +2078,22 @@ npm run deploy:prod
 
 # (Opcional) Publicar la Cloud Function deleteCorporateAuthUser
 firebase deploy --only functions
+```
+
+### 8.3. Protocolo de Verificación y Respaldo Oficial — Arquitectura VERSIÓN 1 (`v1.0.0-epic-clean-arch`)
+Para validar el empaquetado de producción y congelar el punto de respaldo oficial de la **VERSIÓN 1** en Git local (y copia comprimida opcional):
+
+```powershell
+# 1. Ubicarse en la raíz del proyecto y verificar compilación limpia
+cd "C:\Users\Felix Prada\Downloads\metricascorev1"
+npm run build
+
+# 2. Registrar commit consolidado y etiqueta inmutable de respaldo en Git
+git add -A
+git commit -m "release(v1.0.0): consolidacion Arquitectura VERSION 1 EPIC (Clean Arch + Worker + Bento 7 KPIs)"
+git tag -a v1.0.0-epic-clean-arch -m "Respaldo Oficial Arquitectura VERSION 1 Proyecto EPIC"
+git branch -f backup/v1.0.0-epic-clean-arch
+
+# 3. (Opcional) Generar archivo .zip de respaldo fuera de node_modules y dist
+Compress-Archive -Path src, public, functions, scripts, index.html, package.json, package-lock.json, vite.config.js, firebase.json, firestore.rules, README.md -DestinationPath "..\respaldo-metricascorev1-v1.0.0.zip" -Force
 ```

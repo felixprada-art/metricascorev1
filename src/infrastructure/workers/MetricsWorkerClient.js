@@ -8,13 +8,20 @@
  *   basada en Promesas (`getMetricsWorker()`) hacia los Stores de Pinia (`shallowRef`)
  *   y Casos de Uso sin bloquear jamás el hilo principal de renderizado de Vue 3.
  *
+ *   Operaciones RPC Expuestas:
+ *   - `processRawCsvFullPipeline(csvText, config, activeCustomRecipes = [])`
+ *   - `reconcileWeeklyCsvUpdate(previousRows, newCsvText, config, activeCustomRecipes = [])`
+ *   - `evaluateCustomRecipe(prunedRows, recipe, options = {})`
+ *   - `computeMultiSprintComparison(sprintsPacketsArray, config = {})`
+ *   - `askLocalMetricAdvisor(queryText, schemaCatalog, prunedRows, options = {})`
+ *
  *   Características Arquitectónicas:
  *   1. Instanciación perezosa (Lazy Singleton): El Web Worker solo se levanta en
  *      memoria cuando se invoca por primera vez `getMetricsWorker()`.
  *   2. Sanitización automática para `structuredClone` (`postMessage`): Desenvuelve
- *      preventivamente cualquier `Proxy` reactivo de Vue en objetos de configuración
- *      o recetas (preservando intactos `File`, `Blob` y cadenas CSV) para evitar
- *      excepciones `DataCloneError` al cruzar la frontera del Worker.
+ *      preventivamente cualquier `Proxy` reactivo de Vue en objetos de configuración,
+ *      catálogos o recetas (preservando intactos `File`, `Blob` y cadenas CSV) para
+ *      evitar excepciones `DataCloneError` al cruzar la frontera del Worker.
  *   3. Resiliencia isomórfica: Si se ejecuta en un entorno de pruebas sin API global
  *      `Worker` (ej. Node.js CLI), delega de forma asíncrona transparente al contrato
  *      del módulo sin romper la firma de `getMetricsWorker()`.
@@ -80,8 +87,8 @@ export function sanitizeForWorkerClone(value) {
 }
 
 /**
- * Crea un envoltorio sobre el proxy `comlink.wrap` que sanitiza automáticamente los
- * argumentos antes de cruzar el canal RPC hacia `MetricsEngine.worker.js`.
+ * Crea un envoltorio inmutable sobre el proxy `comlink.wrap` que sanitiza
+ * automáticamente los argumentos antes de cruzar el canal RPC hacia `MetricsEngine.worker.js`.
  *
  * @param {import('comlink').Remote<any>} remoteProxy - Proxy RPC devuelto por `wrap`
  * @returns {Object} Cliente RPC con las 5 operaciones expuestas por el Worker
@@ -124,12 +131,14 @@ function createSafeWorkerFacade(remoteProxy) {
     askLocalMetricAdvisor: (
       queryText = '',
       schemaCatalog = {},
-      prunedRows = []
+      prunedRows = [],
+      options = {}
     ) =>
       remoteProxy.askLocalMetricAdvisor(
         String(queryText ?? ''),
         sanitizeForWorkerClone(schemaCatalog),
-        sanitizeForWorkerClone(prunedRows)
+        sanitizeForWorkerClone(prunedRows),
+        sanitizeForWorkerClone(options)
       ),
   })
 }
@@ -183,7 +192,7 @@ function createHeadlessFallbackFacade() {
  *   reconcileWeeklyCsvUpdate: (previousRows: Array<Object>, newCsvText: string|Blob|File, config?: Object, activeCustomRecipes?: Array<Object>) => Promise<Object>,
  *   evaluateCustomRecipe: (prunedRows: Array<Object>, recipe: Object, options?: Object) => Promise<Object>,
  *   computeMultiSprintComparison: (sprintsPacketsArray: Array<Object>, config?: Object) => Promise<Object>,
- *   askLocalMetricAdvisor: (queryText: string, schemaCatalog: Object, prunedRows: Array<Object>) => Promise<Object>
+ *   askLocalMetricAdvisor: (queryText: string, schemaCatalog: Object, prunedRows: Array<Object>, options?: Object) => Promise<Object>
  * }} Proxy RPC asíncrono del Web Worker de métricas EPIC
  */
 export function getMetricsWorker() {
@@ -244,4 +253,3 @@ export function terminateMetricsWorker() {
 }
 
 export default getMetricsWorker
-

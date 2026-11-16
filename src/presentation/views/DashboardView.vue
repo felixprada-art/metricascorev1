@@ -76,13 +76,13 @@ import {
   formatSequentialId,
   getNextSequentialProjectId
 } from '../../domain/entities/Portfolio.js'
-import Sidebar from '../components/Sidebar.vue'
+import MainLayout from '../layouts/MainLayout.vue'
 import AreaModal from '../components/AreaModal.vue'
 import AreaTeamModal from '../components/AreaTeamModal.vue'
 import PortfolioModal from '../components/PortfolioModal.vue'
 import RestrictedActionModal from '../components/RestrictedActionModal.vue'
 import AreaAlertModal from '../components/AreaAlertModal.vue'
-import EnvironmentSafetyBadge from '../components/EnvironmentSafetyBadge.vue'
+import AppBreadcrumbBar from '../components/AppBreadcrumbBar.vue'
 import {
   ACCENT_PALETTE,
   COLOR_OPTIONS,
@@ -217,17 +217,17 @@ function getCardGlowClasses(accent = 'lime', isDragged = false, isDragOver = fal
   }
 
   const map = {
-    lime: 'border-white/10 hover:-translate-y-1 hover:border-lime-400/50 hover:bg-[#121712] hover:shadow-[0_0_30px_rgba(163,230,53,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
-    blue: 'border-white/10 hover:-translate-y-1 hover:border-sky-400/50 hover:bg-[#0f1722] hover:shadow-[0_0_30px_rgba(56,189,248,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
-    rose: 'border-white/10 hover:-translate-y-1 hover:border-rose-500/50 hover:bg-[#1c1216] hover:shadow-[0_0_30px_rgba(244,63,94,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
-    amber: 'border-white/10 hover:-translate-y-1 hover:border-amber-400/50 hover:bg-[#1b1710] hover:shadow-[0_0_30px_rgba(251,191,36,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
-    purple: 'border-white/10 hover:-translate-y-1 hover:border-purple-400/50 hover:bg-[#171220] hover:shadow-[0_0_30px_rgba(192,132,252,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
-    emerald: 'border-white/10 hover:-translate-y-1 hover:border-emerald-400/50 hover:bg-[#101b16] hover:shadow-[0_0_30px_rgba(52,211,153,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
-    indigo: 'border-white/10 hover:-translate-y-1 hover:border-indigo-500/50 hover:bg-[#131424] hover:shadow-[0_0_30px_rgba(99,102,241,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
-    orange: 'border-white/10 hover:-translate-y-1 hover:border-orange-400/50 hover:bg-[#1f1610] hover:shadow-[0_0_30px_rgba(251,146,60,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
-    cyan: 'border-white/10 hover:-translate-y-1 hover:border-cyan-400/50 hover:bg-[#0c181c] hover:shadow-[0_0_30px_rgba(6,182,212,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
-    cobalt: 'border-white/10 hover:-translate-y-1 hover:border-blue-500/50 hover:bg-[#0f1524] hover:shadow-[0_0_30px_rgba(59,130,246,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
-    crimson: 'border-white/10 hover:-translate-y-1 hover:border-red-500/50 hover:bg-[#1f1012] hover:shadow-[0_0_30px_rgba(239,68,68,0.22),0_12px_28px_rgba(0,0,0,0.7)]'
+    lime: 'border-white/[0.07] hover:-translate-y-1 hover:border-lime-400/50 hover:bg-[#121712] hover:shadow-[0_0_30px_rgba(163,230,53,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
+    blue: 'border-white/[0.07] hover:-translate-y-1 hover:border-sky-400/50 hover:bg-[#0f1722] hover:shadow-[0_0_30px_rgba(56,189,248,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
+    rose: 'border-white/[0.07] hover:-translate-y-1 hover:border-rose-500/50 hover:bg-[#1c1216] hover:shadow-[0_0_30px_rgba(244,63,94,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
+    amber: 'border-white/[0.07] hover:-translate-y-1 hover:border-amber-400/50 hover:bg-[#1b1710] hover:shadow-[0_0_30px_rgba(251,191,36,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
+    purple: 'border-white/[0.07] hover:-translate-y-1 hover:border-purple-400/50 hover:bg-[#171220] hover:shadow-[0_0_30px_rgba(192,132,252,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
+    emerald: 'border-white/[0.07] hover:-translate-y-1 hover:border-emerald-400/50 hover:bg-[#101b16] hover:shadow-[0_0_30px_rgba(52,211,153,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
+    indigo: 'border-white/[0.07] hover:-translate-y-1 hover:border-indigo-500/50 hover:bg-[#131424] hover:shadow-[0_0_30px_rgba(99,102,241,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
+    orange: 'border-white/[0.07] hover:-translate-y-1 hover:border-orange-400/50 hover:bg-[#1f1610] hover:shadow-[0_0_30px_rgba(251,146,60,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
+    cyan: 'border-white/[0.07] hover:-translate-y-1 hover:border-cyan-400/50 hover:bg-[#0c181c] hover:shadow-[0_0_30px_rgba(6,182,212,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
+    cobalt: 'border-white/[0.07] hover:-translate-y-1 hover:border-blue-500/50 hover:bg-[#0f1524] hover:shadow-[0_0_30px_rgba(59,130,246,0.22),0_12px_28px_rgba(0,0,0,0.7)]',
+    crimson: 'border-white/[0.07] hover:-translate-y-1 hover:border-red-500/50 hover:bg-[#1f1012] hover:shadow-[0_0_30px_rgba(239,68,68,0.22),0_12px_28px_rgba(0,0,0,0.7)]'
   }
   return map[accent] || map.lime
 }
@@ -238,7 +238,7 @@ function getCardGlowClasses(accent = 'lime', isDragged = false, isDragOver = fal
  */
 function getToggleTrackClasses(accent = 'lime', isActive = true) {
   if (!isActive) {
-    return 'bg-white/[0.04] border border-white/10 text-slate-500'
+    return 'bg-white/[0.04] border border-white/[0.07] text-slate-500'
   }
   return 'shadow-xs'
 }
@@ -1222,68 +1222,38 @@ async function handleRestoreDefaultPortfolio() {
 
 const isDevMode = import.meta.env.DEV
 
+
+// Breadcrumbs unificados (misma barra superior que Sprints, Usuarios y Registrados)
+const areasBreadcrumbItems = computed(() => [
+  { label: 'Portafolios', icon: Layers, onClick: () => selectMenuItem('dashboard') },
+  { label: 'Configuración de Áreas', icon: Folder },
+  { label: 'Gestión de Áreas' }
+])
+
+const portfolioBreadcrumbItems = computed(() => [{ label: 'Portafolios' }])
 </script>
 
 <template>
-  <div class="relative flex min-h-screen w-full flex-col md:flex-row bg-[#0b0d10] text-slate-100 overflow-x-hidden">
-
-    <!-- Fondo oscuro (overlay) móvil para sidebar -->
-    <div
-      v-if="isMobileMenuOpen"
-      class="fixed inset-0 z-40 bg-black bg-opacity-50"
-      @click="isMobileMenuOpen = false"
-    ></div>
-
-    <!-- ======================================================================
-         BARRA SUPERIOR MÓVIL (< 768px)
-         ====================================================================== -->
-    <header class="mobile-top-bar sticky top-0 z-30 flex h-14 w-full items-center justify-between border-b border-white/10 bg-[#0e1014]/90 px-4 backdrop-blur-md md:hidden">
-      <button
-        type="button"
-        title="Abrir menú"
-        class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white"
-        @click="isMobileMenuOpen = true"
-      >
-        <Menu class="h-5 w-5" />
-      </button>
-
-      <RouterLink to="/" class="flex items-center justify-center">
-        <img
-          :src="epicLogo"
-          alt="EPIC ewallet"
-          class="h-6 w-auto object-contain select-none"
-          draggable="false"
-        />
-      </RouterLink>
-
-      <!-- Botón + en móvil solo para Portafolio (en Gestión de Áreas se oculta por limpieza de UI) -->
+  <MainLayout
+    v-model:mobile-open="isMobileMenuOpen"
+    :active-menu="activeMenu"
+    :areas-count="areas.length"
+    @select:menu="selectMenuItem"
+  >
+    <!-- Botón + móvil solo para Portafolio (en Gestión de Áreas se oculta por limpieza de UI) -->
+    <template #mobile-action>
       <button
         v-if="activeMenu !== 'areas'"
         type="button"
         title="Crear Proyecto"
-        class="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-lime-400/30 bg-lime-400/10 p-0 text-lime-300 transition-all duration-200 hover:bg-lime-400/20 hover:border-[#00E5FF] hover:shadow-[0_0_18px_rgba(0,229,255,0.6)] active:scale-95"
+        class="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[#BEF264]/35 bg-[#BEF264]/10 p-0 text-[#BEF264] transition-all duration-200 hover:bg-[#BEF264]/20 hover:border-[#22D3EE] hover:shadow-[0_0_18px_rgba(34,211,238,0.5)] active:scale-95"
         @click="handleMobileTopPlusClick"
       >
         <Plus class="h-5 w-5 stroke-[2.4]" />
       </button>
       <div v-else class="w-10 h-10 shrink-0" aria-hidden="true" />
-    </header>
+    </template>
 
-    <!-- ======================================================================
-         1. SIDEBAR CON GLASSMORPHISM Y CONTADOR EN VIVO (Modularizado)
-         ====================================================================== -->
-    <Sidebar
-      :active-menu="activeMenu"
-      :areas-count="areas.length"
-      :is-mobile-open="isMobileMenuOpen"
-      @update:is-mobile-open="isMobileMenuOpen = $event"
-      @select:menu="selectMenuItem"
-    />
-
-    <!-- ======================================================================
-         2. ÁREA DE CONTENIDO PRINCIPAL
-         ====================================================================== -->
-    <main class="portfolio-content-area min-w-0 flex-1 overflow-x-hidden w-full max-w-full px-4 py-5 sm:px-6 md:px-8 box-border flex flex-col">
       <div
         v-if="activeMenu === 'areas' ? areasError : portfolioError"
         class="mb-5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300"
@@ -1295,44 +1265,13 @@ const isDevMode = import.meta.env.DEV
            MÓDULO A: GESTIÓN DE ÁREAS (`activeMenu === 'areas'`)
            ==================================================================== -->
       <div v-if="activeMenu === 'areas'" class="w-full min-w-0 space-y-5">
-        <!-- Migas de Pan Estilo Etiquetas Homologadas y Badge de Entorno Estático -->
-        <div class="border-b border-white/10 pb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <nav aria-label="Ruta de navegación" class="flex items-center gap-2 text-xs sm:text-sm font-mono text-slate-300 flex-wrap">
-            <button
-              type="button"
-              class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-300 transition-all duration-200 hover:text-white hover:border-[#00E5FF] hover:shadow-[0_0_18px_rgba(0,229,255,0.7)] cursor-pointer"
-              @click="selectMenuItem('dashboard')"
-            >
-              <Layers class="h-4 w-4 text-slate-400" />
-              <span>Portafolios</span>
-            </button>
-
-            <span class="text-slate-500 font-mono text-sm px-0.5 select-none">/</span>
-
-            <span class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-300">
-              <Folder class="h-4 w-4 text-slate-400" />
-              <span>Configuración de Áreas</span>
-            </span>
-
-            <span class="text-slate-500 font-mono text-sm px-0.5 select-none">/</span>
-
-            <span
-              class="inline-flex items-center gap-1.5 rounded-lg border border-[#BBF900]/40 bg-[#BBF900]/10 px-3.5 py-1.5 font-bold text-[#BBF900] shadow-[0_0_15px_rgba(187,249,0,0.25)] transition-all duration-200 hover:border-[#00E5FF] hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] truncate"
-              aria-current="page"
-            >
-              <span class="h-1.5 w-1.5 rounded-full bg-[#BBF900] shadow-[0_0_8px_#BBF900]" />
-              <span>Gestión de Áreas</span>
-            </span>
-          </nav>
-
-          <!-- Indicador Estático de Seguridad de Entorno -->
-          <EnvironmentSafetyBadge />
-        </div>
+        <!-- Barra superior de Breadcrumbs unificada -->
+        <AppBreadcrumbBar :items="areasBreadcrumbItems" />
 
         <!-- Cabecera: Creación de Áreas -->
         <section
           aria-label="Creación de Áreas de desarrollo"
-          class="rounded-2xl border border-white/10 bg-white/[0.02] p-4 sm:p-6 backdrop-blur-md space-y-4"
+          class="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4 sm:p-6 backdrop-blur-md space-y-4"
         >
           <!-- Título y Descripción -->
           <div class="flex items-center gap-3.5">
@@ -1371,14 +1310,14 @@ const isDevMode = import.meta.env.DEV
                   v-model="quickAreaName"
                   type="text"
                   placeholder="Ej. Infraestructura & DevOps"
-                  class="w-full rounded-xl border border-white/10 bg-[#0b0d10]/80 py-2.5 pr-4 pl-10 text-sm text-white placeholder-slate-500 transition focus:border-lime-400/40 focus:outline-none"
+                  class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F]/80 py-2.5 pr-4 pl-10 text-sm text-white placeholder-slate-500 transition focus:border-lime-400/40 focus:outline-none"
                 />
               </div>
 
               <button
                 type="submit"
                 :disabled="isCreatingQuickArea"
-                class="inline-flex w-full sm:w-auto px-5 py-2.5 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-transparent bg-lime-400 text-black font-semibold text-xs tracking-wide transition-all duration-200 hover:bg-lime-300 hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] hover:border-[#00E5FF] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+                class="inline-flex w-full sm:w-auto px-5 py-2.5 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-transparent bg-lime-400 text-black font-semibold text-xs tracking-wide transition-all duration-200 hover:bg-lime-300 hover:shadow-[0_0_22px_rgba(34,211,238,0.85)] hover:border-[#22D3EE] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <CirclePlus class="h-4 w-4 shrink-0 stroke-[2.2]" />
                 <span>
@@ -1397,7 +1336,7 @@ const isDevMode = import.meta.env.DEV
           <article
             v-for="kpi in areasKpis.filter((k) => k.id !== 'avg_devs' && k.id !== 'tech_leads')"
             :key="kpi.id"
-            class="group relative min-w-0 flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4 sm:p-5 backdrop-blur-md transition duration-200 hover:border-white/20"
+            class="group relative min-w-0 flex items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4 sm:p-5 backdrop-blur-md transition duration-200 hover:border-white/20"
           >
             <div class="min-w-0 flex-1 space-y-1">
               <div class="flex items-center gap-1.5">
@@ -1445,7 +1384,7 @@ const isDevMode = import.meta.env.DEV
         <!-- Filtros Táctiles y Buscador -->
         <section
           aria-label="Filtros de áreas"
-          class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.02] p-3 backdrop-blur-md"
+          class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.02] p-3 backdrop-blur-md"
         >
           <div class="flex items-center gap-2 overflow-x-auto no-scrollbar flex-nowrap min-w-0">
             <button
@@ -1458,7 +1397,7 @@ const isDevMode = import.meta.env.DEV
                   ? 'bg-lime-400 text-black font-semibold shadow-xs'
                   : selectedAreaFilter === filterOpt.id
                     ? 'border border-lime-400/30 bg-lime-400/10 font-semibold text-lime-300'
-                    : 'border border-white/10 bg-white/[0.03] font-medium text-slate-400 hover:bg-white/[0.06] hover:text-slate-200'
+                    : 'border border-white/[0.07] bg-white/[0.03] font-medium text-slate-400 hover:bg-white/[0.06] hover:text-slate-200'
               "
               @click="selectedAreaFilter = filterOpt.id"
             >
@@ -1472,7 +1411,7 @@ const isDevMode = import.meta.env.DEV
               v-model="areaSearchQuery"
               type="text"
               placeholder="Filtrar por nombre o dev..."
-              class="w-full rounded-full border border-white/10 bg-[#0b0d10]/80 py-2 pr-4 pl-9 text-xs text-slate-200 placeholder-slate-500 transition focus:border-lime-400/40 focus:outline-none"
+              class="w-full rounded-full border border-white/[0.07] bg-[#070A0F]/80 py-2 pr-4 pl-9 text-xs text-slate-200 placeholder-slate-500 transition focus:border-lime-400/40 focus:outline-none"
             />
           </div>
         </section>
@@ -1481,14 +1420,14 @@ const isDevMode = import.meta.env.DEV
         <section aria-label="Listado de áreas y squads" class="w-full min-w-0">
           <div
             v-if="areasLoading && areas.length === 0"
-            class="rounded-2xl border border-white/10 bg-white/[0.02] py-14 text-center text-sm text-slate-400 backdrop-blur-md"
+            class="rounded-2xl border border-white/[0.07] bg-white/[0.02] py-14 text-center text-sm text-slate-400 backdrop-blur-md"
           >
             Cargando células de ingeniería...
           </div>
 
           <div
             v-else-if="filteredAreas.length === 0"
-            class="rounded-2xl border border-white/10 bg-white/[0.02] py-12 text-center text-sm text-slate-400 backdrop-blur-md"
+            class="rounded-2xl border border-white/[0.07] bg-white/[0.02] py-12 text-center text-sm text-slate-400 backdrop-blur-md"
           >
             No se encontraron áreas que coincidan con el filtro seleccionado.
           </div>
@@ -1608,13 +1547,13 @@ const isDevMode = import.meta.env.DEV
                 </div>
 
                 <!-- Sección: Miembros Asignados en Área (QA Asignados para QA, Desarrolladores para el resto) -->
-                <div class="mt-4 pt-3 border-t border-white/[0.06] cursor-pointer group/devs" @click.stop="openAreaTeamModal(area)">
+                <div class="mt-4 pt-3 border-t border-white/[0.07] cursor-pointer group/devs" @click.stop="openAreaTeamModal(area)">
                   <div class="flex items-center justify-between gap-2">
                     <span class="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
                       {{ (area.category === 'qa' || area.name.toLowerCase().includes('qa')) ? 'QA asignados' : 'Desarrolladores en área' }} ({{ getAreaDevelopers(area).length }})
                     </span>
 
-                    <span class="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 group-hover:text-[#00E5FF] transition">
+                    <span class="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 group-hover:text-[#22D3EE] transition">
                       <span>Ver detalle</span>
                       <span>&rarr;</span>
                     </span>
@@ -1633,9 +1572,9 @@ const isDevMode = import.meta.env.DEV
                       v-for="dev in getAreaDevelopers(area)"
                       :key="dev.id"
                       :title="dev.name + (dev.role ? ' — ' + dev.role : '')"
-                      class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#0b0d10]/80 px-2 py-1 text-xs transition hover:border-white/20"
+                      class="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[#070A0F]/80 px-2 py-1 text-xs transition hover:border-white/20"
                     >
-                      <div class="relative flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full bg-slate-800 border border-white/10">
+                      <div class="relative flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full bg-slate-800 border border-white/[0.07]">
                         <span
                           class="font-mono text-[9px] font-bold select-none"
                           :class="getAccentTextClasses(area.accent)"
@@ -1657,7 +1596,7 @@ const isDevMode = import.meta.env.DEV
                       </span>
                       <span
                         v-if="dev.role"
-                        class="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[9px] font-medium text-slate-300"
+                        class="rounded border border-white/[0.07] bg-white/[0.04] px-1.5 py-0.5 text-[9px] font-medium text-slate-300"
                       >
                         {{ dev.role }}
                       </span>
@@ -1688,6 +1627,9 @@ const isDevMode = import.meta.env.DEV
            MÓDULO B: PORTAFOLIO CORPORATIVO (`activeMenu === 'dashboard'`)
            ==================================================================== -->
       <div v-else class="w-full space-y-6">
+        <!-- Barra superior de Breadcrumbs unificada -->
+        <AppBreadcrumbBar :items="portfolioBreadcrumbItems" />
+
         <!-- Encabezado Editable -->
         <header class="space-y-3">
           <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -1696,7 +1638,7 @@ const isDevMode = import.meta.env.DEV
                 v-if="isEditingHeaderTitle"
                 v-model="editableTitleDraft"
                 type="text"
-                class="rounded-xl border border-lime-400/50 bg-[#121418] px-3.5 py-1 text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white focus:outline-none"
+                class="rounded-xl border border-lime-400/50 bg-[#0B0F17] px-3.5 py-1 text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white focus:outline-none"
                 style="font-size: 2.5rem; font-weight: 800;"
                 @blur="commitTitleEdit"
                 @keyup.enter="commitTitleEdit"
@@ -1719,8 +1661,7 @@ const isDevMode = import.meta.env.DEV
               </button>
             </div>
 
-            <!-- Indicador Estático de Seguridad de Entorno -->
-            <EnvironmentSafetyBadge />
+
           </div>
 
           <div class="flex items-start gap-2.5 max-w-4xl">
@@ -1728,7 +1669,7 @@ const isDevMode = import.meta.env.DEV
               v-if="isEditingHeaderDescription"
               v-model="editableDescriptionDraft"
               rows="2"
-              class="w-full rounded-xl border border-lime-400/50 bg-[#121418] px-3.5 py-2 text-base sm:text-lg leading-relaxed text-slate-200 focus:outline-none"
+              class="w-full rounded-xl border border-lime-400/50 bg-[#0B0F17] px-3.5 py-2 text-base sm:text-lg leading-relaxed text-slate-200 focus:outline-none"
               style="font-size: 1.125rem;"
               @blur="commitDescriptionEdit"
               @keyup.enter.exact="commitDescriptionEdit"
@@ -1761,7 +1702,7 @@ const isDevMode = import.meta.env.DEV
           <article
             v-for="kpi in kpis"
             :key="kpi.id"
-            class="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.02] px-5 py-4 backdrop-blur-md transition-colors duration-200 hover:border-white/15"
+            class="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.02] px-5 py-4 backdrop-blur-md transition-colors duration-200 hover:border-white/15"
           >
             <div class="space-y-1">
               <p class="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
@@ -1798,9 +1739,9 @@ const isDevMode = import.meta.env.DEV
               v-model="searchQuery"
               type="text"
               placeholder="Filtrar proyectos, squads o tecnologías..."
-              class="w-full rounded-lg border border-white/10 bg-white/[0.02] py-2.5 pr-12 pl-10 text-xs text-slate-200 placeholder-slate-500 backdrop-blur-md transition focus:border-lime-400/40 focus:outline-none sm:text-[13px]"
+              class="w-full rounded-lg border border-white/[0.07] bg-white/[0.02] py-2.5 pr-12 pl-10 text-xs text-slate-200 placeholder-slate-500 backdrop-blur-md transition focus:border-lime-400/40 focus:outline-none sm:text-[13px]"
             />
-            <span class="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 rounded border border-white/10 bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
+            <span class="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
               ⌘K
             </span>
           </div>
@@ -1808,7 +1749,7 @@ const isDevMode = import.meta.env.DEV
           <div class="flex items-center gap-2.5 flex-wrap">
             <button
               type="button"
-              class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent bg-lime-400 px-4 py-2.5 text-xs font-semibold text-black shadow-[0_0_20px_rgba(163,230,53,0.18)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-lime-300 hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] hover:border-[#00E5FF] active:translate-y-0"
+              class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent bg-lime-400 px-4 py-2.5 text-xs font-semibold text-black shadow-[0_0_20px_rgba(163,230,53,0.18)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-lime-300 hover:shadow-[0_0_22px_rgba(34,211,238,0.85)] hover:border-[#22D3EE] active:translate-y-0"
               @click="openCreateProjectModal"
             >
               <Plus class="h-4 w-4 stroke-[2.4]" />
@@ -1820,7 +1761,7 @@ const isDevMode = import.meta.env.DEV
         <!-- Grid de Proyectos del Portafolio -->
         <section
           aria-label="Proyectos del portafolio"
-          class="portfolio-cards-container w-full rounded-2xl border border-white/10 bg-white/[0.02] p-4 sm:p-6 backdrop-blur-md"
+          class="portfolio-cards-container w-full rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4 sm:p-6 backdrop-blur-md"
         >
           <div v-if="portfolioLoading && projects.length === 0" class="py-14 text-center text-sm text-slate-500">
             Consultando proyectos en Firebase Firestore...
@@ -1830,7 +1771,7 @@ const isDevMode = import.meta.env.DEV
             v-else-if="projects.length === 0"
             class="flex flex-col items-center justify-center py-14 text-center"
           >
-            <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-white/10 bg-[#14171c] text-slate-500">
+            <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-white/[0.07] bg-[#0B0F17] text-slate-500">
               <Shapes class="h-5 w-5" />
             </div>
             <p class="text-sm font-medium text-slate-300">
@@ -1841,7 +1782,7 @@ const isDevMode = import.meta.env.DEV
             </p>
             <button
               type="button"
-              class="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-transparent bg-lime-400 px-4 py-2 text-xs font-semibold text-black transition-all duration-200 hover:bg-lime-300 hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] hover:border-[#00E5FF]"
+              class="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-transparent bg-lime-400 px-4 py-2 text-xs font-semibold text-black transition-all duration-200 hover:bg-lime-300 hover:shadow-[0_0_22px_rgba(34,211,238,0.85)] hover:border-[#22D3EE]"
               @click="openCreateProjectModal"
             >
               <Plus class="h-3.5 w-3.5 stroke-[2.4]" />
@@ -1861,10 +1802,10 @@ const isDevMode = import.meta.env.DEV
               v-for="project in filteredProjects"
               :key="project.id"
               draggable="true"
-              class="group relative flex cursor-grab flex-col justify-between rounded-xl border bg-[#14171c]/90 p-5 transition-all duration-300 ease-in-out active:cursor-grabbing"
+              class="group relative flex cursor-grab flex-col justify-between rounded-xl border bg-[#0B0F17]/90 p-5 transition-all duration-300 ease-in-out active:cursor-grabbing"
               :class="[
                 getCardGlowClasses(project.accent, draggedProjectId === project.id, dragOverProjectId === project.id),
-                !project.active ? 'opacity-65 saturate-50 border-amber-500/20 bg-[#0f1115]/85' : ''
+                !project.active ? 'opacity-65 saturate-50 border-amber-500/20 bg-[#0B0F17]/85' : ''
               ]"
               @dragstart="onProjectDragStart($event, project.id)"
               @dragover.prevent="onProjectDragOver(project.id)"
@@ -1899,10 +1840,10 @@ const isDevMode = import.meta.env.DEV
                       </h2>
                       <span
                         v-if="project.isDefault"
-                        class="inline-flex items-center text-[#0090FF] shrink-0"
+                        class="inline-flex items-center text-[#22D3EE] shrink-0"
                         title="Proyecto Base Oficial (Protegido con PIN)"
                       >
-                        <BadgeCheck class="h-4.5 w-4.5 fill-[#0090FF]/20 stroke-[#0090FF] drop-shadow-[0_0_6px_rgba(0,144,255,0.7)]" />
+                        <BadgeCheck class="h-4.5 w-4.5 fill-[#22D3EE]/20 stroke-[#22D3EE] drop-shadow-[0_0_6px_rgba(34,211,238,0.7)]" />
                       </span>
                       <span
                         v-if="!project.active"
@@ -1917,11 +1858,11 @@ const isDevMode = import.meta.env.DEV
 
                   <!-- Badge Contador Reactivo de Sprints Cargados -->
                   <div
-                    class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-mono transition-all duration-200 shrink-0 select-none cursor-pointer hover:border-[#00E5FF]/70 hover:shadow-[0_0_15px_rgba(0,229,255,0.35)]"
+                    class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-mono transition-all duration-200 shrink-0 select-none cursor-pointer hover:border-[#22D3EE]/70 hover:shadow-[0_0_15px_rgba(34,211,238,0.35)]"
                     :class="
                       getProjectSprintCount(project) > 0
-                        ? 'border-[#BBF900]/30 bg-[#BBF900]/10 text-white shadow-[0_0_12px_rgba(187,249,0,0.12)]'
-                        : 'border-white/10 bg-white/[0.03] text-slate-400'
+                        ? 'border-[#BEF264]/30 bg-[#BEF264]/10 text-white shadow-[0_0_12px_rgba(190,242,100,0.12)]'
+                        : 'border-white/[0.07] bg-white/[0.03] text-slate-400'
                     "
                     :title="`${getProjectSprintCount(project)} ${getProjectSprintCount(project) === 1 ? 'sprint registrado' : 'sprints registrados'} — Clic para ver sprints`"
                     @mousedown.stop
@@ -1929,9 +1870,9 @@ const isDevMode = import.meta.env.DEV
                   >
                     <span
                       class="h-1.5 w-1.5 rounded-full"
-                      :class="getProjectSprintCount(project) > 0 ? 'bg-[#BBF900] shadow-[0_0_8px_#BBF900]' : 'bg-slate-500'"
+                      :class="getProjectSprintCount(project) > 0 ? 'bg-[#BEF264] shadow-[0_0_8px_#BEF264]' : 'bg-slate-500'"
                     />
-                    <span class="font-bold" :class="getProjectSprintCount(project) > 0 ? 'text-[#BBF900]' : 'text-slate-300'">
+                    <span class="font-bold" :class="getProjectSprintCount(project) > 0 ? 'text-[#BEF264]' : 'text-slate-300'">
                       {{ getProjectSprintCount(project) }}
                     </span>
                     <span class="text-[11px] font-sans font-medium" :class="getProjectSprintCount(project) > 0 ? 'text-slate-200' : 'text-slate-500'">
@@ -1957,12 +1898,12 @@ const isDevMode = import.meta.env.DEV
                 </p>
               </div>
 
-              <div class="mt-5 border-t border-white/[0.06] pt-4">
+              <div class="mt-5 border-t border-white/[0.07] pt-4">
                 <div class="card-action-buttons flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                   <button
                     type="button"
                     draggable="false"
-                    class="inline-flex w-full sm:flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2.5 text-xs font-medium text-slate-300 transition-all duration-200 hover:border-[#00E5FF]/60 hover:shadow-[0_0_15px_rgba(0,229,255,0.3)] hover:bg-white/[0.08] hover:text-white text-center"
+                    class="inline-flex w-full sm:flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.03] px-3 py-2.5 text-xs font-medium text-slate-300 transition-all duration-200 hover:border-[#22D3EE]/60 hover:shadow-[0_0_15px_rgba(34,211,238,0.3)] hover:bg-white/[0.08] hover:text-white text-center"
                     @mousedown.stop
                     @click.stop="openConfigureProjectModal(project)"
                   >
@@ -1974,7 +1915,7 @@ const isDevMode = import.meta.env.DEV
                     type="button"
                     draggable="false"
                     class="group/btn inline-flex w-full sm:flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent px-3.5 py-2.5 text-xs font-semibold transition-all duration-200 text-center"
-                    :class="project.active ? 'bg-lime-400 text-black hover:bg-lime-300 hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] hover:border-[#00E5FF]' : 'bg-white/[0.06] text-slate-400 border-white/10 hover:bg-white/10 hover:text-slate-200 hover:border-[#00E5FF]/40'"
+                    :class="project.active ? 'bg-lime-400 text-black hover:bg-lime-300 hover:shadow-[0_0_22px_rgba(34,211,238,0.85)] hover:border-[#22D3EE]' : 'bg-white/[0.06] text-slate-400 border-white/[0.07] hover:bg-white/10 hover:text-slate-200 hover:border-[#22D3EE]/40'"
                     @mousedown.stop
                     @click.stop="goToProjectSprints(project)"
                   >
@@ -1992,7 +1933,7 @@ const isDevMode = import.meta.env.DEV
       <div class="mt-auto p-4 text-center text-xs text-white opacity-90">
         Epic Technology Developers, C.A v 1.0.0
       </div>
-    </main>
+    <template #overlays>
 
     <!-- ======================================================================
          MODAL 1: PERSONALIZAR KPI SUPERIOR DE ÁREAS
@@ -2002,7 +1943,7 @@ const isDevMode = import.meta.env.DEV
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
       @mousedown.self="kpiModalState.open = false"
     >
-      <div class="w-full max-w-md rounded-2xl border border-white/10 bg-[#12151b] p-6 shadow-2xl" @mousedown.stop>
+      <div class="w-full max-w-md rounded-2xl border border-white/[0.07] bg-[#0B0F17] p-6 shadow-2xl" @mousedown.stop>
         <div class="flex items-center justify-between gap-3">
           <div>
             <h3 class="text-lg font-bold text-white">Personalizar KPI Superior</h3>
@@ -2024,7 +1965,7 @@ const isDevMode = import.meta.env.DEV
               v-model="kpiModalState.title"
               type="text"
               required
-              class="w-full rounded-lg border border-white/10 bg-[#0b0d10] px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-lime-400/50 focus:outline-none"
+              class="w-full rounded-lg border border-white/[0.07] bg-[#070A0F] px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-lime-400/50 focus:outline-none"
             />
           </div>
 
@@ -2034,13 +1975,13 @@ const isDevMode = import.meta.env.DEV
               v-model="kpiModalState.subtitle"
               type="text"
               placeholder="Ej. Distribución de equipo"
-              class="w-full rounded-lg border border-white/10 bg-[#0b0d10] px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-lime-400/50 focus:outline-none"
+              class="w-full rounded-lg border border-white/[0.07] bg-[#070A0F] px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-lime-400/50 focus:outline-none"
             />
           </div>
 
           <div>
             <label class="mb-2 block text-xs font-medium text-slate-300">Ícono</label>
-            <div class="grid grid-cols-6 gap-2 rounded-xl border border-white/10 bg-[#0b0d10] p-2.5">
+            <div class="grid grid-cols-6 gap-2 rounded-xl border border-white/[0.07] bg-[#070A0F] p-2.5">
               <button
                 v-for="iconOpt in PROJECT_ICON_OPTIONS"
                 :key="iconOpt.id"
@@ -2064,7 +2005,7 @@ const isDevMode = import.meta.env.DEV
               <label class="text-xs font-medium text-slate-300">Color de Acento</label>
               <span class="text-[11px] text-slate-400">{{ getColorOption(kpiModalState.accent).label }}</span>
             </div>
-            <div class="flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-[#0b0d10] px-3.5 py-3">
+            <div class="flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.07] bg-[#070A0F] px-3.5 py-3">
               <button
                 v-for="colorOpt in PROJECT_COLOR_OPTIONS"
                 :key="colorOpt.id"
@@ -2074,7 +2015,7 @@ const isDevMode = import.meta.env.DEV
                 :class="[
                   colorOpt.swatch,
                   kpiModalState.accent === colorOpt.id
-                    ? 'scale-110 ring-2 ring-white ring-offset-2 ring-offset-[#0b0d10]'
+                    ? 'scale-110 ring-2 ring-white ring-offset-2 ring-offset-[#070A0F]'
                     : 'opacity-75 hover:opacity-100'
                 ]"
                 @click="kpiModalState.accent = colorOpt.id"
@@ -2088,7 +2029,7 @@ const isDevMode = import.meta.env.DEV
             <button
               type="button"
               :disabled="kpiModalState.isSaving"
-              class="cursor-pointer rounded-lg border border-white/10 px-4 py-2 text-xs font-medium text-slate-300 transition hover:bg-white/5 disabled:opacity-50"
+              class="cursor-pointer rounded-lg border border-white/[0.07] px-4 py-2 text-xs font-medium text-slate-300 transition hover:bg-white/5 disabled:opacity-50"
               @click="kpiModalState.open = false"
             >
               Cancelar
@@ -2169,7 +2110,7 @@ const isDevMode = import.meta.env.DEV
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
       @mousedown.self="deleteConfirmState.open = false"
     >
-      <div class="w-full max-w-sm rounded-2xl border border-rose-500/25 bg-[#14171c] p-6 shadow-2xl" @mousedown.stop>
+      <div class="w-full max-w-sm rounded-2xl border border-rose-500/25 bg-[#0B0F17] p-6 shadow-2xl" @mousedown.stop>
         <div class="flex items-center gap-3">
           <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-500/25 bg-rose-500/10 text-rose-400">
             <Trash2 class="h-5 w-5" />
@@ -2191,7 +2132,7 @@ const isDevMode = import.meta.env.DEV
           <button
             type="button"
             :disabled="deleteConfirmState.isDeleting"
-            class="cursor-pointer rounded-lg border border-white/10 px-4 py-2 text-xs font-medium text-slate-300 transition hover:bg-white/5 disabled:opacity-50"
+            class="cursor-pointer rounded-lg border border-white/[0.07] px-4 py-2 text-xs font-medium text-slate-300 transition hover:bg-white/5 disabled:opacity-50"
             @click="deleteConfirmState.open = false"
           >
             Cancelar
@@ -2207,7 +2148,8 @@ const isDevMode = import.meta.env.DEV
         </div>
       </div>
     </div>
-  </div>
+    </template>
+  </MainLayout>
 </template>
 
 <style scoped>
@@ -2225,8 +2167,8 @@ const isDevMode = import.meta.env.DEV
   background: rgba(18, 19, 22, 0.85) !important;
   backdrop-filter: blur(24px) !important;
   -webkit-backdrop-filter: blur(24px) !important;
-  border-right: 1px solid rgba(0, 144, 255, 0.25) !important;
-  box-shadow: 4px 0 24px -4px rgba(0, 144, 255, 0.18), inset -1px 0 10px rgba(0, 144, 255, 0.05) !important;
+  border-right: 1px solid rgba(34,211,238, 0.25) !important;
+  box-shadow: 4px 0 24px -4px rgba(34,211,238, 0.18), inset -1px 0 10px rgba(34,211,238, 0.05) !important;
 }
 
 .epic-logo-container {

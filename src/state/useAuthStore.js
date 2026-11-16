@@ -6,9 +6,18 @@
  *   Gestiona en Pinia (`shallowRef`) todo el ciclo de sesión corporativa exclusiva
  *   `@epicapp.io`, la autenticación silenciosa del Superusuario Invisible
  *   (`admin@epicapp.io`) y las operaciones administrativas protegidas por PIN sobre
- *   la colección `epic_users_registry` (listado depurado, envío de recuperación de
- *   contraseña, bloqueo/desbloqueo y eliminación permanente vía Cloud Function
- *   `deleteCorporateAuthUser`).
+ *   la colección `epic_users_registry` (listado depurado sin SuperAdmin, validación
+ *   manual de correo, envío de recuperación de contraseña, bloqueo/desbloqueo y
+ *   eliminación permanente vía Cloud Function `deleteCorporateAuthUser`).
+ *
+ *   Reglas de Negocio y Seguridad:
+ *   1. Dominio exclusivo `@epicapp.io`: Ningún correo externo se acepta ni restaura
+ *      en `sessionStorage`.
+ *   2. SuperAdmin Silencioso (`admin@epicapp.io`): Ingresa desde el mismo formulario
+ *      corporativo sin pestañas extras y es filtrado por partida doble de cualquier
+ *      listado en `registeredUsers`.
+ *   3. Gobernanza Protegida por PIN: `isRegistryPinUnlocked` vive únicamente en RAM
+ *      volátil (`shallowRef(false)`) y se bloquea automáticamente al cerrar sesión.
  * ============================================================================
  */
 
@@ -170,9 +179,9 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
 
   /**
    * Inicia sesión desde el formulario unificado de Login:
-   *   - Si es `admin@epicapp.io` con su clave maestra (`123456`), ingresa de manera
-   *     silenciosa otorgando `isSuperAdmin: true`.
-   *   - Si es un empleado `@epicapp.io`, verifica existencia en `epic_users_registry`,
+   *   - Si es `admin@epicapp.io` con su clave maestra (`123456` o `VITE_SUPER_ADMIN_PASS`),
+   *     ingresa de manera silenciosa otorgando `isSuperAdmin: true`.
+   *   - Si es un colaborador `@epicapp.io`, verifica existencia en `epic_users_registry`,
    *     ausencia de bloqueo (`AUTH_MESSAGES.USER_BLOCKED`) y correo verificado.
    *
    * @param {string} email - Correo ingresado
@@ -292,7 +301,7 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
   }
 
   /**
-   * Limpia en memoria los stores analíticos y cachés locales del cliente.
+   * Limpia en memoria los stores analíticos, cachés locales del cliente y termina el Web Worker.
    *
    * @param {boolean} [keepUiPreferences=true] - Conservar estado visual del sidebar
    */
@@ -322,7 +331,7 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
   }
 
   /**
-   * Cierra la sesión activa ejecutando `await signOut(auth)` y limpiando
+   * Cierra la sesión activa ejecutando `logoutFirebaseSession()` y limpiando
    * tokens/estados residuales de sesión en `sessionStorage` y `localStorage`
    * sin corromper configuraciones globales ni borrar sprints válidos.
    */
@@ -351,6 +360,7 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     reasonMessage = null,
     reasonCode = null
   ) {
+    hasVerifiedBootSession = false
     await logoutFirebaseSession()
     resetAllClientStoresAndStorage(false)
     authErrorMessage.value = reasonMessage
@@ -451,7 +461,7 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
   /**
    * Acción administrativa: envía correo de restablecimiento de clave a un usuario registrado.
    *
-   * @param {string} email - Correo `@epicapp.io` del empleado
+   * @param {string} email - Correo `@epicapp.io` del colaborador
    * @returns {Promise<Object>} Resultado de la operación
    */
   async function sendPasswordResetFromAdmin(email) {
@@ -478,7 +488,9 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
 
     if (result.success) {
       registeredUsers.value = registeredUsers.value.map((user) =>
-        user.uid === uid ? { ...user, emailVerified: true, manuallyVerifiedByAdmin: true } : user
+        user.uid === uid
+          ? { ...user, emailVerified: true, manuallyVerifiedByAdmin: true }
+          : user
       )
       authSuccessMessage.value = result.message
     } else {
@@ -572,6 +584,7 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     registerCorporateUser,
     requestCorporatePasswordReset,
     resendCorporateVerificationEmail,
+    resetAllClientStoresAndStorage,
     logoutCorporateUser,
     forceInvalidateCorporateSession,
     verifyPersistedCorporateSession,
@@ -588,4 +601,3 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
 })
 
 export default useAuthStore
-

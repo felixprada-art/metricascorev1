@@ -3,25 +3,27 @@
  * Store de Estado Analítico y Multi-Sprint: useDynamicMetricsStore.js
  * Capa: State / Dynamic Metrics, Multi-Sprint & Advisor Chat
  * Descripción:
- *   Orquesta en Pinia los resultados calculados de los 8 KPIs maestros y series
- *   multigráficas (`advancedMetricsResult`), el ciclo de vida de recetas dinámicas
- *   por Sprint (`sprintCustomRecipes`) y fijadas globales (`pinnedGlobalRecipes`),
- *   el comparador ejecutivo de 2 o más Sprints (`selectedSprintIdsForComparison` y
- *   `multiSprintComparisonSummary`), y el estado conversacional del Asistente de
- *   Recomendación de Métricas (`advisorChatMessages`).
+ *   Orquesta en Pinia (`shallowRef` + `LRUCache(50)`) los resultados calculados
+ *   de los **7 KPIs Core V1** (`coreKpisResult` / `kpi01..kpi07`) sincronizados con
+ *   el paquete avanzado (`advancedMetricsResult`), las series multigráficas de
+ *   `Chart.js`, el ciclo de vida de recetas dinámicas por Sprint (`sprintCustomRecipes`)
+ *   y fijadas globales (`pinnedGlobalRecipes`), la selección y resumen comparativo
+ *   de 2 o más Sprints (`selectedSprintIdsForComparison` y `multiSprintComparisonSummary`),
+ *   y el historial conversacional del Asistente Recomendador (`advisorChatMessages`).
  *
  *   Reglas Arquitectónicas Aplicadas:
  *   1. Prioridad Absoluta de Datos Reales CSV:
- *      `advancedMetricsResult` conserva siempre la verdad matemática calculada
- *      sobre las tareas reales cargadas en el CSV (`hasRealCsvMetrics`), desactivando
- *      automáticamente cualquier dato demostrativo cuando existe ingesta activa.
+ *      `advancedMetricsResult` y `coreKpisResult` conservan siempre la verdad
+ *      matemática calculada sobre las tareas reales del CSV (`hasRealCsvMetrics`),
+ *      desactivando cualquier dato demostrativo cuando existe ingesta activa.
  *   2. Blindaje Reactivo (`shallowRef` + `LRUCache(50)`):
  *      Impide la observación profunda de datasets `Chart.js` y memoriza cruces
  *      dinámicos y comparativas Multi-Sprint para respuestas en `0ms`.
  *   3. Modal Comparativo Multi-Sprint Limpio:
  *      `generateMultiSprintSummaryModal(sprintIds)` calcula en el Web Worker y expone
- *      únicamente métricas ejecutivas, variaciones porcentuales y `multiSprintCharts`,
- *      omitiendo por completo los listados crudos de tareas de ClickUp.
+ *      únicamente métricas ejecutivas, variaciones porcentuales $\Delta\%$ y
+ *      `multiSprintCharts` (`Barras | Área | Torta`), omitiendo al 100% cualquier
+ *      listado crudo o detallado de tareas de ClickUp.
  * ============================================================================
  */
 
@@ -101,14 +103,14 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
   const multiSprintComparisonLruCache = new LRUCache(50)
 
   // ==========================================================================
-  // 1. ESTADO DE MÉTRICAS AVANZADAS Y RECETAS DINÁMICAS (`shallowRef`)
+  // 1. ESTADO DE LOS 7 KPIs CORE, MÉTRICAS AVANZADAS Y RECETAS (`shallowRef`)
   // ==========================================================================
   const advancedMetricsResult = shallowRef(null)
   const sprintMetricsMap = shallowRef({})
   const complexityWeights = shallowRef({ ...DEFAULT_COMPLEXITY_WEIGHTS })
 
   /**
-   * Modalidad gráfica principal activa en la vista del Sprint (`'burndown' | 'doughnut' | 'bar'`).
+   * Modalidad gráfica principal activa en la vista del Sprint (`'burndown' | 'doughnut' | 'bar' | 'area'`).
    */
   const activeChartModality = shallowRef('burndown')
 
@@ -171,11 +173,35 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
   )
 
   /**
-   * Dataset `Chart.js` correspondiente a la modalidad seleccionada actualmente (`burndown`, `doughnut`, `bar`).
+   * Acceso directo reactivo a los **7 KPIs Core V1** (`{ kpi01, kpi02, kpi03, kpi04, kpi05, kpi06, kpi07 }`).
+   */
+  const coreKpisResult = computed(() => {
+    const packet = advancedMetricsResult.value
+    if (!packet) return null
+    if (packet.coreKpis) return packet.coreKpis
+    if (packet.kpis?.kpi01) {
+      const { kpi01, kpi02, kpi03, kpi04, kpi05, kpi06, kpi07 } = packet.kpis
+      return { kpi01, kpi02, kpi03, kpi04, kpi05, kpi06, kpi07 }
+    }
+    return null
+  })
+
+  /**
+   * Resumen escalar plano de los **7 KPIs Core V1** listo para tarjetas e indicadores rápidos.
+   */
+  const coreKpisSummary = computed(
+    () => advancedMetricsResult.value?.coreSummary || null
+  )
+
+  /**
+   * Dataset `Chart.js` correspondiente a la modalidad seleccionada actualmente (`burndown`, `doughnut`, `bar`, `area`).
    */
   const activeSprintPrimaryChart = computed(() => {
     const charts = advancedMetricsResult.value?.charts
     if (!charts) return null
+    if (activeChartModality.value === 'area') {
+      return charts.area || charts.burndown || null
+    }
     return charts[activeChartModality.value] || charts.burndown || null
   })
 
@@ -194,7 +220,7 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
    * Combina sin duplicados las métricas fijas globales (`pinnedGlobalRecipes`) con
    * las recetas específicas creadas para un `sprintId` determinado.
    *
-   * @param {string} sprintId - Identificador del Sprint
+   * @param {string} [sprintId=''] - Identificador del Sprint
    * @returns {Array<Object>} Lista unificada de recetas aplicables al Sprint
    */
   function getEffectiveRecipesForSprint(sprintId = '') {
@@ -230,9 +256,29 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
 
     const normalizedMetricsPacket = Object.freeze({
       sprintId,
-      sprintName: workerBundle.sprintName || workerBundle.detectedSprintName || sprintId,
+      sprintName:
+        workerBundle.sprintName || workerBundle.detectedSprintName || sprintId,
+      isWebSquad: Boolean(workerBundle.isWebSquad),
+      exportFormat: workerBundle.exportFormat || 'SOLO_VISIBLES',
       computedAt: workerBundle.processedAt || new Date().toISOString(),
-      totalTasks: Number(workerBundle.rowCount ?? workerBundle.prunedRows?.length ?? 0),
+      totalTasks: Number(
+        workerBundle.coreSummary?.totalDeliverableTasks ??
+          workerBundle.totalTasks ??
+          workerBundle.rowCount ??
+          workerBundle.prunedRows?.length ??
+          0
+      ),
+      rawRowCount: Number(
+        workerBundle.rowCount ?? workerBundle.prunedRows?.length ?? 0
+      ),
+      columnAvailability: workerBundle.columnAvailability || {},
+      incongruentTasks: workerBundle.incongruentTasks || [],
+      incongruenceSummary:
+        workerBundle.incongruenceSummary ||
+        workerBundle.kpis?.adv09Incongruences ||
+        null,
+      coreKpis: workerBundle.coreKpis || null,
+      coreSummary: workerBundle.coreSummary || null,
       kpis: workerBundle.kpis,
       charts: workerBundle.charts,
       pinnedMetrics: workerBundle.pinnedMetrics || [],
@@ -253,10 +299,6 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
       metricsPacket: normalizedMetricsPacket,
       evaluatedCustomMetrics: evaluatedCustomMetrics.value,
     })
-
-    // Las métricas DERIVADAS (KPIs, gráficas, clasificación de bugs) ya NO se persisten en
-    // localStorage: se recalculan siempre desde las tareas crudas del sprint al abrirlo, de modo que
-    // cualquier cambio de código se refleje con F5 sin re-subir el CSV. Solo viven en memoria (LRU).
   }
 
   /**
@@ -305,11 +347,12 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
   }
 
   /**
-   * Recalcula todos los KPIs y recetas activas a partir de un arreglo de filas sanitizadas
-   * (útil al hidratar desde Firestore o cambiar pesos de Complejidad).
+   * Recalcula los **7 KPIs Core**, los indicadores avanzados y todas las recetas activas
+   * a partir de un arreglo de filas sanitizadas (útil al hidratar desde Firestore,
+   * filtrar desarrolladores o ajustar pesos de Complejidad).
    *
-   * @param {Array<Object>} prunedRows - Filas sanitizadas del Sprint
-   * @param {Object} [config={}] - Configuración (`sprintId`, `sprintName`, `complexityWeights`)
+   * @param {Array<Object>} [prunedRows=[]] - Filas sanitizadas del Sprint
+   * @param {Object} [config={}] - Configuración (`sprintId`, `sprintName`, `squadId`, `isWebSquad`, `schemaCatalog`, `columnAvailability`, `complexityWeights`)
    * @returns {Promise<Object>} Resultado analítico recalculado
    */
   async function recalculateMetricsFromRows(prunedRows = [], config = {}) {
@@ -317,7 +360,10 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     metricsError.value = null
 
     try {
-      const sprintId = String(config?.sprintId || 'sprint-default').trim()
+      const schemaStore = useSchemaCatalogStore()
+      const sprintId = String(
+        config?.sprintId || schemaStore.activeSprintId || 'sprint-default'
+      ).trim()
       const weights = config?.complexityWeights || complexityWeights.value
       const effectiveRecipes = getEffectiveRecipesForSprint(sprintId)
       const pinnedOnly = effectiveRecipes.filter((r) => r.isPinnedGlobal)
@@ -327,13 +373,36 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
         effectiveRecipes.map((recipe) =>
           worker.evaluateCustomRecipe(prunedRows, recipe, {
             complexityWeights: weights,
+            isWebSquad: config?.isWebSquad,
+            squadId: config?.squadId || config?.squadName || config?.productId,
           })
         )
       )
 
+      const isMatchingActiveSchema = schemaStore.activeSprintId === sprintId
+      const resolvedCatalog =
+        config?.schemaCatalog ||
+        (isMatchingActiveSchema ? schemaStore.schemaCatalog : {})
+      const resolvedAvailability =
+        config?.columnAvailability ||
+        (isMatchingActiveSchema ? schemaStore.columnAvailability : undefined)
+
       const report = runAllAdvancedMetrics(prunedRows, {
         sprintId,
         sprintName: config?.sprintName,
+        squadId: config?.squadId,
+        squadName: config?.squadName,
+        productId: config?.productId,
+        isWebSquad: config?.isWebSquad,
+        referenceCorteDate: config?.referenceCorteDate,
+        schemaCatalog: resolvedAvailability
+          ? {
+              schemaCatalog: resolvedCatalog,
+              columnAvailability: resolvedAvailability,
+            }
+          : resolvedCatalog,
+        columnAvailability: resolvedAvailability,
+        incongruentTasks: config?.incongruentTasks,
         complexityWeights: weights,
         pinnedRecipes: pinnedOnly,
       })
@@ -341,7 +410,17 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
       const bundle = {
         sprintId: report.sprintId,
         sprintName: report.sprintName,
+        isWebSquad: report.isWebSquad,
+        exportFormat:
+          config?.exportFormat ||
+          (isMatchingActiveSchema ? schemaStore.exportFormat : 'SOLO_VISIBLES'),
         rowCount: prunedRows.length,
+        totalTasks: report.totalTasks,
+        columnAvailability: report.columnAvailability,
+        incongruentTasks: report.incongruentTasks,
+        incongruenceSummary: report.kpis?.adv09Incongruences || null,
+        coreKpis: report.coreKpis,
+        coreSummary: report.coreSummary,
         kpis: report.kpis,
         charts: report.charts,
         pinnedMetrics: evaluatedList.filter((item) => item.isPinnedGlobal),
@@ -366,7 +445,7 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
    * para previsualización en vivo en el Constructor Dinámico.
    *
    * @param {Object} recipeSpec - Receta candidata a evaluar
-   * @returns {Promise<Object>} `{ summaryValue, comparisonBreakdown, chartSeries, matchedClickUpTasks }`
+   * @returns {Promise<Object>} `{ summaryValue, unit, comparisonBreakdown, chartSeries, matchedClickUpTasks }`
    */
   async function previewCustomRecipeOnActiveSprint(recipeSpec) {
     const schemaStore = useSchemaCatalogStore()
@@ -383,6 +462,7 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     const worker = getMetricsWorker()
     const evaluated = await worker.evaluateCustomRecipe(rows, recipeSpec, {
       complexityWeights: complexityWeights.value,
+      isWebSquad: advancedMetricsResult.value?.isWebSquad,
     })
 
     recipeEvaluationLruCache.set(signatureKey, evaluated)
@@ -419,6 +499,7 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     const enrichedRecipe = Object.freeze({
       ...baseEntity,
       secondaryDimensionField: recipeInput.secondaryDimensionField || '',
+      compareField: recipeInput.compareField || '',
       compareValues: Array.isArray(recipeInput.compareValues)
         ? Object.freeze([...recipeInput.compareValues])
         : Object.freeze([]),
@@ -433,6 +514,7 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
       ]
       pinnedGlobalRecipes.value = nextPinned
       writeCompressedLocalState(PINNED_GLOBAL_RECIPES_STORAGE_KEY, nextPinned)
+      multiSprintComparisonLruCache.clear()
     } else {
       const existingSprintList = sprintCustomRecipes.value[sprintId] || []
       const nextSprintList = [
@@ -451,7 +533,10 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     const result = await worker.evaluateCustomRecipe(
       schemaStore.prunedRows,
       enrichedRecipe,
-      { complexityWeights: complexityWeights.value }
+      {
+        complexityWeights: complexityWeights.value,
+        isWebSquad: advancedMetricsResult.value?.isWebSquad,
+      }
     )
 
     evaluatedCustomMetrics.value = [
@@ -462,6 +547,38 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     ]
 
     return result
+  }
+
+  /**
+   * Aplica en 1 clic una receta sugerida por el Chat Recomendador (`LocalMetricRecommendationEngine`).
+   * Soporta tanto el envoltorio `{ title, rationale, recipe, pinnedRecipe }` como el objeto
+   * directo `CustomMetricRecipe`.
+   *
+   * @param {Object} suggestedRecipe - Receta o tarjeta sugerida por el motor recomendador
+   * @param {Object} [options={}] - `{ isPinnedGlobal?: boolean, sprintId?: string }`
+   * @returns {Promise<Object>} Resultado evaluado de la receta aplicada
+   */
+  async function applyAdvisorSuggestedRecipe(suggestedRecipe, options = {}) {
+    if (!suggestedRecipe || typeof suggestedRecipe !== 'object') {
+      throw new Error('No se recibió una receta válida para aplicar.')
+    }
+
+    const wantPinned =
+      typeof options.isPinnedGlobal === 'boolean'
+        ? options.isPinnedGlobal
+        : Boolean(suggestedRecipe.isPinnedGlobal)
+
+    const unwrapped =
+      wantPinned && suggestedRecipe.pinnedRecipe
+        ? suggestedRecipe.pinnedRecipe
+        : suggestedRecipe.recipe || suggestedRecipe
+
+    const mergedInput = {
+      ...unwrapped,
+      isPinnedGlobal: wantPinned,
+    }
+
+    return saveAndEvaluateCustomRecipe(mergedInput, options.sprintId || '')
   }
 
   /**
@@ -487,6 +604,7 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
         PINNED_GLOBAL_RECIPES_STORAGE_KEY,
         pinnedGlobalRecipes.value
       )
+      multiSprintComparisonLruCache.clear()
 
       if (cleanSprintId) {
         const currentLocal = sprintCustomRecipes.value[cleanSprintId] || []
@@ -499,6 +617,12 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
           sprintCustomRecipes.value
         )
       }
+
+      evaluatedCustomMetrics.value = evaluatedCustomMetrics.value.map((item) =>
+        (item.recipeId || item.id) === recipeId
+          ? { ...item, isPinnedGlobal: false }
+          : item
+      )
       return
     }
 
@@ -520,6 +644,13 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
       writeCompressedLocalState(
         PINNED_GLOBAL_RECIPES_STORAGE_KEY,
         pinnedGlobalRecipes.value
+      )
+      multiSprintComparisonLruCache.clear()
+
+      evaluatedCustomMetrics.value = evaluatedCustomMetrics.value.map((item) =>
+        (item.recipeId || item.id) === recipeId
+          ? { ...item, isPinnedGlobal: true }
+          : item
       )
     }
   }
@@ -543,6 +674,7 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
       PINNED_GLOBAL_RECIPES_STORAGE_KEY,
       pinnedGlobalRecipes.value
     )
+    multiSprintComparisonLruCache.clear()
 
     if (cleanSprintId && sprintCustomRecipes.value[cleanSprintId]) {
       sprintCustomRecipes.value = {
@@ -591,19 +723,42 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
   }
 
   /**
+   * Convierte una fecha de visualización (`DD/MM/YYYY` o `YYYY-MM-DD`) a formato ISO
+   * estándar para ordenar cronológicamente los Sprints comparados sin ambigüedad.
+   *
+   * @param {unknown} rawDate - Fecha cruda del Sprint
+   * @returns {string|null} Fecha ISO `YYYY-MM-DD` o `null`
+   */
+  function normalizeSprintStartDateToIso(rawDate) {
+    if (!rawDate) return null
+    const str = String(rawDate).trim()
+    if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10)
+    const slashParts = str.split('/')
+    if (slashParts.length === 3) {
+      const [d, m, y] = slashParts
+      const fullYear = y.length === 2 ? `20${y}` : y
+      return `${fullYear}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`
+    }
+    return null
+  }
+
+  /**
    * Acción Principal Multi-Sprint (`generateMultiSprintSummaryModal`):
    * Recibe los IDs de **2 o más Sprints seleccionados** (o usa `selectedSprintIdsForComparison`),
-   * reúne sus paquetes analíticos / datasets, invoca `computeMultiSprintComparison` en
-   * el Web Worker (con caché `LRUCache`) y abre el modal con el Resumen Ejecutivo Comparativo
-   * y `multiSprintCharts` (omitiendo al 100% cualquier listado detallado de tareas de ClickUp).
+   * reúne sus paquetes analíticos / datasets (hidratando automáticamente desde caché UTF-16 o
+   * payload LZW Base64 si fuera necesario), invoca `computeMultiSprintComparison` en el Web Worker
+   * y abre el modal con el Resumen Ejecutivo Comparativo de los **7 KPIs Core** + Métricas Fijadas
+   * + `multiSprintCharts` (omitiendo al 100% cualquier listado detallado de tareas de ClickUp).
    *
    * @param {Array<string>} [sprintIds] - Arreglo opcional de IDs de Sprints a comparar
+   * @param {Object} [config={}] - Configuración adicional (`isWebSquad`, `squadId`, `sprintRecords`)
    * @returns {Promise<Object>} Resumen ejecutivo comparativo generado
    */
-  async function generateMultiSprintSummaryModal(sprintIds) {
-    const targetIds = Array.isArray(sprintIds) && sprintIds.length > 0
-      ? sprintIds.map((id) => String(id).trim()).filter(Boolean)
-      : selectedSprintIdsForComparison.value
+  async function generateMultiSprintSummaryModal(sprintIds, config = {}) {
+    const targetIds =
+      Array.isArray(sprintIds) && sprintIds.length > 0
+        ? sprintIds.map((id) => String(id).trim()).filter(Boolean)
+        : selectedSprintIdsForComparison.value
 
     if (Array.isArray(sprintIds) && sprintIds.length > 0) {
       selectedSprintIdsForComparison.value = [...targetIds]
@@ -619,38 +774,117 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     metricsError.value = null
 
     try {
-      const cacheKey = `cmp:${targetIds.join('|')}:pins:${pinnedGlobalRecipes.value.length}`
-      const cachedSummary = multiSprintComparisonLruCache.get(cacheKey)
-      if (cachedSummary) {
-        multiSprintComparisonSummary.value = cachedSummary
-        isMultiSprintModalOpen.value = true
-        return cachedSummary
+      const schemaStore = useSchemaCatalogStore()
+      const sprintRecordsList = Array.isArray(config?.sprintRecords)
+        ? config.sprintRecords
+        : []
+      const sprintMetaById = new Map()
+      for (const rec of sprintRecordsList) {
+        if (rec?.id) {
+          sprintMetaById.set(String(rec.id).trim(), rec)
+        }
       }
 
-      const schemaStore = useSchemaCatalogStore()
+      const cleanSquadConfig = {
+        squadId: String(config?.squadId || config?.productId || ''),
+        squadName: String(config?.squadName || ''),
+        productId: String(config?.productId || ''),
+        ...(typeof config?.isWebSquad === 'boolean'
+          ? { isWebSquad: config.isWebSquad }
+          : {}),
+      }
+
       const packetsToCompare = []
+      const timestampsSigParts = []
 
       for (const id of targetIds) {
-        const precomputedPacket = sprintMetricsMap.value[id]
-        if (precomputedPacket) {
-          packetsToCompare.push(precomputedPacket)
+        const meta = sprintMetaById.get(id) || null
+        let storedDataset = schemaStore.getSprintDatasetById(id, cleanSquadConfig)
+
+        if (!storedDataset && meta?.compressedDatasetBase64) {
+          try {
+            storedDataset = await schemaStore.hydrateSprintFromFirestorePayload(
+              id,
+              meta.compressedDatasetBase64,
+              {
+                ...cleanSquadConfig,
+                sprintName: meta.name || meta.detectedSprintName || id,
+              }
+            )
+          } catch {
+            storedDataset = null
+          }
+        }
+
+        const resolvedName = String(
+          meta?.name ||
+            storedDataset?.sprintName ||
+            sprintMetricsMap.value[id]?.sprintName ||
+            id
+        ).trim()
+        const resolvedStartIso = normalizeSprintStartDateToIso(meta?.startDate)
+
+        if (storedDataset && Array.isArray(storedDataset.prunedRows)) {
+          timestampsSigParts.push(
+            `${id}:${storedDataset.updatedAt || storedDataset.rowCount}`
+          )
+          packetsToCompare.push({
+            sprintId: id,
+            sprintName: resolvedName,
+            startDate: resolvedStartIso,
+            squadId: cleanSquadConfig.squadId || cleanSquadConfig.squadName,
+            isWebSquad: cleanSquadConfig.isWebSquad,
+            prunedRows: JSON.parse(JSON.stringify(storedDataset.prunedRows)),
+            columnAvailability: storedDataset.columnAvailability
+              ? JSON.parse(JSON.stringify(storedDataset.columnAvailability))
+              : {},
+          })
           continue
         }
 
-        const storedDataset = schemaStore.getSprintDatasetById(id)
-        if (storedDataset) {
+        const precomputedPacket = sprintMetricsMap.value[id]
+        if (precomputedPacket && pinnedGlobalRecipes.value.length === 0) {
+          timestampsSigParts.push(`${id}:${precomputedPacket.computedAt || 'pre'}`)
           packetsToCompare.push({
-            sprintId: storedDataset.sprintId,
-            sprintName: storedDataset.sprintName,
-            prunedRows: storedDataset.prunedRows,
+            ...JSON.parse(JSON.stringify(precomputedPacket)),
+            sprintName: resolvedName,
+            startDate: resolvedStartIso,
           })
+          continue
+        }
+
+        timestampsSigParts.push(`${id}:empty`)
+        packetsToCompare.push({
+          sprintId: id,
+          sprintName: resolvedName,
+          startDate: resolvedStartIso,
+          squadId: cleanSquadConfig.squadId || cleanSquadConfig.squadName,
+          isWebSquad: cleanSquadConfig.isWebSquad,
+          prunedRows: [],
+          columnAvailability: {},
+        })
+      }
+
+      const pinIdsSig = pinnedGlobalRecipes.value.map((r) => r.id).join(',')
+      const cacheKey = `cmp:${targetIds.join('|')}:pins:${pinIdsSig}:ts:${timestampsSigParts.join('|')}`
+
+      if (!config?.forceRefresh) {
+        const cachedSummary = multiSprintComparisonLruCache.get(cacheKey)
+        if (cachedSummary) {
+          multiSprintComparisonSummary.value = cachedSummary
+          isMultiSprintModalOpen.value = true
+          return cachedSummary
         }
       }
 
+      const plainWeights = JSON.parse(JSON.stringify(complexityWeights.value || {}))
+      const plainPinned = JSON.parse(JSON.stringify(pinnedGlobalRecipes.value || []))
+
       const worker = getMetricsWorker()
       const summary = await worker.computeMultiSprintComparison(packetsToCompare, {
-        complexityWeights: complexityWeights.value,
-        pinnedRecipes: pinnedGlobalRecipes.value,
+        ...cleanSquadConfig,
+        complexityWeights: plainWeights,
+        pinnedRecipes: plainPinned,
       })
 
       if (summary?.isValidComparison) {
@@ -667,6 +901,133 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
       throw error
     } finally {
       isComputingMultiSprint.value = false
+    }
+  }
+
+  /**
+   * Acción Fase 1 Pre-IA (`analyzeSelectedSprintsWithAdvisor`):
+   * Conecta el botón `'Analizar Sprints Seleccionados'` de `MultiSprintComparisonModal.vue`
+   * con el motor recomendador local (`LocalMetricRecommendationEngine.askAdvisor` vía Web Worker),
+   * combinando el diagnóstico sobre el universo consolidado de los Sprints seleccionados con las
+   * variaciones porcentuales $\Delta\%$ del resumen comparativo.
+   *
+   * REGLA ESTRICTA: Retorna únicamente narrativa ejecutiva, hallazgos agregados y recetas
+   * sugeridas (`suggestedRecipes`), con CERO tablas o listados de tareas de ClickUp.
+   *
+   * @param {Array<string>} [sprintIds] - IDs de los Sprints seleccionados
+   * @param {string} [customPrompt=''] - Consulta específica opcional del usuario
+   * @param {Object} [config={}] - Contexto opcional (`squadId`, `squadName`, `isWebSquad`)
+   * @returns {Promise<Object>} Diagnóstico ejecutivo Multi-Sprint listo para renderizar
+   */
+  async function analyzeSelectedSprintsWithAdvisor(
+    sprintIds,
+    customPrompt = '',
+    config = {}
+  ) {
+    const targetIds =
+      Array.isArray(sprintIds) && sprintIds.length > 0
+        ? sprintIds.map((id) => String(id).trim()).filter(Boolean)
+        : selectedSprintIdsForComparison.value
+
+    const schemaStore = useSchemaCatalogStore()
+    const combinedRows = []
+    const mergedSchemaCatalog = {}
+    const mergedColumnAvailability = {}
+    const sprintLabels = []
+
+    for (const id of targetIds) {
+      const ds = schemaStore.getSprintDatasetById(id, config)
+      if (!ds) continue
+      if (ds.sprintName) sprintLabels.push(ds.sprintName)
+      if (Array.isArray(ds.prunedRows) && ds.prunedRows.length > 0) {
+        combinedRows.push(...ds.prunedRows)
+      }
+      if (ds.schemaCatalog && typeof ds.schemaCatalog === 'object') {
+        Object.assign(mergedSchemaCatalog, ds.schemaCatalog)
+      }
+      if (ds.columnAvailability && typeof ds.columnAvailability === 'object') {
+        for (const [col, avail] of Object.entries(ds.columnAvailability)) {
+          if (!mergedColumnAvailability[col] || avail?.availabilityStatus === 'DISPONIBLE') {
+            mergedColumnAvailability[col] = avail
+          }
+        }
+      }
+    }
+
+    const effectivePrompt =
+      String(customPrompt || '').trim() ||
+      'Recomiéndame qué métricas puedo utilizar y analiza los cuellos de botella, estados y bugs entre estos Sprints'
+
+    isAdvisorThinking.value = true
+    try {
+      const worker = getMetricsWorker()
+      const plainCatalog = JSON.parse(JSON.stringify(mergedSchemaCatalog))
+      const plainRows = JSON.parse(JSON.stringify(combinedRows))
+      const plainAvail = JSON.parse(JSON.stringify(mergedColumnAvailability))
+
+      const advisorReply = await worker.askLocalMetricAdvisor(
+        effectivePrompt,
+        plainCatalog,
+        plainRows,
+        {
+          columnAvailability: plainAvail,
+          sprintName: sprintLabels.join(' vs '),
+          isWebSquad: Boolean(config?.isWebSquad),
+          squadId: String(config?.squadId || config?.squadName || ''),
+        }
+      )
+
+      const summary = multiSprintComparisonSummary.value
+      const deltaHighlights = []
+      if (summary?.isValidComparison) {
+        const exec = summary.executiveSummary || {}
+        const trendText =
+          exec.overallHealthTrend === 'IMPROVING'
+            ? 'Tendencia general EN MEJORA'
+            : exec.overallHealthTrend === 'DEGRADING'
+              ? 'Tendencia general CON DETERIORO'
+              : 'Tendencia general ESTABLE'
+        deltaHighlights.push(
+          `Comparativa de ${summary.selectedSprintsCount} Sprints (${sprintLabels.join(' → ') || 'ciclos seleccionados'}): ${trendText} (${exec.positiveKpiTrendsCount || 0} KPIs mejorando vs. ${exec.negativeKpiTrendsCount || 0} con alerta).`
+        )
+
+        const alerts = Array.isArray(summary.aiAgentContextPhase2?.detectedAlerts)
+          ? summary.aiAgentContextPhase2.detectedAlerts
+          : []
+        for (const alert of alerts.slice(0, 2)) {
+          const sign = Number(alert.percentageVariation) > 0 ? '+' : ''
+          deltaHighlights.push(
+            `Alerta comparativa en ${alert.label}: variación de ${sign}${alert.percentageVariation}% (cierre actual: ${alert.latestValue} ${alert.unit}).`
+          )
+        }
+      }
+
+      // Sanitizar recetas sugeridas garantizando cero arrastre de listas de tareas crudas
+      const cleanSuggestions = (advisorReply.suggestedRecipes || []).map((item) => ({
+        id: item.id,
+        category: item.category,
+        badgeLabel: item.badgeLabel,
+        title: item.title,
+        rationale: item.rationale,
+        pinActionLabel: 'Fijar en Comparativa Multi-Sprint',
+        recipe: item.recipe,
+        pinnedRecipe: item.pinnedRecipe,
+      }))
+
+      return Object.freeze({
+        promptUsed: effectivePrompt,
+        message: advisorReply.message,
+        highlights: [...deltaHighlights, ...(advisorReply.highlights || [])],
+        suggestedRecipes: cleanSuggestions,
+        quickPrompts:
+          advisorReply.quickFollowUpPrompts || [...DEFAULT_ADVISOR_QUICK_PROMPTS],
+        engineMode: advisorReply.engineMode || 'PHASE_1_LOCAL_DATA_DRIVEN',
+        evaluatedDeliverablesCount: combinedRows.length,
+        sprintsAnalyzedCount: targetIds.length,
+        respondedAt: advisorReply.respondedAt || new Date().toISOString(),
+      })
+    } finally {
+      isAdvisorThinking.value = false
     }
   }
 
@@ -692,7 +1053,7 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
         id: createChatMessageId(),
         role: 'assistant',
         content:
-          'Hola, soy tu Asistente Analítico EPIC. Puedo inspeccionar las columnas, estados, fechas y campos nuevos de tu CSV actual para recomendarte qué métricas construir. Pulsa **"Recomiéndame qué métricas puedo utilizar"** o escríbeme tu consulta.',
+          'Hola, soy tu Asistente Analítico EPIC. Puedo inspeccionar las columnas disponibles, estados reales, bloqueos post-desarrollo, bugs y campos nuevos de tu CSV actual para recomendarte qué métricas construir. Pulsa **"Recomiéndame qué métricas puedo utilizar"** o escríbeme tu consulta.',
         highlights: [],
         suggestedRecipes: [],
         quickPrompts: [...DEFAULT_ADVISOR_QUICK_PROMPTS],
@@ -707,10 +1068,12 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
    * y las recetas accionables (`suggestedRecipes`) a `advisorChatMessages`.
    *
    * @param {string} [userPrompt='Recomiéndame qué métricas puedo utilizar'] - Texto enviado por el usuario
+   * @param {Object} [contextOverrides={}] - Contexto opcional (`isWebSquad`, `squadId`, `sprintName`)
    * @returns {Promise<Object>} Mensaje de respuesta generado por el asistente
    */
   async function sendPromptToMetricAdvisor(
-    userPrompt = 'Recomiéndame qué métricas puedo utilizar'
+    userPrompt = 'Recomiéndame qué métricas puedo utilizar',
+    contextOverrides = {}
   ) {
     const cleanPrompt =
       String(userPrompt || '').trim() ||
@@ -733,7 +1096,20 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
       const advisorReply = await worker.askLocalMetricAdvisor(
         cleanPrompt,
         schemaStore.schemaCatalog,
-        schemaStore.prunedRows
+        schemaStore.prunedRows,
+        {
+          columnAvailability: schemaStore.columnAvailability,
+          sprintName:
+            contextOverrides?.sprintName ||
+            schemaStore.detectedSprintName ||
+            advancedMetricsResult.value?.sprintName ||
+            '',
+          isWebSquad:
+            typeof contextOverrides?.isWebSquad === 'boolean'
+              ? contextOverrides.isWebSquad
+              : Boolean(advancedMetricsResult.value?.isWebSquad),
+          squadId: contextOverrides?.squadId || '',
+        }
       )
 
       const assistantMsg = Object.freeze({
@@ -765,8 +1141,33 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
   }
 
   /**
-   * Restablece íntegramente el estado analítico en memoria y las cachés LRU
-   * ante cierres de sesión manuales o forzados.
+   * Elimina de un `Storage` (`localStorage` o `sessionStorage`) todas las recetas
+   * personalizadas y métricas comprimidas en UTF-16.
+   *
+   * @param {Storage|undefined} storage
+   */
+  function purgePersistedMetricsAndRecipesStorage(storage) {
+    try {
+      if (!storage) return
+      storage.removeItem(PINNED_GLOBAL_RECIPES_STORAGE_KEY)
+      storage.removeItem(SPRINT_CUSTOM_RECIPES_STORAGE_KEY)
+      const keysToDelete = []
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i)
+        if (key && key.startsWith(LOCAL_METRICS_KEY_PREFIX)) {
+          keysToDelete.push(key)
+        }
+      }
+      keysToDelete.forEach((key) => storage.removeItem(key))
+    } catch {
+      // Tolerar entornos sin almacenamiento web disponible
+    }
+  }
+
+  /**
+   * Restablece íntegramente el estado analítico en memoria, las 3 instancias de
+   * `LRUCache` y las claves persistidas de recetas/métricas en `localStorage` y
+   * `sessionStorage` ante un Reset Total DEV o cierre de sesión.
    */
   function resetAllDynamicMetricsState() {
     sprintMetricsLruCache.clear()
@@ -774,6 +1175,8 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     multiSprintComparisonLruCache.clear()
     advancedMetricsResult.value = null
     sprintMetricsMap.value = {}
+    complexityWeights.value = { ...DEFAULT_COMPLEXITY_WEIGHTS }
+    activeChartModality.value = 'burndown'
     sprintCustomRecipes.value = {}
     pinnedGlobalRecipes.value = []
     evaluatedCustomMetrics.value = []
@@ -781,9 +1184,20 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     selectedSprintIdsForComparison.value = []
     multiSprintComparisonSummary.value = null
     isMultiSprintModalOpen.value = false
+    activeMultiSprintChartTab.value = 'burndownComparison'
+    isComputingMultiSprint.value = false
+    isCalculatingMetrics.value = false
     advisorChatMessages.value = []
     isAdvisorModalOpen.value = false
+    isAdvisorThinking.value = false
     metricsError.value = null
+
+    if (typeof localStorage !== 'undefined') {
+      purgePersistedMetricsAndRecipesStorage(localStorage)
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      purgePersistedMetricsAndRecipesStorage(sessionStorage)
+    }
   }
 
   /**
@@ -806,12 +1220,12 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
   })
 
   /**
-   * Cambia la modalidad activa del gráfico principal del Sprint (`'burndown' | 'doughnut' | 'bar'`).
+   * Cambia la modalidad activa del gráfico principal del Sprint (`'burndown' | 'doughnut' | 'bar' | 'area'`).
    *
-   * @param {'burndown'|'doughnut'|'bar'} modality - Modalidad seleccionada
+   * @param {'burndown'|'doughnut'|'bar'|'area'|'line'|'pie'} modality - Modalidad seleccionada
    */
   function setActiveChartModality(modality) {
-    if (['burndown', 'doughnut', 'bar', 'line', 'pie'].includes(modality)) {
+    if (['burndown', 'doughnut', 'bar', 'area', 'line', 'pie'].includes(modality)) {
       activeChartModality.value =
         modality === 'line'
           ? 'burndown'
@@ -846,8 +1260,10 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     isAdvisorModalOpen,
     isAdvisorThinking,
 
-    // Computadas
+    // Computadas (incluyendo acceso directo a los 7 KPIs Core V1)
     hasRealCsvMetrics,
+    coreKpisResult,
+    coreKpisSummary,
     activeSprintPrimaryChart,
     canCompareSelectedSprints,
 
@@ -859,6 +1275,7 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     recalculateMetricsFromRows,
     previewCustomRecipeOnActiveSprint,
     saveAndEvaluateCustomRecipe,
+    applyAdvisorSuggestedRecipe,
     togglePinGlobalRecipe,
     removeCustomRecipe,
     setActiveChartModality,
@@ -868,6 +1285,7 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     clearMultiSprintComparisonSelection,
     generateMultiSprintSummaryModal,
     closeMultiSprintSummaryModal,
+    analyzeSelectedSprintsWithAdvisor,
 
     // Acciones del Chat Recomendador y limpieza integral
     ensureAdvisorWelcomeGreeting,
@@ -875,8 +1293,12 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     clearAdvisorChat,
     resetAllDynamicMetricsCaches,
     resetAllDynamicMetricsState,
+    getCacheStats: () => ({
+      sprintMetrics: sprintMetricsLruCache.getStats(),
+      recipeEvaluations: recipeEvaluationLruCache.getStats(),
+      multiSprintComparisons: multiSprintComparisonLruCache.getStats(),
+    }),
   }
 })
 
 export default useDynamicMetricsStore
-

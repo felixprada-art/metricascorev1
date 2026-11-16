@@ -6,8 +6,8 @@
  *   Gestiona el estado reactivo de Sprints por producto del Portafolio.
  *   - Sincronización con Cloud Firestore (colección `sprints`).
  *   - Persistencia local en LocalStorage (`epic_sprints_v1`).
- *   - Cero datos cableados: solo se muestran los sprints creados por el usuario.
- *   - Creación, actualización y eliminación dinámica de Sprints.
+ *   - Cero datos cableados ni semilla: solo existen los sprints creados por el usuario.
+ *   - Creación, actualización, purga total DEV (`0 Sprints`) y eliminación dinámica.
  * ============================================================================
  */
 
@@ -25,6 +25,51 @@ import { useUsersStore } from './usersStore.js'
 
 const LOCAL_STORAGE_SPRINTS_KEY = 'epic_sprints_v1'
 const LOCAL_CACHE_SPRINT_KEY_PREFIX = 'epic_v1_sprint_utf16:'
+const LOCAL_STORAGE_SPRINTS_FLUSHED_AT_KEY = 'epic_v1_sprints_flushed_at'
+
+function readLastSprintsFlushTimestampMs() {
+  try {
+    if (typeof localStorage === 'undefined') return 0
+    const raw = localStorage.getItem(LOCAL_STORAGE_SPRINTS_FLUSHED_AT_KEY)
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Valida que una entidad Sprint no sea un registro demo, mock, semilla ni un
+ * documento residual previo al último `Refrescar Caché DEV`.
+ *
+ * @param {Object} s - Entidad Sprint candidata
+ * @param {number} [flushedAtMs=0] - Marca de tiempo del último flush DEV
+ * @returns {boolean}
+ */
+function isLegitimateUserSprint(s, flushedAtMs = 0) {
+  if (!s || !s.id) return false
+  const strId = String(s.id)
+  if (
+    s.isDefaultDemo ||
+    s.isSeed ||
+    s.isMock ||
+    strId.startsWith('demo-') ||
+    strId.startsWith('seed-') ||
+    strId.startsWith('mock-') ||
+    (strId.startsWith('epic-sprint-') && !Boolean(s.hasCsvDataset))
+  ) {
+    return false
+  }
+
+  if (flushedAtMs > 0) {
+    const createdMs = s.createdAt ? Date.parse(s.createdAt) : NaN
+    if (!Number.isFinite(createdMs) || createdMs <= flushedAtMs) {
+      return false
+    }
+  }
+
+  return true
+}
 
 /**
  * Re-evalúa en caliente las filas CSV almacenadas de un Sprint y sobreescribe
@@ -66,7 +111,9 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
 
     const freshRows = reprocessStoredSprintRows(rawRows, {
       targetSprintName: sprintLabel,
-      previousAudit: savedAudit
+      previousAudit: savedAudit,
+      squadId: sprint.productId,
+      productId: sprint.productId
     })
     if (freshRows.length === 0) return false
 
@@ -89,7 +136,9 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
 
     const advanced = runAllAdvancedMetrics(freshRows, {
       sprintId: sprint.id,
-      sprintName: sprintLabel
+      sprintName: sprintLabel,
+      squadId: sprint.productId,
+      productId: sprint.productId
     })
     const execSummary = advanced?.executiveSummary || {}
 
@@ -156,24 +205,16 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
 
 function readLocalSprints() {
   try {
+    if (typeof localStorage === 'undefined') return []
     const raw = localStorage.getItem(LOCAL_STORAGE_SPRINTS_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (Array.isArray(parsed)) {
-      // Purgar cualquier dato residual marcado como demo o generado automáticamente
-      // pero NUNCA purgar sprints que posean dataset CSV real cargado (hasCsvDataset = true)
+      const flushedAtMs = readLastSprintsFlushTimestampMs()
       let wasModified = false
       const clean = parsed
-        .filter(
-          (s) =>
-            s &&
-            s.id &&
-            !s.isDefaultDemo &&
-            !String(s.id).startsWith('demo-') &&
-            (!String(s.id).startsWith('epic-sprint-') || Boolean(s.hasCsvDataset))
-        )
+        .filter((s) => isLegitimateUserSprint(s, flushedAtMs))
         .map((s) => {
-          // Si el Sprint posee un dataset CSV real hidratado, preservar sus métricas calculadas intactas
           if (!s.metrics) {
             s.metrics = {}
           }
@@ -227,6 +268,7 @@ function readLocalSprints() {
 
 function writeLocalSprints(list = []) {
   try {
+    if (typeof localStorage === 'undefined') return
     localStorage.setItem(LOCAL_STORAGE_SPRINTS_KEY, JSON.stringify(list))
   } catch (e) {
     console.warn('Error guardando sprints en localStorage:', e)
@@ -244,7 +286,8 @@ export const useSprintsStore = defineStore('sprints', () => {
   }
 
   /**
-   * Inicializa la suscripción en tiempo real a Firestore para sprints
+   * Inicializa la suscripción en tiempo real a Firestore para sprints.
+   * Garantiza cero re-inyección de sprints demo, semilla o previos a un flush DEV.
    */
   function initRealtimeSubscription() {
     if (unsubscribeSprints) return
@@ -253,18 +296,18 @@ export const useSprintsStore = defineStore('sprints', () => {
       unsubscribeSprints = repository.subscribeToSprints(
         (remoteSprints) => {
           if (Array.isArray(remoteSprints)) {
-            // Filtrar cualquier residuo de demo (preservando siempre sprints con dataset CSV real)
+            const flushedAtMs = readLastSprintsFlushTimestampMs()
+            const staleRemoteIds = []
+
             const cleanRemote = remoteSprints
-              .filter(
-                (s) =>
-                  s &&
-                  s.id &&
-                  !s.isDefaultDemo &&
-                  !String(s.id).startsWith('demo-') &&
-                  (!String(s.id).startsWith('epic-sprint-') || Boolean(s.hasCsvDataset))
-              )
+              .filter((s) => {
+                const ok = isLegitimateUserSprint(s, flushedAtMs)
+                if (!ok && s?.id) {
+                  staleRemoteIds.push(String(s.id))
+                }
+                return ok
+              })
               .map((s) => {
-                // Solo limpiar valores legacy cableados cuando el Sprint NO tiene CSV real cargado
                 if (!s.hasCsvDataset && s.metrics) {
                   if (s.metrics.total === 15 || s.metrics.total === 12 || s.metrics.total === 10) {
                     s.metrics.total = 0
@@ -283,6 +326,14 @@ export const useSprintsStore = defineStore('sprints', () => {
                 }
                 return s
               })
+
+            // Limpiar silenciosamente en Firestore cualquier documento residual previo al flush
+            if (staleRemoteIds.length > 0 && typeof repository.deleteSprint === 'function') {
+              for (const staleId of staleRemoteIds) {
+                Promise.resolve(repository.deleteSprint(staleId)).catch(() => {})
+              }
+            }
+
             sprints.value = cleanRemote
             persistLocally()
           }
@@ -334,7 +385,6 @@ export const useSprintsStore = defineStore('sprints', () => {
       const found = list.find((item) => item.id === cleanSprintId)
       if (found) return found
     }
-    // Fallback de resiliencia: búsqueda global por sprintId en todos los sprints
     return sprints.value.find((item) => item.id === cleanSprintId) || null
   }
 
@@ -374,7 +424,6 @@ export const useSprintsStore = defineStore('sprints', () => {
       throw new Error('El ID del proyecto es obligatorio.')
     }
 
-    // Validación anti-duplicados por nombre (case-insensitive) dentro del mismo proyecto
     const isDuplicate = sprints.value.some(
       (s) =>
         s.productId === cleanProductId &&
@@ -389,6 +438,8 @@ export const useSprintsStore = defineStore('sprints', () => {
     const durationDays = Number(rawSprint.durationDays) || 14
     const durationText = rawSprint.durationText || `${durationDays} días`
     const hasCsvDataset = Boolean(rawSprint.hasCsvDataset)
+    const minValidTimestamp = readLastSprintsFlushTimestampMs() + 1
+    const createdAtIso = new Date(Math.max(Date.now(), minValidTimestamp)).toISOString()
 
     const finalSprintName = (cleanName || rawSprint.detectedSprintName || '').trim()
     const payload = {
@@ -404,7 +455,6 @@ export const useSprintsStore = defineStore('sprints', () => {
       goal: rawSprint.goal || rawSprint.description || '',
       description: rawSprint.description || rawSprint.goal || '',
       progress: Number(rawSprint.progress) || 0,
-      // Metadatos e hidratación comprimida LZW Base64 provenientes del Dropzone CSV de ClickUp
       hasCsvDataset,
       detectedSprintName: rawSprint.detectedSprintName || '',
       csvExportType: hasCsvDataset ? (rawSprint.csvExportType || '') : '',
@@ -434,14 +484,26 @@ export const useSprintsStore = defineStore('sprints', () => {
             gitFlowSubtitle: rawSprint.metrics?.gitFlowSubtitle || 'Por definir',
             velocity: 0
           },
-      createdAt: new Date().toISOString()
+      createdAt: createdAtIso
     }
 
-    // Agregar al estado local (al principio de la lista)
     sprints.value = [payload, ...sprints.value.filter((s) => s.id !== sprintId)]
     persistLocally()
 
-    // Persistir en Firestore
+    if (Array.isArray(rawSprint.prunedRows) && rawSprint.prunedRows.length > 0) {
+      try {
+        const usersStore = useUsersStore()
+        await usersStore.syncDevelopersFromCsv(
+          rawSprint.prunedRows,
+          finalSprintName || sprintId,
+          cleanProductId,
+          { sprintId, forceRegisterFromCsv: true }
+        )
+      } catch (e) {
+        console.warn('Error sincronizando usuarios al crear sprint:', e)
+      }
+    }
+
     try {
       await repository.createSprint(payload)
     } catch (e) {
@@ -461,10 +523,11 @@ export const useSprintsStore = defineStore('sprints', () => {
   async function updateSprint(sprintId, updates) {
     if (!sprintId) return null
 
-    // Validación anti-duplicados al actualizar nombre dentro del mismo proyecto
-    if (updates.name && updates.productId) {
-      const cleanName = String(updates.name).trim()
-      const cleanProductId = String(updates.productId).trim()
+    const { prunedRows: incomingRows, ...cleanUpdates } = updates || {}
+
+    if (cleanUpdates.name && cleanUpdates.productId) {
+      const cleanName = String(cleanUpdates.name).trim()
+      const cleanProductId = String(cleanUpdates.productId).trim()
       const isDuplicate = sprints.value.some(
         (s) =>
           s.id !== sprintId &&
@@ -477,14 +540,17 @@ export const useSprintsStore = defineStore('sprints', () => {
       }
     }
 
-    const explicitName = updates.name ? String(updates.name).trim() : ''
-    const detectedName = updates.detectedSprintName ? String(updates.detectedSprintName).trim() : ''
+    const explicitName = cleanUpdates.name ? String(cleanUpdates.name).trim() : ''
+    const detectedName = cleanUpdates.detectedSprintName ? String(cleanUpdates.detectedSprintName).trim() : ''
     const finalUpdates = {
-      ...updates,
+      ...cleanUpdates,
       ...(explicitName ? { name: explicitName } : detectedName ? { name: detectedName } : {})
     }
 
     const idx = sprints.value.findIndex((s) => s.id === sprintId)
+    const previousSprint = idx !== -1 ? sprints.value[idx] : null
+    const previousName = previousSprint?.name || ''
+
     if (idx !== -1) {
       sprints.value[idx] = {
         ...sprints.value[idx],
@@ -494,13 +560,34 @@ export const useSprintsStore = defineStore('sprints', () => {
       persistLocally()
     }
 
+    const updatedSprint = idx !== -1 ? sprints.value[idx] : null
+    const effectiveName = updatedSprint?.name || explicitName || detectedName || sprintId
+    const effectiveProductId = updatedSprint?.productId || cleanUpdates.productId || ''
+
+    try {
+      const usersStore = useUsersStore()
+      if (previousName && effectiveName && previousName !== effectiveName && typeof usersStore.renameSprintAcrossUsers === 'function') {
+        await usersStore.renameSprintAcrossUsers(previousName, effectiveName, sprintId)
+      }
+      if (Array.isArray(incomingRows) && incomingRows.length > 0) {
+        await usersStore.syncDevelopersFromCsv(
+          incomingRows,
+          effectiveName,
+          effectiveProductId,
+          { sprintId, forceRegisterFromCsv: true }
+        )
+      }
+    } catch (e) {
+      console.warn('Error sincronizando usuarios al actualizar sprint:', e)
+    }
+
     try {
       await repository.updateSprint(sprintId, finalUpdates)
     } catch (e) {
       console.warn('Error actualizando sprint en Firestore:', e)
     }
 
-    return sprints.value[idx] || null
+    return updatedSprint
   }
 
   /**
@@ -513,16 +600,24 @@ export const useSprintsStore = defineStore('sprints', () => {
     if (!sprintId) return false
     const sprintToDelete = sprints.value.find((s) => s.id === sprintId)
     const sprintName = sprintToDelete?.name || ''
+    const detectedName = sprintToDelete?.detectedSprintName || ''
+    const altNames = [sprintName, detectedName].filter(Boolean)
+
+    try {
+      const usersStore = useUsersStore()
+      await usersStore.unassignSprintFromAllUsers(sprintId, altNames)
+    } catch (e) {
+      console.warn('Error desvinculando usuarios del sprint eliminado:', e)
+    }
 
     sprints.value = sprints.value.filter((s) => s.id !== sprintId)
     persistLocally()
 
     try {
-      const usersStore = useUsersStore()
-      await usersStore.unassignSprintFromAllUsers(sprintId, sprintName)
-    } catch (e) {
-      console.warn('Error desvinculando usuarios del sprint eliminado:', e)
-    }
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${sprintId}`)
+      }
+    } catch {}
 
     try {
       await repository.deleteSprint(sprintId)
@@ -533,26 +628,81 @@ export const useSprintsStore = defineStore('sprints', () => {
   }
 
   /**
-   * Purga en desarrollo todos los sprints registrados, tanto de Firestore como de LocalStorage.
+   * Purga al 100% todos los sprints registrados (RAM, LocalStorage, payloads UTF-16,
+   * vínculos residuales en usuarios y colección `sprints` en Firestore), dejando los
+   * 5 proyectos del Portafolio en `0 Sprints`.
    */
   async function flushAllSprints() {
-    const ids = sprints.value.map((s) => s.id)
-    sprints.value = []
+    if (unsubscribeSprints) {
+      try {
+        unsubscribeSprints()
+      } catch {}
+      unsubscribeSprints = null
+    }
+
+    const knownMap = new Map()
+    for (const s of sprints.value) {
+      if (s?.id) knownMap.set(String(s.id), s.name || s.detectedSprintName || '')
+    }
     try {
-      localStorage.removeItem(LOCAL_STORAGE_SPRINTS_KEY)
+      if (typeof localStorage !== 'undefined') {
+        const rawStored = localStorage.getItem(LOCAL_STORAGE_SPRINTS_KEY)
+        if (rawStored) {
+          const parsedStored = JSON.parse(rawStored)
+          if (Array.isArray(parsedStored)) {
+            for (const s of parsedStored) {
+              if (s?.id && !knownMap.has(String(s.id))) {
+                knownMap.set(String(s.id), s.name || s.detectedSprintName || '')
+              }
+            }
+          }
+        }
+      }
     } catch {}
 
+    const ids = Array.from(knownMap.keys())
+    sprints.value = []
+
+    const flushTimestamp = Date.now()
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(LOCAL_STORAGE_SPRINTS_FLUSHED_AT_KEY, String(flushTimestamp))
+        localStorage.removeItem(LOCAL_STORAGE_SPRINTS_KEY)
+        const utf16Keys = []
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const key = localStorage.key(i)
+          if (key && key.startsWith(LOCAL_CACHE_SPRINT_KEY_PREFIX)) {
+            utf16Keys.push(key)
+          }
+        }
+        utf16Keys.forEach((key) => localStorage.removeItem(key))
+      }
+    } catch {}
+
+    // Desvincular sprints eliminados de los usuarios sin borrar ningún usuario ni área
+    try {
+      const usersStore = useUsersStore()
+      if (typeof usersStore.unassignSprintFromAllUsers === 'function') {
+        for (const [id, name] of knownMap.entries()) {
+          await usersStore.unassignSprintFromAllUsers(id, name)
+        }
+      }
+    } catch (e) {
+      console.warn('Error limpiando vínculos de sprints en usuarios durante flush:', e)
+    }
+
+    // Purgar colección remota en Cloud Firestore
     try {
       if (typeof repository.purgeAllSprintsCollection === 'function') {
         await repository.purgeAllSprintsCollection()
-      } else {
-        for (const id of ids) {
-          await repository.deleteSprint(id)
-        }
+      }
+      if (ids.length > 0 && typeof repository.deleteSprint === 'function') {
+        await Promise.allSettled(ids.map((id) => repository.deleteSprint(id)))
       }
     } catch (e) {
       console.warn('Error purgando sprints en Firestore durante flush:', e)
     }
+
     return ids.length
   }
 

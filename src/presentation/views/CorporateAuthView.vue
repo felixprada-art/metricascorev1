@@ -4,28 +4,29 @@
  * Vista Raíz: CorporateAuthView.vue
  * Capa: Presentation / Views (Puerta Única de Autenticación Corporativa)
  * Descripción:
- *   Pantalla principal raíz (`'/'`) del sistema EPIC con estética ejecutiva
- *   Dark Glassmorphism estandarizada en Azul Corporativo (`#0090FF`), libre al
- *   100% de tonos morados y protegida contra fondos blancos de autocompletado:
- *     1. Correo Corporativo con `@epicapp.io` integrado como texto dentro del
- *        mismo campo (sin cajitas ni divisiones laterales): el cursor se ubica
- *        automáticamente delante de `@epicapp.io` para escribir p. ej.
- *        `felix.prada@epicapp.io` manteniendo el dominio fijo e imborrable, y
- *        con borde/acento estandarizado en Azul EPIC (`#0090FF`).
- *     2. Iniciar Sesión (`login`):
- *        - Atiende en el mismo formulario a empleados `@epicapp.io` y al
- *          SuperAdmin (`admin@epicapp.io`) sin pestañas adicionales visibles.
- *        - Enlace `¿Olvidaste tu contraseña?` centrado horizontalmente justo
- *          encima del botón principal con resplandor pulsante (`glow-pulse-cyan`).
- *        - Exhibe los avisos canónicos exactos de dominio:
- *            * "Usuario bloqueado, ponte en contacto con el administrador."
- *            * "Usuario no existe, por favor, regístrese en la plataforma."
- *     3. Registro (`register`):
- *        - Parámetros interactivos en vivo (8+ caracteres, mayúscula + minúscula,
- *          número y coincidencia) y campos de clave que pasan dinámicamente a
- *          verde esmeralda conforme se validan.
- *     4. Recuperar Contraseña (`recover`):
- *        - Despacha enlace seguro de restablecimiento a la cuenta `@epicapp.io`.
+ *   Pantalla principal raíz (`'/'`) del sistema EPIC respetando estrictamente la
+ *   paleta oscura `#0B0F17` (lienzo / inputs) y `#111827` (superficie ejecutiva)
+ *   con acentos lima `#BEF264` y cian `#22D3EE` (cero tonos morados):
+ *
+ *   Reglas de Negocio y UX:
+ *     1. Correo Corporativo Unificado (`@epicapp.io`):
+ *        - Sufijo `@epicapp.io` integrado como texto fijo al final del campo; el
+ *          cursor se posiciona automáticamente delante del `@` para escribir en
+ *          minúsculas (ej. `felix.prada@epicapp.io`).
+ *     2. Iniciar Sesión (`login` — Acceso Unificado):
+ *        - Atiende en este mismo formulario tradicional tanto a colaboradores
+ *          `@epicapp.io` como al SuperAdmin oculto (`admin@epicapp.io`) sin
+ *          ninguna pestaña, botón ni indicador visible adicional.
+ *        - Renderiza de forma literal y exacta los mensajes canónicos de dominio
+ *          definidos en `AUTH_MESSAGES`:
+ *            * `AUTH_MESSAGES.USER_BLOCKED`
+ *            * `AUTH_MESSAGES.USER_NOT_FOUND_OR_DELETED`
+ *            * `AUTH_MESSAGES.UNVERIFIED_EMAIL`
+ *     3. Registro Corporativo (`register`):
+ *        - Validación interactiva en tiempo real de parámetros de contraseña
+ *          (mínimo 8 caracteres, mayúscula + minúscula, número y coincidencia).
+ *     4. Recuperación de Clave (`recover`):
+ *        - Envío seguro de enlace de restablecimiento hacia el correo `@epicapp.io`.
  * ============================================================================
  */
 
@@ -70,7 +71,7 @@ const {
 } = storeToRefs(authStore)
 
 /**
- * Sufijo fijo institucional que permanece como texto al final del campo de correo.
+ * Sufijo institucional fijo que permanece como texto al final del campo de correo.
  */
 const FIXED_DOMAIN_SUFFIX = `@${ALLOWED_CORPORATE_DOMAIN}`
 
@@ -81,7 +82,7 @@ const activeMode = ref('login')
 const corporateEmailInputRef = ref(null)
 
 /**
- * Parte local del usuario antes de `@epicapp.io` (ej. `felix.prada`).
+ * Parte local del usuario antes de `@epicapp.io` (ej. `felix.prada` o `admin`).
  */
 const usernameInput = ref('')
 const passwordInput = ref('')
@@ -93,8 +94,7 @@ const localValidationError = ref('')
 
 /**
  * Texto continuo mostrado dentro del único input de Correo Corporativo:
- * conserva lo que escribe el usuario junto con `@epicapp.io` fijo al final
- * para permitir validar mayúsculas en vivo sin alterar ni saltar el cursor.
+ * conserva lo que escribe el usuario junto con `@epicapp.io` fijo al final.
  */
 const inlineEmailDisplayValue = computed(
   () => `${usernameInput.value}${FIXED_DOMAIN_SUFFIX}`
@@ -108,7 +108,7 @@ const hasEmailUppercaseError = computed(() =>
 )
 
 /**
- * Correo corporativo completo tal como fue escrito para validación y envío al store.
+ * Correo corporativo completo compuesto para validación y envío al store.
  */
 const composedCorporateEmail = computed(() => {
   const cleanUser = usernameInput.value.trim()
@@ -171,13 +171,13 @@ const passwordRequirementItems = computed(() => [
   },
 ])
 
-const isRegisterPasswordFieldGreen = computed(
+const isRegisterPasswordFieldValid = computed(
   () =>
     activeMode.value === 'register' &&
     passwordChecks.value.allPasswordRulesMet
 )
 
-const isRegisterConfirmFieldGreen = computed(
+const isRegisterConfirmFieldValid = computed(
   () =>
     activeMode.value === 'register' &&
     passwordChecks.value.allPasswordRulesMet &&
@@ -192,29 +192,44 @@ const isRegisterConfirmMismatch = computed(
 )
 
 // ============================================================================
-// DETECCIÓN DE AVISOS CANÓNICOS DE DOMINIO
+// RESOLUCIÓN EXACTA DE LOS MENSAJES CANÓNICOS DE DOMINIO (`AUTH_MESSAGES`)
 // ============================================================================
-const displayedError = computed(
+const rawDisplayedError = computed(
   () => localValidationError.value || authErrorMessage.value || ''
 )
 
 const isBlockedUserWarning = computed(
   () =>
-    lastAuthCode.value === 'USER_BLOCKED' ||
-    displayedError.value === AUTH_MESSAGES.USER_BLOCKED
+    !localValidationError.value &&
+    (lastAuthCode.value === 'USER_BLOCKED' ||
+      rawDisplayedError.value === AUTH_MESSAGES.USER_BLOCKED)
 )
 
 const isMissingUserWarning = computed(
   () =>
-    lastAuthCode.value === 'USER_NOT_FOUND_OR_DELETED' ||
-    displayedError.value === AUTH_MESSAGES.USER_NOT_FOUND_OR_DELETED
+    !localValidationError.value &&
+    (lastAuthCode.value === 'USER_NOT_FOUND_OR_DELETED' ||
+      rawDisplayedError.value === AUTH_MESSAGES.USER_NOT_FOUND_OR_DELETED)
 )
 
 const isUnverifiedEmailWarning = computed(
   () =>
-    lastAuthCode.value === 'UNVERIFIED_EMAIL' ||
-    displayedError.value === AUTH_MESSAGES.UNVERIFIED_EMAIL
+    !localValidationError.value &&
+    (lastAuthCode.value === 'UNVERIFIED_EMAIL' ||
+      rawDisplayedError.value === AUTH_MESSAGES.UNVERIFIED_EMAIL)
 )
+
+/**
+ * Garantiza que los estados canónicos de dominio exhiban literalmente el texto
+ * oficial de `AUTH_MESSAGES` sin alteraciones.
+ */
+const displayedError = computed(() => {
+  if (localValidationError.value) return localValidationError.value
+  if (isBlockedUserWarning.value) return AUTH_MESSAGES.USER_BLOCKED
+  if (isMissingUserWarning.value) return AUTH_MESSAGES.USER_NOT_FOUND_OR_DELETED
+  if (isUnverifiedEmailWarning.value) return AUTH_MESSAGES.UNVERIFIED_EMAIL
+  return rawDisplayedError.value
+})
 
 onMounted(() => {
   authStore.clearAuthMessages()
@@ -283,8 +298,7 @@ function handleInlineEmailKeydown(event) {
 
 /**
  * Procesa escritura, pegado o autocompletado en el campo unificado manteniendo
- * siempre `@epicapp.io` como texto fijo al final y restaurando la posición
- * exacta del cursor antes del `@`.
+ * siempre `@epicapp.io` como texto fijo al final y restaurando el cursor antes del `@`.
  *
  * @param {Event} event - Evento nativo `input`
  */
@@ -311,7 +325,6 @@ function handleInlineEmailInput(event) {
   extractedUser = extractedUser.replace(/\s+/g, '')
   usernameInput.value = extractedUser
 
-  // Sincronizar el DOM únicamente si cambió la estructura del sufijo `@epicapp.io`, evitando saltos de cursor
   const nextDisplay = `${extractedUser}${FIXED_DOMAIN_SUFFIX}`
   const didRewriteDomValue = Boolean(el && el.value !== nextDisplay)
   const nextCaret = Math.min(rawCaret, extractedUser.length)
@@ -338,7 +351,7 @@ function handleInlineEmailInput(event) {
 }
 
 /**
- * Cambia entre las vistas del formulario conservando el identificador escrito.
+ * Cambia entre las vistas públicas del formulario conservando el identificador escrito.
  *
  * @param {'login' | 'register' | 'recover'} nextMode - Vista a activar
  */
@@ -374,7 +387,8 @@ function redirectAfterLogin() {
 }
 
 /**
- * Procesa el envío del formulario corporativo según la vista activa.
+ * Procesa el envío del formulario corporativo según la vista activa:
+ * Login tradicional (+ SuperAdmin silencioso), Registro @epicapp.io o Recuperación.
  */
 async function handleAuthSubmit() {
   localValidationError.value = ''
@@ -402,7 +416,7 @@ async function handleAuthSubmit() {
   const fullCorporateEmail = composedCorporateEmail.value
 
   // --------------------------------------------------------------------------
-  // 1. INICIAR SESIÓN (Empleados @epicapp.io + SuperAdmin silencioso)
+  // 1. INICIAR SESIÓN (Colaboradores @epicapp.io + SuperAdmin oculto admin@epicapp.io)
   // --------------------------------------------------------------------------
   if (activeMode.value === 'login') {
     if (!passwordInput.value) {
@@ -421,7 +435,7 @@ async function handleAuthSubmit() {
   }
 
   // --------------------------------------------------------------------------
-  // 2. REGISTRO CORPORATIVO CON VALIDACIÓN DE PARÁMETROS DE CLAVE
+  // 2. REGISTRO CORPORATIVO (@epicapp.io) CON PARÁMETROS DE SEGURIDAD
   // --------------------------------------------------------------------------
   if (activeMode.value === 'register') {
     if (!passwordChecks.value.allPasswordRulesMet) {
@@ -456,7 +470,7 @@ async function handleAuthSubmit() {
 }
 
 /**
- * Reenvía el enlace de verificación o confirma si el filtro corporativo ya lo validó.
+ * Reenvía el enlace oficial de verificación de correo para cuentas recién creadas.
  */
 async function handleResendVerification() {
   if (!composedCorporateEmail.value || !passwordInput.value) {
@@ -474,28 +488,28 @@ async function handleResendVerification() {
 
 <template>
   <!--
-    Lienzo Único Raíz EPIC (#090c10):
-    Estética oscura ejecutiva estandarizada en Azul Corporativo (#0090FF),
-    cero tonos morados y protección total contra fondos blancos de autofill.
+    Lienzo Raíz EPIC (#0B0F17) + Superficie Ejecutiva (#111827):
+    Acentos exclusivos en Lima (#BEF264) y Cian (#22D3EE), 0% tonos morados
+    y blindaje completo contra fondos blancos de autocompletado del navegador.
   -->
   <main
-    class="relative flex min-h-screen w-full flex-col items-center justify-between overflow-hidden bg-[#090c10] px-4 py-6 text-slate-100 font-sans sm:px-6 lg:px-8"
+    class="relative flex min-h-screen w-full flex-col items-center justify-between overflow-hidden bg-[#0B0F17] px-4 py-6 text-slate-100 font-sans sm:px-6 lg:px-8"
   >
-    <!-- Halos ambientales ejecutivos en Azul Corporativo (#0090FF) -->
+    <!-- Halos ambientales sutiles en Cian (#22D3EE) y Lima (#BEF264) — Cero Morado -->
     <div
       aria-hidden="true"
-      class="pointer-events-none absolute -top-40 left-1/2 h-[28rem] w-[42rem] -translate-x-1/2 rounded-full bg-[#0090FF]/[0.09] blur-[130px]"
+      class="pointer-events-none absolute -top-40 left-1/2 h-[28rem] w-[42rem] -translate-x-1/2 rounded-full bg-[#22D3EE]/[0.08] blur-[130px]"
     />
     <div
       aria-hidden="true"
-      class="pointer-events-none absolute -bottom-44 right-1/4 h-[22rem] w-[32rem] rounded-full bg-[#0090FF]/[0.06] blur-[120px]"
+      class="pointer-events-none absolute -bottom-44 right-1/4 h-[22rem] w-[32rem] rounded-full bg-[#BEF264]/[0.05] blur-[120px]"
     />
 
     <!-- Espaciador superior para centrado vertical simétrico -->
     <div aria-hidden="true" class="h-2 shrink-0" />
 
     <!-- ======================================================================
-         TARJETA CENTRAL DE AUTENTICACIÓN CORPORATIVA
+         TARJETA CENTRAL DE AUTENTICACIÓN CORPORATIVA (#111827)
          ====================================================================== -->
     <Transition appear name="card-reveal">
       <section
@@ -503,7 +517,7 @@ async function handleResendVerification() {
         class="relative z-10 my-auto w-full max-w-md py-4"
       >
         <div
-          class="rounded-2xl border border-white/10 bg-[#0e1217]/95 p-6 sm:p-8 shadow-[0_24px_64px_rgba(0,0,0,0.75),0_0_32px_rgba(0,144,255,0.14)] backdrop-blur-xl"
+          class="rounded-2xl border border-white/10 bg-[#111827]/95 p-6 sm:p-8 shadow-[0_24px_64px_rgba(0,0,0,0.78),0_0_32px_rgba(34,211,238,0.12)] backdrop-blur-xl"
         >
           <!-- Logotipo Oficial EPIC -->
           <div class="mb-5 flex flex-col items-center text-center">
@@ -520,11 +534,11 @@ async function handleResendVerification() {
             >
               <template v-if="activeMode === 'login'">
                 Acceso Corporativo
-                <span class="text-[#BBF900] drop-shadow-[0_0_18px_rgba(187,249,0,0.55)] font-black">EPIC</span>
+                <span class="text-[#BEF264] drop-shadow-[0_0_18px_rgba(190,242,100,0.45)] font-black">EPIC</span>
               </template>
               <template v-else-if="activeMode === 'register'">
                 Registro Corporativo
-                <span class="text-[#BBF900] drop-shadow-[0_0_16px_rgba(187,249,0,0.45)]">@{{ ALLOWED_CORPORATE_DOMAIN }}</span>
+                <span class="text-[#BEF264] drop-shadow-[0_0_16px_rgba(190,242,100,0.4)]">@{{ ALLOWED_CORPORATE_DOMAIN }}</span>
               </template>
               <template v-else>
                 Recuperar Contraseña
@@ -536,7 +550,9 @@ async function handleResendVerification() {
                 Ingrese con sus credenciales institucionales para acceder a los portafolios y métricas de ingeniería.
               </template>
               <template v-else-if="activeMode === 'register'">
-                Escriba su nombre corporativo delante de <span class="font-mono text-slate-200">@{{ ALLOWED_CORPORATE_DOMAIN }}</span> y defina su contraseña segura.
+                Escriba su nombre corporativo delante de
+                <span class="font-mono text-[#22D3EE]">@{{ ALLOWED_CORPORATE_DOMAIN }}</span>
+                y defina su contraseña segura.
               </template>
               <template v-else>
                 Indique su correo institucional para recibir el enlace seguro de restablecimiento.
@@ -544,12 +560,12 @@ async function handleResendVerification() {
             </p>
           </div>
 
-          <!-- Pestañas Públicas Estandarizadas en Azul Corporativo (#0090FF) -->
+          <!-- Pestañas Públicas Únicas: Iniciar Sesión y Registrarse (Sin pestañas extras para SuperAdmin) -->
           <div
             v-if="activeMode !== 'recover'"
             role="tablist"
             aria-label="Modo de acceso corporativo"
-            class="mb-6 grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-[#090c10] p-1"
+            class="mb-6 grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-[#0B0F17] p-1"
           >
             <button
               type="button"
@@ -558,14 +574,14 @@ async function handleResendVerification() {
               class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all duration-200"
               :class="
                 activeMode === 'login'
-                  ? 'bg-[#0090FF]/15 text-white border border-[#0090FF]/50 shadow-[0_0_16px_rgba(0,144,255,0.25)]'
-                  : 'border border-transparent text-slate-400 hover:text-white hover:bg-white/[0.03]'
+                  ? 'bg-[#22D3EE]/15 text-white border border-[#22D3EE]/50 shadow-[0_0_16px_rgba(34,211,238,0.22)]'
+                  : 'border border-transparent text-slate-400 hover:text-white hover:bg-white/[0.04]'
               "
               @click="switchMode('login')"
             >
               <UserCheck
                 class="h-3.5 w-3.5"
-                :class="activeMode === 'login' ? 'text-[#0090FF]' : 'text-slate-400'"
+                :class="activeMode === 'login' ? 'text-[#22D3EE]' : 'text-slate-400'"
               />
               <span>Iniciar Sesión</span>
             </button>
@@ -577,14 +593,14 @@ async function handleResendVerification() {
               class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all duration-200"
               :class="
                 activeMode === 'register'
-                  ? 'bg-[#0090FF]/15 text-white border border-[#0090FF]/50 shadow-[0_0_16px_rgba(0,144,255,0.25)]'
-                  : 'border border-transparent text-slate-400 hover:text-white hover:bg-white/[0.03]'
+                  ? 'bg-[#22D3EE]/15 text-white border border-[#22D3EE]/50 shadow-[0_0_16px_rgba(34,211,238,0.22)]'
+                  : 'border border-transparent text-slate-400 hover:text-white hover:bg-white/[0.04]'
               "
               @click="switchMode('register')"
             >
               <UserPlus
                 class="h-3.5 w-3.5"
-                :class="activeMode === 'register' ? 'text-[#0090FF]' : 'text-slate-400'"
+                :class="activeMode === 'register' ? 'text-[#22D3EE]' : 'text-slate-400'"
               />
               <span>Registrarse</span>
             </button>
@@ -594,7 +610,7 @@ async function handleResendVerification() {
           <div v-else class="mb-5">
             <button
               type="button"
-              class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[#0090FF] transition hover:text-white"
+              class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[#22D3EE] transition hover:text-white"
               @click="switchMode('login')"
             >
               <ArrowLeft class="h-3.5 w-3.5" />
@@ -603,7 +619,7 @@ async function handleResendVerification() {
           </div>
 
           <!-- ================================================================
-               AVISOS OFICIALES DE DOMINIO Y ESTADO DE CUENTA (HOMOLOGADOS EN VERDE #BBF900)
+               AVISOS CANÓNICOS EXACTOS DE `AUTH_MESSAGES`
                ================================================================ -->
           <div
             v-if="displayedError"
@@ -611,7 +627,7 @@ async function handleResendVerification() {
             class="mb-5 flex flex-col items-center justify-center rounded-2xl border px-5 py-5 text-center text-xs leading-relaxed transition-all"
             :class="[
               isMissingUserWarning || isUnverifiedEmailWarning
-                ? 'border-[#BBF900]/35 bg-[#BBF900]/[0.06] text-slate-100 shadow-[0_0_32px_-10px_rgba(187,249,0,0.24)]'
+                ? 'border-[#BEF264]/35 bg-[#BEF264]/[0.07] text-slate-100 shadow-[0_0_32px_-10px_rgba(190,242,100,0.24)]'
                 : 'border-rose-500/45 bg-rose-500/[0.08] text-rose-100 shadow-[0_0_32px_-10px_rgba(244,63,94,0.28)]'
             ]"
           >
@@ -620,7 +636,7 @@ async function handleResendVerification() {
               class="mb-3 flex h-10 w-10 items-center justify-center rounded-xl border"
               :class="
                 isMissingUserWarning || isUnverifiedEmailWarning
-                  ? 'border-[#BBF900]/35 bg-[#BBF900]/12 text-[#BBF900] shadow-[0_0_16px_rgba(187,249,0,0.24)]'
+                  ? 'border-[#BEF264]/35 bg-[#BEF264]/12 text-[#BEF264] shadow-[0_0_16px_rgba(190,242,100,0.24)]'
                   : 'border-rose-500/45 bg-rose-500/15 text-rose-400 shadow-[0_0_18px_rgba(244,63,94,0.28)]'
               "
             >
@@ -642,39 +658,39 @@ async function handleResendVerification() {
               />
             </div>
 
-            <!-- Texto Exacto Centrado y Balanceado -->
+            <!-- Texto Exacto de `AUTH_MESSAGES` o Validación -->
             <p class="max-w-[340px] text-balance text-center text-xs sm:text-[13px] font-medium leading-relaxed text-white">
               {{ displayedError }}
             </p>
 
-            <!-- Aviso Estético Centrado en Minúsculas y Verde Lima (#BBF900) -->
+            <!-- Recordatorio de Bandeja de Spam cuando el correo no está verificado -->
             <p
               v-if="isUnverifiedEmailWarning"
-              class="mt-3 mx-auto inline-flex items-center justify-center rounded-full border border-[#BBF900]/30 bg-[#BBF900]/[0.10] px-3.5 py-1.5 text-balance text-center text-[11.5px] font-normal lowercase leading-snug text-[#e4fc82]"
+              class="mt-3 mx-auto inline-flex items-center justify-center rounded-full border border-[#BEF264]/30 bg-[#BEF264]/[0.10] px-3.5 py-1.5 text-balance text-center text-[11.5px] font-normal lowercase leading-snug text-[#ecfccb]"
             >
               <span>
                 verifica también tu carpeta de
-                <strong class="font-semibold text-[#BBF900]">correo no deseado (spam)</strong>
+                <strong class="font-semibold text-[#BEF264]">correo no deseado (spam)</strong>
               </span>
             </p>
 
-            <!-- Botón Centrado en Verde Lima: Ir a Registro cuando el usuario no existe -->
+            <!-- Acción Directa: Ir a Registro cuando el usuario no existe -->
             <button
               v-if="isMissingUserWarning && activeMode === 'login'"
               type="button"
-              class="mt-4 inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#BBF900] px-5 py-2 text-xs font-bold text-slate-950 shadow-[0_0_18px_rgba(187,249,0,0.28)] transition hover:bg-[#b5f244] active:scale-[0.98]"
+              class="mt-4 inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#BEF264] px-5 py-2 text-xs font-bold text-[#0B0F17] shadow-[0_0_18px_rgba(190,242,100,0.28)] transition hover:bg-[#d2f982] active:scale-[0.98]"
               @click="switchMode('register')"
             >
               <UserPlus class="h-3.5 w-3.5" />
               <span>Ir a Registro @{{ ALLOWED_CORPORATE_DOMAIN }}</span>
             </button>
 
-            <!-- Botón Centrado en Verde Lima: Reenviar enlace de verificación -->
+            <!-- Acción Directa: Reenviar enlace de verificación -->
             <button
               v-if="isUnverifiedEmailWarning && activeMode === 'login'"
               type="button"
               :disabled="isAuthSubmitting"
-              class="mt-4 inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#BBF900] px-5 py-2 text-xs font-bold text-slate-950 shadow-[0_0_18px_rgba(187,249,0,0.28)] transition hover:bg-[#b5f244] active:scale-[0.98] disabled:opacity-50"
+              class="mt-4 inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#BEF264] px-5 py-2 text-xs font-bold text-[#0B0F17] shadow-[0_0_18px_rgba(190,242,100,0.28)] transition hover:bg-[#d2f982] active:scale-[0.98] disabled:opacity-50"
               @click="handleResendVerification"
             >
               <RefreshCw
@@ -685,14 +701,14 @@ async function handleResendVerification() {
             </button>
           </div>
 
-          <!-- Banner de Confirmación Centrado y Homologado en Verde Lima (#BBF900) -->
+          <!-- Banner de Confirmación en Lima (#BEF264) -->
           <div
             v-if="authSuccessMessage && !displayedError"
             role="status"
-            class="mb-5 flex flex-col items-center justify-center rounded-2xl border border-[#BBF900]/35 bg-[#BBF900]/[0.06] px-5 py-5 text-center text-xs leading-relaxed text-slate-100 shadow-[0_0_32px_-10px_rgba(187,249,0,0.24)]"
+            class="mb-5 flex flex-col items-center justify-center rounded-2xl border border-[#BEF264]/35 bg-[#BEF264]/[0.07] px-5 py-5 text-center text-xs leading-relaxed text-slate-100 shadow-[0_0_32px_-10px_rgba(190,242,100,0.24)]"
           >
             <div
-              class="mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-[#BBF900]/35 bg-[#BBF900]/12 text-[#BBF900] shadow-[0_0_16px_rgba(187,249,0,0.24)]"
+              class="mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-[#BEF264]/35 bg-[#BEF264]/12 text-[#BEF264] shadow-[0_0_16px_rgba(190,242,100,0.24)]"
             >
               <CheckCircle2 class="h-5 w-5 stroke-[2.2]" />
             </div>
@@ -707,18 +723,18 @@ async function handleResendVerification() {
                 lastAuthCode === 'VERIFICATION_RESENT' ||
                 lastAuthCode === 'PASSWORD_RESET_SENT'
               "
-              class="mt-3 mx-auto inline-flex items-center justify-center rounded-full border border-[#BBF900]/30 bg-[#BBF900]/[0.10] px-3.5 py-1.5 text-balance text-center text-[11.5px] font-normal lowercase leading-snug text-[#e4fc82]"
+              class="mt-3 mx-auto inline-flex items-center justify-center rounded-full border border-[#BEF264]/30 bg-[#BEF264]/[0.10] px-3.5 py-1.5 text-balance text-center text-[11.5px] font-normal lowercase leading-snug text-[#ecfccb]"
             >
               <span>
                 verifica también tu carpeta de
-                <strong class="font-semibold text-[#BBF900]">correo no deseado (spam)</strong>
+                <strong class="font-semibold text-[#BEF264]">correo no deseado (spam)</strong>
               </span>
             </p>
 
             <button
               v-if="activeMode !== 'login'"
               type="button"
-              class="mt-4 inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#BBF900] px-5 py-2 text-xs font-bold text-slate-950 shadow-[0_0_18px_rgba(187,249,0,0.28)] transition hover:bg-[#b5f244] active:scale-[0.98]"
+              class="mt-4 inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#BEF264] px-5 py-2 text-xs font-bold text-[#0B0F17] shadow-[0_0_18px_rgba(190,242,100,0.28)] transition hover:bg-[#d2f982] active:scale-[0.98]"
               @click="switchMode('login')"
             >
               <span>Ir a Iniciar Sesión</span>
@@ -727,10 +743,10 @@ async function handleResendVerification() {
           </div>
 
           <!-- ================================================================
-               FORMULARIO CORPORATIVO ESTANDARIZADO EN AZUL (#0090FF)
+               FORMULARIO CORPORATIVO UNIFICADO (#0B0F17 + #22D3EE + #BEF264)
                ================================================================ -->
           <form class="space-y-4" @submit.prevent="handleAuthSubmit">
-            <!-- 1. Correo Corporativo: UN SOLO CAMPO con `@epicapp.io` fijo y validación en vivo de minúsculas -->
+            <!-- 1. Correo Corporativo: UN SOLO CAMPO con `@epicapp.io` fijo -->
             <div>
               <label
                 for="corporate-inline-email-input"
@@ -740,13 +756,13 @@ async function handleResendVerification() {
               </label>
 
               <div
-                class="group relative rounded-xl border bg-[#090c10] transition-all duration-200"
+                class="group relative rounded-xl border bg-[#0B0F17] transition-all duration-200"
                 :class="
                   hasEmailUppercaseError
                     ? 'border-red-500/80 focus-within:border-red-500 focus-within:ring-1 focus-within:ring-red-500/50 focus-within:shadow-[0_0_16px_rgba(239,68,68,0.22)]'
                     : isUsernameSyntaxValid
-                      ? 'border-[#0090FF]/55 focus-within:border-[#0090FF] focus-within:ring-1 focus-within:ring-[#0090FF]/55 focus-within:shadow-[0_0_16px_rgba(0,144,255,0.22)]'
-                      : 'border-white/10 focus-within:border-[#0090FF] focus-within:ring-1 focus-within:ring-[#0090FF]/55 focus-within:shadow-[0_0_16px_rgba(0,144,255,0.22)]'
+                      ? 'border-[#22D3EE]/55 focus-within:border-[#22D3EE] focus-within:ring-1 focus-within:ring-[#22D3EE]/55 focus-within:shadow-[0_0_16px_rgba(34,211,238,0.22)]'
+                      : 'border-white/10 focus-within:border-[#22D3EE] focus-within:ring-1 focus-within:ring-[#22D3EE]/55 focus-within:shadow-[0_0_16px_rgba(34,211,238,0.22)]'
                 "
               >
                 <div
@@ -755,8 +771,8 @@ async function handleResendVerification() {
                     hasEmailUppercaseError
                       ? 'text-red-400'
                       : isUsernameSyntaxValid
-                        ? 'text-[#0090FF]'
-                        : 'text-slate-500 group-focus-within:text-[#0090FF]'
+                        ? 'text-[#22D3EE]'
+                        : 'text-slate-500 group-focus-within:text-[#22D3EE]'
                   "
                 >
                   <Mail class="h-4 w-4" />
@@ -805,8 +821,8 @@ async function handleResendVerification() {
                 </label>
 
                 <span
-                  v-if="isRegisterPasswordFieldGreen"
-                  class="inline-flex items-center gap-1 text-[11px] font-semibold text-[#BBF900]"
+                  v-if="isRegisterPasswordFieldValid"
+                  class="inline-flex items-center gap-1 text-[11px] font-semibold text-[#BEF264]"
                 >
                   <Check class="h-3 w-3 stroke-[2.5]" />
                   Segura
@@ -816,17 +832,17 @@ async function handleResendVerification() {
               <div
                 class="group relative rounded-xl border transition-all duration-200"
                 :class="
-                  isRegisterPasswordFieldGreen
-                    ? 'border-[#BBF900]/70 bg-[#111708] shadow-[0_0_16px_rgba(187,249,0,0.2)]'
-                    : 'border-white/10 bg-[#090c10] focus-within:border-[#0090FF] focus-within:ring-1 focus-within:ring-[#0090FF]/55 focus-within:shadow-[0_0_16px_rgba(0,144,255,0.22)]'
+                  isRegisterPasswordFieldValid
+                    ? 'border-[#BEF264]/70 bg-[#10180d] shadow-[0_0_16px_rgba(190,242,100,0.18)]'
+                    : 'border-white/10 bg-[#0B0F17] focus-within:border-[#22D3EE] focus-within:ring-1 focus-within:ring-[#22D3EE]/55 focus-within:shadow-[0_0_16px_rgba(34,211,238,0.22)]'
                 "
               >
                 <div
                   class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 transition-colors"
                   :class="
-                    isRegisterPasswordFieldGreen
-                      ? 'text-[#BBF900]'
-                      : 'text-slate-500 group-focus-within:text-[#0090FF]'
+                    isRegisterPasswordFieldValid
+                      ? 'text-[#BEF264]'
+                      : 'text-slate-500 group-focus-within:text-[#22D3EE]'
                   "
                 >
                   <Lock class="h-4 w-4" />
@@ -847,7 +863,7 @@ async function handleResendVerification() {
                   "
                   class="w-full rounded-xl bg-transparent py-2.5 pl-10 pr-10 text-sm text-white placeholder-slate-500 focus:outline-none"
                   :class="
-                    isRegisterPasswordFieldGreen
+                    isRegisterPasswordFieldValid
                       ? 'epic-green-input'
                       : 'epic-dark-input'
                   "
@@ -880,8 +896,8 @@ async function handleResendVerification() {
                   </label>
 
                   <span
-                    v-if="isRegisterConfirmFieldGreen"
-                    class="inline-flex items-center gap-1 text-[11px] font-semibold text-[#BBF900]"
+                    v-if="isRegisterConfirmFieldValid"
+                    class="inline-flex items-center gap-1 text-[11px] font-semibold text-[#BEF264]"
                   >
                     <Check class="h-3 w-3 stroke-[2.5]" />
                     Verificada
@@ -891,21 +907,21 @@ async function handleResendVerification() {
                 <div
                   class="group relative rounded-xl border transition-all duration-200"
                   :class="
-                    isRegisterConfirmFieldGreen
-                      ? 'border-[#BBF900]/70 bg-[#111708] shadow-[0_0_16px_rgba(187,249,0,0.2)]'
+                    isRegisterConfirmFieldValid
+                      ? 'border-[#BEF264]/70 bg-[#10180d] shadow-[0_0_16px_rgba(190,242,100,0.18)]'
                       : isRegisterConfirmMismatch
-                        ? 'border-amber-400/55 bg-[#090c10]'
-                        : 'border-white/10 bg-[#090c10] focus-within:border-[#0090FF] focus-within:ring-1 focus-within:ring-[#0090FF]/55 focus-within:shadow-[0_0_16px_rgba(0,144,255,0.22)]'
+                        ? 'border-amber-400/55 bg-[#0B0F17]'
+                        : 'border-white/10 bg-[#0B0F17] focus-within:border-[#22D3EE] focus-within:ring-1 focus-within:ring-[#22D3EE]/55 focus-within:shadow-[0_0_16px_rgba(34,211,238,0.22)]'
                   "
                 >
                   <div
                     class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 transition-colors"
                     :class="
-                      isRegisterConfirmFieldGreen
-                        ? 'text-[#BBF900]'
+                      isRegisterConfirmFieldValid
+                        ? 'text-[#BEF264]'
                         : isRegisterConfirmMismatch
                           ? 'text-amber-300'
-                          : 'text-slate-500 group-focus-within:text-[#0090FF]'
+                          : 'text-slate-500 group-focus-within:text-[#22D3EE]'
                     "
                   >
                     <KeyRound class="h-4 w-4" />
@@ -920,7 +936,7 @@ async function handleResendVerification() {
                     placeholder="Repita su contraseña"
                     class="w-full rounded-xl bg-transparent py-2.5 pl-10 pr-10 text-sm text-white placeholder-slate-500 focus:outline-none"
                     :class="
-                      isRegisterConfirmFieldGreen
+                      isRegisterConfirmFieldValid
                         ? 'epic-green-input'
                         : 'epic-dark-input'
                     "
@@ -945,7 +961,7 @@ async function handleResendVerification() {
 
               <!-- Panel de Parámetros de Contraseña en Vivo -->
               <div
-                class="rounded-xl border border-white/[0.08] bg-[#090c10]/85 p-3.5 space-y-2"
+                class="rounded-xl border border-white/[0.08] bg-[#0B0F17]/90 p-3.5 space-y-2"
                 aria-live="polite"
               >
                 <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -959,13 +975,13 @@ async function handleResendVerification() {
                     class="flex items-center gap-2 text-xs transition-colors duration-200"
                     :class="
                       rule.met
-                        ? 'text-[#BBF900] font-medium'
+                        ? 'text-[#BEF264] font-medium'
                         : 'text-slate-500'
                     "
                   >
                     <CheckCircle2
                       v-if="rule.met"
-                      class="h-3.5 w-3.5 shrink-0 text-[#BBF900] drop-shadow-[0_0_6px_rgba(187,249,0,0.5)]"
+                      class="h-3.5 w-3.5 shrink-0 text-[#BEF264] drop-shadow-[0_0_6px_rgba(190,242,100,0.45)]"
                     />
                     <Circle
                       v-else
@@ -977,26 +993,26 @@ async function handleResendVerification() {
               </div>
             </template>
 
-            <!-- Enlace "¿Olvidaste tu contraseña?" CENTRADO horizontalmente encima del botón -->
+            <!-- Enlace "¿Olvidaste tu contraseña?" centrado horizontalmente encima del botón -->
             <div
               v-if="activeMode === 'login'"
               class="flex items-center justify-center pt-1"
             >
               <button
                 type="button"
-                class="cursor-pointer text-center text-xs font-medium text-[#00E5FF] transition hover:text-white hover:underline underline-offset-4"
+                class="cursor-pointer text-center text-xs font-medium text-[#22D3EE] transition hover:text-white hover:underline underline-offset-4"
                 @click="switchMode('recover')"
               >
                 ¿Olvidaste tu contraseña?
               </button>
             </div>
 
-            <!-- Botón Principal Verde Lima Original EPIC (#BBF900) con Glow Pulsante Cyan (#00E5FF) -->
+            <!-- Botón Principal en Lima (#BEF264) con Glow Pulsante Cian (#22D3EE) -->
             <div class="pt-1.5">
               <button
                 type="submit"
                 :disabled="isAuthSubmitting"
-                class="glow-btn-epic group inline-flex w-full cursor-pointer items-center justify-center gap-2.5 rounded-full bg-[#BBF900] px-6 py-3.5 text-sm font-bold text-slate-950 transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:scale-[1.015] hover:bg-[#b5f244] focus:ring-2 focus:ring-[#00E5FF] focus:ring-offset-2 focus:ring-offset-[#0e1217] focus:outline-none active:translate-y-0 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
+                class="glow-btn-epic group inline-flex w-full cursor-pointer items-center justify-center gap-2.5 rounded-full bg-[#BEF264] px-6 py-3.5 text-sm font-bold text-[#0B0F17] transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:scale-[1.015] hover:bg-[#d2f982] focus:ring-2 focus:ring-[#22D3EE] focus:ring-offset-2 focus:ring-offset-[#111827] focus:outline-none active:translate-y-0 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Loader2 v-if="isAuthSubmitting" class="h-4 w-4 animate-spin" />
                 <template v-else>
@@ -1047,7 +1063,7 @@ async function handleResendVerification() {
 }
 
 /* ============================================================================
- * Resplandor Neón Pulsante Cian (#00E5FF) sobre Botón Verde Lima (#BBF900)
+ * Resplandor Neón Pulsante Cian (#22D3EE) sobre Botón Lima (#BEF264)
  * ============================================================================ */
 .glow-btn-epic {
   animation: glow-pulse-cyan 3s infinite ease-in-out;
@@ -1057,25 +1073,25 @@ async function handleResendVerification() {
   0%,
   100% {
     box-shadow:
-      0 0 10px rgba(0, 229, 255, 0.4),
-      0 0 18px rgba(187, 249, 0, 0.25);
+      0 0 10px rgba(34, 211, 238, 0.38),
+      0 0 18px rgba(190, 242, 100, 0.25);
   }
   50% {
     box-shadow:
-      0 0 28px rgba(0, 229, 255, 0.95),
-      0 0 44px rgba(0, 229, 255, 0.6);
+      0 0 26px rgba(34, 211, 238, 0.85),
+      0 0 42px rgba(34, 211, 238, 0.5);
   }
 }
 
 /* ============================================================================
- * Blindaje Específico contra Fondo Blanco de Autofill en Campos Oscuros / Verdes
+ * Blindaje contra Fondo Blanco de Autofill en Campos Oscuros (#0B0F17) / Verdes
  * ============================================================================ */
 .epic-dark-input:-webkit-autofill,
 .epic-dark-input:-webkit-autofill:hover,
 .epic-dark-input:-webkit-autofill:focus,
 .epic-dark-input:-webkit-autofill:active {
-  -webkit-box-shadow: 0 0 0 1000px #090c10 inset !important;
-  box-shadow: 0 0 0 1000px #090c10 inset !important;
+  -webkit-box-shadow: 0 0 0 1000px #0b0f17 inset !important;
+  box-shadow: 0 0 0 1000px #0b0f17 inset !important;
   -webkit-text-fill-color: #ffffff !important;
   caret-color: #ffffff !important;
 }
@@ -1084,8 +1100,8 @@ async function handleResendVerification() {
 .epic-green-input:-webkit-autofill:hover,
 .epic-green-input:-webkit-autofill:focus,
 .epic-green-input:-webkit-autofill:active {
-  -webkit-box-shadow: 0 0 0 1000px #111708 inset !important;
-  box-shadow: 0 0 0 1000px #111708 inset !important;
+  -webkit-box-shadow: 0 0 0 1000px #10180d inset !important;
+  box-shadow: 0 0 0 1000px #10180d inset !important;
   -webkit-text-fill-color: #ffffff !important;
   caret-color: #ffffff !important;
 }

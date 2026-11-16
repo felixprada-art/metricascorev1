@@ -1,6 +1,23 @@
 @import "tailwindcss";
 
 /* ============================================================================
+ * Paleta base unificada: #070A0F (fondo) / #0B0F17 (superficies), bordes
+ * rgba(255,255,255,0.07), acentos lima #BEF264 y cian #22D3EE (cero morados).
+ * `--epic-accent` lo sincroniza `useActiveChartTheme` con el tema de gráficas.
+ * ============================================================================ */
+:root {
+  --epic-accent: #22d3ee;
+  color-scheme: dark;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+  background-color: #070a0f;
+}
+
+/* ============================================================================
  * Blindaje Global contra Fondo Blanco en Autocompletado (Chrome / Edge / Safari)
  * Preserva estrictamente la paleta oscura ejecutiva EPIC (#090c10) y texto claro
  * cuando el navegador rellena automáticamente credenciales o formularios.
@@ -16,4 +33,64 @@ select:-webkit-autofill {
   -webkit-text-fill-color: #f8fafc !important;
   caret-color: #ffffff !important;
   transition: background-color 99999s ease-in-out 0s;
+}
+
+/* ============================================================================
+ * Selección de texto: cian translúcido (elimina los bloques grises opacos)
+ * ============================================================================ */
+::selection {
+  background: rgba(34, 211, 238, 0.22);
+  color: #f8fafc;
+}
+
+/* ============================================================================
+ * Badge 'N/C' (campo no cargado) con tooltip flotante oscuro inmediato.
+ * Uso: <span class="nc-badge ..." data-tip="No cargado por el DEV">N/C</span>
+ * ============================================================================ */
+.nc-badge {
+  position: relative;
+}
+.nc-badge::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%) translateY(3px);
+  z-index: 10000;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: #0b0f17;
+  color: #ffffff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 60ms ease-out, transform 60ms ease-out;
+}
+.nc-badge:hover::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* ============================================================================
+ * <select> / <option> oscuros: sin resaltado gris claro nativo del navegador
+ * ============================================================================ */
+select {
+  color-scheme: dark;
+}
+select option {
+  background-color: #0b0f17;
+  color: #f1f5f9;
+}
+select option:checked,
+select option:hover {
+  background-color: #151b28;
+  color: #f1f5f9;
 }

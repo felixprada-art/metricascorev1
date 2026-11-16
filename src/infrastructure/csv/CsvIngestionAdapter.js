@@ -3,32 +3,53 @@
  * Adaptador de Infraestructura: CsvIngestionAdapter.js
  * Capa: Infrastructure / CSV
  * Descripción:
- *   Motor de ingesta tipada, poda temprana de memoria, sanitización de formatos
- *   nativos de ClickUp y conciliación incremental ("Viernes a Viernes") de Sprints.
+ *   Motor homologado de ingesta tipada con `PapaParse`, poda administrativa de
+ *   `'Due Date'`, clasificación de formato dual (`'TODAS_LAS_COLUMNAS'` vs
+ *   `'SOLO_VISIBLES'`), normalización de estado y Nomenclatura Agile Estándar,
+ *   desagregación no duplicante de co-asignados (`primaryAssignee`, `coAssigneesCount`,
+ *   `allAssignees`), resolución jerárquica Padre/Hija (`hasSubtasksInCsv`, módulo
+ *   inferido), consolidación horaria exclusiva de `'App Web'` sin pérdida ni doble
+ *   conteo, detección de Incongruencias (`incongruentTasks`) y conciliación semanal
+ *   NO destructiva "Viernes a Viernes" indexada por `'Task ID'`.
  *
- *   Responsabilidades Arquitectónicas:
- *   1. Parsear cadenas o archivos CSV mediante PapaParse con tolerancia a saltos
- *      de línea y espacios redundantes.
- *   2. Auditar la integridad estructural usando la política pura de Dominio.
- *   3. Podar administrativamente columnas prohibidas ('Due Date' #11).
- *   4. Normalizar 'tags' (#24) en arreglos limpios de tokens y eliminar corchetes
- *      residuales en campos de usuarios ('Assignee', 'Aprobador MR (users)',
- *      'Created By') y 'Sprints' (#26).
- *   5. Generar enlaces directos de trazabilidad hacia ClickUp mediante 'Task ID' (#13).
- *   6. Ejecutar la fusión y reconciliación semanal por 'Task ID' preservando
- *      trazabilidad de cambios de estado (previousStatus, statusChangedOnUpdate).
+ *   Reglas de Negocio Garantizadas:
+ *   1. Exclusión estricta de `'Due Date'` (`EXCLUDED_DOMAIN_COLUMNS`).
+ *   2. Normalización de `'Status'` (`lowercase` + `trim`) y resolución de
+ *      `'Task Type'` mediante `resolveAgileTaskType(rawType, taskName)`.
+ *   3. Capitalización de nombres en `'Assignee'` separando co-asignados con badge
+ *      `+N` (`coAssigneesCount`) o `'Sin responsable'` si viene `[]`/vacío, jamás
+ *      duplicando la fila en el conteo global del Sprint (`1 fila CSV = 1 tarea`).
+ *   4. Enlace directo homologado: `https://app.clickup.com/t/${taskId}`.
+ *   5. En `'App Web'`, procesa `'Time Logged'` y `'Time Logged Rolled Up'` evitando
+ *      doble conteo entre padres e hijas: si una Épica/Padre registra `31h 34m` y
+ *      sus subtareas tienen `0h`, preserva las `31h 34m` íntegras como horas activas
+ *      del responsable sin deshabilitarlas. Fuera de `'App Web'`, bloquea las horas.
+ *   6. Conciliación Viernes a Viernes NO destructiva (`reconcileAndMergeWeeklyCsvRows`):
+ *      actualiza únicamente las columnas presentes en `newHeaders`, preservando
+ *      intactos `tags`, `Parent ID`, `Date Created` y metadatos previos cuando un
+ *      viernes posterior se sube un corte `SOLO_VISIBLES`.
  * ============================================================================
  */
 
 import Papa from 'papaparse'
 import { omit } from 'lodash-es'
 import {
+  CLICKUP_EXPORT_VARIANTS,
   EXCLUDED_DOMAIN_COLUMNS,
+  EXTENDED_CANONICAL_COLUMNS,
   FIELD_UI_GROUPS,
+  WEB_EXCLUSIVE_TIME_COLUMNS,
+  extractSprintNameAndRange,
   extractSprintNameFromClickUpRows,
-  validateCsvIntegrity,
+  isAppWebSquad,
   isEpicMilestoneTask,
+  resolveAgileTaskType,
+  validateCsvIntegrity,
 } from '../../domain/schema/clickupSchemaConstants.js'
+import {
+  parseClickUpDurationToMinutes,
+  stripOrdinalDateSuffixes,
+} from '../../domain/schema/dateResolutionPolicy.js'
 import {
   enrichRowsWithHierarchy,
   normalizeTaskId,
@@ -47,54 +68,30 @@ export {
 }
 
 /**
- * Workspace ID oficial del equipo Epic Technology en ClickUp.
- * Permite que los enlaces directos abran inmediatamente la tarea dentro
- * del workspace corporativo correcto sin errores de resolución.
+ * Workspace ID corporativo de referencia en ClickUp (preservado por compatibilidad).
  */
 export const CLICKUP_DEFAULT_WORKSPACE_ID = '90131576816'
 
 /**
- * URL base oficial de ClickUp para construir enlaces directos hacia cada tarea.
+ * URL base directa homologada hacia cada tarea de ClickUp (`https://app.clickup.com/t/{Task ID}`).
  */
-export const CLICKUP_TASK_BASE_URL = `https://app.clickup.com/t/${CLICKUP_DEFAULT_WORKSPACE_ID}/`
+export const CLICKUP_TASK_BASE_URL = 'https://app.clickup.com/t/'
 
-/**
- * Conjunto de funciones hook registradas para ejecutar la limpieza de estado,
- * Maps, diccionarios de usuarios y cachés globales en memoria antes de cualquier nueva ingesta de CSV.
- */
+// ============================================================================
+// 1. GESTIÓN DE CACHÉS Y AISLAMIENTO DE ESTADO EN MEMORIA ENTRE INGESTAS
+// ============================================================================
+
 const globalResetHooks = new Set()
-
-/**
- * Diccionario global en memoria de usuarios/asignados detectados en la ingesta activa.
- * Clave: nombre normalizado -> Valor: metadata del usuario.
- */
 const globalUserDictionary = new Map()
-
-/**
- * Índice global en memoria de identificadores de tareas (Task ID) del corte activo.
- */
 const globalTaskIdCache = new Map()
-
-/**
- * Caché de metadatos del Sprint detectado en la ingesta actual.
- */
 const globalSprintMetadataCache = new Map()
-
-/**
- * Diccionario global de tags/etiquetas únicas presentes en el corte activo.
- */
 const globalTagDictionary = new Set()
-
-/**
- * Estructura de caché general para memoización y optimización de ingesta.
- */
 const globalIngestionCache = new Map()
 
 /**
- * Registra un hook de limpieza que se ejecutará de forma obligatoria y automatizada
- * cada vez que se inicie el parseo o ingesta de un nuevo archivo CSV.
+ * Registra un hook síncrono que se invocará automáticamente al reiniciar la ingesta.
  *
- * @param {Function} hook - Callback de limpieza síncrono
+ * @param {Function} hook - Callback de limpieza
  */
 export function registerIngestionResetHook(hook) {
   if (typeof hook === 'function') {
@@ -103,18 +100,17 @@ export function registerIngestionResetHook(hook) {
 }
 
 /**
- * Desregistra un hook de limpieza previamente registrado.
+ * Elimina un hook de limpieza previamente registrado.
  *
- * @param {Function} hook - Callback a eliminar
+ * @param {Function} hook - Callback a remover
  */
 export function unregisterIngestionResetHook(hook) {
   globalResetHooks.delete(hook)
 }
 
 /**
- * Limpia y reinicia por completo cualquier caché, Map, diccionario de usuarios o
- * estructura global previa en memoria antes de procesar las filas de un nuevo CSV,
- * garantizando un aislamiento total entre cargas de sprints.
+ * Reinicia todos los diccionarios y cachés temporales antes de ingerir un nuevo CSV
+ * para impedir contaminación cruzada entre Sprints o Squads.
  */
 export function resetGlobalIngestionState() {
   globalUserDictionary.clear()
@@ -133,32 +129,32 @@ export function resetGlobalIngestionState() {
 }
 
 /**
- * Alias semántico de limpieza de caché para conveniencia de integración.
+ * Alias semántico de reinicio de cachés de ingesta.
  */
 export function clearIngestionCaches() {
   resetGlobalIngestionState()
 }
 
 /**
- * Retorna una copia limpia del diccionario de usuarios del Sprint activo.
+ * Retorna una copia aislada del diccionario de usuarios detectados en el corte activo.
  *
- * @returns {Map<string, Object>} Copia aislada del diccionario de usuarios
+ * @returns {Map<string, Object>}
  */
 export function getUserDictionary() {
   return new Map(globalUserDictionary)
 }
 
 /**
- * Retorna la lista de usuarios únicos descubiertos en la carga activa.
+ * Retorna la lista de usuarios normalizados descubiertos durante la ingesta activa.
  *
- * @returns {Array<Object>} Lista de usuarios normalizados
+ * @returns {Array<Object>}
  */
 export function getUserDictionaryList() {
   return Array.from(globalUserDictionary.values())
 }
 
 /**
- * Retorna métricas de telemetría de las estructuras de caché de ingesta.
+ * Retorna métricas diagnósticas de ocupación de las cachés de ingesta.
  *
  * @returns {{
  *   userDictionarySize: number,
@@ -179,15 +175,30 @@ export function getIngestionCacheStats() {
 }
 
 /**
- * Propiedades sintéticas inyectadas por el motor de ingesta y conciliación.
- * Se exportan para que el perfilador dinámico de esquemas no las confunda
- * con columnas personalizadas nuevas provenientes de ClickUp.
+ * Lista exhaustiva de banderas y propiedades sintéticas inyectadas por el adaptador.
+ * El perfilador dinámico (`DynamicSchemaProfiler`) omite estas claves para no
+ * confundirlas con columnas personalizadas nuevas provenientes de ClickUp.
  */
 export const INTERNAL_SYNTHETIC_ROW_FIELDS = Object.freeze([
   'clickupUrl',
   'previousStatus',
   'statusChangedOnUpdate',
+  'updatedAtCorte',
   'lastReconciledAt',
+  'addedOnWeeklyUpdate',
+  'exportFormat',
+  'agileTaskType',
+  'rawTaskType',
+  'primaryAssignee',
+  'coAssigneesCount',
+  'allAssignees',
+  'hasSubtasksInCsv',
+  'subtasksInCsvCount',
+  'moduleName',
+  'inferredModule',
+  'timeLoggedMinutes',
+  'timeLoggedRolledUpMinutes',
+  'effectiveTimeLoggedMinutes',
   'isEpic',
   'parentEpicId',
   'parentEpicName',
@@ -201,38 +212,49 @@ export const INTERNAL_SYNTHETIC_ROW_FIELDS = Object.freeze([
   'versionLabel',
   'platform',
   'isOfficialSprintTask',
+  'isIncongruent',
   'incongruenceType',
   'incongruenceLabel',
-  'clickupPath'
+  'clickupPath',
+])
+
+// ============================================================================
+// 2. UTILIDADES DE SANITIZACIÓN DE TEXTO, ENLACES, RESPONSABLES Y MÓDULOS
+// ============================================================================
+
+const LOWERCASE_NAME_CONNECTORS = new Set(['de', 'del', 'la', 'las', 'los', 'y'])
+
+const TASK_TYPE_HEADER_ALIASES = new Set([
+  'task type',
+  'task_type',
+  'tasktype',
+  'type',
+  'tipo',
+  'tipo de tarea',
+  'tipo tarea',
+  'tipo de entregable',
+  'custom task type',
 ])
 
 /**
- * Construye el enlace directo a la tarea en ClickUp a partir de su 'Task ID' (#13).
+ * Construye el enlace directo homologado hacia ClickUp: `https://app.clickup.com/t/${taskId}`.
  *
- * @param {string|number|null|undefined} taskId - Identificador único de la tarea en ClickUp
- * @param {string} [workspaceId=CLICKUP_DEFAULT_WORKSPACE_ID] - ID del workspace
+ * @param {string|number|null|undefined} taskId - Identificador único de la tarea (`Task ID`)
  * @returns {string} URL directa hacia ClickUp o cadena vacía si no existe ID válido
  */
-export function buildClickUpTaskUrl(taskId, workspaceId = CLICKUP_DEFAULT_WORKSPACE_ID) {
+export function buildClickUpTaskUrl(taskId) {
   if (taskId === null || taskId === undefined) return ''
   const cleanId = String(taskId).trim().replace(/^#+/, '')
   if (!cleanId) return ''
-  const base = workspaceId ? `https://app.clickup.com/t/${workspaceId}/` : CLICKUP_TASK_BASE_URL
-  return `${base}${encodeURIComponent(cleanId)}`
+  return `${CLICKUP_TASK_BASE_URL}${encodeURIComponent(cleanId)}`
 }
 
 /**
- * Limpia corchetes envolventes ('[' y ']') y comillas residuales que ClickUp
- * añade al exportar listas de usuarios o nombres de Sprints en formato CSV.
- * Conserva intactos los paréntesis internos (ej. rangos de fechas en Sprints).
- *
- * Ejemplo:
- *   "[Juan Pérez, Ana Gómez]" -> "Juan Pérez, Ana Gómez"
- *   "[Sprint 14 (01/11 - 15/11)]" -> "Sprint 14 (01/11 - 15/11)"
- *   "[]" -> ""
+ * Limpia corchetes (`[`, `]`), llaves (`{`, `}`) y comillas envolventes que ClickUp
+ * exporta en listas de usuarios y Sprints, conservando paréntesis internos de fechas.
  *
  * @param {unknown} rawValue - Valor crudo exportado por ClickUp
- * @returns {string} Cadena limpia sin corchetes
+ * @returns {string} Cadena limpia
  */
 export function cleanBracketedClickUpText(rawValue) {
   if (rawValue === null || rawValue === undefined) return ''
@@ -254,15 +276,142 @@ export function cleanBracketedClickUpText(rawValue) {
 }
 
 /**
- * Normaliza el campo 'tags' (#24) convirtiendo cadenas con o sin corchetes
- * en un arreglo inmutable y deduplicado de tokens limpios.
+ * Capitaliza correctamente nombres propios de integrantes (`"darwin castillo"` -> `"Darwin Castillo"`).
+ * Descarta marcadores vacíos o de ausencia (`"unassigned"`, `"sin asignar"`, `"[]"`).
  *
- * Ejemplo:
- *   "[backend, prioridad-alta, qa]" -> ["backend", "prioridad-alta", "qa"]
- *   "[]" o "" -> []
+ * @param {unknown} rawName - Nombre individual crudo
+ * @returns {string} Nombre capitalizado o cadena vacía si no es un nombre válido
+ */
+export function capitalizeAssigneeName(rawName) {
+  if (rawName === null || rawName === undefined) return ''
+  const clean = String(rawName)
+    .replace(/[\[\]{}"']/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  if (!clean) return ''
+  const low = clean.toLowerCase()
+  if (
+    low === 'unassigned' ||
+    low === 'sin asignar' ||
+    low === 'sin responsable' ||
+    low === 'none' ||
+    low === 'null' ||
+    low === 'n/a' ||
+    clean.replace(/[-—–_.\s]/g, '') === ''
+  ) {
+    return ''
+  }
+
+  return clean
+    .split(' ')
+    .map((word, idx) => {
+      const wLow = word.toLowerCase()
+      if (idx > 0 && LOWERCASE_NAME_CONNECTORS.has(wLow)) {
+        return wLow
+      }
+      return wLow.charAt(0).toUpperCase() + wLow.slice(1)
+    })
+    .join(' ')
+}
+
+/**
+ * Desagrega y capitaliza la columna `'Assignee'` separando co-asignados sin duplicar
+ * jamás la tarea en el conteo global del Sprint:
+ *   - `primaryAssignee`: Primer responsable capitalizado, o `'Sin responsable'` si viene vacío/`[]`.
+ *   - `coAssigneesCount`: Cantidad adicional para el badge `+N` (`allAssignees.length - 1`).
+ *   - `allAssignees`: Lista única capitalizada de responsables reales.
+ *   - `normalizedFieldText`: Cadena limpia capitalizada para `'Assignee'` (`""` cuando no hay asignado).
  *
- * @param {unknown} rawTags - Valor crudo de la columna 'tags'
- * @returns {Array<string>} Arreglo de etiquetas normalizadas
+ * @param {unknown} rawAssignees - Valor crudo de `'Assignee'`
+ * @returns {{
+ *   primaryAssignee: string,
+ *   coAssigneesCount: number,
+ *   allAssignees: Array<string>,
+ *   normalizedFieldText: string
+ * }}
+ */
+export function parseAndCapitalizeAssignees(rawAssignees) {
+  const segments = Array.isArray(rawAssignees)
+    ? rawAssignees
+    : String(rawAssignees ?? '')
+      .replace(/[\[\]{}]/g, '')
+      .split(/[,;|]/)
+
+  const seenNormalized = new Set()
+  const allAssignees = []
+
+  for (const segment of segments) {
+    const capitalized = capitalizeAssigneeName(segment)
+    if (!capitalized) continue
+    const dedupKey = capitalized
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+    if (!seenNormalized.has(dedupKey)) {
+      seenNormalized.add(dedupKey)
+      allAssignees.push(capitalized)
+    }
+  }
+
+  if (allAssignees.length === 0) {
+    return {
+      primaryAssignee: 'Sin responsable',
+      coAssigneesCount: 0,
+      allAssignees: [],
+      normalizedFieldText: '',
+    }
+  }
+
+  return {
+    primaryAssignee: allAssignees[0],
+    coAssigneesCount: Math.max(0, allAssignees.length - 1),
+    allAssignees,
+    normalizedFieldText: allAssignees.join(', '),
+  }
+}
+
+/**
+ * Extrae el nombre del Módulo funcional desde el prefijo de `'Task Name'` (texto
+ * previo a `' - '`, `' – '`, `' — '` o `':'`) cuando la tarea carece de `'Parent ID'`.
+ *
+ * @param {unknown} rawTaskName - Título de la tarea
+ * @returns {string} Nombre del módulo inferido o `'General'`
+ */
+export function extractModuleFromTaskName(rawTaskName) {
+  const cleanTitle = String(rawTaskName ?? '').trim()
+  if (!cleanTitle) return 'General'
+
+  const strippedPrefix = cleanTitle
+    .replace(/^\[?(?:bug|error|fix|hotfix|hu|task)\]?\s*[-–—:]\s*/i, '')
+    .trim()
+  const target = strippedPrefix || cleanTitle
+
+  const dashParts = target.split(/\s+[-–—]\s+/)
+  if (dashParts.length > 1) {
+    const candidate = dashParts[0].trim()
+    if (candidate.length >= 2 && candidate.length <= 45) {
+      return capitalizeAssigneeName(candidate) || candidate
+    }
+  }
+
+  const colonIdx = target.indexOf(':')
+  if (colonIdx >= 2 && colonIdx <= 45) {
+    const candidate = target.slice(0, colonIdx).trim()
+    if (candidate) {
+      return capitalizeAssigneeName(candidate) || candidate
+    }
+  }
+
+  return 'General'
+}
+
+/**
+ * Normaliza la columna `'tags'` convirtiendo cadenas con o sin corchetes en un
+ * arreglo deduplicado de etiquetas limpias.
+ *
+ * @param {unknown} rawTags - Valor crudo de `'tags'`
+ * @returns {Array<string>}
  */
 export function normalizeTagsToTokenArray(rawTags) {
   if (rawTags === null || rawTags === undefined || rawTags === '') {
@@ -273,7 +422,7 @@ export function normalizeTagsToTokenArray(rawTags) {
     const cleanArray = rawTags
       .map((tag) =>
         String(tag ?? '')
-          .replace(/[\[\]]/g, '')
+          .replace(/[\[\]{}]/g, '')
           .replace(/^["']+|["']+$/g, '')
           .trim()
       )
@@ -281,7 +430,7 @@ export function normalizeTagsToTokenArray(rawTags) {
     return Array.from(new Set(cleanArray))
   }
 
-  const cleanText = String(rawTags).replace(/[\[\]]/g, '').trim()
+  const cleanText = String(rawTags).replace(/[\[\]{}]/g, '').trim()
   if (!cleanText) return []
 
   const tokens = cleanText
@@ -293,27 +442,11 @@ export function normalizeTagsToTokenArray(rawTags) {
 }
 
 /**
- * Alias normalizados reconocidos para la columna de Tipo de Tarea ('Task Type' #1)
- * en exportaciones CSV de ClickUp (incluyendo vistas de "Columnas Visibles" en inglés/español).
- */
-const TASK_TYPE_HEADER_ALIASES = new Set([
-  'task type',
-  'task_type',
-  'tasktype',
-  'type',
-  'tipo',
-  'tipo de tarea',
-  'tipo tarea',
-  'tipo de entregable',
-  'custom task type',
-])
-
-/**
- * Limpia marcas UTF-8 BOM (`\uFEFF`), caracteres invisibles de ancho cero (`\u200B-\u200D`)
- * y comillas envolventes de una cabecera CSV antes del recorte de espacios.
+ * Sanitiza el nombre de una cabecera CSV removiendo BOM UTF-8, caracteres invisibles
+ * y comillas envolventes.
  *
- * @param {unknown} rawHeader - Nombre crudo de la cabecera
- * @returns {string} Cabecera limpia
+ * @param {unknown} rawHeader
+ * @returns {string}
  */
 function sanitizeCsvHeaderName(rawHeader) {
   return String(rawHeader ?? '')
@@ -322,12 +455,10 @@ function sanitizeCsvHeaderName(rawHeader) {
 }
 
 /**
- * Detecta de forma flexible si una cabecera del CSV corresponde a la columna de
- * Tipo de Tarea ('Task Type'), normalizando a minúsculas sin tildes e ignorando
- * sufijos de tipo de campo de ClickUp como `(drop down)` o `(custom)`.
+ * Determina si una cabecera del CSV representa la columna de Tipo de Tarea (`'Task Type'` / `'Type'`).
  *
- * @param {unknown} rawKey - Nombre crudo o sanitizado de la columna
- * @returns {boolean} Verdadero si la columna representa el Tipo de Tarea
+ * @param {unknown} rawKey
+ * @returns {boolean}
  */
 export function isTaskTypeColumnHeader(rawKey) {
   const clean = sanitizeCsvHeaderName(rawKey)
@@ -345,22 +476,52 @@ export function isTaskTypeColumnHeader(rawKey) {
 }
 
 /**
- * Determina si una columna contiene nombres de usuarios o Sprints que requieren
- * limpieza de corchetes de exportación ClickUp.
+ * Detecta y etiqueta el formato de exportación del CSV de ClickUp:
+ *   - `'TODAS_LAS_COLUMNAS'`: exige `totalColumns >= 28` (o presencia simultánea de `'Date Created'` + `'Date Closed'`).
+ *   - `'SOLO_VISIBLES'`: cualquier exportación con menos de 28 columnas sin ambos campos (ej. 15 columnas).
  *
- * @param {string} columnName - Nombre exacto de la cabecera
- * @returns {boolean} Verdadero si requiere limpieza de corchetes
+ * @param {Array<string>} rawColumns - Cabeceras crudas del CSV
+ * @returns {'TODAS_LAS_COLUMNAS'|'SOLO_VISIBLES'}
  */
-function requiresBracketSanitization(columnName) {
-  if (columnName === 'Sprints' || columnName === 'Sprint') return true
-  if (columnName === 'Creado por' || columnName === 'Created By') return true
+export function detectCsvExportFormat(rawColumns = []) {
+  const safeCols = Array.isArray(rawColumns)
+    ? rawColumns
+        .map((c) => sanitizeCsvHeaderName(c))
+        .filter((c) => c && !INTERNAL_SYNTHETIC_ROW_FIELDS.includes(c))
+    : []
+
+  const lowerHeaders = new Set(safeCols.map((c) => c.toLowerCase()))
+  const totalColumns = lowerHeaders.size
+
+  const hasDateCreated =
+    lowerHeaders.has('date created') || lowerHeaders.has('date created text')
+  const hasDateClosed =
+    lowerHeaders.has('date closed') || lowerHeaders.has('date closed text')
+
+  if (totalColumns >= 28 || (hasDateCreated && hasDateClosed)) {
+    return CLICKUP_EXPORT_VARIANTS.TODAS_LAS_COLUMNAS
+  }
+
+  return CLICKUP_EXPORT_VARIANTS.SOLO_VISIBLES
+}
+
+/**
+ * Verifica si una columna requiere limpieza de corchetes/llaves y capitalización de nombres.
+ *
+ * @param {string} columnName
+ * @returns {boolean}
+ */
+function isUserFieldColumn(columnName) {
+  if (!columnName) return false
+  const low = columnName.trim().toLowerCase()
+  if (low === 'assignee' || low === 'assignees' || low === 'personas asignadas') return true
+  if (low === 'creado por' || low === 'created by') return true
   if (FIELD_UI_GROUPS.USER_FIELDS.fields.includes(columnName)) return true
   return /\(users\)$/i.test(columnName)
 }
 
 /**
- * Identifica si una cabecera corresponde a una columna de fecha de ClickUp
- * cuyos sufijos ordinales en inglés ('st', 'nd', 'rd', 'th') deben limpiarse.
+ * Verifica si una columna es de fecha y requiere limpieza de ordinales en inglés (`st`, `nd`, `rd`, `th`).
  *
  * @param {string} columnName
  * @returns {boolean}
@@ -371,97 +532,173 @@ function isDateColumnRequiringOrdinalClean(columnName) {
   const low = columnName.trim().toLowerCase()
   return (
     low === 'start date' ||
-    low === 'due date' ||
     low === 'fecha de fin (des) (date)' ||
     low === 'fecha de fin (des)' ||
     low === 'date created' ||
     low === 'date updated' ||
     low === 'date closed' ||
-    low === 'date done'
+    low === 'date done' ||
+    low === 'date started'
   )
 }
 
 /**
- * Elimina sufijos ordinales en inglés ('1st', '2nd', '3rd', '14th') preservando el resto del texto.
+ * Verifica si una cabecera corresponde a una columna administrativamente excluida
+ * (`'Due Date'` y su auxiliar `'Due Date Text'`).
  *
- * @param {string} rawDateText
- * @returns {string}
+ * @param {string} columnName
+ * @returns {boolean}
  */
-function cleanEnglishDateOrdinals(rawDateText) {
-  return String(rawDateText ?? '')
-    .replace(/\b(\d{1,2})(?:st|nd|rd|th|º|°)\b/gi, '$1')
-    .trim()
+function isAdministrativelyExcludedHeader(columnName) {
+  if (!columnName) return true
+  const clean = sanitizeCsvHeaderName(columnName)
+  if (!clean) return true
+  const low = clean.toLowerCase()
+  if (low === 'due date' || low === 'due date text') return true
+  return EXCLUDED_DOMAIN_COLUMNS.some((excluded) => excluded.toLowerCase() === low)
 }
+
+// ============================================================================
+// 3. PODA Y SANITIZACIÓN DE FILA INDIVIDUAL (`sanitizeAndPruneClickUpRow`)
+// ============================================================================
 
 /**
  * Poda, limpia y enriquece una fila individual proveniente del CSV de ClickUp.
- * Operación idempotente: puede invocarse tanto en la ingesta inicial como durante
- * la reconciliación semanal sin alterar datos ya normalizados.
- *
- * Reglas aplicadas:
- *   - Respeta EXCLUDED_DOMAIN_COLUMNS y conserva 'Due Date', 'Time Logged' y opcionales.
- *   - Homologa variantes de cabecera de Tipo de Tarea hacia 'Task Type' (#1) y 'Creado por' -> 'Created By'.
- *   - Limpia sufijos ordinales ('st', 'nd', 'rd', 'th') en 'Start Date', 'Fecha de Fin (DES) (date)' y 'Due Date'.
- *   - Normaliza 'tags' (#24) a Array<string>.
- *   - Limpia corchetes y llaves en usuarios y 'Sprints' (#26).
- *   - Inyecta 'clickupUrl' a partir de 'Task ID' (#13).
+ * Operación idempotente compatible tanto con ingesta inicial como con reconciliación semanal.
  *
  * @param {Object} rawRow - Fila cruda o previamente procesada
- * @returns {Object} Fila sanitizada y podada
+ * @param {Object} [options={}] - Contexto opcional (`squadId`, `squadName`, `exportFormat`)
+ * @returns {Object} Fila sanitizada libre de `'Due Date'` y textos pesados
  */
-export function sanitizeAndPruneClickUpRow(rawRow) {
+export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
   if (!rawRow || typeof rawRow !== 'object') {
     return {}
   }
 
-  const prunedSource = omit(rawRow, EXCLUDED_DOMAIN_COLUMNS)
+  const prunedSource = omit(rawRow, [...EXCLUDED_DOMAIN_COLUMNS, 'Due Date', 'Due Date Text'])
   const sanitizedRow = {}
+  let explicitTaskTypeValue = ''
+
+  const hasExplicitSquadOption = Boolean(
+    options && (options.squadId || options.productId || options.squadName || options.squad)
+  )
+  const allowWebHours = !hasExplicitSquadOption || isAppWebSquad({
+    squadName: options?.squadName || options?.squad,
+    productId: options?.squadId || options?.productId,
+  })
 
   for (const [rawKey, value] of Object.entries(prunedSource)) {
     const key = sanitizeCsvHeaderName(rawKey)
-    if (!key || EXCLUDED_DOMAIN_COLUMNS.includes(key)) {
+    if (!key || isAdministrativelyExcludedHeader(key)) {
       continue
     }
 
-    if (key.toLowerCase() === 'tags') {
-      // Estandarizamos bajo la clave canónica 'tags' (#24) como arreglo de tokens
+    const lowerKey = key.toLowerCase()
+
+    // Bloquear columnas de horas fuera de App Web cuando se informa explícitamente otro Squad
+    const isWebTimeHeader = WEB_EXCLUSIVE_TIME_COLUMNS.some(
+      (col) => col.toLowerCase() === lowerKey
+    )
+    if (isWebTimeHeader && !allowWebHours) {
+      continue
+    }
+
+    if (lowerKey === 'tags') {
       sanitizedRow['tags'] = normalizeTagsToTokenArray(value)
+    } else if (lowerKey === 'status') {
+      sanitizedRow['Status'] = String(value ?? '')
+        .replace(/[\[\]{}"']/g, '')
+        .trim()
+        .toLowerCase()
     } else if (isTaskTypeColumnHeader(key)) {
-      const cleanTaskType = cleanBracketedClickUpText(value)
+      const cleanRawType = cleanBracketedClickUpText(value)
+      if (cleanRawType && !explicitTaskTypeValue) {
+        explicitTaskTypeValue = cleanRawType
+      }
       if (key !== 'Task Type') {
-        sanitizedRow[key] = cleanTaskType
+        sanitizedRow[key] = cleanRawType
       }
-      if (cleanTaskType || !('Task Type' in sanitizedRow)) {
-        sanitizedRow['Task Type'] = cleanTaskType
+      if (cleanRawType || !('Task Type' in sanitizedRow)) {
+        sanitizedRow['Task Type'] = cleanRawType
       }
-    } else if (key.toLowerCase() === 'creado por' || key.toLowerCase() === 'created by') {
-      const cleanCreator = cleanBracketedClickUpText(value)
-      sanitizedRow[key] = cleanCreator
-      if (cleanCreator || !('Created By' in sanitizedRow)) {
-        sanitizedRow['Created By'] = cleanCreator
+    } else if (lowerKey === 'assignee' || lowerKey === 'assignees' || lowerKey === 'personas asignadas') {
+      const parsedAssignees = parseAndCapitalizeAssignees(value)
+      sanitizedRow['Assignee'] = parsedAssignees.normalizedFieldText
+      sanitizedRow.primaryAssignee = parsedAssignees.primaryAssignee
+      sanitizedRow.coAssigneesCount = parsedAssignees.coAssigneesCount
+      sanitizedRow.allAssignees = parsedAssignees.allAssignees
+    } else if (lowerKey === 'creado por' || lowerKey === 'created by') {
+      const parsedCreator = parseAndCapitalizeAssignees(value)
+      const creatorText = parsedCreator.normalizedFieldText
+      sanitizedRow[key] = creatorText
+      if (creatorText || !('Created By' in sanitizedRow)) {
+        sanitizedRow['Created By'] = creatorText
       }
-    } else if (requiresBracketSanitization(key)) {
-      sanitizedRow[key] = cleanBracketedClickUpText(value)
+    } else if (isUserFieldColumn(key)) {
+      const parsedUsers = parseAndCapitalizeAssignees(value)
+      sanitizedRow[key] = parsedUsers.normalizedFieldText
+    } else if (key === 'Sprints' || key === 'Sprint' || lowerKey === 'sprints') {
+      sanitizedRow['Sprints'] = cleanBracketedClickUpText(value)
     } else if (typeof value === 'string') {
       sanitizedRow[key] = isDateColumnRequiringOrdinalClean(key)
-        ? cleanEnglishDateOrdinals(value)
+        ? stripOrdinalDateSuffixes(value)
         : value.trim()
     } else {
       sanitizedRow[key] = value
     }
   }
 
-  // Asegurar que 'tags' siempre exista como arreglo de tokens aunque la columna no venga
+  // Garantizar estructura consistente de responsables aún cuando la columna Assignee no venga
+  if (!('primaryAssignee' in sanitizedRow)) {
+    const parsedAssignees = parseAndCapitalizeAssignees(sanitizedRow['Assignee'])
+    sanitizedRow['Assignee'] = parsedAssignees.normalizedFieldText
+    sanitizedRow.primaryAssignee = parsedAssignees.primaryAssignee
+    sanitizedRow.coAssigneesCount = parsedAssignees.coAssigneesCount
+    sanitizedRow.allAssignees = parsedAssignees.allAssignees
+  }
+
+  // Asegurar arreglo de tags para compatibilidad con calculadoras existentes
   if (!Array.isArray(sanitizedRow['tags'])) {
     sanitizedRow['tags'] = []
   }
 
-  // Construcción del enlace directo a ClickUp mediante 'Task ID' (#13)
-  const taskId = sanitizedRow['Task ID'] || sanitizedRow['task_id'] || ''
-  sanitizedRow.clickupUrl =
-    sanitizedRow.clickupUrl || buildClickUpTaskUrl(taskId)
+  // Resolver Tipo de Tarea con Nomenclatura Agile Estándar (Task Type -> Type -> Heurística limpia)
+  const taskName = sanitizedRow['Task Name'] || sanitizedRow['task_name'] || ''
+  const rawTypeCandidate = explicitTaskTypeValue || rawRow.rawTaskType || sanitizedRow['Task Type'] || ''
+  const resolvedAgileType = resolveAgileTaskType(rawTypeCandidate, taskName)
+  sanitizedRow.rawTaskType = rawTypeCandidate
+  sanitizedRow.agileTaskType = resolvedAgileType
+  sanitizedRow['Task Type'] = resolvedAgileType
 
-  // Extracción de Versión de la Aplicación y Plataforma (antes de podar textos pesados)
+  // Enlace directo homologado https://app.clickup.com/t/${taskId}
+  const taskId = normalizeTaskId(sanitizedRow['Task ID'] ?? sanitizedRow['task_id'] ?? '')
+  if (taskId) {
+    sanitizedRow['Task ID'] = taskId
+  }
+  sanitizedRow.clickupUrl = buildClickUpTaskUrl(taskId)
+
+  // Normalizar enlace directo de Parent URL si viene Parent ID
+  const parentId = normalizeTaskId(sanitizedRow['Parent ID'] ?? sanitizedRow['parent_id'] ?? '')
+  if (parentId) {
+    sanitizedRow['Parent ID'] = parentId
+    if (!sanitizedRow['Parent URL'] || !/^https?:\/\//i.test(String(sanitizedRow['Parent URL']))) {
+      sanitizedRow['Parent URL'] = buildClickUpTaskUrl(parentId)
+    }
+  }
+
+  // Inferir módulo base desde el prefijo de Task Name cuando no exista Parent ID
+  const inferredModule = extractModuleFromTaskName(taskName)
+  sanitizedRow.inferredModule = inferredModule
+  sanitizedRow.moduleName =
+    sanitizedRow['Parent Name'] && String(sanitizedRow['Parent Name']).trim()
+      ? String(sanitizedRow['Parent Name']).trim()
+      : inferredModule
+
+  if (options?.exportFormat || rawRow.exportFormat) {
+    sanitizedRow.exportFormat = options?.exportFormat || rawRow.exportFormat
+  }
+
+  // Extraer Versión y Plataforma antes de eliminar descripciones/comentarios extensos
   const versionInfo = extractAppVersions(sanitizedRow)
   const preservedVersions = Array.isArray(rawRow.appVersions)
     ? rawRow.appVersions.filter(Boolean)
@@ -472,8 +709,7 @@ export function sanitizeAndPruneClickUpRow(rawRow) {
     versionInfo.versionLabel || rawRow.versionLabel || sanitizedRow.appVersions[0] || null
   sanitizedRow.platform = extractTaskPlatform(sanitizedRow) || rawRow.platform || null
 
-  // Eliminar textos pesados ('Task Content' / 'content' y 'Latest Comment' / 'comment')
-  // tras extraer versión y plataforma para no inflar localStorage ni Firestore
+  // Podar campos libres pesados para optimizar compresión LZW en Firestore y localStorage
   for (const existingKey of Object.keys(sanitizedRow)) {
     const lowerKey = existingKey.toLowerCase()
     if (
@@ -490,10 +726,10 @@ export function sanitizeAndPruneClickUpRow(rawRow) {
 }
 
 /**
- * Extrae la plataforma tecnológica (Android, iOS o SAE) detectada en tags,
- * nombre de tarea, lista o contenido.
+ * Extrae la plataforma tecnológica (`Android`, `iOS`, `Android & iOS` o `SAE`)
+ * detectada en etiquetas, título, lista o contenido.
  *
- * @param {Object} row - Fila sanitizada de la tarea
+ * @param {Object} row
  * @returns {'Android'|'iOS'|'Android & iOS'|'SAE'|null}
  */
 export function extractTaskPlatform(row) {
@@ -501,16 +737,30 @@ export function extractTaskPlatform(row) {
   const rawTags = row['tags'] || row.tags || []
   const tags = Array.isArray(rawTags)
     ? rawTags
-    : (typeof rawTags === 'string' ? rawTags.split(',') : [])
+    : typeof rawTags === 'string'
+      ? rawTags.split(',')
+      : []
   const name = String(row['Task Name'] || row.task_name || row.name || '')
   const list = String(row['List'] || row.list || '')
   const content = String(row['Task Content'] || row.content || '')
 
   const hasTag = (pat) => tags.some((t) => pat.test(String(t).trim()))
 
-  const isAndroid = hasTag(/android/i) || /\bandroid\b/i.test(name) || /\bandroid\b/i.test(list) || /\bandroid\b/i.test(content)
-  const isIos = hasTag(/\bios\b/i) || /\bios\b/i.test(name) || /\bios\b/i.test(list) || /\bios\b/i.test(content)
-  const isSae = hasTag(/\bsae\b/i) || /\bsae\b/i.test(name) || /\bsae\b/i.test(list) || /\bbackoffice\b/i.test(list)
+  const isAndroid =
+    hasTag(/android/i) ||
+    /\bandroid\b/i.test(name) ||
+    /\bandroid\b/i.test(list) ||
+    /\bandroid\b/i.test(content)
+  const isIos =
+    hasTag(/\bios\b/i) ||
+    /\bios\b/i.test(name) ||
+    /\bios\b/i.test(list) ||
+    /\bios\b/i.test(content)
+  const isSae =
+    hasTag(/\bsae\b/i) ||
+    /\bsae\b/i.test(name) ||
+    /\bsae\b/i.test(list) ||
+    /\bbackoffice\b/i.test(list)
 
   if (isAndroid && isIos) return 'Android & iOS'
   if (isAndroid) return 'Android'
@@ -520,25 +770,26 @@ export function extractTaskPlatform(row) {
 }
 
 /**
- * Extrae todas las versiones de aplicación registradas en la columna 'tags',
- * 'Task Content' o 'Latest Comment' de ClickUp, identificando también
- * tickets de Backoffice (SAE).
+ * Extrae las versiones de aplicación registradas en `'tags'`, `'Task Content'` o `'Latest Comment'`.
  *
- * @param {Object} row - Fila sanitizada de la tarea
+ * @param {Object} row
  * @returns {{ appVersions: Array<string>, versionLabel: string|null }}
  */
 export function extractAppVersions(row) {
   if (!row || typeof row !== 'object') return { appVersions: [], versionLabel: null }
 
   const versionRegex = /\bv?\d+\.\d+(?:\.\d+)?(?:\s*\(\d+\))?/gi
-  const tags = Array.isArray(row['tags']) ? row['tags'] : (typeof row['tags'] === 'string' ? [row['tags']] : [])
+  const tags = Array.isArray(row['tags'])
+    ? row['tags']
+    : typeof row['tags'] === 'string'
+      ? [row['tags']]
+      : []
   const content = String(row['Task Content'] || row['content'] || '')
   const comment = String(row['Latest Comment'] || row['comment'] || '')
   const list = String(row['List'] || row['list'] || '')
 
   const found = []
 
-  // 1. Tags
   tags.forEach((t) => {
     const matches = String(t).match(versionRegex)
     if (matches) {
@@ -549,7 +800,6 @@ export function extractAppVersions(row) {
     }
   })
 
-  // 2. Task Content (Versión de la App: ...)
   if (found.length === 0) {
     const cm = content.match(/Versi[oó]n(?: de la App)?:\s*([^\n\r]+)/i)
     if (cm && cm[1]) {
@@ -566,7 +816,6 @@ export function extractAppVersions(row) {
     }
   }
 
-  // 3. Latest Comment
   if (found.length === 0) {
     const cmm = comment.match(versionRegex)
     if (cmm) {
@@ -577,7 +826,6 @@ export function extractAppVersions(row) {
     }
   }
 
-  // 4. Backoffice SAE check
   if (found.length === 0) {
     const hasSae =
       tags.some((t) => String(t).toLowerCase().includes('sae')) ||
@@ -591,7 +839,6 @@ export function extractAppVersions(row) {
     return { appVersions: [], versionLabel: null }
   }
 
-  // Normalizar etiquetas (anteponiendo 'v' si es número, respetando 'v' o 'SAE')
   const normalized = found.map((v) => {
     if (v.startsWith('v') || v.startsWith('V') || v.startsWith('SAE')) return v
     return `v${v}`
@@ -599,16 +846,19 @@ export function extractAppVersions(row) {
 
   return {
     appVersions: normalized,
-    versionLabel: normalized[0] || null
+    versionLabel: normalized[0] || null,
   }
 }
 
+// ============================================================================
+// 4. DETECCIÓN DE SPRINT, JERARQUÍA PADRE/HIJA, HORAS APP WEB E INCONGRUENCIAS
+// ============================================================================
+
 /**
- * Determina si un valor de la columna 'Sprints' está vacío, nulo o representa
- * un marcador de ausencia de valor en ClickUp (ej. "-", "—", "–", "[]", "{}", "sin asignar").
+ * Evalúa si el campo `'Sprints'` carece de un valor significativo.
  *
- * @param {unknown} rawVal - Valor crudo o sanitizado de la columna Sprints
- * @returns {boolean} Verdadero si carece de un valor de Sprint significativo
+ * @param {unknown} rawVal
+ * @returns {boolean}
  */
 export function isSprintValueEmpty(rawVal) {
   if (rawVal === null || rawVal === undefined) return true
@@ -627,25 +877,20 @@ export function isSprintValueEmpty(rawVal) {
   ) {
     return true
   }
-  // Detecta si solo contiene guiones simples, guiones medios/largos, espacios o puntos
   return clean.replace(/[-—–_.\s]/g, '') === ''
 }
 
 /**
- * Detecta el nombre oficial del Sprint en curso (Sprint Dominante) en el archivo CSV.
+ * Detecta el Sprint dominante activo en el archivo CSV soportando `activeSprintHint`,
+ * `targetSprintName`, rollovers separados por coma y formato `'DD Mes - DD Mes'`.
  *
- * Jerarquía de detección:
- *   1. Nombre explícito proporcionado en options (`targetSprintName` o `sprintName`).
- *   2. Valor válido presente en las Épicas / Milestones (`isEpicMilestoneTask`).
- *   3. Moda / Frecuencia de la columna 'Sprints' entre las filas que tienen sprint válido.
- *   4. Fallback contextual en cabeceras de lista o carpeta (`extractSprintNameFromClickUpRows`).
- *
- * @param {Array<Object>} rows - Filas sanitizadas del CSV
- * @param {Object} [options={}] - Opciones de configuración
- * @returns {string} Nombre del Sprint dominante o cadena vacía si no se detecta ninguno
+ * @param {Array<Object>} rows
+ * @param {Object} [options={}]
+ * @returns {string}
  */
 export function detectDominantSprint(rows, options = {}) {
-  const explicitTarget = options?.targetSprintName || options?.sprintName
+  const explicitTarget =
+    options?.activeSprintHint || options?.targetSprintName || options?.sprintName
   if (explicitTarget && !isSprintValueEmpty(explicitTarget)) {
     return cleanBracketedClickUpText(explicitTarget)
   }
@@ -654,84 +899,35 @@ export function detectDominantSprint(rows, options = {}) {
     return ''
   }
 
-  // 1. Prioridad: Buscar en Épicas / Milestones del archivo que tengan Sprint válido
+  const sprintAndRange = extractSprintNameAndRange(rows, {
+    activeSprintHint: explicitTarget || '',
+  })
+  if (sprintAndRange.sprintName && !isSprintValueEmpty(sprintAndRange.sprintName)) {
+    return cleanBracketedClickUpText(sprintAndRange.sprintName)
+  }
+
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue
     if (isEpicMilestoneTask(row)) {
       const rawSprint = row['Sprints'] || row['sprints'] || row['Sprint']
       if (!isSprintValueEmpty(rawSprint)) {
         const cleaned = cleanBracketedClickUpText(rawSprint)
-        if (!isSprintValueEmpty(cleaned)) {
-          return cleaned
-        }
+        if (!isSprintValueEmpty(cleaned)) return cleaned
       }
     }
   }
 
-  // 2. Prioridad: Modo / Frecuencia de la columna 'Sprints' en las filas principales
-  const sprintCounts = new Map()
-  const sprintNumbers = new Map()
-
-  for (const row of rows) {
-    if (!row || typeof row !== 'object') continue
-    const rawVal = row['Sprints'] || row['sprints'] || row['Sprint']
-    if (isSprintValueEmpty(rawVal)) continue
-
-    const cleanStr = cleanBracketedClickUpText(rawVal)
-    if (isSprintValueEmpty(cleanStr)) continue
-
-    const tokens = cleanStr
-      .split(/[,;|]/)
-      .map((t) => t.trim().replace(/^["']+|["']+$/g, '').trim())
-      .filter((t) => !isSprintValueEmpty(t))
-
-    for (const token of tokens) {
-      const match = token.match(/\bsprint[-_\s]*0*(\d+)\b/i)
-      const num = match ? parseInt(match[1], 10) : -1
-
-      const count = (sprintCounts.get(token) || 0) + 1
-      sprintCounts.set(token, count)
-      if (num !== -1 && !sprintNumbers.has(token)) {
-        sprintNumbers.set(token, num)
-      }
-    }
-  }
-
-  if (sprintCounts.size > 0) {
-    const sorted = Array.from(sprintCounts.entries()).sort((a, b) => {
-      if (b[1] !== a[1]) {
-        return b[1] - a[1]
-      }
-      const numA = sprintNumbers.get(a[0]) ?? -1
-      const numB = sprintNumbers.get(b[0]) ?? -1
-      return numB - numA
-    })
-    return sorted[0][0]
-  }
-
-  // 3. Fallback a extractSprintNameFromClickUpRows (busca en List y Folder)
   const fallback = extractSprintNameFromClickUpRows(rows)
-  if (!isSprintValueEmpty(fallback)) {
-    return cleanBracketedClickUpText(fallback)
-  }
-
-  return ''
+  return !isSprintValueEmpty(fallback) ? cleanBracketedClickUpText(fallback) : ''
 }
 
 /**
- * Inyecta el Sprint en aquellas filas (HUs, subtareas, tareas) cuyo campo 'Sprints'
- * venga vacío, nulo o con guion ('-', '—', '–'), asegurando que entren como
- * entregables medibles dentro del Sprint activo del CSV (PASO 1).
+ * Hereda el Sprint desde ancestros (`Parent ID` / `Subtask ID's`) o desde el Sprint
+ * dominante cuando las tareas válidas del tablero vienen sin celda `'Sprints'`,
+ * preservando sin alterar aquellas filas coladas desde listas externas (ej. `'Backlog'`).
  *
- * Prioridades de resolución:
- *   - Prioridad 1 (Herencia de Padre/Épica): Si la fila tiene vínculo con una Épica o
- *     tarea padre en el CSV (a través de 'Parent ID' o 'Subtask ID\'s'), hereda el
- *     Sprint de su padre o ancestro más cercano.
- *   - Prioridad 2 (Inyección del Sprint Dominante del CSV): Si no trae vínculo padre
- *     explícito en el CSV, se le inyecta el Sprint dominante detectado en el archivo.
- *
- * @param {Array<Object>} rows - Filas sanitizadas del CSV
- * @param {Object} [options={}] - Opciones de configuración (targetSprintName, sprintName)
+ * @param {Array<Object>} rows
+ * @param {Object} [options={}]
  * @returns {{ rows: Array<Object>, dominantSprintName: string, injectedCount: number }}
  */
 export function injectSprintIntoEmptyRows(rows, options = {}) {
@@ -740,13 +936,11 @@ export function injectSprintIntoEmptyRows(rows, options = {}) {
     return { rows: source, dominantSprintName: '', injectedCount: 0 }
   }
 
-  // 1. Detectar el Sprint Dominante del CSV
   const dominantSprintName = detectDominantSprint(source, options)
-
-  // 2. Indexación inicial de tareas y mapas de parentesco
   const taskIdToRowMap = new Map()
   const parentSprintMap = new Map()
   const childToParentSprintMap = new Map()
+  let explicitSprintRowsCount = 0
 
   for (const row of source) {
     if (!row || typeof row !== 'object') continue
@@ -757,6 +951,7 @@ export function injectSprintIntoEmptyRows(rows, options = {}) {
 
     const rawSprint = row['Sprints'] ?? row.sprints ?? row['Sprint']
     if (!isSprintValueEmpty(rawSprint)) {
+      explicitSprintRowsCount++
       const cleanSprint = cleanBracketedClickUpText(rawSprint)
       if (!isSprintValueEmpty(cleanSprint) && tid) {
         parentSprintMap.set(tid, cleanSprint)
@@ -764,7 +959,6 @@ export function injectSprintIntoEmptyRows(rows, options = {}) {
     }
   }
 
-  // Mapear hijos referenciados en 'Subtask ID\'s' hacia el Sprint de su padre
   for (const row of source) {
     if (!row || typeof row !== 'object') continue
     const tid = normalizeTaskId(row['Task ID'] ?? row.task_id ?? row.id)
@@ -785,54 +979,41 @@ export function injectSprintIntoEmptyRows(rows, options = {}) {
     }
   }
 
-  // Helper recursivo para buscar el sprint en la cadena de ancestros
   function resolveAncestorSprint(startPid, visited = new Set()) {
     let currPid = startPid
     while (currPid && !visited.has(currPid)) {
       visited.add(currPid)
-      if (parentSprintMap.has(currPid)) {
-        return parentSprintMap.get(currPid)
-      }
-      if (childToParentSprintMap.has(currPid)) {
-        return childToParentSprintMap.get(currPid)
-      }
+      if (parentSprintMap.has(currPid)) return parentSprintMap.get(currPid)
+      if (childToParentSprintMap.has(currPid)) return childToParentSprintMap.get(currPid)
       const parentRow = taskIdToRowMap.get(currPid)
       if (!parentRow) break
 
       const parentRawSprint = parentRow['Sprints'] ?? parentRow.sprints ?? parentRow['Sprint']
       if (!isSprintValueEmpty(parentRawSprint)) {
         const cleanSprint = cleanBracketedClickUpText(parentRawSprint)
-        if (!isSprintValueEmpty(cleanSprint)) {
-          return cleanSprint
-        }
+        if (!isSprintValueEmpty(cleanSprint)) return cleanSprint
       }
-
-      currPid = normalizeTaskId(parentRow['Parent ID'] ?? parentRow.parent_id ?? parentRow.parentTaskId)
+      currPid = normalizeTaskId(
+        parentRow['Parent ID'] ?? parentRow.parent_id ?? parentRow.parentTaskId
+      )
     }
     return null
   }
 
-  // 3. Forzar asignación de Sprint en filas con campo vacío o guion
   let injectedCount = 0
 
   for (const row of source) {
     if (!row || typeof row !== 'object') continue
-
     const currentSprint = row['Sprints'] ?? row.sprints ?? row['Sprint']
-    if (!isSprintValueEmpty(currentSprint)) {
-      continue
-    }
+    if (!isSprintValueEmpty(currentSprint)) continue
 
     const tid = normalizeTaskId(row['Task ID'] ?? row.task_id ?? row.id)
     let resolvedSprint = null
 
-    // --- PRIORIDAD 1: Herencia de Padre / Épica ---
-    // A. ¿Viene en el 'Subtask ID\'s' de un padre con Sprint?
     if (tid && childToParentSprintMap.has(tid)) {
       resolvedSprint = childToParentSprintMap.get(tid)
     }
 
-    // B. ¿Tiene 'Parent ID' directo o ascendente con Sprint?
     if (!resolvedSprint) {
       const pid = normalizeTaskId(row['Parent ID'] ?? row.parent_id ?? row.parentTaskId)
       if (pid) {
@@ -840,7 +1021,6 @@ export function injectSprintIntoEmptyRows(rows, options = {}) {
       }
     }
 
-    // C. ¿Tiene parentEpicId registrado con Sprint?
     if (!resolvedSprint && row.parentEpicId) {
       const epicPid = normalizeTaskId(row.parentEpicId)
       if (epicPid) {
@@ -848,23 +1028,30 @@ export function injectSprintIntoEmptyRows(rows, options = {}) {
       }
     }
 
-    // --- PRIORIDAD 2: Inyección del Sprint dominante del CSV ---
-    if (!resolvedSprint && dominantSprintName && !isSprintValueEmpty(dominantSprintName)) {
+    // Evitar inyectar Sprint dominante si la fila viene explícitamente de una Lista externa tipo "Backlog"
+    // cuando el CSV sí contiene columna Sprints poblada en las tareas reales del ciclo.
+    const rawListName = String(row['List'] ?? row.list ?? '').trim().toLowerCase()
+    const isExplicitExternalBacklogList =
+      explicitSprintRowsCount > 0 &&
+      rawListName !== '' &&
+      /\b(?:backlog|icebox|fuera\s+de\s+sprint|ideas)\b/i.test(rawListName)
+
+    if (
+      !resolvedSprint &&
+      !isExplicitExternalBacklogList &&
+      dominantSprintName &&
+      !isSprintValueEmpty(dominantSprintName)
+    ) {
       resolvedSprint = dominantSprintName
     }
 
-    // Si logramos resolver un Sprint válido, lo asignamos en la fila
     if (resolvedSprint && !isSprintValueEmpty(resolvedSprint)) {
       row['Sprints'] = resolvedSprint
       row.sprintInherited = true
       if ('Sprint' in row) row['Sprint'] = resolvedSprint
       if ('sprints' in row) row['sprints'] = resolvedSprint
       injectedCount++
-
-      // Si esta fila tiene tid, también puede alimentar a sus propios hijos
-      if (tid) {
-        parentSprintMap.set(tid, resolvedSprint)
-      }
+      if (tid) parentSprintMap.set(tid, resolvedSprint)
     }
   }
 
@@ -876,23 +1063,202 @@ export function injectSprintIntoEmptyRows(rows, options = {}) {
 }
 
 /**
- * Procesa el resultado crudo de PapaParse aplicando validación de integridad,
- * poda de columnas prohibidas, inyección de Sprint en filas vacías y extracción del nombre del Sprint.
+ * Consolida en `O(N)` la jerarquía Padre/Hija (`hasSubtasksInCsv`, `Parent Name`,
+ * `Parent URL`, `moduleName`), las horas invertidas exclusivas de `'App Web'` sin
+ * pérdida ni doble conteo (`effectiveTimeLoggedMinutes`) y clasifica las
+ * Incongruencias / Data Inconclusa (`incongruentTasks`).
  *
- * @param {Object} parsedResult - Salida generada por Papa.parse
- * @returns {{
- *   prunedRows: Array<Object>,
- *   detectedSprintName: string,
- *   columns: Array<string>,
- *   rowCount: number
- * }} Payload limpio listo para perfilado y cálculo analítico
- * @throws {Error} Si el archivo CSV es nulo, corrupto o carece de filas válidas
+ * Regla de Consolidación Horaria en `'App Web'`:
+ *   - Si un Padre / Milestone registra `31h 34m` (`1894` min) en `'Time Logged'` (o
+ *     `'Time Logged Rolled Up'`) y sus subtareas presentes en el CSV suman `0h`,
+ *     conserva íntegramente los `1894` min en `effectiveTimeLoggedMinutes` sin
+ *     deshabilitarlos.
+ *   - Si las subtareas del CSV sí traen horas propias (`childrenSum > 0`) y el Padre
+ *     reporta un acumulado (`Rolled Up` o `'Time Logged'` igual al `Rolled Up`), se
+ *     descuenta `childrenSum` del Padre para eliminar cualquier doble conteo en el
+ *     total del Sprint y del desarrollador.
+ *
+ * @param {Array<Object>} enrichedRows - Filas ya pasadas por `enrichRowsWithHierarchy`
+ * @param {Object} [options={}] - Contexto (`squadId`, `squadName`, `productId`)
+ * @returns {{ allRows: Array<Object>, officialSprintRows: Array<Object>, incongruentTasks: Array<Object> }}
+ */
+export function consolidateHierarchyAndAppWebHours(enrichedRows = [], options = {}) {
+  const rows = Array.isArray(enrichedRows) ? enrichedRows : []
+  if (rows.length === 0) {
+    return { allRows: [], officialSprintRows: [], incongruentTasks: [] }
+  }
+
+  const hasExplicitSquadOption = Boolean(
+    options && (options.squadId || options.productId || options.squadName || options.squad)
+  )
+  const hasAnyTimeColumnInRows = rows.some(
+    (r) =>
+      r &&
+      (r['Time Logged'] !== undefined || r['Time Logged Rolled Up'] !== undefined)
+  )
+  const isWebHoursEnabled = hasExplicitSquadOption
+    ? isAppWebSquad({
+      squadName: options?.squadName || options?.squad,
+      productId: options?.squadId || options?.productId,
+    })
+    : hasAnyTimeColumnInRows
+
+  // 1. Indexar tareas por ID y contar subtareas presentes en el mismo CSV
+  const rowById = new Map()
+  const childrenByParentId = new Map()
+
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue
+    const tid = normalizeTaskId(row['Task ID'] ?? row.task_id ?? row.id)
+    if (tid) rowById.set(tid, row)
+  }
+
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue
+    const tid = normalizeTaskId(row['Task ID'] ?? row.task_id ?? row.id)
+    const pid = normalizeTaskId(row['Parent ID'] ?? row.parent_id ?? row.parentTaskId)
+    if (pid && pid !== tid && rowById.has(pid)) {
+      if (!childrenByParentId.has(pid)) {
+        childrenByParentId.set(pid, [])
+      }
+      childrenByParentId.get(pid).push(row)
+    }
+  }
+
+  // 2. Pre-calcular minutos directos de cada fila para el cruce Padre/Hija en App Web
+  const directMinutesByRow = new WeakMap()
+  const rolledMinutesByRow = new WeakMap()
+
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue
+    if (!isWebHoursEnabled) {
+      directMinutesByRow.set(row, 0)
+      rolledMinutesByRow.set(row, 0)
+      continue
+    }
+    const directMin = parseClickUpDurationToMinutes(row['Time Logged'])
+    const rolledMin = parseClickUpDurationToMinutes(row['Time Logged Rolled Up'])
+    directMinutesByRow.set(row, directMin)
+    rolledMinutesByRow.set(row, rolledMin)
+  }
+
+  const officialSprintRows = []
+  const incongruentTasks = []
+
+  // 3. Enriquecer cada fila con flags de subtareas, módulo, horas efectivas e incongruencias
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue
+
+    // Re-sincronizar metadatos de Assignee por si taskHierarchy heredó un responsable desde el padre
+    const syncedAssignees = parseAndCapitalizeAssignees(row['Assignee'])
+    row['Assignee'] = syncedAssignees.normalizedFieldText
+    row.primaryAssignee = syncedAssignees.primaryAssignee
+    row.coAssigneesCount = syncedAssignees.coAssigneesCount
+    row.allAssignees = syncedAssignees.allAssignees
+
+    const tid = normalizeTaskId(row['Task ID'] ?? row.task_id ?? row.id)
+    const pid = normalizeTaskId(row['Parent ID'] ?? row.parent_id ?? row.parentTaskId)
+    const childRows = tid ? childrenByParentId.get(tid) || [] : []
+
+    row.hasSubtasksInCsv = childRows.length > 0
+    row.subtasksInCsvCount = childRows.length
+
+    // Completar Parent Name y Parent URL si el padre existe dentro del mismo CSV
+    if (pid) {
+      const parentRow = rowById.get(pid)
+      if (parentRow && (!row['Parent Name'] || !String(row['Parent Name']).trim())) {
+        row['Parent Name'] = String(
+          parentRow['Task Name'] ?? parentRow.task_name ?? ''
+        ).trim()
+      }
+      if (!row['Parent URL'] || !/^https?:\/\//i.test(String(row['Parent URL']))) {
+        row['Parent URL'] = buildClickUpTaskUrl(pid)
+      }
+    }
+
+    const parentNameClean = String(row['Parent Name'] ?? row.parentEpicName ?? '').trim()
+    const inferredMod = extractModuleFromTaskName(row['Task Name'] ?? row.task_name ?? '')
+    row.inferredModule = inferredMod
+    row.moduleName = pid && parentNameClean ? parentNameClean : inferredMod
+
+    // Consolidación de horas sin pérdida ni doble conteo (exclusivo App Web)
+    if (isWebHoursEnabled) {
+      const directMin = directMinutesByRow.get(row) || 0
+      const rolledMin = rolledMinutesByRow.get(row) || 0
+
+      let effectiveMin = directMin
+      if (childRows.length > 0) {
+        const childrenDirectSum = childRows.reduce(
+          (acc, child) => acc + (directMinutesByRow.get(child) || 0),
+          0
+        )
+
+        if (childrenDirectSum === 0) {
+          // Padre tiene ej. 31h 34m y sus subtareas tienen 0h -> conservar 100% de las horas del padre
+          effectiveMin = directMin > 0 ? directMin : rolledMin
+        } else if (rolledMin > 0 && Math.abs(directMin - rolledMin) < 0.01) {
+          // ClickUp volcó el total Rolled Up también en Time Logged del padre -> descontar hijas
+          effectiveMin = Math.max(0, directMin - childrenDirectSum)
+        } else {
+          // Padre tiene horas propias independientes de las horas directas de sus hijas
+          effectiveMin = directMin
+        }
+      } else if (directMin === 0 && rolledMin > 0) {
+        effectiveMin = rolledMin
+      }
+
+      row.timeLoggedMinutes = directMin
+      row.timeLoggedRolledUpMinutes = rolledMin
+      row.effectiveTimeLoggedMinutes = Math.round(effectiveMin * 100) / 100
+    } else {
+      row.timeLoggedMinutes = 0
+      row.timeLoggedRolledUpMinutes = 0
+      row.effectiveTimeLoggedMinutes = 0
+    }
+
+    // Diagnóstico adicional de Data Inconclusa (sin Task ID o sin Task Name ni Status)
+    const missingIdentityOrStatus =
+      !tid ||
+      !String(row['Task Name'] ?? '').trim() ||
+      !String(row['Status'] ?? '').trim()
+
+    if (missingIdentityOrStatus && row.isOfficialSprintTask !== false) {
+      row.isOfficialSprintTask = false
+      row.incongruenceType = 'DATA_INCONCLUSA'
+      row.incongruenceLabel = 'Data Inconclusa en CSV'
+    }
+
+    row.isIncongruent = row.isOfficialSprintTask === false
+
+    if (row.isIncongruent) {
+      incongruentTasks.push(row)
+    } else {
+      officialSprintRows.push(row)
+    }
+  }
+
+  return {
+    allRows: rows,
+    officialSprintRows,
+    incongruentTasks,
+  }
+}
+
+// ============================================================================
+// 5. FLUJO PRINCIPAL DE PARSEO E INGESTA (`parseAndPruneCsv`)
+// ============================================================================
+
+/**
+ * Procesa internamente la salida de `Papa.parse` aplicando todas las políticas de
+ * Dominio e Infraestructura en `O(N)`.
+ *
+ * @param {Object} parsedResult - Salida cruda de `Papa.parse`
+ * @param {Object} [options={}] - `{ squadId, activeSprintHint, targetSprintName, sprintName, previousRows, fileName }`
+ * @returns {Object} Paquete completo de ingesta homologada
  */
 function processParsedCsvResult(parsedResult, options = {}) {
-  // Limpieza y reinicio obligatorio y automatizado de cachés, Maps y estado global previo
   resetGlobalIngestionState()
 
-  // 1. Validación de integridad estructural según regla de Dominio
   const integrity = validateCsvIntegrity(parsedResult)
   if (!integrity.isValid) {
     throw new Error(
@@ -900,97 +1266,58 @@ function processParsedCsvResult(parsedResult, options = {}) {
     )
   }
 
-  // [DIAGNÓSTICO TEMPORAL CSV]: Inspección exacta de cabeceras, primeras 3 filas crudas y rastreo de "Error"/"Bug"
-  try {
-    const rawSample = parsedResult.data.slice(0, 3)
-    const errorOrBugMatches = []
-    const lowCardinalityPreview = {}
+  const rawHeaders = integrity.columns
+  const exportFormat = detectCsvExportFormat(rawHeaders)
 
-    for (const col of integrity.columns) {
-      const uniqVals = new Set()
-      for (let rIdx = 0; rIdx < parsedResult.data.length; rIdx++) {
-        const cellVal = parsedResult.data[rIdx]?.[col]
-        if (cellVal !== undefined && cellVal !== null && String(cellVal).trim() !== '') {
-          const strVal = String(cellVal).trim()
-          if (uniqVals.size <= 12) uniqVals.add(strVal)
-          if (/\b(?:error|errores|bug|bugs|defecto|fallo|incidencia)\b/i.test(strVal) && errorOrBugMatches.length < 15) {
-            errorOrBugMatches.push({
-              rowIndex: rIdx,
-              taskId: parsedResult.data[rIdx]?.['Task ID'] ?? parsedResult.data[rIdx]?.['Custom ID'] ?? '—',
-              column: col,
-              value: strVal,
-            })
-          }
-        }
-      }
-      if (uniqVals.size > 0 && uniqVals.size <= 10) {
-        lowCardinalityPreview[col] = Array.from(uniqVals)
-      }
-    }
-
-    console.group('🔍 [DIAGNÓSTICO CSV ClickUp - parseAndPruneCsv]')
-    console.log('1️⃣ Cabeceras exactas detectadas (headers):', integrity.columns)
-    console.log('2️⃣ Primeras 3 filas crudas (objeto completo):', rawSample)
-    console.table(rawSample)
-    console.log('3️⃣ Columnas categóricas (≤10 valores únicos en el CSV):', lowCardinalityPreview)
-    console.log('4️⃣ Celdas que contienen "Error" / "Bug" en todo el CSV:', errorOrBugMatches)
-    console.groupEnd()
-  } catch (diagErr) {
-    console.warn('[DIAGNÓSTICO CSV] Error imprimiendo log diagnóstico:', diagErr)
-  }
-
-  // 2. Poda temprana y sanitización fila a fila O(N)
+  // 1. Poda temprana y sanitización fila a fila O(N)
   const prunedRows = []
   for (let i = 0; i < parsedResult.data.length; i++) {
     const rawRow = parsedResult.data[i]
     if (!rawRow || typeof rawRow !== 'object') continue
 
-    const cleanRow = sanitizeAndPruneClickUpRow(rawRow)
-    // Ignorar filas fantasma completamente vacías que solo tenían separadores
+    const cleanRow = sanitizeAndPruneClickUpRow(rawRow, {
+      ...options,
+      exportFormat,
+    })
+
     const hasMeaningfulContent = Object.entries(cleanRow).some(
       ([key, val]) =>
         !INTERNAL_SYNTHETIC_ROW_FIELDS.includes(key) &&
-        (Array.isArray(val) ? val.length > 0 : val !== '' && val !== null && val !== undefined)
+        (Array.isArray(val)
+          ? val.length > 0
+          : val !== '' && val !== null && val !== undefined)
     )
 
-    if (hasMeaningfulContent) {
-      prunedRows.push(cleanRow)
+    if (!hasMeaningfulContent) continue
 
-      // Indexar identificador en el caché de tareas
-      const taskId = cleanRow['Task ID'] || cleanRow['task_id'] || ''
-      if (taskId) {
-        globalTaskIdCache.set(String(taskId).trim(), cleanRow)
+    prunedRows.push(cleanRow)
+
+    const taskId = cleanRow['Task ID'] || ''
+    if (taskId) {
+      globalTaskIdCache.set(String(taskId).trim(), cleanRow)
+    }
+
+    if (Array.isArray(cleanRow.tags)) {
+      for (const tag of cleanRow.tags) {
+        if (tag) globalTagDictionary.add(String(tag).trim())
       }
+    }
 
-      // Indexar tags en el diccionario de etiquetas
-      if (Array.isArray(cleanRow.tags)) {
-        for (const tag of cleanRow.tags) {
-          if (tag) globalTagDictionary.add(String(tag).trim())
-        }
-      }
-
-      // Indexar usuarios en el diccionario global limpio del corte actual
-      for (const [colKey, colVal] of Object.entries(cleanRow)) {
-        if (requiresBracketSanitization(colKey) && colKey !== 'Sprints' && colKey !== 'Sprint') {
-          const rawUsers = String(colVal || '').trim()
-          if (rawUsers) {
-            const userTokens = rawUsers.split(',').map((u) => u.trim()).filter(Boolean)
-            for (const userToken of userTokens) {
-              const normUser = userToken.toLowerCase()
-              if (!globalUserDictionary.has(normUser)) {
-                globalUserDictionary.set(normUser, {
-                  name: userToken,
-                  normalizedName: normUser,
-                  occurrences: 1,
-                  columnOccurrences: { [colKey]: 1 },
-                })
-              } else {
-                const entry = globalUserDictionary.get(normUser)
-                entry.occurrences += 1
-                entry.columnOccurrences[colKey] = (entry.columnOccurrences[colKey] || 0) + 1
-              }
-            }
-          }
+    if (Array.isArray(cleanRow.allAssignees)) {
+      for (const personName of cleanRow.allAssignees) {
+        const normUser = personName.toLowerCase()
+        if (!globalUserDictionary.has(normUser)) {
+          globalUserDictionary.set(normUser, {
+            name: personName,
+            normalizedName: normUser,
+            occurrences: 1,
+            columnOccurrences: { Assignee: 1 },
+          })
+        } else {
+          const entry = globalUserDictionary.get(normUser)
+          entry.occurrences += 1
+          entry.columnOccurrences.Assignee =
+            (entry.columnOccurrences.Assignee || 0) + 1
         }
       }
     }
@@ -1002,29 +1329,59 @@ function processParsedCsvResult(parsedResult, options = {}) {
     )
   }
 
-  // 3. Inyección obligatoria de Sprint en tareas con campo vacío o guion (PASO 1)
-  const injectionResult = injectSprintIntoEmptyRows(prunedRows, options)
-  const detectedSprintName =
+  // 2. Resolución de Sprint activo + herencia para filas sin Sprint explícito
+  const sprintHint =
+    options?.activeSprintHint ||
     options?.targetSprintName ||
     options?.sprintName ||
+    ''
+
+  const injectionResult = injectSprintIntoEmptyRows(prunedRows, {
+    ...options,
+    activeSprintHint: sprintHint,
+  })
+
+  const sprintMeta = extractSprintNameAndRange(prunedRows, {
+    activeSprintHint: sprintHint,
+  })
+
+  const detectedSprintName =
+    sprintHint ||
     injectionResult.dominantSprintName ||
+    sprintMeta.sprintName ||
     extractSprintNameFromClickUpRows(prunedRows)
 
   globalSprintMetadataCache.set('detectedSprintName', detectedSprintName)
+  globalSprintMetadataCache.set('exportFormat', exportFormat)
   globalSprintMetadataCache.set('rowCount', prunedRows.length)
   globalSprintMetadataCache.set('injectedSprintCount', injectionResult.injectedCount)
 
-  // 4. Motor jerárquico de 2 fases y diagnóstico de alcance sin descartar datos
-  const hierarchyRows = enrichRowsWithHierarchy(prunedRows, { targetSprintName: detectedSprintName })
-  prunedRows.splice(0, prunedRows.length, ...hierarchyRows)
+  // 3. Árbol jerárquico de 2 fases + consolidación de subtareas, horas App Web e Incongruencias
+  const hierarchyRows = enrichRowsWithHierarchy(prunedRows, {
+    targetSprintName: detectedSprintName,
+  })
+  const consolidated = consolidateHierarchyAndAppWebHours(hierarchyRows, options)
+  prunedRows.splice(0, prunedRows.length, ...consolidated.allRows)
 
-  // 5. Filtrar columnas excluidas y textos pesados podados de los metadatos de cabecera
-  const hasTagsColumn = integrity.columns.some(
+  // 4. Construir listado limpio de columnas activas (excluyendo 'Due Date' y textos pesados)
+  const hasTagsColumn = rawHeaders.some(
     (col) => col && sanitizeCsvHeaderName(col).toLowerCase() === 'tags'
   )
-  const cleanColumns = integrity.columns.filter((col) => {
-    if (!col || EXCLUDED_DOMAIN_COLUMNS.includes(col)) return false
+
+  const hasExplicitSquadOption = Boolean(
+    options && (options.squadId || options.productId || options.squadName || options.squad)
+  )
+  const allowWebHours = !hasExplicitSquadOption || isAppWebSquad({
+    squadName: options?.squadName || options?.squad,
+    productId: options?.squadId || options?.productId,
+  })
+
+  const cleanColumns = rawHeaders.filter((col) => {
+    if (!col || isAdministrativelyExcludedHeader(col)) return false
     const lower = sanitizeCsvHeaderName(col).toLowerCase()
+    if (!allowWebHours && WEB_EXCLUSIVE_TIME_COLUMNS.some((w) => w.toLowerCase() === lower)) {
+      return false
+    }
     return (
       lower !== 'task content' &&
       lower !== 'content' &&
@@ -1033,15 +1390,40 @@ function processParsedCsvResult(parsedResult, options = {}) {
     )
   })
 
-  // Ensure canonical 'tags' column name is reflected if present in lowercase/uppercase variant
   const normalizedColumns = Array.from(
-    new Set(cleanColumns.map((col) => (col.toLowerCase() === 'tags' ? 'tags' : col)))
+    new Set(
+      cleanColumns.map((col) => {
+        if (col.toLowerCase() === 'tags') return 'tags'
+        if (isTaskTypeColumnHeader(col)) return 'Task Type'
+        if (col.toLowerCase() === 'creado por') return 'Created By'
+        return col
+      })
+    )
   )
 
-  // 6. Generar auditoría ligera de ingesta contrastada contra el diccionario del sistema
+  // Adjuntar metadatos no enumerables al arreglo prunedRows para conciliación semanal automática
+  Object.defineProperty(prunedRows, '__csvRawHeaders', {
+    value: Object.freeze([...rawHeaders]),
+    enumerable: false,
+    configurable: true,
+  })
+  Object.defineProperty(prunedRows, '__exportFormat', {
+    value: exportFormat,
+    enumerable: false,
+    configurable: true,
+  })
+  Object.defineProperty(prunedRows, 'incongruentTasks', {
+    value: consolidated.incongruentTasks,
+    enumerable: false,
+    configurable: true,
+  })
+
+  // 5. Generar auditoría ligera de ingesta para el banner superior intacto
   const ingestionAudit = buildIngestionAuditFromRows(prunedRows, {
-    rawColumns: integrity.columns,
-    rawRowCount: Array.isArray(parsedResult.data) ? parsedResult.data.length : prunedRows.length,
+    rawColumns: rawHeaders,
+    rawRowCount: Array.isArray(parsedResult.data)
+      ? parsedResult.data.length
+      : prunedRows.length,
     previousRows: options?.previousRows,
     fileName: options?.fileName,
     detectedSprintName,
@@ -1049,8 +1431,13 @@ function processParsedCsvResult(parsedResult, options = {}) {
 
   return {
     prunedRows,
+    officialSprintRows: consolidated.officialSprintRows,
+    incongruentTasks: consolidated.incongruentTasks,
+    exportFormat,
     detectedSprintName,
+    sprintMeta,
     columns: normalizedColumns,
+    rawHeaders,
     hasTagsColumn,
     ingestionAudit,
     rowCount: prunedRows.length,
@@ -1058,16 +1445,13 @@ function processParsedCsvResult(parsedResult, options = {}) {
 }
 
 /**
- * Re-procesa en caliente las filas de un Sprint ya existente en localStorage o Firestore,
- * limpiando propiedades sintéticas congeladas y re-ejecutando la sanitización,
- * inyección de Sprint y jerarquía de 2 fases con las reglas vigentes de código.
- * Preserva intactos `appVersions`, `versionLabel`, `platform` y todas las columnas
- * operativas (`Task Type`, `tags`, `Complejidad`, `Aprobador MR`, `Fecha de Fin (DES)`,
- * `Sprints`, `Status`, `Assignee`).
+ * Re-procesa en caliente las filas de un Sprint previamente guardado en `localStorage`
+ * o Cloud Firestore aplicando las reglas vigentes de jerarquía, Nomenclatura Agile
+ * Estándar, enlaces directos y consolidación horaria de `'App Web'`.
  *
- * @param {Array<Object>} storedRows - Filas previamente almacenadas del Sprint
- * @param {Object} [options={}] - Opciones (`targetSprintName`, `sprintName`)
- * @returns {Array<Object>} Filas frescas re-evaluadas al 100%
+ * @param {Array<Object>} [storedRows=[]] - Filas almacenadas del Sprint
+ * @param {Object} [options={}] - Opciones (`squadId`, `activeSprintHint`, `targetSprintName`, `sprintName`)
+ * @returns {Array<Object>} Filas re-evaluadas al 100%
  */
 export function reprocessStoredSprintRows(storedRows = [], options = {}) {
   if (!Array.isArray(storedRows) || storedRows.length === 0) return []
@@ -1088,21 +1472,34 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
       if ('sprints' in clone) clone['sprints'] = ''
       delete clone.sprintInherited
     }
-    delete clone.isEpic
-    delete clone.parentEpicId
-    delete clone.parentEpicName
-    delete clone.parentTaskId
-    delete clone.hierarchyDepth
-    delete clone.descendantIds
-    delete clone.descendantCount
-    delete clone.isOfficialSprintTask
-    delete clone.incongruenceType
-    delete clone.incongruenceLabel
-    delete clone.clickupPath
 
-    const sanitized = sanitizeAndPruneClickUpRow(clone)
+    for (const synthKey of [
+      'isEpic',
+      'parentEpicId',
+      'parentEpicName',
+      'parentTaskId',
+      'hierarchyDepth',
+      'descendantIds',
+      'descendantCount',
+      'isOfficialSprintTask',
+      'isIncongruent',
+      'incongruenceType',
+      'incongruenceLabel',
+      'clickupPath',
+      'hasSubtasksInCsv',
+      'subtasksInCsvCount',
+    ]) {
+      delete clone[synthKey]
+    }
 
-    // Garantizar preservación explícita de metadatos extraídos si provenían de textos ya podados
+    const sanitized = sanitizeAndPruneClickUpRow(clone, options)
+    if (
+      Object.prototype.hasOwnProperty.call(raw, 'rawTaskType') &&
+      !String(raw.rawTaskType ?? '').trim()
+    ) {
+      sanitized.rawTaskType = ''
+    }
+
     if (
       (!Array.isArray(sanitized.appVersions) || sanitized.appVersions.length === 0) &&
       Array.isArray(raw.appVersions) &&
@@ -1128,17 +1525,19 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
   const sprintOptions = hasExplicitSprintValues ? options : {}
   const injectionResult = injectSprintIntoEmptyRows(cleanedRows, sprintOptions)
   const detectedSprintName = hasExplicitSprintValues
-    ? options?.targetSprintName ||
-      options?.sprintName ||
-      injectionResult.dominantSprintName ||
-      extractSprintNameFromClickUpRows(cleanedRows)
+    ? options?.activeSprintHint ||
+    options?.targetSprintName ||
+    options?.sprintName ||
+    injectionResult.dominantSprintName ||
+    extractSprintNameFromClickUpRows(cleanedRows)
     : extractSprintNameFromClickUpRows(cleanedRows)
 
-  const enrichedRows = enrichRowsWithHierarchy(cleanedRows, {
+  const hierarchyRows = enrichRowsWithHierarchy(cleanedRows, {
     targetSprintName: detectedSprintName,
   })
+  const consolidated = consolidateHierarchyAndAppWebHours(hierarchyRows, options)
+  const enrichedRows = consolidated.allRows
 
-  // Generar automáticamente el ingestionAudit al reprocesar filas de sprints ya guardados
   const priorAudit = options?.previousAudit || options?.existingAudit || null
   const autoIngestionAudit = buildIngestionAuditFromRows(enrichedRows, {
     savedHeaderMeta: options?.savedHeaderMeta || priorAudit?.headerMeta || null,
@@ -1151,21 +1550,25 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
     enumerable: false,
     configurable: true,
   })
+  Object.defineProperty(enrichedRows, 'incongruentTasks', {
+    value: consolidated.incongruentTasks,
+    enumerable: false,
+    configurable: true,
+  })
 
   return enrichedRows
 }
 
 /**
- * Parsea, valida y poda un insumo CSV de ClickUp utilizando PapaParse.
+ * Parsea, valida, poda `'Due Date'` y normaliza un CSV de ClickUp empleando `PapaParse`
+ * (`header: true`, `skipEmptyLines: 'greedy'`).
  *
- * Soporta tanto texto CSV plano en memoria (ejecución síncrona inmediata, ideal
- * para Web Workers y tests) como instancias File/Blob del navegador (retornando
- * una Promesa asíncrona).
+ * Soporta tanto cadenas CSV en memoria (síncrono, ideal para Web Workers) como
+ * instancias `File` / `Blob` del navegador (Promesa asíncrona).
  *
- * @param {string|File|Blob} csvInput - Texto CSV crudo o archivo seleccionado por el usuario
- * @param {Object} [options={}] - Opciones (`targetSprintName`, `sprintName`)
- * @returns {Object|Promise<Object>} Objeto `{ prunedRows, detectedSprintName, columns, rowCount }`
- * @throws {Error} Si la entrada es nula o el CSV está corrupto / vacío
+ * @param {string|File|Blob} csvInput - Texto CSV crudo o archivo seleccionado
+ * @param {Object} [options={}] - `{ squadId, activeSprintHint, targetSprintName, sprintName, previousRows, fileName }`
+ * @returns {Object|Promise<Object>} Payload homologado `{ prunedRows, incongruentTasks, exportFormat, detectedSprintName, columns, rowCount }`
  */
 export function parseAndPruneCsv(csvInput, options = {}) {
   if (csvInput === null || csvInput === undefined) {
@@ -1178,26 +1581,22 @@ export function parseAndPruneCsv(csvInput, options = {}) {
     transformHeader: (header) => sanitizeCsvHeaderName(header),
   }
 
-  // Caso 1: Entrada de texto en memoria (String) -> Procesamiento directo
   if (typeof csvInput === 'string') {
     const trimmedInput = csvInput.replace(/^\uFEFF/, '').trim()
     if (!trimmedInput) {
       throw new Error('El archivo CSV está vacío o no contiene registros válidos.')
     }
-
     const parsedResult = Papa.parse(trimmedInput, papaConfig)
     return processParsedCsvResult(parsedResult, options)
   }
 
-  // Caso 2: Instancia File o Blob en entorno navegador / Worker -> Promesa PapaParse
   if (typeof Blob !== 'undefined' && csvInput instanceof Blob) {
     return new Promise((resolve, reject) => {
       Papa.parse(csvInput, {
         ...papaConfig,
         complete: (results) => {
           try {
-            const output = processParsedCsvResult(results, options)
-            resolve(output)
+            resolve(processParsedCsvResult(results, options))
           } catch (validationError) {
             reject(validationError)
           }
@@ -1218,17 +1617,19 @@ export function parseAndPruneCsv(csvInput, options = {}) {
   )
 }
 
+// ============================================================================
+// 6. CONCILIACIÓN VIERNES A VIERNES NO DESTRUCTIVA (`reconcileAndMergeWeeklyCsvRows`)
+// ============================================================================
+
 /**
- * Extrae una clave única determinista para indexar una tarea durante la conciliación.
- * Prioriza estrictamente 'Task ID' (#13); usa 'Custom ID' o 'Task Name' solo como
- * contingencia ante filas atípicas sin Task ID.
+ * Extrae la clave única determinista de indexación priorizando estrictamente `'Task ID'`.
  *
- * @param {Object} row - Fila de tarea ClickUp
- * @param {number} fallbackIndex - Índice posicional de respaldo
- * @returns {string} Clave única de indexación
+ * @param {Object} row - Fila de ClickUp
+ * @param {number} fallbackIndex - Índice de respaldo
+ * @returns {string}
  */
 function resolveTaskIndexKey(row, fallbackIndex) {
-  const taskId = String(row?.['Task ID'] ?? row?.['task_id'] ?? '').trim()
+  const taskId = normalizeTaskId(row?.['Task ID'] ?? row?.['task_id'] ?? row?.id ?? '')
   if (taskId) return `id:${taskId}`
 
   const customId = String(row?.['Custom ID'] ?? '').trim()
@@ -1241,95 +1642,231 @@ function resolveTaskIndexKey(row, fallbackIndex) {
 }
 
 /**
- * Concilia y fusiona el corte semanal anterior de un Sprint con el nuevo corte CSV
- * cargado el viernes siguiente ("Regla de Actualización Viernes a Viernes").
+ * Construye el conjunto normalizado de columnas efectivamente presentes en el corte
+ * entrante del viernes para ejecutar actualizaciones parciales NO destructivas.
  *
- * Reglas de Negocio:
- *   1. Indexa las filas existentes en O(N) utilizando 'Task ID' (#13).
- *   2. Si la tarea ya existía el viernes anterior:
- *      - Actualiza todos sus campos con los valores más recientes del nuevo CSV
- *        (cambios de 'Status' #4 como paso de EN CURSO a EN PROGRESO o APROBADO,
- *        nuevas 'Fecha de Fin (DES) (date)' #40, 'Date Done' #17, nuevos 'Assignee' #6
- *        y valores de cualquier columna nueva agregada durante la semana).
- *      - Registra metadatos de auditoría: `previousStatus` y `statusChangedOnUpdate`.
- *   3. Si el nuevo CSV incorpora tareas nuevas que no existían la semana previa,
- *      las anexa íntegramente al conjunto del Sprint.
- *   4. Las tareas históricas previas que no vengan en un corte parcial se conservan
- *      intactas marcando `statusChangedOnUpdate: false` para no perder trazabilidad.
+ * @param {Array<string>|null} rawHeaderList - Lista de cabeceras del nuevo CSV
+ * @param {Array<Object>} incomingRows - Filas entrantes de respaldo
+ * @returns {Set<string>|null} Conjunto en minúsculas de claves autorizadas para sobreescribir
+ */
+function buildPresentIncomingHeadersSet(rawHeaderList, incomingRows) {
+  const sourceHeaders = Array.isArray(rawHeaderList) && rawHeaderList.length > 0
+    ? rawHeaderList
+    : Array.isArray(incomingRows?.__csvRawHeaders) && incomingRows.__csvRawHeaders.length > 0
+      ? incomingRows.__csvRawHeaders
+      : null
+
+  if (!sourceHeaders) {
+    return null
+  }
+
+  const normalizedSet = new Set()
+  for (const rawHeader of sourceHeaders) {
+    const clean = sanitizeCsvHeaderName(rawHeader)
+    if (!clean || isAdministrativelyExcludedHeader(clean)) continue
+    const low = clean.toLowerCase()
+    normalizedSet.add(low)
+
+    // Homologar alias canónicos hacia sus claves normalizadas en la fila
+    if (isTaskTypeColumnHeader(clean)) {
+      normalizedSet.add('task type')
+    }
+    if (low === 'creado por') {
+      normalizedSet.add('created by')
+    }
+    if (low === 'sprint') {
+      normalizedSet.add('sprints')
+    }
+    if (low === 'assignees' || low === 'personas asignadas') {
+      normalizedSet.add('assignee')
+    }
+  }
+
+  return normalizedSet
+}
+
+/**
+ * Concilia y fusiona de manera NO destructiva el corte anterior del Sprint con el
+ * nuevo CSV cargado el viernes siguiente, indexando en `O(N)` por `'Task ID'`:
  *
- * @param {Array<Object>} [previousRows=[]] - Filas almacenadas del corte anterior del Sprint
- * @param {Array<Object>} [newFridayRows=[]] - Filas entrantes del nuevo corte CSV semanal
+ *   1. Indexa `previousRows` por `'Task ID'`.
+ *   2. Si la tarea ya existía el viernes anterior, actualiza **ÚNICAMENTE** las
+ *      columnas presentes en `newHeaders` (o presentes explícitamente en la fila
+ *      entrante). Así, si el Viernes 1 se subió `'TODAS_LAS_COLUMNAS'` (con `tags`,
+ *      `Parent ID`, `Date Created`, `Space`, `List`) y el Viernes 2 se sube
+ *      `'SOLO_VISIBLES'`, **jamás se borran** los `tags`, el `Parent ID` ni el
+ *      `Date Created` históricos de esa tarea.
+ *   3. Registra trazabilidad de auditoría: `previousStatus`, `statusChangedOnUpdate: boolean`
+ *      y `updatedAtCorte` (junto con `lastReconciledAt` por retrocompatibilidad).
+ *   4. Anexa las tareas nuevas incorporadas en el corte del viernes (`newTasksAddedCount`)
+ *      y conserva las tareas previas que no vengan en un corte parcial.
+ *   5. Retorna `{ mergedRows, updatedTasksCount, statusChangedCount, newTasksAddedCount }`.
+ *
+ * @param {Array<Object>} [previousRows=[]] - Filas almacenadas del corte previo del Sprint
+ * @param {Array<Object>} [newFridayRows=[]] - Filas entrantes del nuevo corte semanal
+ * @param {Array<string>|Object} [newHeaders=null] - Cabeceras presentes en el nuevo CSV (o `options` por compatibilidad)
+ * @param {Object} [maybeOptions={}] - Opciones adicionales (`targetSprintName`, `activeSprintHint`, `squadId`)
  * @returns {{
  *   mergedRows: Array<Object>,
  *   updatedTasksCount: number,
- *   newTasksAddedCount: number,
- *   statusChangedCount: number
- * }} Resultado consolidado de la conciliación semanal
+ *   statusChangedCount: number,
+ *   newTasksAddedCount: number
+ * }}
  */
 export function reconcileAndMergeWeeklyCsvRows(
   previousRows = [],
   newFridayRows = [],
-  options = {}
+  newHeaders = null,
+  maybeOptions = {}
 ) {
   const safePrevious = Array.isArray(previousRows) ? previousRows : []
   const safeIncoming = Array.isArray(newFridayRows) ? newFridayRows : []
   const reconciliationIso = new Date().toISOString()
-  const targetSprintName = options.targetSprintName || options.sprintName || ''
 
-  // 1. Indexar el estado previo del Sprint por clave única
+  const explicitHeadersArg = Array.isArray(newHeaders) ? newHeaders : null
+  const options =
+    newHeaders && typeof newHeaders === 'object' && !Array.isArray(newHeaders)
+      ? newHeaders
+      : maybeOptions || {}
+
+  const targetSprintName =
+    options.activeSprintHint || options.targetSprintName || options.sprintName || ''
+
+  const globalIncomingHeaderSet = buildPresentIncomingHeadersSet(
+    explicitHeadersArg || options.newHeaders || options.headers || null,
+    safeIncoming
+  )
+
+  // 1. Indexar tareas del corte anterior por 'Task ID' preservando todas sus columnas
   const previousMap = new Map()
+  const orderedPreviousKeys = []
+
   for (let i = 0; i < safePrevious.length; i++) {
     const rawPrev = safePrevious[i]
     if (!rawPrev || typeof rawPrev !== 'object') continue
-    const cleanPrev = sanitizeAndPruneClickUpRow(rawPrev)
+    const hadExplicitTagsInPrev = Array.isArray(rawPrev.tags) && rawPrev.tags.length > 0
+    const cleanPrev = sanitizeAndPruneClickUpRow(rawPrev, options)
+    if (hadExplicitTagsInPrev && cleanPrev.tags.length === 0) {
+      cleanPrev.tags = [...rawPrev.tags]
+    }
     const key = resolveTaskIndexKey(cleanPrev, i)
+    if (!previousMap.has(key)) {
+      orderedPreviousKeys.push(key)
+    }
     previousMap.set(key, cleanPrev)
   }
 
   let updatedTasksCount = 0
-  let newTasksAddedCount = 0
   let statusChangedCount = 0
-
-  // 2. Si safeIncoming tiene filas, asegurar la inyección de Sprint en filas vacías del nuevo corte
-  injectSprintIntoEmptyRows(safeIncoming, { targetSprintName })
+  let newTasksAddedCount = 0
 
   const resultMap = new Map()
-  const processedKeys = new Set()
+  const matchedPreviousKeys = new Set()
+  const processedIncomingKeys = new Set()
 
+  // 2. Conciliar filas entrantes contra el índice previo de forma NO destructiva
   for (let j = 0; j < safeIncoming.length; j++) {
     const rawIncoming = safeIncoming[j]
     if (!rawIncoming || typeof rawIncoming !== 'object') continue
 
-    const cleanIncoming = sanitizeAndPruneClickUpRow(rawIncoming)
+    // Capturar qué columnas venían realmente en el objeto crudo antes de valores por defecto
+    const rawRowOwnLowerKeys = new Set(
+      Object.keys(rawIncoming)
+        .filter((k) => !INTERNAL_SYNTHETIC_ROW_FIELDS.includes(k))
+        .map((k) => {
+          const clean = sanitizeCsvHeaderName(k)
+          if (isTaskTypeColumnHeader(clean)) return 'task type'
+          if (clean.toLowerCase() === 'creado por') return 'created by'
+          if (clean.toLowerCase() === 'sprint') return 'sprints'
+          return clean.toLowerCase()
+        })
+    )
+
+    const cleanIncoming = sanitizeAndPruneClickUpRow(rawIncoming, options)
     const key = resolveTaskIndexKey(cleanIncoming, safePrevious.length + j)
-    if (processedKeys.has(key)) continue
-    processedKeys.add(key)
+    if (processedIncomingKeys.has(key)) continue
+    processedIncomingKeys.add(key)
 
     if (previousMap.has(key)) {
       const existingTask = previousMap.get(key)
-      const baselineStatus = String(existingTask['Status'] ?? '').trim()
-      const latestStatus = String(cleanIncoming['Status'] ?? '').trim()
-      const hasStatusChanged = baselineStatus.toLowerCase() !== latestStatus.toLowerCase()
+      matchedPreviousKeys.add(key)
 
-      const mergedTask = {
-        ...existingTask,
-        ...cleanIncoming,
-        'Task Type': cleanIncoming['Task Type'] || existingTask['Task Type'] || '',
-        tags:
-          Array.isArray(cleanIncoming.tags) && cleanIncoming.tags.length > 0
-            ? cleanIncoming.tags
-            : existingTask.tags || [],
-        appVersions:
-          Array.isArray(cleanIncoming.appVersions) && cleanIncoming.appVersions.length > 0
-            ? cleanIncoming.appVersions
-            : existingTask.appVersions || [],
-        versionLabel: cleanIncoming.versionLabel || existingTask.versionLabel || null,
-        platform: cleanIncoming.platform || existingTask.platform || null,
-        clickupUrl: cleanIncoming.clickupUrl || existingTask.clickupUrl || buildClickUpTaskUrl(cleanIncoming['Task ID'] || existingTask['Task ID']),
-        previousStatus: baselineStatus || null,
-        statusChangedOnUpdate: hasStatusChanged,
-        lastReconciledAt: reconciliationIso,
+      const allowedLowerCols = globalIncomingHeaderSet || rawRowOwnLowerKeys
+      const baselineStatus = String(existingTask['Status'] ?? '').trim().toLowerCase()
+      const incomingHasStatus = allowedLowerCols.has('status')
+      const latestStatus = incomingHasStatus
+        ? String(cleanIncoming['Status'] ?? '').trim().toLowerCase()
+        : baselineStatus
+
+      const hasStatusChanged =
+        Boolean(baselineStatus || latestStatus) && baselineStatus !== latestStatus
+
+      // Partir de una copia íntegra de la tarea previa para NO borrar columnas ausentes en newHeaders
+      const mergedTask = { ...existingTask }
+
+      for (const [incKey, incVal] of Object.entries(cleanIncoming)) {
+        if (INTERNAL_SYNTHETIC_ROW_FIELDS.includes(incKey)) continue
+        const lowKey = incKey.toLowerCase()
+        if (!allowedLowerCols.has(lowKey)) {
+          continue
+        }
+
+        // Si Sprints fue heredado sintéticamente en el nuevo corte pero el previo ya tenía Sprint explícito, preservar el explícito
+        if (
+          lowKey === 'sprints' &&
+          rawIncoming.sprintInherited === true &&
+          !isSprintValueEmpty(existingTask['Sprints']) &&
+          existingTask.sprintInherited !== true
+        ) {
+          continue
+        }
+
+        mergedTask[incKey] = incVal
       }
+
+      // Actualizar metadatos derivados únicamente cuando su columna fuente vino en newHeaders
+      if (allowedLowerCols.has('assignee')) {
+        mergedTask.primaryAssignee = cleanIncoming.primaryAssignee
+        mergedTask.coAssigneesCount = cleanIncoming.coAssigneesCount
+        mergedTask.allAssignees = cleanIncoming.allAssignees
+      }
+
+      if (allowedLowerCols.has('task type')) {
+        const incomingHadRawType = Boolean(
+          String(cleanIncoming.rawTaskType ?? '').trim()
+        )
+        if (incomingHadRawType || !existingTask['Task Type']) {
+          mergedTask['Task Type'] = cleanIncoming['Task Type']
+          mergedTask.agileTaskType = cleanIncoming.agileTaskType
+          mergedTask.rawTaskType = cleanIncoming.rawTaskType || existingTask.rawTaskType || ''
+        }
+      }
+
+      // Preservar metadatos de versión y plataforma si el corte nuevo es SOLO_VISIBLES sin tags
+      mergedTask.appVersions =
+        allowedLowerCols.has('tags') &&
+          Array.isArray(cleanIncoming.appVersions) &&
+          cleanIncoming.appVersions.length > 0
+          ? cleanIncoming.appVersions
+          : existingTask.appVersions || []
+      mergedTask.versionLabel =
+        (allowedLowerCols.has('tags') && cleanIncoming.versionLabel) ||
+        existingTask.versionLabel ||
+        null
+      mergedTask.platform =
+        (allowedLowerCols.has('tags') && cleanIncoming.platform) ||
+        existingTask.platform ||
+        null
+
+      mergedTask.clickupUrl =
+        cleanIncoming.clickupUrl ||
+        existingTask.clickupUrl ||
+        buildClickUpTaskUrl(mergedTask['Task ID'])
+
+      mergedTask.previousStatus = baselineStatus || null
+      mergedTask.statusChangedOnUpdate = hasStatusChanged
+      mergedTask.updatedAtCorte = reconciliationIso
+      mergedTask.lastReconciledAt = reconciliationIso
 
       resultMap.set(key, mergedTask)
       updatedTasksCount++
@@ -1339,6 +1876,8 @@ export function reconcileAndMergeWeeklyCsvRows(
         ...cleanIncoming,
         previousStatus: null,
         statusChangedOnUpdate: false,
+        addedOnWeeklyUpdate: true,
+        updatedAtCorte: reconciliationIso,
         lastReconciledAt: reconciliationIso,
       }
       resultMap.set(key, newTask)
@@ -1346,15 +1885,34 @@ export function reconcileAndMergeWeeklyCsvRows(
     }
   }
 
-  // 3. Aplicar motor jerárquico y compuerta de alcance por Sprint sobre las filas reconciliadas
+  // 3. Conservar intactas tareas previas cuando el corte del viernes sea un delta parcial
+  for (const prevKey of orderedPreviousKeys) {
+    if (!matchedPreviousKeys.has(prevKey)) {
+      const untouchedPrev = previousMap.get(prevKey)
+      resultMap.set(prevKey, {
+        ...untouchedPrev,
+        statusChangedOnUpdate: false,
+      })
+    }
+  }
+
+  // 4. Re-ejecutar herencia de Sprint, árbol jerárquico y consolidación de horas sobre el lote fusionado
   const mergedArray = Array.from(resultMap.values())
-  const scopedMergedRows = enrichRowsWithHierarchy(mergedArray, { targetSprintName })
+  const sprintInjected = injectSprintIntoEmptyRows(mergedArray, {
+    ...options,
+    activeSprintHint: targetSprintName,
+  })
+  const effectiveSprint = targetSprintName || sprintInjected.dominantSprintName
+  const hierarchyMerged = enrichRowsWithHierarchy(mergedArray, {
+    targetSprintName: effectiveSprint,
+  })
+  const consolidated = consolidateHierarchyAndAppWebHours(hierarchyMerged, options)
 
   return {
-    mergedRows: scopedMergedRows,
+    mergedRows: consolidated.allRows,
     updatedTasksCount,
-    newTasksAddedCount,
     statusChangedCount,
+    newTasksAddedCount,
   }
 }
 
@@ -1365,6 +1923,11 @@ export const CsvIngestionAdapter = Object.freeze({
   reprocessStoredSprintRows,
   reconcileAndMergeWeeklyCsvRows,
   sanitizeAndPruneClickUpRow,
+  consolidateHierarchyAndAppWebHours,
+  detectCsvExportFormat,
+  parseAndCapitalizeAssignees,
+  capitalizeAssigneeName,
+  extractModuleFromTaskName,
   extractAppVersions,
   extractTaskPlatform,
   normalizeTagsToTokenArray,

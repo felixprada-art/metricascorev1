@@ -3,20 +3,20 @@
  * Perfilador de Infraestructura: DynamicSchemaProfiler.js
  * Capa: Infrastructure / CSV
  * Descripción:
- *   Analizador e inspector dinámico en un solo pase O(N * M) para construir
- *   el catálogo semántico de columnas (`schemaCatalog`) de un corte CSV de ClickUp.
- *
- *   Propósito Arquitectónico:
- *   Clasificar de forma determinista tanto las columnas oficiales del esquema base
- *   (42 columnas) como cualquier columna personalizada nueva agregada durante el
- *   Sprint, agrupándolas en 6 categorías visuales (`uiFieldGroup`) listas para
- *   alimentar el Constructor Dinámico de Métricas sin bloquear la UI:
- *     - 'DATE'
- *     - 'STATUS_AND_CATEGORY'
- *     - 'NUMERIC'
- *     - 'USER'
- *     - 'TAGS'
- *     - 'NEW_CUSTOM'
+ *   Analizador e inspector dinámico en un solo pase `O(N * M)` que construye:
+ *     1. `schemaCatalog`: Catálogo semántico completo de columnas detectadas
+ *        (cardinalidad, muestras, rangos numéricos/temporales y tasa de ocupación).
+ *     2. `groupedFieldsForUi`: Agrupación en las 6 categorías visuales del
+ *        Constructor Dinámico de Métricas (`DATE`, `STATUS_AND_CATEGORY`,
+ *        `NUMERIC`, `USER`, `TAGS`, `NEW_CUSTOM`), respetando el bloqueo de
+ *        `'Due Date'` y el aislamiento horario exclusivo de `'App Web'`.
+ *     3. `columnAvailability` (**Candado contra Falsos Ceros / Falsos 100%**):
+ *        Audita cada campo operativo crítico (`Complejidad (drop down)`,
+ *        `Aprobador MR (users)`, `Fecha de Fin (DES) (date)`, `tags`, `Parent ID`,
+ *        `Created By`, `Time Logged`, etc.) calculando `presentInHeader`,
+ *        `populatedCount` e `isEmptyInCsv`. Si `populatedCount === 0`, marca
+ *        `isEmptyInCsv: true` y `availabilityStatus: 'SIN_DATOS_CSV'` para que
+ *        la capa de métricas jamás invente `'MR al 100%'` o `'0% Plataforma'`.
  * ============================================================================
  */
 
@@ -25,9 +25,16 @@ import {
   CLICKUP_BASE_COLUMNS,
   EXCLUDED_DOMAIN_COLUMNS,
   FIELD_UI_GROUPS,
+  HIERARCHY_AND_AUDIT_COLUMNS,
+  VISIBLE_BASE_COLUMNS,
+  WEB_EXCLUSIVE_TIME_COLUMNS,
   extractSprintNameFromClickUpRows,
+  isAppWebSquad,
 } from '../../domain/schema/clickupSchemaConstants.js'
-import { parseClickUpDate } from '../../domain/schema/dateResolutionPolicy.js'
+import {
+  parseClickUpDate,
+  parseClickUpDurationToMinutes,
+} from '../../domain/schema/dateResolutionPolicy.js'
 import {
   INTERNAL_SYNTHETIC_ROW_FIELDS,
   parseAndPruneCsv,
@@ -36,7 +43,7 @@ import {
 
 /**
  * Identificadores exactos de agrupación visual (`uiFieldGroup`) consumidos
- * por el Constructor Dinámico de Métricas en la capa de Presentación.
+ * por el Constructor Dinámico de Métricas y los Stores de Estado.
  */
 export const UI_FIELD_GROUPS = Object.freeze({
   DATE: 'DATE',
@@ -48,7 +55,7 @@ export const UI_FIELD_GROUPS = Object.freeze({
 })
 
 /**
- * Etiquetas legibles en español para cada grupo visual de campos.
+ * Etiquetas en español para cada categoría visual del Constructor de Métricas.
  */
 export const UI_FIELD_GROUP_LABELS = Object.freeze({
   [UI_FIELD_GROUPS.DATE]: FIELD_UI_GROUPS.DATE_FIELDS.label,
@@ -60,7 +67,35 @@ export const UI_FIELD_GROUP_LABELS = Object.freeze({
 })
 
 /**
- * Columnas base conocidas que representan fechas o marcas de tiempo auxiliares.
+ * Estados canónicos de disponibilidad de columna en el CSV para blindar la capa
+ * de métricas contra falsos ceros (`0%`) o falsos cumplimientos (`100%`).
+ */
+export const CSV_DATA_AVAILABILITY_STATUS = Object.freeze({
+  NO_DATA: 'SIN_DATOS_CSV',
+  AVAILABLE: 'DISPONIBLE',
+})
+
+/**
+ * Campos operativos auditados de forma obligatoria en `columnAvailability`
+ * para activar el candado `'SIN_DATOS_CSV'` cuando `populatedCount === 0`.
+ */
+export const OPERATIONAL_GUARDED_COLUMNS = Object.freeze([
+  'Complejidad (drop down)',
+  'Aprobador MR (users)',
+  'Fecha de Fin (DES) (date)',
+  'tags',
+  'Parent ID',
+  'Created By',
+  'Time Logged',
+  'Time Logged Rolled Up',
+  'Start Date',
+  'Priority',
+  'Sprints',
+  'Task Type',
+])
+
+/**
+ * Columnas base conocidas que representan fechas válidas para análisis temporal.
  */
 const KNOWN_BASE_DATE_COLUMNS = new Set([
   ...FIELD_UI_GROUPS.DATE_FIELDS.fields,
@@ -72,17 +107,16 @@ const KNOWN_BASE_DATE_COLUMNS = new Set([
   'Date Done Text',
   'Date Started Text',
   'Start Date Text',
-  'Due Date Text',
 ])
 
 /**
- * Columnas base que representan métricas numéricas puras, conteos o tiempos en ms.
- * Nota: 'Complejidad (drop down)' se ubica visualmente en 'STATUS_AND_CATEGORY'
- * pero conserva la bandera `supportsComplexityWeighting: true` para cálculos ponderados.
+ * Columnas base numéricas y de registro horario.
  */
 const KNOWN_BASE_NUMERIC_COLUMNS = new Set([
   'Time Estimated',
   'Time Spent',
+  'Time Logged',
+  'Time Logged Rolled Up',
   'Sprint Points',
   'Checklists',
   'Comments',
@@ -90,8 +124,8 @@ const KNOWN_BASE_NUMERIC_COLUMNS = new Set([
 ])
 
 /**
- * Columnas de texto libre extenso donde se acota la recolección de valores únicos
- * para proteger la huella de memoria RAM en Sprints masivos.
+ * Columnas de texto libre o identificadores de alta cardinalidad donde se limita
+ * el tamaño de `uniqueValuesSet` para proteger la memoria RAM.
  */
 const FREE_TEXT_BASE_COLUMNS = new Set([
   'Task Name',
@@ -99,30 +133,94 @@ const FREE_TEXT_BASE_COLUMNS = new Set([
   'Task ID',
   'Custom ID',
   'Parent ID',
+  'Parent URL',
 ])
 
 const MAX_FREE_TEXT_UNIQUE_CAP = 250
 const MAX_SAMPLE_VALUES = 5
 
 /**
- * Conjunto en minúsculas de las 42 columnas base oficiales para verificación O(1).
+ * Conjunto en minúsculas de todas las columnas canónicas conocidas de ClickUp
+ * (42 base + 12 homologadas + jerarquía + horas de App Web) para distinguirlas
+ * de columnas personalizadas nuevas (`NEW_CUSTOM`).
  */
-const BASE_COLUMNS_LOWER_SET = new Set(
-  CLICKUP_BASE_COLUMNS.map((col) => col.toLowerCase())
+const KNOWN_CANONICAL_LOWER_SET = new Set(
+  [
+    ...CLICKUP_BASE_COLUMNS,
+    ...VISIBLE_BASE_COLUMNS,
+    ...HIERARCHY_AND_AUDIT_COLUMNS,
+    ...WEB_EXCLUSIVE_TIME_COLUMNS,
+    'Type',
+    'Creado por',
+  ].map((col) => col.toLowerCase())
 )
 
-/**
- * Conjunto en minúsculas de las 10 columnas activas principales del tablero.
- */
 const ACTIVE_COLUMNS_LOWER_SET = new Set(
-  CLICKUP_ACTIVE_COLUMNS.map((col) => col.toLowerCase())
+  [...CLICKUP_ACTIVE_COLUMNS, ...VISIBLE_BASE_COLUMNS].map((col) =>
+    col.toLowerCase()
+  )
 )
 
 /**
- * Evalúa si un valor escalar representa un número finito válido.
+ * Marcadores textuales que equivalen a celda vacía o sin estimación/asignación real.
+ */
+const EMPTY_PLACEHOLDER_TOKENS = new Set([
+  '',
+  '-',
+  '—',
+  '–',
+  '[]',
+  '{}',
+  'null',
+  'none',
+  'n/a',
+  'na',
+  'nan',
+  'undefined',
+  'unassigned',
+  'sin asignar',
+  'sin responsable',
+  'sin aprobador',
+  'sin estimar',
+  'sin especificar',
+])
+
+/**
+ * Determina si una celda contiene un dato operativo real y significativo
+ * (descartando cadenas vacías, `'[]'`, guiones y marcadores `'Sin estimar'`).
  *
- * @param {unknown} val - Valor de celda
- * @returns {number|null} Número parseado o null si no es numérico
+ * @param {string} columnName - Nombre de la columna evaluada
+ * @param {unknown} cellValue - Valor almacenado en la fila
+ * @returns {boolean} `true` si la celda aporta un dato real poblado
+ */
+function hasMeaningfulOperationalCellValue(columnName, cellValue) {
+  if (cellValue === null || cellValue === undefined) return false
+
+  if (Array.isArray(cellValue)) {
+    return cellValue.some((item) => hasMeaningfulOperationalCellValue(columnName, item))
+  }
+
+  const str = String(cellValue).replace(/[\[\]{}"']/g, '').trim()
+  if (!str) return false
+
+  const lower = str.toLowerCase()
+  if (EMPTY_PLACEHOLDER_TOKENS.has(lower)) return false
+  if (str.replace(/[-—–_.\s]/g, '') === '') return false
+
+  // En columnas de horas ('Time Logged'), '0', '0m' o '0h 0m' indican ausencia de horas registradas
+  const colLower = String(columnName || '').toLowerCase()
+  if (colLower === 'time logged' || colLower === 'time logged rolled up') {
+    return parseClickUpDurationToMinutes(cellValue) > 0
+  }
+
+  return true
+}
+
+/**
+ * Intenta convertir un escalar a número finito válido.
+ *
+ * @param {unknown} val
+ * @returns {number|null}
  */
 function tryParseFiniteNumber(val) {
   if (typeof val === 'number') {
@@ -131,7 +229,6 @@ function tryParseFiniteNumber(val) {
   if (typeof val === 'string') {
     const trimmed = val.trim()
     if (!trimmed) return null
-    // Aceptar enteros y decimales opcionalmente negativos
     if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
       const parsed = Number(trimmed)
       return Number.isFinite(parsed) ? parsed : null
@@ -141,17 +238,15 @@ function tryParseFiniteNumber(val) {
 }
 
 /**
- * Infiere el subtipo analítico de una columna nueva personalizada ('NEW_CUSTOM')
- * combinando convenciones de sufijos de ClickUp y evidencia empírica recolectada.
+ * Infiere el subtipo funcional de una columna personalizada nueva (`NEW_CUSTOM`).
  *
- * @param {string} columnName - Nombre de la columna personalizada
- * @param {Object} stats - Estadísticas acumuladas en el pase O(N*M)
- * @returns {'DATE'|'NUMERIC'|'USER'|'TAGS'|'STATUS_AND_CATEGORY'} Subtipo funcional inferido
+ * @param {string} columnName
+ * @param {Object} stats
+ * @returns {'DATE'|'NUMERIC'|'USER'|'TAGS'|'STATUS_AND_CATEGORY'}
  */
 function inferAnalyticalSubType(columnName, stats) {
   const lower = columnName.toLowerCase()
 
-  // 1. Heurística por sufijos explícitos de ClickUp Custom Fields
   if (lower.includes('(date)') || lower.startsWith('fecha')) {
     return UI_FIELD_GROUPS.DATE
   }
@@ -173,12 +268,10 @@ function inferAnalyticalSubType(columnName, stats) {
     return UI_FIELD_GROUPS.STATUS_AND_CATEGORY
   }
 
-  // 2. Inferencia empírica basada en las celdas no vacías observadas
   if (stats.nonEmptyCount > 0) {
     const numericRatio = stats.numericCount / stats.nonEmptyCount
     const dateRatio = stats.dateValidCount / stats.nonEmptyCount
 
-    // Si >= 85% son números (y no son timestamps de 13 dígitos de fecha)
     if (numericRatio >= 0.85 && !stats.looksLikeEpochTimestamp) {
       return UI_FIELD_GROUPS.NUMERIC
     }
@@ -191,27 +284,28 @@ function inferAnalyticalSubType(columnName, stats) {
 }
 
 /**
- * Determina el grupo visual (`uiFieldGroup`) oficial de una columna para la UI.
+ * Clasifica una columna dentro de las 6 categorías visuales (`UI_FIELD_GROUPS`).
  *
- * Reglas:
- *   - Si NO pertenece a las 42 columnas base canónicas -> 'NEW_CUSTOM' (`isNewCustomColumn: true`).
- *   - Si pertenece a las 42 columnas base -> Se clasifica estrictamente en:
- *     'TAGS', 'USER', 'DATE', 'NUMERIC' o 'STATUS_AND_CATEGORY'.
- *
- * @param {string} columnName - Nombre limpio de la columna
- * @param {boolean} isBaseColumn - Indica si forma parte de las 42 columnas base
- * @returns {string} Clave exacta de `UI_FIELD_GROUPS`
+ * @param {string} columnName
+ * @param {boolean} isCanonicalColumn
+ * @returns {string}
  */
-function classifyColumnUiGroup(columnName, isBaseColumn) {
-  if (!isBaseColumn) {
+function classifyColumnUiGroup(columnName, isCanonicalColumn) {
+  if (!isCanonicalColumn) {
     return UI_FIELD_GROUPS.NEW_CUSTOM
   }
 
-  if (columnName.toLowerCase() === 'tags' || FIELD_UI_GROUPS.TAG_FIELDS.fields.includes(columnName)) {
+  const lower = columnName.toLowerCase()
+  if (lower === 'tags' || FIELD_UI_GROUPS.TAG_FIELDS.fields.includes(columnName)) {
     return UI_FIELD_GROUPS.TAGS
   }
 
-  if (FIELD_UI_GROUPS.USER_FIELDS.fields.includes(columnName)) {
+  if (
+    FIELD_UI_GROUPS.USER_FIELDS.fields.includes(columnName) ||
+    lower === 'created by' ||
+    lower === 'creado por' ||
+    /\(users\)$/i.test(columnName)
+  ) {
     return UI_FIELD_GROUPS.USER
   }
 
@@ -227,43 +321,78 @@ function classifyColumnUiGroup(columnName, isBaseColumn) {
 }
 
 /**
- * Normaliza cualquier variante de entrada (texto CSV crudo, objeto resultado de
- * `parseAndPruneCsv` o arreglo directo de filas) para obtener filas podadas.
+ * Normaliza la fuente de entrada de `profileDynamicSchema` extrayendo `prunedRows`,
+ * `detectedSprintName`, `seedColumns`, `rawHeaders` y `exportFormat`.
  *
- * @param {string|Array<Object>|Object} input - Fuente de datos a perfilar
- * @returns {{ prunedRows: Array<Object>, detectedSprintName: string, seedColumns: Array<string> }}
+ * @param {string|Array<Object>|Object} input
+ * @param {Object} [options={}]
+ * @returns {{
+ *   prunedRows: Array<Object>,
+ *   detectedSprintName: string,
+ *   seedColumns: Array<string>,
+ *   rawHeaders: Array<string>,
+ *   hasExplicitHeaderList: boolean,
+ *   exportFormat: string|null
+ * }}
  */
-function resolveNormalizedInput(input) {
-  // Variante A: Cadena CSV cruda -> delega en CsvIngestionAdapter
+function resolveNormalizedInput(input, options = {}) {
   if (typeof input === 'string') {
-    const parsed = parseAndPruneCsv(input)
+    const parsed = parseAndPruneCsv(input, options)
     return {
       prunedRows: parsed.prunedRows,
       detectedSprintName: parsed.detectedSprintName,
       seedColumns: parsed.columns || [],
+      rawHeaders: parsed.rawHeaders || parsed.columns || [],
+      hasExplicitHeaderList: true,
+      exportFormat: parsed.exportFormat || null,
     }
   }
 
-  // Variante B: Payload estructurado { prunedRows, detectedSprintName, columns }
-  if (input && typeof input === 'object' && !Array.isArray(input) && Array.isArray(input.prunedRows)) {
-    const cleanRows = input.prunedRows.map((row) => sanitizeAndPruneClickUpRow(row))
+  if (
+    input &&
+    typeof input === 'object' &&
+    !Array.isArray(input) &&
+    Array.isArray(input.prunedRows)
+  ) {
+    const cleanRows = input.prunedRows.map((row) =>
+      row && row.agileTaskType ? row : sanitizeAndPruneClickUpRow(row, options)
+    )
     const sprintName =
       input.detectedSprintName || extractSprintNameFromClickUpRows(cleanRows)
+    const attachedRawHeaders = Array.isArray(input.rawHeaders)
+      ? input.rawHeaders
+      : Array.isArray(input.prunedRows?.__csvRawHeaders)
+        ? input.prunedRows.__csvRawHeaders
+        : Array.isArray(input.columns)
+          ? input.columns
+          : []
+
     return {
       prunedRows: cleanRows,
       detectedSprintName: sprintName,
       seedColumns: Array.isArray(input.columns) ? input.columns : [],
+      rawHeaders: attachedRawHeaders,
+      hasExplicitHeaderList: attachedRawHeaders.length > 0,
+      exportFormat:
+        input.exportFormat || input.prunedRows?.__exportFormat || null,
     }
   }
 
-  // Variante C: Arreglo directo de objetos fila (ej. salida de reconcileAndMergeWeeklyCsvRows)
   if (Array.isArray(input)) {
-    const cleanRows = input.map((row) => sanitizeAndPruneClickUpRow(row))
+    const attachedRawHeaders = Array.isArray(input.__csvRawHeaders)
+      ? input.__csvRawHeaders
+      : []
+    const cleanRows = input.map((row) =>
+      row && row.agileTaskType ? row : sanitizeAndPruneClickUpRow(row, options)
+    )
     const sprintName = extractSprintNameFromClickUpRows(cleanRows)
     return {
       prunedRows: cleanRows,
       detectedSprintName: sprintName,
       seedColumns: [],
+      rawHeaders: attachedRawHeaders,
+      hasExplicitHeaderList: attachedRawHeaders.length > 0,
+      exportFormat: input.__exportFormat || null,
     }
   }
 
@@ -273,15 +402,16 @@ function resolveNormalizedInput(input) {
 }
 
 /**
- * Crea un acumulador estadístico vacío para una columna descubierta.
+ * Crea un acumulador estadístico vacío para una columna descubierta en el CSV.
  *
- * @param {string} columnName - Nombre de la columna
- * @returns {Object} Estructura acumuladora mutable durante el pase único
+ * @param {string} columnName
+ * @returns {Object}
  */
 function createColumnStatsAccumulator(columnName) {
   return {
     columnName,
     nonEmptyCount: 0,
+    populatedOperationalCount: 0,
     emptyCount: 0,
     numericCount: 0,
     dateValidCount: 0,
@@ -296,13 +426,55 @@ function createColumnStatsAccumulator(columnName) {
 }
 
 /**
- * Ejecuta el perfilado dinámico en un solo pase O(N * M) sobre las tareas del Sprint,
- * generando el catálogo completo de metadatos y la estructura agrupada para la UI.
+ * Consulta de forma segura el estado de disponibilidad de una columna en el objeto
+ * `columnAvailability` producido por `profileDynamicSchema`.
  *
- * @param {string|Array<Object>|Object} input - CSV en texto, salida de `parseAndPruneCsv` o arreglo de filas
+ * @param {Object|null|undefined} columnAvailability - Mapa `columnAvailability`
+ * @param {string} columnName - Columna operativa a verificar
+ * @returns {{
+ *   columnName: string,
+ *   presentInHeader: boolean,
+ *   populatedCount: number,
+ *   isEmptyInCsv: boolean,
+ *   availabilityStatus: 'SIN_DATOS_CSV'|'DISPONIBLE'
+ * }}
+ */
+export function getColumnAvailabilityStatus(columnAvailability, columnName) {
+  const clean = String(columnName ?? '').trim()
+  if (columnAvailability && typeof columnAvailability === 'object') {
+    if (columnAvailability[clean]) {
+      return columnAvailability[clean]
+    }
+    const lowerTarget = clean.toLowerCase()
+    const matchedKey = Object.keys(columnAvailability).find(
+      (k) => k.toLowerCase() === lowerTarget
+    )
+    if (matchedKey) {
+      return columnAvailability[matchedKey]
+    }
+  }
+
+  return Object.freeze({
+    columnName: clean,
+    presentInHeader: false,
+    populatedCount: 0,
+    totalRows: 0,
+    fillRatePercent: 0,
+    isEmptyInCsv: true,
+    availabilityStatus: CSV_DATA_AVAILABILITY_STATUS.NO_DATA,
+  })
+}
+
+/**
+ * Ejecuta el perfilado dinámico en un único pase `O(N * M)` construyendo `schemaCatalog`,
+ * `groupedFieldsForUi` y el candado `columnAvailability` contra falsos ceros / falsos 100%.
+ *
+ * @param {string|Array<Object>|Object} input - CSV crudo, payload de `parseAndPruneCsv` o arreglo de filas
+ * @param {Object} [options={}] - Contexto opcional (`{ squadId, squadName, productId }`)
  * @returns {{
  *   prunedRows: Array<Object>,
  *   detectedSprintName: string,
+ *   exportFormat: string|null,
  *   schemaCatalog: Object<string, Object>,
  *   groupedFieldsForUi: {
  *     DATE: Array<Object>,
@@ -312,23 +484,59 @@ function createColumnStatsAccumulator(columnName) {
  *     TAGS: Array<Object>,
  *     NEW_CUSTOM: Array<Object>
  *   },
+ *   columnAvailability: Object<string, {
+ *     columnName: string,
+ *     presentInHeader: boolean,
+ *     populatedCount: number,
+ *     totalRows: number,
+ *     fillRatePercent: number,
+ *     isEmptyInCsv: boolean,
+ *     availabilityStatus: 'SIN_DATOS_CSV'|'DISPONIBLE'
+ *   }>,
  *   newlyDetectedColumns: Array<string>
- * }} Resultado integral del perfilado dinámico
+ * }}
  */
-export function profileDynamicSchema(input) {
-  const { prunedRows, detectedSprintName, seedColumns } = resolveNormalizedInput(input)
+export function profileDynamicSchema(input, options = {}) {
+  const {
+    prunedRows,
+    detectedSprintName,
+    seedColumns,
+    rawHeaders,
+    hasExplicitHeaderList,
+    exportFormat,
+  } = resolveNormalizedInput(input, options)
+
   const totalRows = prunedRows.length
+  const effectiveSquadContext = {
+    squadName: options?.squadName || input?.squadName || '',
+    productId: options?.squadId || options?.productId || input?.squadId || input?.productId || '',
+  }
+  const hasExplicitSquad = Boolean(
+    effectiveSquadContext.squadName || effectiveSquadContext.productId
+  )
+  const allowWebHours = !hasExplicitSquad || isAppWebSquad(effectiveSquadContext)
+
+  const excludedLowerSet = new Set(
+    [...EXCLUDED_DOMAIN_COLUMNS, 'Due Date', 'Due Date Text'].map((c) =>
+      c.toLowerCase()
+    )
+  )
 
   /** @type {Map<string, Object>} */
   const statsByColumn = new Map()
 
-  // Pre-registrar cabeceras semilla válidas (excluyendo columnas prohibidas y sintéticas)
   for (const rawCol of seedColumns) {
     const col = String(rawCol ?? '').trim()
     if (
       !col ||
-      EXCLUDED_DOMAIN_COLUMNS.includes(col) ||
+      excludedLowerSet.has(col.toLowerCase()) ||
       INTERNAL_SYNTHETIC_ROW_FIELDS.includes(col)
+    ) {
+      continue
+    }
+    if (
+      !allowWebHours &&
+      WEB_EXCLUSIVE_TIME_COLUMNS.some((w) => w.toLowerCase() === col.toLowerCase())
     ) {
       continue
     }
@@ -337,42 +545,97 @@ export function profileDynamicSchema(input) {
     }
   }
 
+  // Acumuladores dedicados de disponibilidad operativa real (Candado contra Falsos 0% / 100%)
+  const populatedOperationalMap = new Map()
+  for (const guardedCol of OPERATIONAL_GUARDED_COLUMNS) {
+    populatedOperationalMap.set(guardedCol, 0)
+  }
+
+  const observedRowKeysLower = new Set()
+
   // ==========================================================================
-  // PASE ÚNICO O(N * M): Recolección simultánea de cardinalidad, tipos y rangos
+  // PASE ÚNICO O(N * M): Estadísticas de esquema + Conteo de celdas operativas
   // ==========================================================================
   for (let rowIndex = 0; rowIndex < totalRows; rowIndex++) {
     const row = prunedRows[rowIndex]
     if (!row || typeof row !== 'object') continue
 
-    // Descubrir eventuales columnas nuevas presentes en esta fila que no estaban antes
     for (const key of Object.keys(row)) {
       if (
         !key ||
-        EXCLUDED_DOMAIN_COLUMNS.includes(key) ||
+        excludedLowerSet.has(key.toLowerCase()) ||
         INTERNAL_SYNTHETIC_ROW_FIELDS.includes(key)
       ) {
         continue
       }
+      if (
+        !allowWebHours &&
+        WEB_EXCLUSIVE_TIME_COLUMNS.some((w) => w.toLowerCase() === key.toLowerCase())
+      ) {
+        continue
+      }
+      // Si 'tags' fue inyectado vacío por defecto y no vino en cabecera explícita, no inflar header
+      if (
+        key === 'tags' &&
+        hasExplicitHeaderList &&
+        !rawHeaders.some((h) => String(h).trim().toLowerCase() === 'tags') &&
+        Array.isArray(row.tags) &&
+        row.tags.length === 0
+      ) {
+        continue
+      }
+
+      observedRowKeysLower.add(key.toLowerCase())
       if (!statsByColumn.has(key)) {
         statsByColumn.set(key, createColumnStatsAccumulator(key))
       }
     }
 
-    // Evaluar cada columna registrada en la fila actual
+    // Evaluar disponibilidad real en las columnas operativas protegidas
+    for (const guardedCol of OPERATIONAL_GUARDED_COLUMNS) {
+      let val = row[guardedCol]
+      if (val === undefined && guardedCol === 'Created By') {
+        val = row['Creado por']
+      }
+      if (val === undefined && guardedCol === 'Task Type') {
+        val = row.rawTaskType !== undefined ? row.rawTaskType : row['Type']
+      } else if (guardedCol === 'Task Type' && row.rawTaskType !== undefined) {
+        // En Task Type verificar si el CSV traía dato explícito (no solo inferencia heurística)
+        val = hasExplicitHeaderList &&
+          !rawHeaders.some((h) => {
+            const hl = String(h).trim().toLowerCase()
+            return hl === 'task type' || hl === 'type' || hl === 'tipo de tarea'
+          })
+          ? ''
+          : row['Task Type']
+      }
+
+      if (hasMeaningfulOperationalCellValue(guardedCol, val)) {
+        populatedOperationalMap.set(
+          guardedCol,
+          (populatedOperationalMap.get(guardedCol) || 0) + 1
+        )
+      }
+    }
+
+    // Evaluar cada columna del catálogo semántico
     for (const [colName, acc] of statsByColumn.entries()) {
       const cellValue = row[colName]
 
-      // Caso A: Arreglo de tokens (ej. 'tags' normalizado)
       if (Array.isArray(cellValue)) {
         if (cellValue.length === 0) {
           acc.emptyCount++
         } else {
           acc.nonEmptyCount++
+          acc.populatedOperationalCount++
           for (const token of cellValue) {
             const cleanToken = String(token ?? '').trim()
             if (cleanToken) {
               acc.uniqueValuesSet.add(cleanToken)
-              if (acc.sampleValues.length < MAX_SAMPLE_VALUES && !acc.sampleValues.includes(cleanToken)) {
+              if (
+                acc.sampleValues.length < MAX_SAMPLE_VALUES &&
+                !acc.sampleValues.includes(cleanToken)
+              ) {
                 acc.sampleValues.push(cleanToken)
               }
             }
@@ -381,29 +644,24 @@ export function profileDynamicSchema(input) {
         continue
       }
 
-      // Caso B: Celda vacía o nula
-      if (cellValue === null || cellValue === undefined || cellValue === '') {
+      if (!hasMeaningfulOperationalCellValue(colName, cellValue)) {
         acc.emptyCount++
         continue
       }
 
       const strValue = String(cellValue).trim()
-      if (!strValue) {
-        acc.emptyCount++
-        continue
-      }
-
       acc.nonEmptyCount++
+      acc.populatedOperationalCount++
 
-      // Recolectar muestra representativa
-      if (acc.sampleValues.length < MAX_SAMPLE_VALUES && !acc.sampleValues.includes(strValue)) {
+      if (
+        acc.sampleValues.length < MAX_SAMPLE_VALUES &&
+        !acc.sampleValues.includes(strValue)
+      ) {
         acc.sampleValues.push(strValue)
       }
 
-      // Recolectar valores / estados únicos
       const isFreeTextCol = FREE_TEXT_BASE_COLUMNS.has(colName)
       if (!isFreeTextCol || acc.uniqueValuesSet.size < MAX_FREE_TEXT_UNIQUE_CAP) {
-        // En campos de usuarios con múltiples asignados separados por coma, desglosar actores individuales
         if (
           FIELD_UI_GROUPS.USER_FIELDS.fields.includes(colName) ||
           /\(users\)$/i.test(colName)
@@ -420,23 +678,18 @@ export function profileDynamicSchema(input) {
         }
       }
 
-      // Evaluar naturaleza numérica
       const numericVal = tryParseFiniteNumber(cellValue)
       if (numericVal !== null) {
         acc.numericCount++
         if (numericVal < acc.minNumeric) acc.minNumeric = numericVal
         if (numericVal > acc.maxNumeric) acc.maxNumeric = numericVal
 
-        // Detectar si el número parece un epoch timestamp en ms (13 dígitos >= año 2001)
         if (numericVal >= 1_000_000_000_000 && numericVal <= 4_102_444_800_000) {
           acc.looksLikeEpochTimestamp = true
         }
       }
 
-      // Evaluar validez temporal usando la política pura de Dominio
-      // Evitar falsos positivos de números pequeños como '1', '2', '3' que new Date() podría malinterpretar
-      const canCheckDate =
-        numericVal === null || numericVal >= 946_684_800 // >= año 2000 en seg o ms
+      const canCheckDate = numericVal === null || numericVal >= 946_684_800
       if (canCheckDate) {
         const parsedDate = parseClickUpDate(cellValue)
         if (parsedDate) {
@@ -450,7 +703,64 @@ export function profileDynamicSchema(input) {
   }
 
   // ==========================================================================
-  // CONSTRUCCIÓN DEL CATÁLOGO SEMÁNTICO Y AGRUPACIÓN PARA LA INTERFAZ
+  // CONSTRUCCIÓN DE `columnAvailability` (CANDADO CONTRA FALSOS CEROS / 100%)
+  // ==========================================================================
+  const rawHeadersLowerSet = new Set(
+    rawHeaders.map((h) => String(h ?? '').trim().toLowerCase()).filter(Boolean)
+  )
+
+  function checkHeaderPresence(colName) {
+    const low = colName.toLowerCase()
+    if (hasExplicitHeaderList) {
+      if (rawHeadersLowerSet.has(low)) return true
+      if (low === 'created by' && rawHeadersLowerSet.has('creado por')) return true
+      if (
+        low === 'task type' &&
+        (rawHeadersLowerSet.has('type') || rawHeadersLowerSet.has('tipo de tarea'))
+      ) {
+        return true
+      }
+      return false
+    }
+
+    // Cuando se perfila sobre filas en memoria sin lista explícita de cabeceras
+    if (low === 'tags') {
+      return (populatedOperationalMap.get('tags') || 0) > 0
+    }
+    return observedRowKeysLower.has(low) || statsByColumn.has(colName)
+  }
+
+  const columnAvailability = {}
+
+  for (const guardedCol of OPERATIONAL_GUARDED_COLUMNS) {
+    const isWebExclusive = WEB_EXCLUSIVE_TIME_COLUMNS.some(
+      (w) => w.toLowerCase() === guardedCol.toLowerCase()
+    )
+    const presentInHeader =
+      (!isWebExclusive || allowWebHours) && checkHeaderPresence(guardedCol)
+    const populatedCount =
+      !isWebExclusive || allowWebHours
+        ? populatedOperationalMap.get(guardedCol) || 0
+        : 0
+    const isEmptyInCsv = populatedCount === 0
+    const fillRatePercent =
+      totalRows > 0 ? Math.round((populatedCount / totalRows) * 100) : 0
+
+    columnAvailability[guardedCol] = Object.freeze({
+      columnName: guardedCol,
+      presentInHeader,
+      populatedCount,
+      totalRows,
+      fillRatePercent,
+      isEmptyInCsv,
+      availabilityStatus: isEmptyInCsv
+        ? CSV_DATA_AVAILABILITY_STATUS.NO_DATA
+        : CSV_DATA_AVAILABILITY_STATUS.AVAILABLE,
+    })
+  }
+
+  // ==========================================================================
+  // CONSTRUCCIÓN DE `schemaCatalog` Y `groupedFieldsForUi`
   // ==========================================================================
   const schemaCatalog = {}
   const groupedFieldsForUi = {
@@ -465,7 +775,7 @@ export function profileDynamicSchema(input) {
 
   for (const [colName, acc] of statsByColumn.entries()) {
     const lowerName = colName.toLowerCase()
-    const isBaseColumn = BASE_COLUMNS_LOWER_SET.has(lowerName)
+    const isBaseColumn = KNOWN_CANONICAL_LOWER_SET.has(lowerName)
     const isActiveBoardColumn = ACTIVE_COLUMNS_LOWER_SET.has(lowerName)
     const isNewCustomColumn = !isBaseColumn
 
@@ -476,6 +786,12 @@ export function profileDynamicSchema(input) {
 
     const fillRatePercent =
       totalRows > 0 ? Math.round((acc.nonEmptyCount / totalRows) * 100) : 0
+
+    const presentInHeader = checkHeaderPresence(colName)
+    const isEmptyInCsv = acc.populatedOperationalCount === 0
+    const availabilityStatus = isEmptyInCsv
+      ? CSV_DATA_AVAILABILITY_STATUS.NO_DATA
+      : CSV_DATA_AVAILABILITY_STATUS.AVAILABLE
 
     const uniqueValues = Array.from(acc.uniqueValuesSet).sort((a, b) =>
       a.localeCompare(b, 'es', { sensitivity: 'base', numeric: true })
@@ -491,9 +807,13 @@ export function profileDynamicSchema(input) {
       isNewCustomColumn,
       supportsComplexityWeighting: colName === 'Complejidad (drop down)',
       isIdentifierOrFreeText: FREE_TEXT_BASE_COLUMNS.has(colName),
+      presentInHeader,
+      populatedCount: acc.populatedOperationalCount,
       nonEmptyCount: acc.nonEmptyCount,
       emptyCount: acc.emptyCount,
       fillRatePercent,
+      isEmptyInCsv,
+      availabilityStatus,
       uniqueValues: Object.freeze(uniqueValues),
       uniqueCount: uniqueValues.length,
       sampleValues: Object.freeze([...acc.sampleValues]),
@@ -513,13 +833,23 @@ export function profileDynamicSchema(input) {
     schemaCatalog[colName] = catalogEntry
     groupedFieldsForUi[uiFieldGroup].push(catalogEntry)
 
+    if (!columnAvailability[colName]) {
+      columnAvailability[colName] = Object.freeze({
+        columnName: colName,
+        presentInHeader,
+        populatedCount: acc.populatedOperationalCount,
+        totalRows,
+        fillRatePercent,
+        isEmptyInCsv,
+        availabilityStatus,
+      })
+    }
+
     if (isNewCustomColumn) {
       newlyDetectedColumns.push(colName)
     }
   }
 
-  // Ordenar cada grupo visual priorizando las 10 columnas activas del tablero primero,
-  // seguido de mayor tasa de completitud (fillRatePercent) y orden alfabético en español
   for (const groupKey of Object.keys(groupedFieldsForUi)) {
     groupedFieldsForUi[groupKey].sort((a, b) => {
       if (a.isActiveBoardColumn !== b.isActiveBoardColumn) {
@@ -538,34 +868,35 @@ export function profileDynamicSchema(input) {
   return {
     prunedRows,
     detectedSprintName,
+    exportFormat,
     schemaCatalog,
     groupedFieldsForUi,
+    columnAvailability: Object.freeze(columnAvailability),
     newlyDetectedColumns,
   }
 }
 
 /**
- * Variante asíncrona de `profileDynamicSchema` que soporta directamente instancias
- * `File` o `Blob` del navegador además de cadenas CSV o arreglos de filas.
+ * Variante asíncrona de `profileDynamicSchema` que soporta instancias `File`/`Blob`.
  *
- * @param {string|File|Blob|Array<Object>|Object} input - Fuente de datos CSV
- * @returns {Promise<Object>} Resultado completo del perfilado dinámico
+ * @param {string|File|Blob|Array<Object>|Object} input
+ * @param {Object} [options={}]
+ * @returns {Promise<Object>}
  */
-export async function profileDynamicSchemaAsync(input) {
+export async function profileDynamicSchemaAsync(input, options = {}) {
   if (typeof Blob !== 'undefined' && input instanceof Blob) {
-    const parsedPayload = await parseAndPruneCsv(input)
-    return profileDynamicSchema(parsedPayload)
+    const parsedPayload = await parseAndPruneCsv(input, options)
+    return profileDynamicSchema(parsedPayload, options)
   }
-  return profileDynamicSchema(input)
+  return profileDynamicSchema(input, options)
 }
 
-/**
- * Objeto fachada exportado para consumo modular en Casos de Uso y Web Workers.
- */
 export const DynamicSchemaProfiler = Object.freeze({
   UI_FIELD_GROUPS,
   UI_FIELD_GROUP_LABELS,
+  CSV_DATA_AVAILABILITY_STATUS,
+  OPERATIONAL_GUARDED_COLUMNS,
+  getColumnAvailabilityStatus,
   profileDynamicSchema,
   profileDynamicSchemaAsync,
 })
-

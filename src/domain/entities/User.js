@@ -27,16 +27,26 @@ export function isValidCorporateEmail(email) {
   return ALLOWED_CORPORATE_DOMAINS.some((domain) => trimmed.endsWith(domain))
 }
 
+const INITIALS_CONNECTORS = new Set(['de', 'del', 'la', 'las', 'los', 'y'])
+
 /**
- * Calcula las iniciales de 2 letras a partir del nombre completo.
+ * Calcula las iniciales de 2 letras a partir del nombre completo (ej. "Manuel Cabrera" -> "MC", "Rafael Rivero" -> "RR").
  * @param {string} fullName
  * @returns {string}
  */
 export function computeUserInitials(fullName) {
   if (!fullName || typeof fullName !== 'string') return 'EP'
-  const parts = fullName.trim().split(/\s+/).filter(Boolean)
+  const parts = fullName
+    .trim()
+    .replace(/[\[\]{}"']/g, '')
+    .split(/\s+/)
+    .filter(Boolean)
   if (parts.length === 0) return 'EP'
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  const meaningful = parts.filter((w, idx) => idx === 0 || !INITIALS_CONNECTORS.has(w.toLowerCase()))
+  if (meaningful.length >= 2) {
+    return (meaningful[0][0] + meaningful[1][0]).toUpperCase()
+  }
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
 }
 
@@ -146,10 +156,22 @@ export function splitAssignees(raw) {
   if (!raw) return ['Sin asignar']
   const list = Array.isArray(raw)
     ? raw
-    : String(raw).replace(/[\[\]]/g, '').split(',')
+    : String(raw).replace(/[\[\]{}]/g, '').split(/[,;|]/)
   const cleaned = list
-    .map((x) => String(x || '').replace(/^["']+|["']+$/g, '').trim())
-    .filter((x) => x && x.toLowerCase() !== 'unassigned')
+    .map((x) => String(x || '').replace(/^["']+|["']+$/g, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => {
+      if (!x) return false
+      const low = x.toLowerCase()
+      return (
+        low !== 'unassigned' &&
+        low !== 'sin asignar' &&
+        low !== 'sin responsable' &&
+        low !== 'none' &&
+        low !== 'null' &&
+        low !== 'n/a' &&
+        x.replace(/[-—–_.\s]/g, '') !== ''
+      )
+    })
   return cleaned.length > 0 ? Array.from(new Set(cleaned)) : ['Sin asignar']
 }
 
@@ -170,8 +192,8 @@ export function normalizePersonName(name) {
 
 /**
  * Normaliza un identificador de sprint a su clave canónica en minúsculas (ej. 'Sprint 8' -> 'sprint-8').
- * Preserva discriminadores de célula (ej. 'backend', 'blockchain') y rangos de fechas (ej. '(19/10-6/11)')
- * para evitar colisiones accidentales entre sprints de distintas disciplinas con la misma numeración.
+ * Preserva discriminadores de célula (ej. 'backend', 'blockchain'), rangos de fechas y variantes de formato CSV
+ * para evitar colisiones accidentales entre sprints de distintas disciplinas o cortes A/B.
  * @param {unknown} raw
  * @returns {string}
  */
@@ -192,16 +214,33 @@ export function normalizeSprintKey(raw) {
   else if (s.includes('web')) squadToken = 'web'
   else if (s.includes('qa')) squadToken = 'qa'
   else if (s.includes('devops') || s.includes('infra')) squadToken = 'devops'
+  else if (/\bsae\b/.test(s)) squadToken = 'sae'
 
-  // Detectar rango de fechas o fechas entre paréntesis si existen (ej. "(19/10-6/11)", "(10/26-11/13)")
+  // Detectar modalidad de exportación o sufijo explícito A/B para no colapsar Sprints comparativos
+  let exportVariantToken = ''
+  if (s.includes('todas las columnas') || s.includes('todas_las_columnas')) {
+    exportVariantToken = 'todas'
+  } else if (s.includes('solo columnas visibles') || s.includes('solo visibles') || s.includes('solo_visibles')) {
+    exportVariantToken = 'visibles'
+  }
+  const copySuffixMatch = s.match(/\((\d+)\)\s*$/)
+  const copyToken = copySuffixMatch ? `c${copySuffixMatch[1]}` : ''
+
+  // Detectar rango de fechas o fechas entre paréntesis si existen (ej. "(19/10-6/11)", "(05 Oct - 16 Oct)")
   const datesMatch = s.match(/\(([^)]+)\)/)
-  const datesToken = datesMatch ? datesMatch[1].replace(/\s+/g, '') : ''
+  const rawDatesCandidate = datesMatch ? datesMatch[1].trim() : ''
+  const datesToken =
+    rawDatesCandidate && !/^\d+$/.test(rawDatesCandidate)
+      ? rawDatesCandidate.replace(/\s+/g, '')
+      : ''
 
-  // Si tiene squad o fechas, la clave canónica DEBE incluir estos discriminadores para evitar colisiones
-  if (sprintNum && (squadToken || datesToken)) {
+  // Si tiene squad, fechas o discriminador de variante, la clave canónica DEBE incluirlos
+  if (sprintNum && (squadToken || datesToken || exportVariantToken || copyToken)) {
     const parts = [sprintNum]
     if (squadToken) parts.push(squadToken)
     if (datesToken) parts.push(datesToken)
+    if (exportVariantToken) parts.push(exportVariantToken)
+    if (copyToken) parts.push(copyToken)
     return parts.join('-')
   }
 
@@ -313,7 +352,23 @@ export function removeSprintFromUser(user, sprintIdentifier) {
 }
 
 /**
+ * Detecta si una URL de avatar fue generada automáticamente con semilla de correo electrónico
+ * en versiones previas (para mantener únicamente iniciales hasta edición manual).
+ * @param {string} url
+ * @returns {boolean}
+ */
+function isLegacyAutoGeneratedEmailAvatar(url) {
+  if (!url || typeof url !== 'string') return false
+  return (
+    url.includes('api.dicebear.com/') &&
+    (url.includes('%40') || url.includes('@')) &&
+    url.includes('backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf')
+  )
+}
+
+/**
  * Fábrica y normalizador de entidades de usuario.
+ * Regla obligatoria: CERO avatares automáticos por defecto (`avatar: ''`, solo iniciales hasta edición manual).
  * Garantiza validación estricta de nulos y arreglo vacío ([]) por defecto en assignedSprints.
  * @param {Object} [raw={}]
  * @returns {Object}
@@ -329,11 +384,25 @@ export function createUserEntity(raw = {}) {
   const role = String(safeRaw.role || '').trim()
   const isApprover = Boolean(safeRaw.isApprover)
   const isQaCertifier = Boolean(safeRaw.isQaCertifier)
-  const initials = safeRaw.initials || computeUserInitials(name)
-  const avatarStyle = safeRaw.avatarStyle || 'avataaars'
-  const avatarUrl = typeof safeRaw.avatarUrl === 'string' ? safeRaw.avatarUrl : generateDiceBearAvatar(email || name, avatarStyle)
+  const manuallyEdited = Boolean(safeRaw.manuallyEdited)
+  const initials = computeUserInitials(name)
+  const avatarStyle = typeof safeRaw.avatarStyle === 'string' ? safeRaw.avatarStyle : ''
+
+  const rawAvatarCandidate =
+    typeof safeRaw.avatar === 'string'
+      ? safeRaw.avatar.trim()
+      : typeof safeRaw.avatarUrl === 'string'
+        ? safeRaw.avatarUrl.trim()
+        : ''
+  const cleanAvatar =
+    !manuallyEdited && isLegacyAutoGeneratedEmailAvatar(rawAvatarCandidate)
+      ? ''
+      : rawAvatarCandidate
+
   const sortIndex = typeof safeRaw.sortIndex === 'number' ? safeRaw.sortIndex : 0
   const id = safeRaw.id || `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const createdAt = typeof safeRaw.createdAt === 'string' && safeRaw.createdAt ? safeRaw.createdAt : ''
+  const updatedAt = typeof safeRaw.updatedAt === 'string' && safeRaw.updatedAt ? safeRaw.updatedAt : ''
 
   // Sprints asignados al usuario (garantizado siempre como arreglo vacío [] si viene nulo o indefinido)
   let assignedSprints = []
@@ -352,11 +421,16 @@ export function createUserEntity(raw = {}) {
     role,
     isApprover,
     isQaCertifier,
+    manuallyEdited,
     avatarStyle,
-    avatarUrl,
+    avatar: cleanAvatar,
+    avatarUrl: cleanAvatar,
     initials,
     sortIndex,
-    assignedSprints
+    assignedSprints,
+    ...(createdAt ? { createdAt } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+    ...(safeRaw.isDemo ? { isDemo: true } : {})
   }
 }
 

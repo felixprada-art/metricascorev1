@@ -454,10 +454,41 @@ function computePresentKeysFromHeaders(cleanedHeaders = []) {
 }
 
 /**
+ * Clasificador estricto y determinista del modo de exportación CSV de ClickUp:
+ *   - Exige `totalColumns >= 28` (o presencia simultánea de `Date Created` + `Date Closed`)
+ *     para clasificar como `"TODAS LAS COLUMNAS"`.
+ *   - Si trae menos (ej. 15 columnas sin ambos metadatos), clasifica SIEMPRE como
+ *     `"SOLO COLUMNAS VISIBLES"`.
+ *
+ * @param {number} totalColumns
+ * @param {Set<string>} [normalizedSet=new Set()]
+ * @param {Object|null} [savedPresentKeys=null]
+ * @returns {string}
+ */
+export function resolveStrictCsvExportMode(
+  totalColumns,
+  normalizedSet = new Set(),
+  savedPresentKeys = null
+) {
+  const cols = Number(totalColumns || 0)
+  const hasHeaders = normalizedSet && normalizedSet.size > 0
+  const hasDateCreated = hasHeaders
+    ? normalizedSet.has('date created') || normalizedSet.has('date created text')
+    : Boolean(savedPresentKeys?.dateCreated)
+  const hasDateClosed = hasHeaders
+    ? normalizedSet.has('date closed') || normalizedSet.has('date closed text')
+    : Boolean(savedPresentKeys?.strictDateClosed)
+
+  if (cols >= 28 || (hasDateCreated && hasDateClosed)) {
+    return CSV_EXPORT_MODES.ALL_COLUMNS
+  }
+  return CSV_EXPORT_MODES.VISIBLE_COLUMNS
+}
+
+/**
  * Detecta la presencia de cabeceras clave y clasifica el tipo de exportación del CSV:
- *   - `"TODAS LAS COLUMNAS"`: presencia de `Task Type`, `Task Content`, `Latest Comment`,
- *     `Date Created` o `>= 25` cabeceras.
- *   - `"SOLO COLUMNAS VISIBLES"`: cabecera recortada con `Type` o `< 25` columnas.
+ *   - `"TODAS LAS COLUMNAS"`: `totalColumns >= 28` o presencia simultánea de `Date Created` + `Date Closed`.
+ *   - `"SOLO COLUMNAS VISIBLES"`: cualquier exportación con `< 28` columnas sin `Date Created` + `Date Closed` (ej. 15 columnas).
  *
  * Soporta tanto cabeceras crudas de PapaParse como reconstrucción desde filas almacenadas.
  *
@@ -473,8 +504,7 @@ export function inspectCsvHeaderMetadata(rawHeaders = [], savedHeaderMeta = null
   if (
     savedHeaderMeta &&
     typeof savedHeaderMeta === 'object' &&
-    savedHeaderMeta.presentKeys &&
-    savedHeaderMeta.exportType
+    savedHeaderMeta.presentKeys
   ) {
     const baseHeaders =
       Array.isArray(savedHeaderMeta.detectedHeaders) &&
@@ -482,13 +512,26 @@ export function inspectCsvHeaderMetadata(rawHeaders = [], savedHeaderMeta = null
         ? savedHeaderMeta.detectedHeaders
         : fallbackCleaned
     const diff = computeCanonicalHeaderDiff(baseHeaders)
-    const fallbackPresent = computePresentKeysFromHeaders(baseHeaders)
+    const normalizedSavedSet = new Set(diff.detectedHeaders.map(normalizeHeaderLower))
+    const fallbackPresent = computePresentKeysFromHeaders(diff.detectedHeaders)
+    const mergedPresentKeys = {
+      ...fallbackPresent,
+      ...savedHeaderMeta.presentKeys,
+      strictDateClosed:
+        normalizedSavedSet.has('date closed') || normalizedSavedSet.has('date closed text'),
+    }
+    const resolvedColCount = Number(
+      savedHeaderMeta.rawColumnCount || diff.detectedHeaders.length || 0
+    )
+    const exportType = resolveStrictCsvExportMode(
+      resolvedColCount,
+      normalizedSavedSet,
+      mergedPresentKeys
+    )
 
     return {
-      exportType: savedHeaderMeta.exportType,
-      rawColumnCount: Number(
-        savedHeaderMeta.rawColumnCount || diff.detectedHeaders.length || 0
-      ),
+      exportType,
+      rawColumnCount: resolvedColCount,
       canonicalTotalCount: diff.canonicalTotalCount,
       canonicalMatchedCount: Number(
         savedHeaderMeta.canonicalMatchedCount ?? diff.canonicalMatchedCount
@@ -499,31 +542,22 @@ export function inspectCsvHeaderMetadata(rawHeaders = [], savedHeaderMeta = null
         savedHeaderMeta.detectedHeaders
           ? savedHeaderMeta.missingCanonicalHeaders
           : diff.missingCanonicalHeaders,
-      presentKeys: {
-        ...fallbackPresent,
-        ...savedHeaderMeta.presentKeys,
-      },
+      presentKeys: mergedPresentKeys,
     }
   }
 
   const diff = computeCanonicalHeaderDiff(fallbackCleaned)
   const normalizedSet = new Set(diff.detectedHeaders.map(normalizeHeaderLower))
-
-  const hasExactTaskType = normalizedSet.has('task type')
-  const hasShortType = normalizedSet.has('type') || normalizedSet.has('tipo')
-  const hasFullExportSignature =
-    diff.detectedHeaders.length >= 25 ||
-    (!hasShortType &&
-      (hasExactTaskType ||
-        normalizedSet.has('task content') ||
-        normalizedSet.has('latest comment') ||
-        normalizedSet.has('date created')))
-
-  const exportType = hasFullExportSignature
-    ? CSV_EXPORT_MODES.ALL_COLUMNS
-    : CSV_EXPORT_MODES.VISIBLE_COLUMNS
-
-  const presentKeys = computePresentKeysFromHeaders(diff.detectedHeaders)
+  const presentKeys = {
+    ...computePresentKeysFromHeaders(diff.detectedHeaders),
+    strictDateClosed:
+      normalizedSet.has('date closed') || normalizedSet.has('date closed text'),
+  }
+  const exportType = resolveStrictCsvExportMode(
+    diff.detectedHeaders.length,
+    normalizedSet,
+    presentKeys
+  )
 
   return {
     exportType,
@@ -539,7 +573,7 @@ export function inspectCsvHeaderMetadata(rawHeaders = [], savedHeaderMeta = null
 /**
  * Construye el texto oficial del badge de tarjeta de Sprint para distinguir Sprints A/B:
  *   - `TODAS LAS COLUMNAS • 42 campos`
- *   - `SOLO VISIBLES • 11 campos`
+ *   - `SOLO COLUMNAS VISIBLES • 15 campos`
  *
  * @param {string} exportType
  * @param {number} columnCount
@@ -548,8 +582,550 @@ export function inspectCsvHeaderMetadata(rawHeaders = [], savedHeaderMeta = null
 export function formatSprintCsvBadgeText(exportType, columnCount = 0) {
   const cols = Number(columnCount || 0)
   const isAll = exportType === CSV_EXPORT_MODES.ALL_COLUMNS
-  const prefix = isAll ? 'TODAS LAS COLUMNAS' : 'SOLO VISIBLES'
+  const prefix = isAll ? 'TODAS LAS COLUMNAS' : 'SOLO COLUMNAS VISIBLES'
   return cols > 0 ? `${prefix} • ${cols} campos` : prefix
+}
+
+const SPANISH_SHORT_MONTHS = Object.freeze([
+  'Ene',
+  'Feb',
+  'Mar',
+  'Abr',
+  'May',
+  'Jun',
+  'Jul',
+  'Ago',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dic',
+])
+
+const SPANISH_MONTH_INDEX_BY_TOKEN = Object.freeze({
+  ene: 0,
+  enero: 0,
+  jan: 0,
+  feb: 1,
+  febrero: 1,
+  mar: 2,
+  marzo: 2,
+  abr: 3,
+  abril: 3,
+  apr: 3,
+  may: 4,
+  mayo: 4,
+  jun: 5,
+  junio: 5,
+  jul: 6,
+  julio: 6,
+  ago: 7,
+  agosto: 7,
+  aug: 7,
+  sep: 8,
+  sept: 8,
+  septiembre: 8,
+  oct: 9,
+  octubre: 9,
+  nov: 10,
+  noviembre: 10,
+  dic: 11,
+  diciembre: 11,
+  dec: 11,
+})
+
+const CANONICAL_SQUAD_SPECS = Object.freeze([
+  {
+    key: 'blockchain',
+    defaultName: 'Blockchain',
+    defaultId: 'squad-blockchain',
+    patterns: [
+      /\bblockchain\b/i,
+      /\bsmart\s*contracts?\b/i,
+      /\bsolidity\b/i,
+      /\bweb3\b/i,
+    ],
+  },
+  {
+    key: 'backend',
+    defaultName: 'Backend Core',
+    defaultId: 'squad-backend-core',
+    patterns: [
+      /\bbackend(?:\s*core)?\b/i,
+      /\bback\s*end\b/i,
+      /\bapi\s*core\b/i,
+    ],
+  },
+  {
+    key: 'web',
+    defaultName: 'App Web',
+    defaultId: 'squad-app-web',
+    patterns: [
+      /\bapp\s*web\b/i,
+      /\bweb\s*app\b/i,
+      /\bfrontend(?:\s*web)?\b/i,
+      /\bportal\s*web\b/i,
+      /\bweb\b(?!\s*3)/i,
+    ],
+  },
+  {
+    key: 'mobile',
+    defaultName: 'App Mobile',
+    defaultId: 'squad-app-mobile',
+    patterns: [
+      /\bapp\s*mobile\b/i,
+      /\bmobile\s*app\b/i,
+      /\bapp\s*movil\b/i,
+      /\bmobile\b/i,
+      /\bmovil\b/i,
+    ],
+  },
+  {
+    key: 'dinacode',
+    defaultName: 'Dinacode',
+    defaultId: 'squad-dinacode',
+    patterns: [/\bdinacode\b/i, /\bdina\s*code\b/i],
+  },
+  {
+    key: 'sae',
+    defaultName: 'SAE',
+    defaultId: 'squad-sae',
+    patterns: [/\bsae\b/i],
+  },
+  {
+    key: 'qa',
+    defaultName: 'QA',
+    defaultId: 'area-qa',
+    patterns: [/\bqa(?:\s*&\s*testing|\s*testing)?\b/i],
+  },
+  {
+    key: 'devops',
+    defaultName: 'Infraestructura & DevOps',
+    defaultId: 'area-infra-devops',
+    patterns: [/\bdevops\b/i, /\binfraestructura\b/i],
+  },
+])
+
+function normalizeLooseText(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[_./\\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function normalizePersonLookupKey(raw) {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[\[\]{}"']/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function buildResolvedSquadRegistry(knownSquads = []) {
+  const map = new Map()
+  for (const spec of CANONICAL_SQUAD_SPECS) {
+    map.set(spec.key, {
+      key: spec.key,
+      name: spec.defaultName,
+      id: spec.defaultId,
+      patterns: spec.patterns,
+    })
+  }
+
+  if (Array.isArray(knownSquads)) {
+    for (const item of knownSquads) {
+      if (!item || typeof item !== 'object') continue
+      const cleanName = String(item.name || '').trim()
+      const cleanId = String(item.id || '').trim()
+      if (!cleanName || cleanId === 'area-general') continue
+
+      const normName = normalizeLooseText(cleanName)
+      let matchedKey = ''
+      for (const spec of CANONICAL_SQUAD_SPECS) {
+        if (spec.patterns.some((rx) => rx.test(normName))) {
+          matchedKey = spec.key
+          break
+        }
+      }
+      if (!matchedKey && cleanId) {
+        const normId = normalizeLooseText(cleanId)
+        for (const spec of CANONICAL_SQUAD_SPECS) {
+          if (spec.patterns.some((rx) => rx.test(normId))) {
+            matchedKey = spec.key
+            break
+          }
+        }
+      }
+
+      if (matchedKey && map.has(matchedKey)) {
+        const existing = map.get(matchedKey)
+        // Preferir nombres e IDs de Portafolio (`squad-*`) cuando estén presentes
+        if (cleanId.startsWith('squad-') || !existing.fromPortfolio) {
+          map.set(matchedKey, {
+            ...existing,
+            name: cleanName,
+            id: cleanId || existing.id,
+            fromPortfolio: cleanId.startsWith('squad-'),
+          })
+        }
+      } else if (normName.length >= 3) {
+        const customKey = normName.toLowerCase()
+        const escaped = customKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        map.set(customKey, {
+          key: customKey,
+          name: cleanName,
+          id: cleanId,
+          patterns: [new RegExp(`\\b${escaped}\\b`, 'i')],
+          fromPortfolio: cleanId.startsWith('squad-'),
+        })
+      }
+    }
+  }
+
+  return map
+}
+
+function matchSquadKeyFromText(rawText, registry) {
+  const norm = normalizeLooseText(rawText)
+  if (!norm) return ''
+  for (const [key, entry] of registry.entries()) {
+    if (entry.patterns.some((rx) => rx.test(norm))) {
+      return key
+    }
+  }
+  return ''
+}
+
+/**
+ * Detecta el Squad de origen probable de un archivo CSV evaluando:
+ *   1. Columnas de ubicación de ClickUp si existen (`List`, `Folder`, `Space`, `Sprints`).
+ *   2. Nombre del archivo cargado (`App Web`, `Backend`, `Blockchain`, `Mobile`, `Dinacode`).
+ *   3. Mayoría (`>= 60%`) de `Assignee`s del CSV ya asignados a otra Área distinta en `usersStore`.
+ *
+ * @param {Object} params
+ * @returns {Object}
+ */
+export function detectCsvOriginSquad({
+  fileName = '',
+  locationSamples = [],
+  csvAssigneeNames = [],
+  existingUsers = [],
+  knownSquads = [],
+  currentSquadId = '',
+  currentSquadName = '',
+} = {}) {
+  const registry = buildResolvedSquadRegistry(knownSquads)
+
+  const currentSquadKey =
+    matchSquadKeyFromText(currentSquadName, registry) ||
+    matchSquadKeyFromText(currentSquadId, registry) ||
+    normalizeLooseText(currentSquadName).toLowerCase()
+
+  let detectedKey = ''
+  let detectedSource = ''
+  let matchedAssigneesCount = 0
+  const cleanCsvAssignees = Array.from(
+    new Set(
+      (Array.isArray(csvAssigneeNames) ? csvAssigneeNames : [])
+        .map(normalizePersonLookupKey)
+        .filter((n) => n && n !== 'sin asignar' && n !== 'sin responsable')
+    )
+  )
+
+  // 1. Evaluar columnas de ubicación de ClickUp (`List`, `Folder`, `Space`, `Sprints`)
+  if (Array.isArray(locationSamples) && locationSamples.length > 0) {
+    const freqByKey = new Map()
+    for (const sample of locationSamples) {
+      const k = matchSquadKeyFromText(sample, registry)
+      if (k) {
+        freqByKey.set(k, (freqByKey.get(k) || 0) + 1)
+      }
+    }
+    if (freqByKey.size > 0) {
+      const top = Array.from(freqByKey.entries()).sort((a, b) => b[1] - a[1])[0]
+      if (top?.[0]) {
+        detectedKey = top[0]
+        detectedSource = 'LOCATION_COLUMNS'
+      }
+    }
+  }
+
+  // 2. Evaluar nombre del archivo CSV cargado
+  if (!detectedKey && fileName) {
+    const fileWithoutExt = String(fileName).replace(/\.csv$/i, '')
+    const fromFile = matchSquadKeyFromText(fileWithoutExt, registry)
+    if (fromFile) {
+      detectedKey = fromFile
+      detectedSource = 'FILE_NAME'
+    }
+  }
+
+  // 3. Evaluar mayoría (`>= 60%`) de `Assignee`s registrados en otra Área distinta en `usersStore`
+  if (
+    !detectedKey &&
+    cleanCsvAssignees.length > 0 &&
+    Array.isArray(existingUsers) &&
+    existingUsers.length > 0
+  ) {
+    const userSquadByNormName = new Map()
+    for (const u of existingUsers) {
+      if (!u || !u.name) continue
+      const areaIdStr = String(u.areaId || '').trim()
+      if (!areaIdStr || areaIdStr === 'area-general') continue
+      const uNorm = normalizePersonLookupKey(u.name)
+      if (!uNorm) continue
+      const uKey =
+        matchSquadKeyFromText(u.areaName, registry) ||
+        matchSquadKeyFromText(areaIdStr, registry) ||
+        normalizeLooseText(u.areaName || areaIdStr).toLowerCase()
+      if (uKey) {
+        userSquadByNormName.set(uNorm, uKey)
+      }
+    }
+
+    const countsBySquad = new Map()
+    for (const csvNorm of cleanCsvAssignees) {
+      const mappedKey = userSquadByNormName.get(csvNorm)
+      if (mappedKey) {
+        countsBySquad.set(mappedKey, (countsBySquad.get(mappedKey) || 0) + 1)
+      }
+    }
+
+    for (const [candKey, count] of Array.from(countsBySquad.entries()).sort(
+      (a, b) => b[1] - a[1]
+    )) {
+      const ratio = count / cleanCsvAssignees.length
+      if (ratio >= 0.6) {
+        detectedKey = candKey
+        detectedSource = 'ASSIGNEES_MAJORITY'
+        matchedAssigneesCount = count
+        break
+      }
+    }
+  }
+
+  const detectedEntry = detectedKey ? registry.get(detectedKey) : null
+  const currentEntry = currentSquadKey ? registry.get(currentSquadKey) : null
+
+  const detectedSquadName = detectedEntry?.name || ''
+  const detectedSquadId = detectedEntry?.id || ''
+  const resolvedCurrentName =
+    String(currentSquadName || '').trim() || currentEntry?.name || 'Portafolio Actual'
+
+  const hasMismatch = Boolean(
+    detectedKey &&
+      currentSquadKey &&
+      detectedKey !== currentSquadKey &&
+      detectedSquadName
+  )
+
+  return {
+    detectedSquadKey: detectedKey,
+    detectedSquadName,
+    detectedSquadId,
+    detectedSource,
+    currentSquadKey,
+    currentSquadName: resolvedCurrentName,
+    hasMismatch,
+    matchedAssigneesCount,
+    totalAssigneesCount: cleanCsvAssignees.length,
+  }
+}
+
+function formatDayMonthSpanish(dateOrIso) {
+  if (!dateOrIso) return ''
+  let dt = null
+  if (dateOrIso instanceof Date) {
+    dt = dateOrIso
+  } else {
+    const str = String(dateOrIso).trim()
+    const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+    if (isoMatch) {
+      dt = new Date(
+        Number.parseInt(isoMatch[1], 10),
+        Number.parseInt(isoMatch[2], 10) - 1,
+        Number.parseInt(isoMatch[3], 10)
+      )
+    }
+  }
+  if (!dt || Number.isNaN(dt.getTime())) return ''
+  const dd = String(dt.getDate()).padStart(2, '0')
+  const mes = SPANISH_SHORT_MONTHS[dt.getMonth()] || ''
+  return mes ? `${dd} ${mes}` : ''
+}
+
+function parseShortDateRangeTokens(rawRangeText, referenceYear = new Date().getFullYear()) {
+  const clean = String(rawRangeText || '').trim()
+  if (!clean) return { startLabel: '', endLabel: '' }
+
+  // Caso 1: Ya viene con meses en texto (ej. "09 Nov - 20 Nov" o "9 Nov al 20 Nov")
+  const textMonthMatch = clean.match(
+    /^(\d{1,2})\s+([a-záéíóú]+)\s*(?:[-–—]|al?)\s*(\d{1,2})\s+([a-záéíóú]+)$/i
+  )
+  if (textMonthMatch) {
+    const d1 = String(Number.parseInt(textMonthMatch[1], 10)).padStart(2, '0')
+    const m1Idx = SPANISH_MONTH_INDEX_BY_TOKEN[textMonthMatch[2].toLowerCase()]
+    const d2 = String(Number.parseInt(textMonthMatch[3], 10)).padStart(2, '0')
+    const m2Idx = SPANISH_MONTH_INDEX_BY_TOKEN[textMonthMatch[4].toLowerCase()]
+    if (m1Idx !== undefined && m2Idx !== undefined) {
+      return {
+        startLabel: `${d1} ${SPANISH_SHORT_MONTHS[m1Idx]}`,
+        endLabel: `${d2} ${SPANISH_SHORT_MONTHS[m2Idx]}`,
+      }
+    }
+  }
+
+  // Caso 2: Fechas numéricas de ClickUp (ej. "11/9 - 11/20" o "2/3 - 15/3")
+  const numMatch = clean.match(
+    /^(\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?)\s*(?:[-–—]|al?)\s*(\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?)$/i
+  )
+  if (!numMatch) return { startLabel: '', endLabel: '' }
+
+  const parsePair = (raw) => {
+    const parts = raw.split(/[/.-]/)
+    const p0 = Number.parseInt(parts[0], 10)
+    const p1 = Number.parseInt(parts[1], 10)
+    const yr =
+      parts[2] !== undefined && parts[2] !== ''
+        ? parts[2].length === 2
+          ? 2000 + Number.parseInt(parts[2], 10)
+          : Number.parseInt(parts[2], 10)
+        : referenceYear
+    return { p0, p1, yr }
+  }
+
+  const s = parsePair(numMatch[1])
+  const e = parsePair(numMatch[2])
+  let isAmerican = false
+  if (s.p1 > 12 || e.p1 > 12) {
+    isAmerican = true
+  } else if (s.p0 > 12 || e.p0 > 12) {
+    isAmerican = false
+  } else if (s.p0 === e.p0 && s.p1 !== e.p1) {
+    isAmerican = true
+  } else {
+    // Ambos <= 12 y meses distintos: verificar cuál interpretación produce un ciclo coherente (1..45 días)
+    const dmyStart = new Date(s.yr, s.p1 - 1, s.p0)
+    const dmyEnd = new Date(e.yr, e.p1 - 1, e.p0)
+    const mdyStart = new Date(s.yr, s.p0 - 1, s.p1)
+    const mdyEnd = new Date(e.yr, e.p0 - 1, e.p1)
+    const dmyDays = (dmyEnd.getTime() - dmyStart.getTime()) / 86400000
+    const mdyDays = (mdyEnd.getTime() - mdyStart.getTime()) / 86400000
+    if ((dmyDays < 0 || dmyDays > 45) && mdyDays >= 0 && mdyDays <= 45) {
+      isAmerican = true
+    }
+  }
+
+  const buildDt = (pair) => {
+    const day = isAmerican ? pair.p1 : pair.p0
+    const month = isAmerican ? pair.p0 : pair.p1
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null
+    return new Date(pair.yr, month - 1, day)
+  }
+
+  const startDt = buildDt(s)
+  const endDt = buildDt(e)
+  return {
+    startLabel: formatDayMonthSpanish(startDt),
+    endLabel: formatDayMonthSpanish(endDt),
+  }
+}
+
+/**
+ * Construye el nombre sugerido homologado de un Sprint bajo el estándar obligatorio:
+ *   `Sprint {N} - {Nombre del Área} ({DD Mes} - {DD Mes})`
+ *   (agregando ` — SOLO COLUMNAS VISIBLES` cuando el formato sea vista corta).
+ *
+ * Limpia cualquier alias parcial de equipo presente en ClickUp (`- Backend`, `- Web`,
+ * `- Mobile`, `- Blockchain`, `- Dinacode`, etc.) para que jamás se duplique.
+ *
+ * @param {Object} params
+ * @returns {string}
+ */
+export function buildCanonicalHomologatedSprintName({
+  rawSprintText = '',
+  fileName = '',
+  areaName = '',
+  startIso = '',
+  endIso = '',
+  exportType = '',
+} = {}) {
+  const cleanArea = String(areaName || '').trim() || 'Portafolio'
+  const isVisibleOnly = exportType === CSV_EXPORT_MODES.VISIBLE_COLUMNS
+  const modeSuffix = isVisibleOnly ? ' — SOLO COLUMNAS VISIBLES' : ''
+
+  const cleanedRaw = String(rawSprintText || '')
+    .replace(/[\[\]]/g, '')
+    .replace(/\s*[—–-]+\s*(?:solo\s+columnas\s+visibles|todas\s+las\s+columnas|solo\s+visibles).*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  const cleanedFile = String(fileName || '')
+    .replace(/\.csv$/i, '')
+    .replace(
+      /^\d{4}[-_]\d{2}[-_]\d{2}(?:[T\s_-]\d{2}[:_-]\d{2}(?:[:_-]\d{2}(?:[._]\d+)?)?Z?)?[\s_-]*/i,
+      ''
+    )
+    .replace(/[_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  // 1. Extraer paréntesis de fechas si vienen en el string crudo o nombre de archivo
+  let rawParenRange = ''
+  let headWithoutDates = cleanedRaw
+  const parenMatch = cleanedRaw.match(/^(.*?)\s*[({]\s*([^(){}]+?)\s*[)}]\s*$/)
+  if (parenMatch) {
+    headWithoutDates = parenMatch[1].trim()
+    rawParenRange = parenMatch[2].trim()
+  } else if (!cleanedRaw && cleanedFile) {
+    const fileParen = cleanedFile.match(/^(.*?)\s*[({]\s*([^(){}]+?)\s*[)}]\s*$/)
+    if (fileParen) {
+      headWithoutDates = fileParen[1].trim()
+      rawParenRange = fileParen[2].trim()
+    } else {
+      headWithoutDates = cleanedFile
+    }
+  }
+
+  // 2. Resolver etiquetas {DD Mes} - {DD Mes}
+  let startLabel = formatDayMonthSpanish(startIso)
+  let endLabel = formatDayMonthSpanish(endIso)
+  if ((!startLabel || !endLabel) && rawParenRange) {
+    const parsedRange = parseShortDateRangeTokens(rawParenRange)
+    startLabel = startLabel || parsedRange.startLabel
+    endLabel = endLabel || parsedRange.endLabel
+  }
+  const dateSegment =
+    startLabel && endLabel ? ` (${startLabel} - ${endLabel})` : ''
+
+  // 3. Extraer número de Sprint `Sprint {N}` y limpiar cualquier alias parcial de equipo
+  const sprintNumMatch =
+    headWithoutDates.match(/\bsprint\s*#?0*(\d+)\b/i) ||
+    cleanedFile.match(/\bsprint[\s_-]*#?0*(\d+)\b/i)
+
+  if (sprintNumMatch) {
+    const sprintNumber = Number.parseInt(sprintNumMatch[1], 10)
+    return `Sprint ${sprintNumber} - ${cleanArea}${dateSegment}${modeSuffix}`
+  }
+
+  // Respaldo cuando el ciclo no contiene número explícito de Sprint: limpiar alias parciales del equipo
+  let cleanBaseTitle = headWithoutDates
+    .replace(
+      /\b(?:backend(?:\s*core)?|back\s*end|app\s*web|web\s*app|frontend(?:\s*web)?|web|app\s*mobile|mobile\s*app|app\s*movil|mobile|movil|blockchain|dinacode|dina\s*code|sae|qa(?:\s*&\s*testing)?|devops|infraestructura|solo\s+columnas\s+visibles|todas\s+las\s+columnas|solo\s+visibles|visibles|todas)\b/gi,
+      ' '
+    )
+    .replace(/^[\s—–\-_:|·•]+|[\s—–\-_:|·•]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+
+  if (!cleanBaseTitle || /^sprint$/i.test(cleanBaseTitle)) {
+    return `Sprint - ${cleanArea}${dateSegment}${modeSuffix}`
+  }
+
+  return `${cleanBaseTitle} - ${cleanArea}${dateSegment}${modeSuffix}`
 }
 
 /**
@@ -1656,15 +2232,41 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     healthStatus = INGESTION_HEALTH_STATUS.WARNING
   }
 
+  const fallbackLocationSamples = Array.isArray(options.locationSamples)
+    ? [...options.locationSamples]
+    : []
+  if (dominantDetectedSprint) {
+    fallbackLocationSamples.push(dominantDetectedSprint)
+  }
+  for (const r of safeRows) {
+    if (!r || typeof r !== 'object') continue
+    for (const colKey of ['List', 'List Name', 'Folder', 'Folder Name', 'Space', 'Space Name', 'Sprints', 'Sprint']) {
+      if (hasCellData(r[colKey])) {
+        fallbackLocationSamples.push(String(r[colKey]).trim())
+      }
+    }
+  }
+
+  const squadDetection = detectCsvOriginSquad({
+    fileName: options.fileName || '',
+    locationSamples: fallbackLocationSamples,
+    csvAssigneeNames: uniqueDeveloperNames,
+    existingUsers: options.existingUsers || [],
+    knownSquads: options.knownSquads || [],
+    currentSquadId: options.currentSquadId || '',
+    currentSquadName: options.currentSquadName || '',
+  })
+
   return {
     auditedAt: options.auditedAt || new Date().toISOString(),
     fileName: String(options.fileName || '').trim(),
     detectedSprintName: dominantDetectedSprint,
+    squadDetection,
     exportType: headerMeta.exportType,
     exportBadgeLabel:
       headerMeta.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
-        ? 'Todas las columnas'
-        : 'Solo visibles',
+        ? 'TODAS LAS COLUMNAS'
+        : 'SOLO COLUMNAS VISIBLES',
     sprintCardBadgeText: formatSprintCsvBadgeText(
       headerMeta.exportType,
       headerMeta.rawColumnCount
@@ -1748,10 +2350,18 @@ export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
 
   const rawData = Array.isArray(parsedResult.data) ? parsedResult.data : []
   const tempRows = []
+  const rawLocationSamples = []
+  const locationHeaderRegex = /^(list(\s*name)?|lista|folder(\s*name)?|carpeta|space(\s*name)?|espacio|sprints?)$/i
 
   for (let i = 0; i < rawData.length; i++) {
     const rawRow = rawData[i]
     if (!rawRow || typeof rawRow !== 'object') continue
+
+    for (const [rawKey, rawVal] of Object.entries(rawRow)) {
+      if (locationHeaderRegex.test(cleanHeaderName(rawKey)) && hasCellData(rawVal)) {
+        rawLocationSamples.push(String(rawVal).replace(/[\[\]]/g, '').trim())
+      }
+    }
 
     const cleanRow = sanitizeAndPruneClickUpRow(rawRow)
     const hasMeaningfulContent = Object.entries(cleanRow).some(
@@ -1793,5 +2403,10 @@ export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
     previousRows: options.previousRows,
     fileName: options.fileName,
     detectedSprintName,
+    locationSamples: rawLocationSamples,
+    existingUsers: options.existingUsers,
+    knownSquads: options.knownSquads,
+    currentSquadId: options.currentSquadId,
+    currentSquadName: options.currentSquadName,
   })
 }

@@ -6,7 +6,7 @@
  * Descripción:
  *   Panel integral para la creación, administración y asignación técnica de usuarios
  *   a las células operativas EPIC.
- *   - Estilo visual Glow Neón Azul (#0090FF) corporativo estricto.
+ *   - Estilo visual Glow Neón Azul (#22D3EE) corporativo estricto.
  *   - Drag & Drop intra-área blindado (bloqueo entre áreas distintas).
  *   - Avatares dinámicos DiceBear con fallback CSS robusto a iniciales.
  *   - Selector dual de Rol / Especialidad con soporte para alta rápida manual.
@@ -37,13 +37,13 @@ import {
   Shapes,
   Menu,
   ChevronDown,
-  Dices,
+  Upload,
   Sparkles,
   UserX
 } from 'lucide-vue-next'
-import Sidebar from '../components/Sidebar.vue'
+import MainLayout from '../layouts/MainLayout.vue'
 import AreaAlertModal from '../components/AreaAlertModal.vue'
-import EnvironmentSafetyBadge from '../components/EnvironmentSafetyBadge.vue'
+import AppBreadcrumbBar from '../components/AppBreadcrumbBar.vue'
 import epicLogo from '@/assets/epic-logo.png'
 import { useAreasStore } from '../stores/areasStore.js'
 import { useUsersStore } from '../stores/usersStore.js'
@@ -51,10 +51,8 @@ import { useSprintsStore } from '../stores/sprintsStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 import { ICON_MAP, ACCENT_PALETTE } from '../../constants/accentConstants.js'
 import {
-  isValidCorporateEmail,
   computeUserInitials,
   AVATAR_PRESETS,
-  generateDiceBearAvatar,
   normalizeSprintKey
 } from '../../domain/entities/User.js'
 
@@ -92,34 +90,30 @@ const availableSprintOptions = computed(() => {
   const storeSprints = sprintsStore?.sprints || []
   const list = []
 
-  // Nombre detectado en CSV activo (la fuente de verdad oficial)
-  const csvDetectedName = schemaStore?.detectedSprintName ? String(schemaStore.detectedSprintName).trim() : ''
-  const csvDetectedNorm = csvDetectedName ? normalizeSprintKey(csvDetectedName) : ''
-
   if (Array.isArray(storeSprints)) {
     for (const s of storeSprints) {
       if (!s || (!s.name && !s.id) || s.isDefaultDemo) continue
-      let sName = String(s.detectedSprintName || s.name || s.id).trim()
+      const sName = String(s.name || s.detectedSprintName || s.id).trim()
 
-      // Si este sprint coincide canónicamente con el detectado en CSV, el nombre del CSV manda y reemplaza al manual
-      if (csvDetectedName && (s.id === schemaStore.activeSprintId || normalizeSprintKey(sName) === csvDetectedNorm)) {
-        sName = csvDetectedName
+      let squadLabel = ''
+      if (typeof usersStore?.resolvePortfolioAreaTarget === 'function' && s.productId) {
+        const resolved = usersStore.resolvePortfolioAreaTarget(s.productId)
+        if (resolved?.areaId && resolved.areaId !== 'area-general') {
+          squadLabel = resolved.areaName || ''
+        }
       }
-
-      const targetArea = areasStore.areas.find(
-        (a) => a.id === s.productId || (s.productId && a.id.replace('area-', '') === s.productId.replace('squad-', '').replace('area-', ''))
-      )
-      let squadLabel = targetArea ? targetArea.name : ''
       if (!squadLabel && s.productId) {
         const p = String(s.productId).toLowerCase()
         if (p.includes('backend')) squadLabel = 'Backend Core'
         else if (p.includes('blockchain')) squadLabel = 'Blockchain'
         else if (p.includes('web')) squadLabel = 'Web App'
         else if (p.includes('mobile')) squadLabel = 'Mobile App'
+        else if (p.includes('sae')) squadLabel = 'SAE'
         else if (p.includes('qa')) squadLabel = 'QA'
       }
       list.push({
         id: s.id,
+        productId: s.productId || '',
         name: sName,
         squadLabel,
         displayName: squadLabel ? `${sName} · [${squadLabel}]` : sName
@@ -127,30 +121,35 @@ const availableSprintOptions = computed(() => {
     }
   }
 
-  // Si schemaStore tiene un sprint activo detectado del CSV que aún no figure en la lista por ID ni por norma
-  if (csvDetectedName) {
-    const alreadyPresent = list.some(
-      (item) => item.name === csvDetectedName || (csvDetectedNorm && normalizeSprintKey(item.name) === csvDetectedNorm)
-    )
-    if (!alreadyPresent) {
-      list.push({
-        id: schemaStore.activeSprintId || 'schema-detected-sprint',
-        name: csvDetectedName,
-        squadLabel: 'Detectado en CSV',
-        displayName: `${csvDetectedName} · [Detectado en CSV]`
-      })
-    }
-  }
-
-  // Deduplicación estricta por clave normalizada (ej: 'sprint-8') para que NUNCA aparezcan dos opciones del mismo sprint
-  const seenNorm = new Set()
+  const seenKey = new Set()
   return list.filter((item) => {
-    const norm = normalizeSprintKey(item.name) || item.name.toLowerCase()
-    if (seenNorm.has(norm)) return false
-    seenNorm.add(norm)
+    const key = `${item.productId}::${item.name.toLowerCase()}`
+    if (seenKey.has(key)) return false
+    seenKey.add(key)
     return true
   })
 })
+
+function getAreaTabCount(area) {
+  if (!area?.id) return 0
+  const allUsers = Array.isArray(users.value) ? users.value : []
+  const activeAreas = Array.isArray(areas.value) ? areas.value.filter((a) => a?.active) : []
+  if (area.id === 'area-general') {
+    return allUsers.filter((u) => {
+      if (!u) return false
+      if (!u.areaId || u.areaId === 'area-general') return true
+      if (typeof usersStore?.doesUserBelongToArea === 'function') {
+        return !activeAreas.some((a) => usersStore.doesUserBelongToArea(u, a))
+      }
+      return false
+    }).length
+  }
+  return allUsers.filter((u) =>
+    typeof usersStore?.doesUserBelongToArea === 'function'
+      ? usersStore.doesUserBelongToArea(u, area)
+      : u?.areaId === area.id
+  ).length
+}
 
 const newUserSprints = ref([])
 
@@ -167,7 +166,7 @@ function removeNewUserSprint(sp) {
 }
 
 // ============================================================================
-// FORMULARIO DE CREACIÓN DE USUARIOS
+// FORMULARIO DE CREACIÓN DE USUARIOS (CERO AVATARES AUTOMÁTICOS POR DEFECTO)
 // ============================================================================
 const newUserName = ref('')
 const newUserEmail = ref('')
@@ -175,30 +174,66 @@ const newUserAreaId = ref('')
 const newUserRole = ref('')
 const newUserIsApprover = ref(false)
 const newUserIsQaCertifier = ref(false)
-const newUserAvatarUrl = ref('') // Default siempre sin avatar (iniciales)
-const isAvatarSectionOpen = ref(false) // Caja colapsable por defecto
+const newUserAvatarUrl = ref('') // Default estricto vacío: solo iniciales hasta edición manual
+const isAvatarSectionOpen = ref(false)
 const isCreatingUser = ref(false)
+const newAvatarFileInputRef = ref(null)
+const editAvatarFileInputRef = ref(null)
 
-function getRandomAvatarUrl() {
-  const styles = [
-    'bottts',
-    'bottts-neutral',
-    'pixel-art',
-    'fun-emoji',
-    'avataaars',
-    'open-peeps',
-    'personas',
-    'lorelei',
-    'micah',
-    'adventurer'
-  ]
-  const randomStyle = styles[Math.floor(Math.random() * styles.length)]
-  const randomSeed = Math.random().toString(36).substring(2, 9)
-  return generateDiceBearAvatar(randomSeed, randomStyle)
+/**
+ * Convierte una imagen cargada manualmente a un Data URL compacto (128x128) apto para persistencia.
+ */
+function readImageFileAsCompactDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !String(file.type || '').startsWith('image/')) {
+      reject(new Error('Selecciona un archivo de imagen válido (PNG, JPG, WEBP o SVG).'))
+      return
+    }
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'))
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '')
+      if (file.type === 'image/svg+xml' || dataUrl.length <= 45000) {
+        resolve(dataUrl)
+        return
+      }
+      const img = new Image()
+      img.onerror = () => resolve(dataUrl)
+      img.onload = () => {
+        try {
+          const maxDim = 128
+          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1))
+          const w = Math.max(1, Math.round((img.width || maxDim) * scale))
+          const h = Math.max(1, Math.round((img.height || maxDim) * scale))
+          const canvas = document.createElement('canvas')
+          canvas.width = w
+          canvas.height = h
+          const ctx = canvas.getContext('2d')
+          if (!ctx) {
+            resolve(dataUrl)
+            return
+          }
+          ctx.drawImage(img, 0, 0, w, h)
+          resolve(canvas.toDataURL('image/webp', 0.86))
+        } catch {
+          resolve(dataUrl)
+        }
+      }
+      img.src = dataUrl
+    }
+    reader.readAsDataURL(file)
+  })
 }
 
-function randomizeNewUserAvatar() {
-  newUserAvatarUrl.value = getRandomAvatarUrl()
+async function onUploadNewAvatarFile(event) {
+  const file = event.target?.files?.[0]
+  if (event.target) event.target.value = ''
+  if (!file) return
+  try {
+    newUserAvatarUrl.value = await readImageFileAsCompactDataUrl(file)
+  } catch (err) {
+    triggerAlert('Imagen no válida', err?.message || 'Error al procesar la imagen.', 'warning')
+  }
 }
 
 function setNoAvatarForNewUser() {
@@ -242,8 +277,13 @@ onMounted(() => {
 
 watch(
   () => sprintsStore.sprints,
-  () => {
-    if (usersStore && typeof usersStore.syncAllSprintsWithDatasets === 'function') {
+  (newList) => {
+    if (
+      Array.isArray(newList) &&
+      newList.length > 0 &&
+      usersStore &&
+      typeof usersStore.syncAllSprintsWithDatasets === 'function'
+    ) {
       usersStore.syncAllSprintsWithDatasets()
     }
   },
@@ -290,13 +330,15 @@ async function handleCreateUser() {
   isCreatingUser.value = true
 
   try {
+    const manualAvatar = String(newUserAvatarUrl.value || '').trim()
     await usersStore.createUser({
       name,
       areaId,
       role,
       isApprover: newUserIsApprover.value,
       isQaCertifier: newUserIsQaCertifier.value,
-      avatarUrl: newUserAvatarUrl.value,
+      avatar: manualAvatar,
+      avatarUrl: manualAvatar,
       assignedSprints: [...newUserSprints.value]
     })
 
@@ -305,7 +347,7 @@ async function handleCreateUser() {
     newUserRole.value = ''
     newUserIsApprover.value = false
     newUserIsQaCertifier.value = false
-    newUserAvatarUrl.value = '' // Default siempre sin avatar
+    newUserAvatarUrl.value = ''
     newUserSprints.value = []
 
     triggerAlert(
@@ -393,8 +435,15 @@ function removeEditUserSprint(sp) {
   editUserSprints.value = editUserSprints.value.filter((s) => s !== sp)
 }
 
-function randomizeEditUserAvatar() {
-  editUserAvatarUrl.value = getRandomAvatarUrl()
+async function onUploadEditAvatarFile(event) {
+  const file = event.target?.files?.[0]
+  if (event.target) event.target.value = ''
+  if (!file) return
+  try {
+    editUserAvatarUrl.value = await readImageFileAsCompactDataUrl(file)
+  } catch (err) {
+    triggerAlert('Imagen no válida', err?.message || 'Error al procesar la imagen.', 'warning')
+  }
 }
 
 function removeEditUserAvatar() {
@@ -425,30 +474,23 @@ function openEditUserModal(user) {
   editingUser.value = user
   editUserName.value = user?.name || ''
   editUserEmail.value = user?.email || ''
-  editUserAreaId.value = user?.areaId || ''
+  editUserAreaId.value = user?.areaId || 'area-general'
   editUserRole.value = user?.role || ''
-  editUserAvatarUrl.value = typeof user?.avatarUrl === 'string' ? user.avatarUrl : ''
+  editUserAvatarUrl.value = String(user?.avatar || user?.avatarUrl || '').trim()
   editUserIsApprover.value = Boolean(user?.isApprover)
   editUserIsQaCertifier.value = Boolean(user?.isQaCertifier)
 
-  // Filtrar asignaciones huérfanas y mapear al nombre canónico oficial de availableSprintOptions
   const activeSprints = getActiveAssignedSprints(user) || []
   const opts = Array.isArray(availableSprintOptions.value) ? availableSprintOptions.value : []
   const canonicalSprints = activeSprints.map((sp) => {
+    const spLower = String(sp || '').trim().toLowerCase()
+    const exactOpt = opts.find((o) => String(o?.name || '').trim().toLowerCase() === spLower)
+    if (exactOpt) return exactOpt.name
     const spNorm = normalizeSprintKey(sp)
-    const opt = opts.find((o) => normalizeSprintKey(o?.name) === spNorm)
-    return opt ? opt.name : sp
+    const normOpt = opts.find((o) => normalizeSprintKey(o?.name) === spNorm)
+    return normOpt ? normOpt.name : sp
   })
   editUserSprints.value = Array.from(new Set(canonicalSprints))
-
-  // Si hubo migración de nombre o purga de huérfanos, persistir de inmediato
-  const rawSprints = Array.isArray(user?.assignedSprints) ? user.assignedSprints : []
-  const hasChanged = editUserSprints.value.length !== rawSprints.length ||
-    editUserSprints.value.some((s, idx) => s !== rawSprints[idx])
-  if (hasChanged && user?.id) {
-    user.assignedSprints = [...editUserSprints.value]
-    usersStore?.updateUser(user.id, { assignedSprints: [...editUserSprints.value] })?.catch(() => {})
-  }
 
   isEditUserModalOpen.value = true
 }
@@ -487,6 +529,7 @@ async function handleSaveUserEdit() {
     editingUser.value.email ||
     `${name.toLowerCase().replace(/[^a-z0-9]/g, '.')}@internal.io`
 
+  const manualAvatar = String(editUserAvatarUrl.value || '').trim()
   isSavingUserEdit.value = true
 
   try {
@@ -495,7 +538,8 @@ async function handleSaveUserEdit() {
       email,
       areaId,
       role,
-      avatarUrl: editUserAvatarUrl.value,
+      avatar: manualAvatar,
+      avatarUrl: manualAvatar,
       isApprover: editUserIsApprover.value,
       isQaCertifier: editUserIsQaCertifier.value,
       assignedSprints: [...editUserSprints.value]
@@ -568,10 +612,17 @@ function confirmDeleteUser(user) {
 async function executeDeleteUser() {
   if (!userToDelete.value) return
   const deletedName = userToDelete.value.name
+  const id = String(userToDelete.value.id ?? '').trim()
+  if (!id) {
+    isDeleteConfirmOpen.value = false
+    userToDelete.value = null
+    return
+  }
   try {
-    const id = userToDelete.value.id
     await usersStore.deleteUser(id)
-    selectedUserIds.value = selectedUserIds.value.filter((uid) => uid !== id)
+    selectedUserIds.value = selectedUserIds.value.filter(
+      (uid) => String(uid ?? '').trim() !== id
+    )
     isDeleteConfirmOpen.value = false
     userToDelete.value = null
     triggerAlert(
@@ -581,9 +632,10 @@ async function executeDeleteUser() {
     )
   } catch (err) {
     console.error('Error al eliminar usuario:', err)
+    isDeleteConfirmOpen.value = false
     triggerAlert(
       'Error de Eliminación',
-      err.message || 'Error al eliminar el usuario.',
+      err?.message || 'Error al eliminar el usuario.',
       'error'
     )
   }
@@ -886,89 +938,30 @@ function handleDragEnd() {
   dragOverAreaId.value = null
   stopAutoScroll()
 }
+
+// Breadcrumbs unificados: Portafolios / Gestión de Personal / Alta de usuarios
+const breadcrumbItems = computed(() => [
+  { label: 'Portafolios', to: '/dashboard', icon: Layers },
+  { label: 'Gestión de Personal', icon: Users },
+  { label: 'Crear Usuarios y Asignación de Área' }
+])
 </script>
 
 <template>
-  <div class="relative flex min-h-screen w-full flex-col md:flex-row bg-[#0b0d10] text-slate-100 overflow-x-hidden font-sans">
-    <!-- Fondo oscuro (overlay) móvil para sidebar -->
-    <div
-      v-if="isMobileMenuOpen"
-      class="fixed inset-0 z-40 bg-black bg-opacity-50"
-      @click="isMobileMenuOpen = false"
-    ></div>
-
-    <!-- Barra superior móvil (< 768px) -->
-    <header class="mobile-top-bar sticky top-0 z-30 flex h-14 w-full items-center justify-between border-b border-white/10 bg-[#0e1014]/90 px-4 backdrop-blur-md md:hidden">
-      <button
-        type="button"
-        title="Abrir menú"
-        class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white"
-        @click="isMobileMenuOpen = true"
-      >
-        <Menu class="h-5 w-5" />
-      </button>
-
-      <RouterLink to="/" class="flex items-center justify-center">
-        <img
-          :src="epicLogo"
-          alt="EPIC ewallet"
-          class="h-6 w-auto object-contain select-none"
-          draggable="false"
-        />
-      </RouterLink>
-
-      <div class="w-10 h-10 shrink-0" aria-hidden="true" />
-    </header>
-
-    <!-- Sidebar Modular Reutilizable -->
-    <Sidebar
-      active-menu="users"
-      :areas-count="areasStore.areas.length"
-      :is-mobile-open="isMobileMenuOpen"
-      @update:is-mobile-open="isMobileMenuOpen = $event"
-    />
-
-    <!-- Área de Contenido Principal -->
-    <main class="min-w-0 flex-1 overflow-x-hidden w-full max-w-full px-4 py-5 sm:px-6 md:px-8 box-border space-y-6 flex flex-col">
-      <!-- 1. Encabezado y Migas de Pan con Glow Neón Azul EPIC + Botones de Control Demo -->
-      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-white/[0.06] pb-4">
-        <!-- 1. Migas de Pan Estilo Etiquetas Homologadas -->
-        <nav aria-label="Migas de pan" class="flex items-center gap-2 text-xs sm:text-sm font-mono text-slate-300 flex-wrap">
-          <RouterLink
-            to="/dashboard"
-            class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-300 transition-all duration-200 hover:text-white hover:border-[#00E5FF] hover:shadow-[0_0_18px_rgba(0,229,255,0.7)] cursor-pointer"
-          >
-            <Layers class="h-4 w-4 text-slate-400" />
-            <span>Portafolios</span>
-          </RouterLink>
-
-          <span class="text-slate-500 font-mono text-sm px-0.5 select-none">/</span>
-
-          <span class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-300">
-            <Users class="h-4 w-4 text-slate-400" />
-            <span>Gestión de Personal</span>
-          </span>
-
-          <span class="text-slate-500 font-mono text-sm px-0.5 select-none">/</span>
-
-          <span
-            class="inline-flex items-center gap-1.5 rounded-lg border border-[#0090FF]/40 bg-[#0090FF]/10 px-3.5 py-1.5 font-bold text-white shadow-[0_0_15px_rgba(0,144,255,0.25)] transition-all duration-200 hover:border-[#00E5FF] hover:shadow-[0_0_22px_rgba(0,229,255,0.85)] truncate"
-            aria-current="page"
-          >
-            <span class="h-1.5 w-1.5 rounded-full bg-[#0090FF] shadow-[0_0_8px_#0090FF]" />
-            <span>Crear Usuarios y Asignación de Área</span>
-          </span>
-        </nav>
-
-        <!-- Indicador Estático de Seguridad de Entorno -->
-        <EnvironmentSafetyBadge />
-      </div>
+  <MainLayout
+    v-model:mobile-open="isMobileMenuOpen"
+    active-menu="users"
+    :areas-count="areasStore.areas.length"
+    main-class="space-y-6"
+  >
+      <!-- Barra superior de Breadcrumbs unificada -->
+      <AppBreadcrumbBar :items="breadcrumbItems" />
 
       <!-- 2. Formulario Principal: Crear Nuevo Usuario con Acento Verde Neón -->
-      <section class="rounded-2xl border border-white/10 bg-[#0e1217]/95 p-5 sm:p-6 shadow-2xl backdrop-blur-xl">
-        <div class="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+      <section class="rounded-2xl border border-white/[0.07] bg-[#0B0F17]/95 p-5 sm:p-6 shadow-2xl backdrop-blur-xl">
+        <div class="flex items-start justify-between gap-4 border-b border-white/[0.07] pb-4">
           <div class="flex items-center gap-3">
-            <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#BBF900]/40 bg-[#BBF900]/10 text-[#BBF900] shadow-[0_0_16px_rgba(187,249,0,0.25)]">
+            <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#BEF264]/40 bg-[#BEF264]/10 text-[#BEF264] shadow-[0_0_16px_rgba(190,242,100,0.25)]">
               <UserPlus class="h-5 w-5 stroke-[2.2]" />
             </div>
             <div>
@@ -987,7 +980,7 @@ function handleDragEnd() {
             <!-- Nombre y Apellido -->
             <div>
               <label class="mb-1.5 block text-xs font-medium text-slate-300">
-                NOMBRE Y APELLIDO <span class="text-[#BBF900]">*</span>
+                NOMBRE Y APELLIDO <span class="text-[#BEF264]">*</span>
               </label>
               <div class="relative">
                 <Users class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
@@ -995,7 +988,7 @@ function handleDragEnd() {
                   v-model="newUserName"
                   type="text"
                   placeholder="Ej. Camila Morales"
-                  class="w-full rounded-xl border border-white/10 bg-[#07090c] pl-9 pr-3.5 py-2.5 text-xs text-white placeholder-slate-500 transition focus:border-[#BBF900]/70 focus:outline-none focus:ring-1 focus:ring-[#BBF900]/30"
+                  class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F] pl-9 pr-3.5 py-2.5 text-xs text-white placeholder-slate-500 transition focus:border-[#BEF264]/70 focus:outline-none focus:ring-1 focus:ring-[#BEF264]/30"
                 />
               </div>
             </div>
@@ -1003,13 +996,13 @@ function handleDragEnd() {
             <!-- Área Asignada con Chevron estilizado sin bordes sobrantes -->
             <div>
               <label class="mb-1.5 block text-xs font-medium text-slate-300">
-                ÁREA ASIGNADA <span class="text-[#BBF900]">*</span>
+                ÁREA ASIGNADA <span class="text-[#BEF264]">*</span>
               </label>
               <div class="relative">
                 <Layers class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
                 <select
                   v-model="newUserAreaId"
-                  class="w-full rounded-xl border border-white/10 bg-[#07090c] pl-9 pr-9 py-2.5 text-xs text-white appearance-none cursor-pointer transition focus:border-[#BBF900]/70 focus:outline-none focus:ring-1 focus:ring-[#BBF900]/30"
+                  class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F] pl-9 pr-9 py-2.5 text-xs text-white appearance-none cursor-pointer transition focus:border-[#BEF264]/70 focus:outline-none focus:ring-1 focus:ring-[#BEF264]/30"
                 >
                   <option value="" disabled>Selecciona una célula</option>
                   <option
@@ -1027,7 +1020,7 @@ function handleDragEnd() {
             <!-- Rol / Especialidad (100% Manual) -->
             <div>
               <label class="mb-1.5 block text-xs font-medium text-slate-300">
-                ROL / ESPECIALIDAD <span class="text-[#BBF900]">*</span>
+                ROL / ESPECIALIDAD <span class="text-[#BEF264]">*</span>
               </label>
               <div class="relative">
                 <Code class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
@@ -1035,21 +1028,21 @@ function handleDragEnd() {
                   v-model="newUserRole"
                   type="text"
                   placeholder="Ej. Lead Core Engineer"
-                  class="w-full rounded-xl border border-white/10 bg-[#07090c] pl-9 pr-3.5 py-2.5 text-xs text-white placeholder-slate-500 transition focus:border-[#BBF900]/70 focus:outline-none focus:ring-1 focus:ring-[#BBF900]/30"
+                  class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F] pl-9 pr-3.5 py-2.5 text-xs text-white placeholder-slate-500 transition focus:border-[#BEF264]/70 focus:outline-none focus:ring-1 focus:ring-[#BEF264]/30"
                 />
               </div>
             </div>
           </div>
 
           <!-- Selector Desplegable / Ocultable de Opciones de Avatar -->
-          <div class="rounded-xl border border-white/10 bg-[#07090c]/70 transition-all duration-200 overflow-hidden">
+          <div class="rounded-xl border border-white/[0.07] bg-[#070A0F]/70 transition-all duration-200 overflow-hidden">
             <!-- Cabecera con Título, Estado y Botón Flecha Abajo en la Esquina -->
             <div
               class="flex items-center justify-between p-3.5 cursor-pointer select-none transition hover:bg-white/[0.02]"
               @click="isAvatarSectionOpen = !isAvatarSectionOpen"
             >
               <div class="flex items-center gap-2.5 min-w-0">
-                <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-[#BBF900]">
+                <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.03] text-[#BEF264]">
                   <Sparkles class="h-3.5 w-3.5" />
                 </div>
                 <div class="min-w-0">
@@ -1061,8 +1054,8 @@ function handleDragEnd() {
                       class="rounded-md border px-2 py-0.5 text-[10px] font-mono font-medium transition"
                       :class="
                         newUserAvatarUrl
-                          ? 'border-[#BBF900]/40 bg-[#BBF900]/10 text-[#BBF900]'
-                          : 'border-white/10 bg-white/[0.04] text-slate-400'
+                          ? 'border-[#BEF264]/40 bg-[#BEF264]/10 text-[#BEF264]'
+                          : 'border-white/[0.07] bg-white/[0.04] text-slate-400'
                       "
                     >
                       {{ newUserAvatarUrl ? 'Avatar Ilustrado Activo' : 'Sin Avatar (Iniciales por Defecto)' }}
@@ -1078,35 +1071,42 @@ function handleDragEnd() {
               <div class="flex items-center gap-2 shrink-0 ml-3">
                 <button
                   type="button"
-                  class="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-slate-300 transition hover:border-[#BBF900]/50 hover:bg-white/10 hover:text-[#BBF900]"
+                  class="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.04] text-slate-300 transition hover:border-[#BEF264]/50 hover:bg-white/10 hover:text-[#BEF264]"
                   :title="isAvatarSectionOpen ? 'Ocultar Opciones de Avatar' : 'Mostrar Opciones de Avatar'"
                   @click.stop="isAvatarSectionOpen = !isAvatarSectionOpen"
                 >
                   <ChevronDown
                     class="h-4 w-4 transition-transform duration-200"
-                    :class="{ 'rotate-180 text-[#BBF900]': isAvatarSectionOpen }"
+                    :class="{ 'rotate-180 text-[#BEF264]': isAvatarSectionOpen }"
                   />
                 </button>
               </div>
             </div>
 
             <!-- Contenido Desplegable (Catálogo Variado) -->
-            <div v-show="isAvatarSectionOpen" class="p-3.5 pt-0 space-y-3 border-t border-white/[0.06]">
+            <div v-show="isAvatarSectionOpen" class="p-3.5 pt-0 space-y-3 border-t border-white/[0.07]">
               <!-- Barra de Acciones Rápidas -->
               <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5">
                 <span class="text-[11px] text-slate-400">
                   Selecciona cualquier avatar del catálogo o mantén las iniciales.
                 </span>
 
-                <!-- Botones Sin Avatar y Aleatorio -->
+                <!-- Botones Sin Avatar y Subir Imagen Manual -->
                 <div class="flex items-center gap-2">
+                  <input
+                    ref="newAvatarFileInputRef"
+                    type="file"
+                    accept="image/*"
+                    class="hidden"
+                    @change="onUploadNewAvatarFile"
+                  />
                   <button
                     type="button"
                     class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition"
                     :class="
                       newUserAvatarUrl === ''
-                        ? 'border-[#BBF900]/60 bg-[#BBF900]/15 text-[#BBF900] shadow-[0_0_10px_rgba(187,249,0,0.2)]'
-                        : 'border-white/10 bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-white'
+                        ? 'border-[#BEF264]/60 bg-[#BEF264]/15 text-[#BEF264] shadow-[0_0_10px_rgba(190,242,100,0.2)]'
+                        : 'border-white/[0.07] bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-white'
                     "
                     @click="setNoAvatarForNewUser"
                   >
@@ -1116,11 +1116,11 @@ function handleDragEnd() {
 
                   <button
                     type="button"
-                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-xs font-semibold text-slate-300 hover:bg-white/10 hover:text-white transition"
-                    @click="randomizeNewUserAvatar"
+                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.04] px-2.5 py-1 text-xs font-semibold text-slate-300 hover:bg-white/10 hover:text-white transition"
+                    @click="newAvatarFileInputRef?.click()"
                   >
-                    <Dices class="h-3.5 w-3.5 text-amber-400" />
-                    <span>🎲 Aleatorio</span>
+                    <Upload class="h-3.5 w-3.5 text-[#22D3EE]" />
+                    <span>Cargar imagen</span>
                   </button>
                 </div>
               </div>
@@ -1128,8 +1128,8 @@ function handleDragEnd() {
               <!-- Fila de Avatar Actual + Todos los Presets en Miniatura -->
               <div class="flex items-center gap-3 overflow-x-auto pb-1 pt-1">
                 <!-- Preview actual -->
-                <div class="flex items-center gap-2.5 shrink-0 pr-3 border-r border-white/10">
-                  <div class="relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border-2 border-[#BBF900] bg-slate-800 shadow-[0_0_12px_rgba(187,249,0,0.35)]">
+                <div class="flex items-center gap-2.5 shrink-0 pr-3 border-r border-white/[0.07]">
+                  <div class="relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border-2 border-[#BEF264] bg-slate-800 shadow-[0_0_12px_rgba(190,242,100,0.35)]">
                     <span class="font-bold text-xs text-white select-none">
                       {{ computeUserInitials(newUserName || 'Usuario') }}
                     </span>
@@ -1156,7 +1156,7 @@ function handleDragEnd() {
                     class="relative h-9 w-9 shrink-0 cursor-pointer overflow-hidden rounded-full border-2 transition-all hover:scale-110"
                     :class="
                       newUserAvatarUrl === preset.url
-                        ? 'border-[#BBF900] ring-2 ring-[#BBF900]/40 scale-105 shadow-[0_0_12px_rgba(187,249,0,0.3)]'
+                        ? 'border-[#BEF264] ring-2 ring-[#BEF264]/40 scale-105 shadow-[0_0_12px_rgba(190,242,100,0.3)]'
                         : 'border-white/15 opacity-70 hover:opacity-100 hover:border-white/40'
                     "
                     @click="newUserAvatarUrl = preset.url"
@@ -1169,7 +1169,7 @@ function handleDragEnd() {
           </div>
 
           <!-- Fila de Permisos Clave y Botón de Creación -->
-          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pt-3 border-t border-white/[0.06]">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pt-3 border-t border-white/[0.07]">
             <!-- Toggles de Permisos -->
             <div class="flex flex-wrap items-center gap-3">
               <span class="text-xs font-bold text-slate-400 uppercase tracking-wider">
@@ -1183,7 +1183,7 @@ function handleDragEnd() {
                 :class="
                   newUserIsApprover
                     ? 'border-amber-500/50 bg-amber-500/15 text-amber-300 shadow-[0_0_12px_rgba(245,158,11,0.25)]'
-                    : 'border-white/10 bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-slate-200'
+                    : 'border-white/[0.07] bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-slate-200'
                 "
                 @click="newUserIsApprover = !newUserIsApprover"
               >
@@ -1205,7 +1205,7 @@ function handleDragEnd() {
                 :class="
                   newUserIsQaCertifier
                     ? 'border-blue-500/50 bg-blue-500/15 text-blue-300 shadow-[0_0_12px_rgba(59,130,246,0.25)]'
-                    : 'border-white/10 bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-slate-200'
+                    : 'border-white/[0.07] bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-slate-200'
                 "
                 @click="newUserIsQaCertifier = !newUserIsQaCertifier"
               >
@@ -1221,11 +1221,11 @@ function handleDragEnd() {
               </button>
             </div>
 
-            <!-- Botón Submit en el Verde del Sistema (#BBF900) -->
+            <!-- Botón Submit en el Verde del Sistema (#BEF264) -->
             <button
               type="submit"
               :disabled="isCreatingUser"
-              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#BBF900] px-6 py-2.5 text-xs font-bold text-black uppercase tracking-wider shadow-[0_0_20px_rgba(187,249,0,0.35)] transition-all hover:bg-[#a6df00] active:scale-95 disabled:opacity-50"
+              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#BEF264] px-6 py-2.5 text-xs font-bold text-black uppercase tracking-wider shadow-[0_0_20px_rgba(190,242,100,0.35)] transition-all hover:bg-[#a6df00] active:scale-95 disabled:opacity-50"
             >
               <UserPlus class="h-4 w-4 stroke-[2.4]" />
               <span>{{ isCreatingUser ? 'Asignando...' : '+ Crear y Asignar Usuario' }}</span>
@@ -1237,12 +1237,12 @@ function handleDragEnd() {
       <!-- 3. Tira de Métricas Clave (4 KPIs Superiores) -->
       <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <!-- Total Usuarios -->
-        <article class="rounded-2xl border border-white/10 bg-[#0e1217]/80 p-4 backdrop-blur-md">
+        <article class="rounded-2xl border border-white/[0.07] bg-[#0B0F17]/80 p-4 backdrop-blur-md">
           <div class="flex items-center justify-between">
             <span class="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
               TOTAL USUARIOS
             </span>
-            <div class="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-slate-300">
+            <div class="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.03] text-slate-300">
               <Users class="h-4 w-4" />
             </div>
           </div>
@@ -1255,7 +1255,7 @@ function handleDragEnd() {
         </article>
 
         <!-- Aprobadores -->
-        <article class="rounded-2xl border border-amber-500/20 bg-[#0e1217]/80 p-4 backdrop-blur-md shadow-[0_0_16px_rgba(245,158,11,0.06)]">
+        <article class="rounded-2xl border border-amber-500/20 bg-[#0B0F17]/80 p-4 backdrop-blur-md shadow-[0_0_16px_rgba(245,158,11,0.06)]">
           <div class="flex items-center justify-between">
             <span class="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
               APROBADORES
@@ -1273,7 +1273,7 @@ function handleDragEnd() {
         </article>
 
         <!-- Certificadores -->
-        <article class="rounded-2xl border border-blue-500/20 bg-[#0e1217]/80 p-4 backdrop-blur-md shadow-[0_0_16px_rgba(59,130,246,0.06)]">
+        <article class="rounded-2xl border border-blue-500/20 bg-[#0B0F17]/80 p-4 backdrop-blur-md shadow-[0_0_16px_rgba(59,130,246,0.06)]">
           <div class="flex items-center justify-between">
             <span class="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
               CERTIFICADORES
@@ -1291,12 +1291,12 @@ function handleDragEnd() {
         </article>
 
         <!-- Áreas Activas -->
-        <article class="rounded-2xl border border-[#0090FF]/25 bg-[#0e1217]/80 p-4 backdrop-blur-md shadow-[0_0_16px_rgba(0,144,255,0.08)]">
+        <article class="rounded-2xl border border-[#22D3EE]/25 bg-[#0B0F17]/80 p-4 backdrop-blur-md shadow-[0_0_16px_rgba(34,211,238,0.08)]">
           <div class="flex items-center justify-between">
             <span class="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
               ÁREAS ACTIVAS
             </span>
-            <div class="flex h-8 w-8 items-center justify-center rounded-lg border border-[#0090FF]/30 bg-[#0090FF]/10 text-[#0090FF]">
+            <div class="flex h-8 w-8 items-center justify-center rounded-lg border border-[#22D3EE]/30 bg-[#22D3EE]/10 text-[#22D3EE]">
               <Shapes class="h-4 w-4" />
             </div>
           </div>
@@ -1311,15 +1311,15 @@ function handleDragEnd() {
 
       <!-- 4. Barra de Filtros por Área y Buscador Predictivo (Azul EPIC) -->
       <section class="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-        <!-- Pestañas de filtrado rápido con el Verde del Sistema (#BBF900) -->
+        <!-- Pestañas de filtrado rápido con el Verde del Sistema (#BEF264) -->
         <div class="flex flex-wrap items-center gap-1.5 overflow-x-auto pb-1">
           <button
             type="button"
             class="cursor-pointer rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all duration-150"
             :class="
               selectedAreaFilter === 'all'
-                ? 'bg-[#BBF900] text-black font-bold shadow-[0_0_16px_rgba(187,249,0,0.35)]'
-                : 'border border-white/10 bg-white/[0.03] text-slate-400 hover:bg-white/[0.06] hover:text-white'
+                ? 'bg-[#BEF264] text-black font-bold shadow-[0_0_16px_rgba(190,242,100,0.35)]'
+                : 'border border-white/[0.07] bg-white/[0.03] text-slate-400 hover:bg-white/[0.06] hover:text-white'
             "
             @click="selectedAreaFilter = 'all'"
           >
@@ -1333,13 +1333,13 @@ function handleDragEnd() {
             class="cursor-pointer rounded-xl px-3 py-1.5 text-xs font-semibold transition-all duration-150"
             :class="
               selectedAreaFilter === area?.id
-                ? 'bg-[#BBF900] text-black font-bold shadow-[0_0_16px_rgba(187,249,0,0.35)]'
-                : 'border border-white/10 bg-white/[0.03] text-slate-400 hover:bg-white/[0.06] hover:text-white'
+                ? 'bg-[#BEF264] text-black font-bold shadow-[0_0_16px_rgba(190,242,100,0.35)]'
+                : 'border border-white/[0.07] bg-white/[0.03] text-slate-400 hover:bg-white/[0.06] hover:text-white'
             "
             @click="selectedAreaFilter = area?.id"
           >
             {{ area?.name }}
-            ({{ (users || []).filter((u) => u?.areaId === area?.id || (area?.id === 'area-general' && (!u?.areaId || u?.areaId === 'area-general'))).length }})
+            ({{ getAreaTabCount(area) }})
           </button>
         </div>
 
@@ -1350,7 +1350,7 @@ function handleDragEnd() {
             v-model="searchQuery"
             type="text"
             placeholder="Filtrar por nombre o cargo..."
-            class="w-full rounded-xl border border-white/10 bg-[#07090c] pl-8.5 pr-3 py-2 text-xs text-white placeholder-slate-500 transition focus:border-[#BBF900]/70 focus:outline-none focus:ring-1 focus:ring-[#BBF900]/30"
+            class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F] pl-8.5 pr-3 py-2 text-xs text-white placeholder-slate-500 transition focus:border-[#BEF264]/70 focus:outline-none focus:ring-1 focus:ring-[#BEF264]/30"
           />
         </div>
       </section>
@@ -1366,7 +1366,7 @@ function handleDragEnd() {
       >
         <div
           v-if="selectedUserIds.length > 0"
-          class="sticky top-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/40 bg-[#0e1217]/95 px-4 py-3 shadow-[0_0_25px_rgba(244,63,94,0.2)] backdrop-blur-xl"
+          class="sticky top-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/40 bg-[#0B0F17]/95 px-4 py-3 shadow-[0_0_25px_rgba(244,63,94,0.2)] backdrop-blur-xl"
         >
           <div class="flex items-center gap-3">
             <div class="flex h-8 w-8 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/15 text-rose-400">
@@ -1385,7 +1385,7 @@ function handleDragEnd() {
           <div class="flex items-center gap-2">
             <button
               type="button"
-              class="cursor-pointer rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/10 hover:text-white transition"
+              class="cursor-pointer rounded-xl border border-white/[0.07] bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/10 hover:text-white transition"
               @click="selectedUserIds = []"
             >
               Deseleccionar todos
@@ -1407,7 +1407,7 @@ function handleDragEnd() {
         <!-- Mensaje cuando la búsqueda no arroja ningún resultado -->
         <div
           v-if="searchQuery.trim() && groupedUsersByArea.length === 0"
-          class="rounded-2xl border border-white/5 bg-[#0e1217]/60 p-10 text-center backdrop-blur-md"
+          class="rounded-2xl border border-white/5 bg-[#0B0F17]/60 p-10 text-center backdrop-blur-md"
         >
           <Search class="mx-auto h-8 w-8 text-slate-500 mb-2 opacity-50" />
           <p class="text-sm font-bold text-white">No se encontraron usuarios</p>
@@ -1429,23 +1429,23 @@ function handleDragEnd() {
               class="h-2 w-full rounded-full transition-all duration-200"
               :class="
                 dropInsertIndex === 0
-                  ? 'bg-[#BBF900] shadow-[0_0_20px_#BBF900] scale-y-125'
-                  : 'bg-white/10 border border-dashed border-[#BBF900]/40'
+                  ? 'bg-[#BEF264] shadow-[0_0_20px_#BEF264] scale-y-125'
+                  : 'bg-white/10 border border-dashed border-[#BEF264]/40'
               "
             />
           </div>
 
           <div
-            class="rounded-2xl border border-white/10 bg-[#0e1217]/70 p-4 sm:p-5 backdrop-blur-md transition-all duration-200"
+            class="rounded-2xl border border-white/[0.07] bg-[#0B0F17]/70 p-4 sm:p-5 backdrop-blur-md transition-all duration-200"
             :class="{
-              'ring-2 ring-[#0090FF]/60 bg-[#0e1217]/90 shadow-[0_0_24px_rgba(0,144,255,0.18)]': dragOverAreaId === group?.area?.id && !draggedSquadId,
+              'ring-2 ring-[#22D3EE]/60 bg-[#0B0F17]/90 shadow-[0_0_24px_rgba(34,211,238,0.18)]': dragOverAreaId === group?.area?.id && !draggedSquadId,
               'opacity-40 scale-98': draggedSquadId === group?.area?.id
             }"
             @dragover="handleDragOver($event, group?.area?.id)"
             @drop="handleDropArea($event, group?.area?.id)"
           >
             <!-- Encabezado de la Célula -->
-            <div class="flex items-center justify-between border-b border-white/[0.06] pb-3 mb-4">
+            <div class="flex items-center justify-between border-b border-white/[0.07] pb-3 mb-4">
               <div class="flex items-center gap-2.5">
                 <!-- Botón de Drag & Drop para la Célula / Squad -->
                 <div
@@ -1476,7 +1476,7 @@ function handleDragEnd() {
                   {{ group?.area?.name }}
                 </h3>
 
-                <span class="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-400">
+                <span class="rounded-full border border-white/[0.07] bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-400">
                   {{ group?.totalCount || 0 }} {{ (group?.totalCount || 0) === 1 ? 'miembro' : 'miembros' }}
                 </span>
               </div>
@@ -1501,7 +1501,7 @@ function handleDragEnd() {
             <!-- Si el área no tiene miembros registrados o que coincidan con la búsqueda -->
             <div
               v-if="(group?.users || []).length === 0"
-              class="py-8 px-4 text-center text-xs border border-dashed border-white/10 rounded-xl bg-white/[0.01] flex flex-col items-center justify-center gap-1.5"
+              class="py-8 px-4 text-center text-xs border border-dashed border-white/[0.07] rounded-xl bg-white/[0.01] flex flex-col items-center justify-center gap-1.5"
             >
               <template v-if="searchQuery.trim()">
                 <span class="text-slate-400 font-medium">No se encontraron miembros coincidentes con «{{ searchQuery }}»</span>
@@ -1523,7 +1523,7 @@ function handleDragEnd() {
                 v-for="user in (group?.users || [])"
                 :key="user?.id"
                 draggable="true"
-                class="group relative rounded-xl border border-white/10 bg-[#07090c]/80 p-3.5 transition-all duration-200 hover:border-white/25 hover:shadow-lg hover:shadow-black/40"
+                class="group relative rounded-xl border border-white/[0.07] bg-[#070A0F]/80 p-3.5 transition-all duration-200 hover:border-white/25 hover:shadow-lg hover:shadow-black/40"
                 :class="{
                   'opacity-40 scale-95': draggedUserId === user?.id,
                   'border-rose-500/50 bg-rose-500/[0.04] ring-1 ring-rose-500/30 shadow-[0_0_15px_rgba(244,63,94,0.15)]': (selectedUserIds || []).includes(user?.id)
@@ -1533,31 +1533,20 @@ function handleDragEnd() {
                 @drop="handleDropCard($event, user, group?.area?.id)"
                 @dragend="handleDragEnd"
               >
-                <!-- Fila Superior: Avatar + Info + Acciones -->
-                <div class="flex items-start gap-3">
-                  <!-- Avatar DiceBear con Fallback Robusto a Iniciales -->
-                  <div class="relative h-11 w-11 shrink-0 overflow-hidden rounded-full border border-white/15 bg-slate-800 shadow-md flex items-center justify-center">
-                    <span class="font-bold text-xs text-slate-300 select-none">
-                      {{ user?.initials || computeUserInitials(user?.name) }}
+                <!-- Cabecera de Tarjeta: Círculo Limpio de Iniciales (o Avatar Manual) + Controles de Acción -->
+                <div class="flex items-center justify-between gap-2">
+                  <div class="relative h-10 w-10 shrink-0 overflow-hidden rounded-full border border-white/15 bg-slate-800/90 shadow-sm flex items-center justify-center">
+                    <span class="font-bold font-mono text-xs text-slate-200 tracking-tight select-none">
+                      {{ computeUserInitials(user?.name) }}
                     </span>
                     <img
-                      v-if="user?.avatarUrl"
-                      :src="user.avatarUrl"
+                      v-if="String(user?.avatar || user?.avatarUrl || '').trim()"
+                      :src="user.avatar || user.avatarUrl"
                       :alt="user?.name || 'Usuario'"
                       class="absolute inset-0 h-full w-full object-cover"
                       loading="lazy"
                       @error="$event.target.style.display = 'none'"
                     />
-                  </div>
-
-                  <!-- Nombre y Rol -->
-                  <div class="min-w-0 flex-1">
-                    <p class="truncate text-xs font-bold text-white group-hover:text-[#BBF900] transition-colors">
-                      {{ user?.name }}
-                    </p>
-                    <p class="truncate text-[11px] text-slate-400 mt-0.5">
-                      {{ user?.role }}
-                    </p>
                   </div>
 
                   <!-- Botones de Acción (Checkbox de Selección / Editar / Borrar / Grip Handle) -->
@@ -1572,7 +1561,7 @@ function handleDragEnd() {
                         type="checkbox"
                         :checked="(selectedUserIds || []).includes(user?.id)"
                         @change="toggleSelectUser(user?.id)"
-                        class="h-3.5 w-3.5 rounded border-white/30 bg-[#07090c] text-rose-500 accent-rose-500 focus:ring-0 cursor-pointer transition"
+                        class="h-3.5 w-3.5 rounded border-white/30 bg-[#070A0F] text-rose-500 accent-rose-500 focus:ring-0 cursor-pointer transition"
                       />
                     </label>
 
@@ -1603,18 +1592,41 @@ function handleDragEnd() {
                   </div>
                 </div>
 
-                <!-- Fila Intermedia: Etiqueta Fija de Área Asignada (Solo Lectura) -->
-                <div class="mt-3 flex items-center gap-1.5">
+                <!-- Identidad Completa a Ancho Total (sin compresión por íconos) -->
+                <div class="mt-2.5 min-w-0 w-full">
+                  <p
+                    class="text-sm font-bold text-white leading-snug break-words group-hover:text-[#BEF264] transition-colors"
+                    :title="user?.name"
+                  >
+                    {{ user?.name }}
+                  </p>
+                  <p
+                    class="text-xs text-slate-400 mt-0.5 leading-snug break-words"
+                    :title="user?.role"
+                  >
+                    {{ user?.role }}
+                  </p>
+                </div>
+
+                <!-- Fila Intermedia: Etiqueta Fija de Área Asignada + Sprints Vinculados -->
+                <div class="mt-3 flex flex-wrap items-center gap-1.5">
                   <span class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
                     ÁREA:
                   </span>
-                  <span class="truncate rounded-md border border-white/10 bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-300">
+                  <span class="truncate rounded-md border border-white/[0.07] bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-300">
                     {{ group?.area?.name }}
+                  </span>
+                  <span
+                    v-if="getActiveAssignedSprints(user).length > 0"
+                    class="rounded-md border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#22D3EE]"
+                    :title="getActiveAssignedSprints(user).join(' · ')"
+                  >
+                    {{ getActiveAssignedSprints(user).length }} {{ getActiveAssignedSprints(user).length === 1 ? 'Sprint' : 'Sprints' }}
                   </span>
                 </div>
 
                 <!-- Fila Inferior: Badges de Permisos Clave -->
-                <div class="mt-3 flex items-center gap-2 pt-2.5 border-t border-white/[0.06]">
+                <div class="mt-3 flex items-center gap-2 pt-2.5 border-t border-white/[0.07]">
                   <!-- Insignia Aprobador -->
                   <span
                     class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold tracking-wide"
@@ -1657,8 +1669,8 @@ function handleDragEnd() {
               class="h-2 w-full rounded-full transition-all duration-200"
               :class="
                 dropInsertIndex === groupIndex + 1
-                  ? 'bg-[#BBF900] shadow-[0_0_20px_#BBF900] scale-y-125'
-                  : 'bg-white/10 border border-dashed border-[#BBF900]/40'
+                  ? 'bg-[#BEF264] shadow-[0_0_20px_#BEF264] scale-y-125'
+                  : 'bg-white/10 border border-dashed border-[#BEF264]/40'
               "
             />
           </div>
@@ -1669,10 +1681,10 @@ function handleDragEnd() {
       <div class="mt-auto p-4 text-center text-xs text-white opacity-90">
         Epic Technology Developers, C.A v 1.0.0
       </div>
-    </main>
+    <template #overlays>
 
     <!-- ====================================================================
-         MODAL 2: EDITAR USUARIO (Acento Azul EPIC #0090FF)
+         MODAL 2: EDITAR USUARIO (Acento Azul EPIC #22D3EE)
          ==================================================================== -->
     <Teleport to="body">
       <Transition
@@ -1688,11 +1700,11 @@ function handleDragEnd() {
           class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md overflow-y-auto"
           @mousedown.self="closeEditUserModal"
         >
-          <div class="relative w-full max-w-lg rounded-2xl border border-white/10 bg-[#0e1217]/95 p-5 sm:p-6 shadow-2xl backdrop-blur-xl">
+          <div class="relative w-full max-w-lg rounded-2xl border border-white/[0.07] bg-[#0B0F17]/95 p-5 sm:p-6 shadow-2xl backdrop-blur-xl">
             <!-- Cabecera -->
-            <div class="flex items-center justify-between border-b border-white/10 pb-3">
+            <div class="flex items-center justify-between border-b border-white/[0.07] pb-3">
               <div class="flex items-center gap-2.5">
-                <div class="flex h-9 w-9 items-center justify-center rounded-xl border border-[#BBF900]/40 bg-[#BBF900]/10 text-[#BBF900] shadow-[0_0_12px_rgba(187,249,0,0.25)]">
+                <div class="flex h-9 w-9 items-center justify-center rounded-xl border border-[#BEF264]/40 bg-[#BEF264]/10 text-[#BEF264] shadow-[0_0_12px_rgba(190,242,100,0.25)]">
                   <Pencil class="h-4.5 w-4.5" />
                 </div>
                 <div>
@@ -1721,7 +1733,7 @@ function handleDragEnd() {
                 <input
                   v-model="editUserName"
                   type="text"
-                  class="w-full rounded-xl border border-white/10 bg-[#07090c] px-3.5 py-2 text-xs text-white focus:border-[#BBF900]/70 focus:outline-none focus:ring-1 focus:ring-[#BBF900]/30"
+                  class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F] px-3.5 py-2 text-xs text-white focus:border-[#BEF264]/70 focus:outline-none focus:ring-1 focus:ring-[#BEF264]/30"
                 />
               </div>
 
@@ -1730,7 +1742,7 @@ function handleDragEnd() {
                   <label class="mb-1 block text-xs font-medium text-slate-300">Área Asignada</label>
                   <select
                     v-model="editUserAreaId"
-                    class="w-full rounded-xl border border-white/10 bg-[#07090c] px-3 py-2 text-xs text-white focus:border-[#BBF900]/70 focus:outline-none focus:ring-1 focus:ring-[#BBF900]/30 cursor-pointer"
+                    class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F] px-3 py-2 text-xs text-white focus:border-[#BEF264]/70 focus:outline-none focus:ring-1 focus:ring-[#BEF264]/30 cursor-pointer"
                   >
                     <option
                       v-for="area in (availableAreas || [])"
@@ -1747,23 +1759,30 @@ function handleDragEnd() {
                   <input
                     v-model="editUserRole"
                     type="text"
-                    class="w-full rounded-xl border border-white/10 bg-[#07090c] px-3.5 py-2 text-xs text-white focus:border-[#BBF900]/70 focus:outline-none focus:ring-1 focus:ring-[#BBF900]/30"
+                    class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F] px-3.5 py-2 text-xs text-white focus:border-[#BEF264]/70 focus:outline-none focus:ring-1 focus:ring-[#BEF264]/30"
                   />
                 </div>
               </div>
 
-              <!-- Selector de Avatar en Edición -->
-              <div class="rounded-xl border border-white/10 bg-[#07090c]/80 p-3 space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <label class="text-xs font-medium text-slate-300">Avatar del Usuario</label>
+              <!-- Selector de Avatar Manual en Edición (Cargar imagen, URL o Catálogo) -->
+              <div class="rounded-xl border border-white/[0.07] bg-[#070A0F]/80 p-3 space-y-2.5">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <label class="text-xs font-medium text-slate-300">Avatar del Usuario (Edición Manual)</label>
                   <div class="flex items-center gap-2">
+                    <input
+                      ref="editAvatarFileInputRef"
+                      type="file"
+                      accept="image/*"
+                      class="hidden"
+                      @change="onUploadEditAvatarFile"
+                    />
                     <button
                       type="button"
                       class="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition"
                       :class="
                         editUserAvatarUrl === ''
-                          ? 'border-[#BBF900]/60 bg-[#BBF900]/15 text-[#BBF900]'
-                          : 'border-white/10 bg-white/[0.02] text-slate-400 hover:text-white'
+                          ? 'border-[#BEF264]/60 bg-[#BEF264]/15 text-[#BEF264]'
+                          : 'border-white/[0.07] bg-white/[0.02] text-slate-400 hover:text-white'
                       "
                       @click="removeEditUserAvatar"
                     >
@@ -1772,19 +1791,26 @@ function handleDragEnd() {
                     </button>
                     <button
                       type="button"
-                      class="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[11px] font-semibold text-slate-300 hover:bg-white/10 hover:text-white transition"
-                      @click="randomizeEditUserAvatar"
+                      class="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/[0.07] bg-white/[0.03] px-2 py-0.5 text-[11px] font-semibold text-slate-300 hover:bg-white/10 hover:text-white transition"
+                      @click="editAvatarFileInputRef?.click()"
                     >
-                      <Dices class="h-3 w-3 text-amber-400" />
-                      <span>🎲 Aleatorio</span>
+                      <Upload class="h-3 w-3 text-[#22D3EE]" />
+                      <span>Cargar imagen</span>
                     </button>
                   </div>
                 </div>
 
+                <input
+                  v-model="editUserAvatarUrl"
+                  type="text"
+                  placeholder="Opcional: pega una URL de imagen o usa «Cargar imagen»..."
+                  class="w-full rounded-lg border border-white/[0.07] bg-[#0B0F17] px-2.5 py-1.5 text-[11px] font-mono text-slate-200 placeholder-slate-500 focus:border-[#22D3EE]/60 focus:outline-none"
+                />
+
                 <div class="flex items-center gap-3 overflow-x-auto pb-1 pt-0.5">
                   <!-- Preview actual de edición -->
-                  <div class="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-[#BBF900] bg-slate-800 shadow-[0_0_10px_rgba(187,249,0,0.3)]">
-                    <span class="font-bold text-xs text-white select-none">
+                  <div class="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-white/20 bg-slate-800/90">
+                    <span class="font-bold font-mono text-xs text-slate-200 select-none">
                       {{ computeUserInitials(editUserName || editingUser?.name || 'U') }}
                     </span>
                     <img
@@ -1792,10 +1818,11 @@ function handleDragEnd() {
                       :src="editUserAvatarUrl"
                       alt="Avatar"
                       class="absolute inset-0 h-full w-full object-cover"
+                      @error="$event.target.style.display = 'none'"
                     />
                   </div>
 
-                  <!-- Presets -->
+                  <!-- Presets opcionales para selección manual -->
                   <div class="flex items-center gap-1.5 min-w-0">
                     <button
                       v-for="preset in AVATAR_PRESETS"
@@ -1805,7 +1832,7 @@ function handleDragEnd() {
                       class="relative h-8 w-8 shrink-0 cursor-pointer overflow-hidden rounded-full border transition-all hover:scale-110"
                       :class="
                         editUserAvatarUrl === preset.url
-                          ? 'border-[#BBF900] ring-2 ring-[#BBF900]/40 scale-105'
+                          ? 'border-[#BEF264] ring-2 ring-[#BEF264]/40 scale-105'
                           : 'border-white/15 opacity-60 hover:opacity-100 hover:border-white/40'
                       "
                       @click="editUserAvatarUrl = preset.url"
@@ -1817,7 +1844,7 @@ function handleDragEnd() {
               </div>
 
               <!-- Sprints Asignados en Edición (Dropdown Oficial con Fondo Negro Puro #000000 y Letras Blancas #FFFFFF) -->
-              <div class="rounded-xl border border-white/10 bg-[#07090c]/80 p-3.5 space-y-3">
+              <div class="rounded-xl border border-white/[0.07] bg-[#070A0F]/80 p-3.5 space-y-3">
                 <div class="flex items-center justify-between gap-2 flex-wrap">
                   <label class="block text-xs font-semibold uppercase tracking-wider text-slate-300">
                     SPRINT ASIGNADO / EQUIPO ACTIVO
@@ -1829,7 +1856,7 @@ function handleDragEnd() {
                   <select
                     :value="''"
                     @change="onSelectEditUserSprint($event)"
-                    class="w-full rounded-xl border border-white/10 bg-black text-white px-3.5 py-2.5 text-xs appearance-none transition pr-9 cursor-pointer focus:border-[#00E5FF]/70 focus:outline-none focus:ring-1 focus:ring-[#00E5FF]/30"
+                    class="w-full rounded-xl border border-white/[0.07] bg-black text-white px-3.5 py-2.5 text-xs appearance-none transition pr-9 cursor-pointer focus:border-[#22D3EE]/70 focus:outline-none focus:ring-1 focus:ring-[#22D3EE]/30"
                     style="background-color: #000000 !important; color: #ffffff !important; -webkit-text-fill-color: #ffffff !important;"
                   >
                     <option
@@ -1862,14 +1889,14 @@ function handleDragEnd() {
                     <span
                       v-for="sp in (editUserSprints || [])"
                       :key="'edit-badge-' + sp"
-                      class="inline-flex items-center gap-1.5 rounded-lg border border-[#00E5FF]/50 bg-[#00E5FF]/10 px-2.5 py-1 text-xs font-semibold text-[#00E5FF] shadow-[0_0_10px_rgba(0,229,255,0.15)]"
+                      class="inline-flex items-center gap-1.5 rounded-lg border border-[#22D3EE]/50 bg-[#22D3EE]/10 px-2.5 py-1 text-xs font-semibold text-[#22D3EE] shadow-[0_0_10px_rgba(34,211,238,0.15)]"
                     >
-                      <span class="h-1.5 w-1.5 rounded-full bg-[#00E5FF]" />
+                      <span class="h-1.5 w-1.5 rounded-full bg-[#22D3EE]" />
                       <span>{{ sp }}</span>
                       <button
                         type="button"
                         title="Retirar del sprint"
-                        class="ml-0.5 rounded p-0.5 hover:bg-[#00E5FF]/20 text-[#00E5FF] hover:text-white transition cursor-pointer"
+                        class="ml-0.5 rounded p-0.5 hover:bg-[#22D3EE]/20 text-[#22D3EE] hover:text-white transition cursor-pointer"
                         @click="removeEditUserSprint(sp)"
                       >
                         <X class="h-3 w-3" />
@@ -1890,7 +1917,7 @@ function handleDragEnd() {
                   :class="
                     editUserIsApprover
                       ? 'border-amber-500/50 bg-amber-500/15 text-amber-300 shadow-[0_0_12px_rgba(245,158,11,0.25)]'
-                      : 'border-white/10 bg-white/[0.02] text-slate-400'
+                      : 'border-white/[0.07] bg-white/[0.02] text-slate-400'
                   "
                   @click="editUserIsApprover = !editUserIsApprover"
                 >
@@ -1904,7 +1931,7 @@ function handleDragEnd() {
                   :class="
                     editUserIsQaCertifier
                       ? 'border-blue-500/50 bg-blue-500/15 text-blue-300 shadow-[0_0_12px_rgba(59,130,246,0.25)]'
-                      : 'border-white/10 bg-white/[0.02] text-slate-400'
+                      : 'border-white/[0.07] bg-white/[0.02] text-slate-400'
                   "
                   @click="editUserIsQaCertifier = !editUserIsQaCertifier"
                 >
@@ -1914,10 +1941,10 @@ function handleDragEnd() {
               </div>
 
               <!-- Botones Modal con Glow Azul -->
-              <div class="mt-5 flex items-center justify-end gap-2.5 pt-3 border-t border-white/10">
+              <div class="mt-5 flex items-center justify-end gap-2.5 pt-3 border-t border-white/[0.07]">
                 <button
                   type="button"
-                  class="rounded-xl border border-white/10 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/5"
+                  class="rounded-xl border border-white/[0.07] px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/5"
                   @click="closeEditUserModal"
                 >
                   Cancelar
@@ -1925,7 +1952,7 @@ function handleDragEnd() {
                 <button
                   type="submit"
                   :disabled="isSavingUserEdit"
-                  class="rounded-xl bg-[#BBF900] px-5 py-2 text-xs font-bold text-black transition hover:bg-[#a6df00] shadow-[0_0_16px_rgba(187,249,0,0.3)] disabled:opacity-50"
+                  class="rounded-xl bg-[#BEF264] px-5 py-2 text-xs font-bold text-black transition hover:bg-[#a6df00] shadow-[0_0_16px_rgba(190,242,100,0.3)] disabled:opacity-50"
                 >
                   {{ isSavingUserEdit ? 'Guardando...' : 'Guardar Cambios' }}
                 </button>
@@ -1953,7 +1980,7 @@ function handleDragEnd() {
           class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
           @mousedown.self="isDeleteConfirmOpen = false"
         >
-          <div class="relative w-full max-w-md rounded-2xl border border-rose-500/30 bg-[#0e1217] p-5 sm:p-6 shadow-2xl backdrop-blur-xl">
+          <div class="relative w-full max-w-md rounded-2xl border border-rose-500/30 bg-[#0B0F17] p-5 sm:p-6 shadow-2xl backdrop-blur-xl">
             <div class="flex items-start gap-3">
               <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-400">
                 <Trash2 class="h-5 w-5" />
@@ -1970,10 +1997,10 @@ function handleDragEnd() {
               </div>
             </div>
 
-            <div class="mt-5 flex items-center justify-end gap-2.5 pt-3 border-t border-white/10">
+            <div class="mt-5 flex items-center justify-end gap-2.5 pt-3 border-t border-white/[0.07]">
               <button
                 type="button"
-                class="rounded-xl border border-white/10 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/5"
+                class="rounded-xl border border-white/[0.07] px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/5"
                 @click="isDeleteConfirmOpen = false"
               >
                 Cancelar
@@ -2008,7 +2035,7 @@ function handleDragEnd() {
           class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
           @mousedown.self="isBulkDeleteConfirmOpen = false"
         >
-          <div class="relative w-full max-w-md rounded-2xl border border-rose-500/30 bg-[#0e1217] p-5 sm:p-6 shadow-2xl backdrop-blur-xl">
+          <div class="relative w-full max-w-md rounded-2xl border border-rose-500/30 bg-[#0B0F17] p-5 sm:p-6 shadow-2xl backdrop-blur-xl">
             <div class="flex items-start gap-3">
               <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-400">
                 <Trash2 class="h-5 w-5" />
@@ -2025,11 +2052,11 @@ function handleDragEnd() {
               </div>
             </div>
 
-            <div class="mt-5 flex items-center justify-end gap-2.5 pt-3 border-t border-white/10">
+            <div class="mt-5 flex items-center justify-end gap-2.5 pt-3 border-t border-white/[0.07]">
               <button
                 type="button"
                 :disabled="isDeletingUsers"
-                class="rounded-xl border border-white/10 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/5 disabled:opacity-50"
+                class="rounded-xl border border-white/[0.07] px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/5 disabled:opacity-50"
                 @click="isBulkDeleteConfirmOpen = false"
               >
                 Cancelar
@@ -2057,5 +2084,6 @@ function handleDragEnd() {
       :message="alertModalState.message"
       :type="alertModalState.type"
     />
-  </div>
+    </template>
+  </MainLayout>
 </template>

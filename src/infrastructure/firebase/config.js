@@ -8,6 +8,8 @@
  * ============================================================================
  */
 
+import { getApps, getApp } from 'firebase/app'
+import { getFirestore } from 'firebase/firestore'
 import {
   app,
   analytics,
@@ -23,6 +25,27 @@ export const firebaseConfig = canonicalConfig
 export const firebaseApp = app
 export const db = firestoreDb
 export const auth = firebaseAuth
+
+/**
+ * Resuelve de forma segura la instancia activa de `FirebaseFirestore` o devuelve `null`
+ * cuando el entorno actual opera sin credenciales remotas configuradas, evitando pasar
+ * `null` o `undefined` a `collection(db, ...)` / `doc(db, ...)`.
+ *
+ * @returns {import('firebase/firestore').Firestore | null}
+ */
+export function resolveFirestoreDb() {
+  if (firestoreDb && typeof firestoreDb === 'object') {
+    return firestoreDb
+  }
+  try {
+    if (getApps().length > 0) {
+      return getFirestore(getApp())
+    }
+  } catch {
+    return null
+  }
+  return null
+}
 
 export {
   analytics,

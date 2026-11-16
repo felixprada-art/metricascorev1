@@ -37,7 +37,15 @@ export default defineConfig({
       'lz-string',
       'papaparse',
       'chart.js',
-      'vue-chartjs'
+      'vue-chartjs',
+      'apexcharts',
+      'vue3-apexcharts',
+      'echarts/core',
+      'echarts/charts',
+      'echarts/components',
+      'echarts/features',
+      'echarts/renderers',
+      'vue-echarts'
     ]
   }
 })

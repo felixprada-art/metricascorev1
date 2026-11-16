@@ -3,11 +3,13 @@
  * Store de Estado Reactivo Blindado: useSchemaCatalogStore.js
  * Capa: State / Schema & CSV Datasets
  * Descripción:
- *   Gestiona en Pinia los conjuntos de tareas sanitizadas (`prunedRows`), el
- *   catálogo semántico de columnas (`schemaCatalog`), los grupos visuales listos
+ *   Gestiona en Pinia (`shallowRef`) los conjuntos de tareas sanitizadas (`prunedRows`),
+ *   el catálogo semántico de columnas (`schemaCatalog`), los grupos visuales listos
  *   para selectores (`groupedFieldsForUi`: Fecha, Estado, Numérico, Usuario, Tags
- *   y Campos Nuevos), el nombre detectado del Sprint (`detectedSprintName`) y el
- *   mapa indexado de Sprints cargados (`sprintsDatasetMap`).
+ *   y Campos Nuevos), la matriz de disponibilidad real de datos (`columnAvailability`
+ *   con candados `'SIN_DATOS_CSV'`), las tareas incongruentes aisladas (`incongruentTasks`),
+ *   el formato detectado (`exportFormat`), el nombre detectado del Sprint
+ *   (`detectedSprintName`) y el mapa indexado de Sprints cargados (`sprintsDatasetMap`).
  *
  *   Blindaje de Rendimiento y Memoria:
  *   - Utiliza `shallowRef()` en todas las colecciones masivas para impedir que
@@ -16,8 +18,8 @@
  *     comprimida en UTF-16 (`PayloadCompressionService`) para alternar entre Sprints
  *     en `0ms` sin bloquear el hilo principal.
  *   - Delega el parseo inicial (`ingestCsvForSprintCreation`) y la conciliación
- *     semanal viernes a viernes (`updateActiveSprintCsvMidSprint`) al Web Worker
- *     mediante `getMetricsWorker()`.
+ *     semanal no destructiva viernes a viernes (`updateActiveSprintCsvMidSprint`)
+ *     al Web Worker mediante `getMetricsWorker()`.
  * ============================================================================
  */
 
@@ -64,6 +66,28 @@ function createEmptyGroupedFieldsForUi() {
 }
 
 /**
+ * Extrae la colección de tareas incongruentes desde el paquete o filtrando las filas.
+ *
+ * @param {Array<Object>} rows - Filas sanitizadas del Sprint
+ * @param {Array<Object>} [explicitIncongruent] - Lista explícita provista por el Worker
+ * @returns {Array<Object>} Tareas marcadas fuera del alcance oficial del Sprint
+ */
+function resolveIncongruentTasksFromBundle(rows = [], explicitIncongruent) {
+  if (Array.isArray(explicitIncongruent)) {
+    return explicitIncongruent
+  }
+  if (Array.isArray(rows?.incongruentTasks)) {
+    return rows.incongruentTasks
+  }
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return []
+  }
+  return rows.filter(
+    (row) => row && (row.isIncongruent === true || row.isOfficialSprintTask === false)
+  )
+}
+
+/**
  * Lee de manera segura desde `localStorage` tolerando entornos sin DOM (tests Node.js)
  * o cuotas agotadas del navegador.
  *
@@ -103,14 +127,17 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
   // ==========================================================================
   const activeSprintId = shallowRef('')
   const detectedSprintName = shallowRef('')
+  const exportFormat = shallowRef('SOLO_VISIBLES')
   const prunedRows = shallowRef([])
   const schemaCatalog = shallowRef({})
   const groupedFieldsForUi = shallowRef(createEmptyGroupedFieldsForUi())
+  const columnAvailability = shallowRef({})
+  const incongruentTasks = shallowRef([])
   const newlyDetectedColumns = shallowRef([])
 
   /**
    * Mapa inmutable indexado por `sprintId` con los paquetes de datos cargados en sesión:
-   * `{ [sprintId]: { sprintId, sprintName, detectedSprintName, prunedRows, schemaCatalog, groupedFieldsForUi, newlyDetectedColumns, rowCount, reconciliationAudit, compression, updatedAt } }`
+   * `{ [sprintId]: { sprintId, sprintName, detectedSprintName, exportFormat, prunedRows, incongruentTasks, schemaCatalog, groupedFieldsForUi, columnAvailability, newlyDetectedColumns, rowCount, ingestionAudit, reconciliationAudit, compression, updatedAt } }`
    */
   const sprintsDatasetMap = shallowRef({})
 
@@ -120,21 +147,69 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
   const ingestionError = shallowRef(null)
 
   /**
+   * Reinicia las referencias superficiales activas del Sprint en curso.
+   */
+  function clearActiveShallowRefs() {
+    activeSprintId.value = ''
+    detectedSprintName.value = ''
+    exportFormat.value = 'SOLO_VISIBLES'
+    prunedRows.value = []
+    schemaCatalog.value = {}
+    groupedFieldsForUi.value = createEmptyGroupedFieldsForUi()
+    columnAvailability.value = {}
+    incongruentTasks.value = []
+    newlyDetectedColumns.value = []
+    ingestionAudit.value = null
+    lastReconciliationAudit.value = null
+    ingestionError.value = null
+  }
+
+  /**
+   * Elimina de un `Storage` (`localStorage` o `sessionStorage`) todos los payloads
+   * CSV comprimidos (`lz-string` UTF-16) asociados a Sprints.
+   *
+   * @param {Storage|undefined} storage
+   */
+  function purgePersistedSprintUtf16Keys(storage) {
+    try {
+      if (!storage) return
+      const keysToDelete = []
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i)
+        if (key && key.startsWith(LOCAL_CACHE_SPRINT_KEY_PREFIX)) {
+          keysToDelete.push(key)
+        }
+      }
+      keysToDelete.forEach((key) => storage.removeItem(key))
+    } catch {
+      // Tolerar entornos sin DOM o con almacenamiento restringido
+    }
+  }
+
+  /**
    * Limpia y reinicia por completo cualquier caché LRU, mapa de datasets y
    * estructuras en memoria para aislar totalmente la carga de un nuevo sprint.
    */
   function resetAllIngestionCaches() {
     datasetLruCache.clear()
     sprintsDatasetMap.value = {}
-    activeSprintId.value = ''
-    detectedSprintName.value = ''
-    prunedRows.value = []
-    schemaCatalog.value = {}
-    groupedFieldsForUi.value = createEmptyGroupedFieldsForUi()
-    newlyDetectedColumns.value = []
-    ingestionAudit.value = null
-    lastReconciliationAudit.value = null
-    ingestionError.value = null
+    clearActiveShallowRefs()
+  }
+
+  /**
+   * Purga al 100% todos los datasets CSV en memoria (`LRUCache`, `sprintsDatasetMap`,
+   * `shallowRef` activos) y todos los payloads comprimidos `lz-string` en `localStorage`
+   * y `sessionStorage` (`epic_v1_sprint_utf16:*`).
+   */
+  function purgeAllPersistedSprintDatasets() {
+    resetAllIngestionCaches()
+    isIngesting.value = false
+    if (typeof localStorage !== 'undefined') {
+      purgePersistedSprintUtf16Keys(localStorage)
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      purgePersistedSprintUtf16Keys(sessionStorage)
+    }
   }
 
   // Registrar hook de limpieza en el adaptador de ingesta para desacoplar y automatizar la purga
@@ -143,6 +218,8 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     prunedRows.value = []
     schemaCatalog.value = {}
     groupedFieldsForUi.value = createEmptyGroupedFieldsForUi()
+    columnAvailability.value = {}
+    incongruentTasks.value = []
     newlyDetectedColumns.value = []
     ingestionAudit.value = null
     lastReconciliationAudit.value = null
@@ -160,6 +237,10 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     Array.isArray(prunedRows.value) ? prunedRows.value.length : 0
   )
 
+  const totalIncongruentTasksCount = computed(() =>
+    Array.isArray(incongruentTasks.value) ? incongruentTasks.value.length : 0
+  )
+
   const availableSprintIds = computed(() => Object.keys(sprintsDatasetMap.value))
 
   // ==========================================================================
@@ -168,9 +249,11 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
 
   /**
    * Aplica un paquete procesado como contexto activo del Store reemplazando las
-   * referencias superficiales (`shallowRef`) en `O(1)` y actualizando `sprintsDatasetMap`.
+   * referencias superficiales (`shallowRef`) en `O(1)`, actualizando `sprintsDatasetMap`
+   * y persistiendo comprimido en UTF-16 vía `PayloadCompressionService`.
    *
    * @param {Object} bundle - Paquete emitido por el Web Worker o reconstruido de caché
+   * @returns {Object} Registro inmutable almacenado
    */
   function commitDatasetBundleToState(bundle) {
     const resolvedId = String(bundle.sprintId || 'sprint-default').trim()
@@ -184,15 +267,29 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
       bundle.prunedRows?.ingestionAudit ||
       (safeRows.length > 0 ? buildIngestionAuditFromRows(safeRows) : null)
 
+    const resolvedFormat =
+      bundle.exportFormat ||
+      resolvedAudit?.exportType ||
+      bundle.prunedRows?.__exportFormat ||
+      'SOLO_VISIBLES'
+
+    const resolvedIncongruent = resolveIncongruentTasksFromBundle(
+      safeRows,
+      bundle.incongruentTasks
+    )
+
     const datasetRecord = Object.freeze({
       sprintId: resolvedId,
       sprintName: resolvedName,
       detectedSprintName: bundle.detectedSprintName || resolvedName,
+      exportFormat: resolvedFormat,
       rowCount: safeRows.length,
       prunedRows: safeRows,
+      incongruentTasks: resolvedIncongruent,
       schemaCatalog: bundle.schemaCatalog || {},
       groupedFieldsForUi:
         bundle.groupedFieldsForUi || createEmptyGroupedFieldsForUi(),
+      columnAvailability: bundle.columnAvailability || {},
       newlyDetectedColumns: bundle.newlyDetectedColumns || [],
       ingestionAudit: resolvedAudit,
       reconciliationAudit: bundle.reconciliationAudit || null,
@@ -202,9 +299,12 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
 
     activeSprintId.value = resolvedId
     detectedSprintName.value = datasetRecord.detectedSprintName
+    exportFormat.value = datasetRecord.exportFormat
     prunedRows.value = datasetRecord.prunedRows
     schemaCatalog.value = datasetRecord.schemaCatalog
     groupedFieldsForUi.value = datasetRecord.groupedFieldsForUi
+    columnAvailability.value = datasetRecord.columnAvailability
+    incongruentTasks.value = datasetRecord.incongruentTasks
     newlyDetectedColumns.value = datasetRecord.newlyDetectedColumns
     ingestionAudit.value = datasetRecord.ingestionAudit
     lastReconciliationAudit.value = datasetRecord.reconciliationAudit
@@ -222,7 +322,10 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
       compressForLocalCache({
         sprintId: resolvedId,
         sprintName: resolvedName,
+        exportFormat: datasetRecord.exportFormat,
         prunedRows: datasetRecord.prunedRows,
+        incongruentTasks: datasetRecord.incongruentTasks,
+        columnAvailability: datasetRecord.columnAvailability,
         newlyDetectedColumns: datasetRecord.newlyDetectedColumns,
         ingestionAudit: datasetRecord.ingestionAudit,
       })
@@ -237,9 +340,10 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
    * en `sprintsDatasetMap` y finalmente descomprimiendo desde `localStorage` UTF-16.
    *
    * @param {string} sprintId - Identificador del Sprint
+   * @param {Object} [options={}] - Opciones opcionales de Squad/Producto
    * @returns {Object|null} Registro del Sprint o `null` si no existe
    */
-  function getSprintDatasetById(sprintId) {
+  function getSprintDatasetById(sprintId, options = {}) {
     const cleanId = String(sprintId ?? '').trim()
     if (!cleanId) return null
 
@@ -259,39 +363,65 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
       try {
         const decompressed = decompressFromLocalCache(cachedUtf16)
         if (decompressed && Array.isArray(decompressed.prunedRows)) {
-          const reprocessedRows = reprocessStoredSprintRows(decompressed.prunedRows, {
-            targetSprintName: decompressed.sprintName,
-            previousAudit: decompressed.ingestionAudit || null,
-          })
+          const reprocessedRows = reprocessStoredSprintRows(
+            decompressed.prunedRows,
+            {
+              targetSprintName: decompressed.sprintName,
+              previousAudit: decompressed.ingestionAudit || null,
+              squadId: options?.squadId,
+              squadName: options?.squadName,
+              productId: options?.productId,
+            }
+          )
           const resolvedAudit =
             reprocessedRows.ingestionAudit ||
             buildIngestionAuditFromRows(reprocessedRows, {
               savedHeaderMeta: decompressed.ingestionAudit?.headerMeta || null,
               fileName: decompressed.ingestionAudit?.fileName || '',
             })
-          const reprofiled = profileDynamicSchema({
-            prunedRows: reprocessedRows,
-            detectedSprintName: decompressed.sprintName,
-          })
+          const reprofiled = profileDynamicSchema(
+            {
+              prunedRows: reprocessedRows,
+              detectedSprintName: decompressed.sprintName,
+              exportFormat:
+                decompressed.exportFormat || resolvedAudit?.exportType,
+            },
+            options
+          )
+          const resolvedIncongruent = resolveIncongruentTasksFromBundle(
+            reprofiled.prunedRows,
+            reprocessedRows.incongruentTasks || decompressed.incongruentTasks
+          )
+
           const refreshedUtf16 =
             compressForLocalCache({
               sprintId: cleanId,
-              sprintName: decompressed.sprintName || reprofiled.detectedSprintName || cleanId,
+              sprintName:
+                decompressed.sprintName || reprofiled.detectedSprintName || cleanId,
+              exportFormat: reprofiled.exportFormat,
               prunedRows: reprofiled.prunedRows,
+              incongruentTasks: resolvedIncongruent,
+              columnAvailability: reprofiled.columnAvailability,
               newlyDetectedColumns: reprofiled.newlyDetectedColumns,
               ingestionAudit: resolvedAudit,
             }) || cachedUtf16
-          safeWriteLocalStorage(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${cleanId}`, refreshedUtf16)
+          safeWriteLocalStorage(
+            `${LOCAL_CACHE_SPRINT_KEY_PREFIX}${cleanId}`,
+            refreshedUtf16
+          )
 
           const hydratedRecord = Object.freeze({
             sprintId: cleanId,
             sprintName:
               decompressed.sprintName || reprofiled.detectedSprintName || cleanId,
             detectedSprintName: reprofiled.detectedSprintName,
+            exportFormat: reprofiled.exportFormat,
             rowCount: reprofiled.prunedRows.length,
             prunedRows: reprofiled.prunedRows,
+            incongruentTasks: resolvedIncongruent,
             schemaCatalog: reprofiled.schemaCatalog,
             groupedFieldsForUi: reprofiled.groupedFieldsForUi,
+            columnAvailability: reprofiled.columnAvailability,
             newlyDetectedColumns: reprofiled.newlyDetectedColumns,
             ingestionAudit: resolvedAudit,
             reconciliationAudit: null,
@@ -321,12 +451,13 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
   /**
    * 1. Carga e Ingesta Inicial de CSV en la Creación de un Sprint:
    *    Ejecuta en segundo plano (`MetricsEngine.worker.js`) la validación, poda de
-   *    `'Due Date'` (#11), perfilado de `schemaCatalog` / `groupedFieldsForUi`,
-   *    cálculo de los 8 KPIs, evaluación de recetas activas y compresión LZW,
+   *    `'Due Date'`, perfilado de `schemaCatalog`, `groupedFieldsForUi` y
+   *    `columnAvailability`, detección de `incongruentTasks`, cálculo de los **7 KPIs**,
+   *    evaluación de recetas activas y compresión LZW (`PayloadCompressionService`),
    *    hidratando automáticamente este Store y `useDynamicMetricsStore`.
    *
    * @param {string|Blob|File} csvText - Contenido o archivo CSV exportado desde ClickUp
-   * @param {Object} [config={}] - Configuración (`sprintId`, `sprintName`, `complexityWeights`)
+   * @param {Object} [config={}] - Configuración (`sprintId`, `sprintName`, `squadId`, `isWebSquad`, `complexityWeights`)
    * @returns {Promise<Object>} Paquete completo procesado por el Web Worker
    */
   async function ingestCsvForSprintCreation(csvText, config = {}) {
@@ -334,25 +465,32 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     ingestionError.value = null
 
     try {
-      // OBLIGATORIO Y AUTOMATIZADO: Limpiar estado previo y cachés globales para aislamiento total
+      // Conservar referencias de otros Sprints previos en sesión para comparativas Multi-Sprint
+      const preservedOtherSprints = { ...sprintsDatasetMap.value }
+
+      // OBLIGATORIO Y AUTOMATIZADO: Limpiar estado activo y cachés globales de ingesta
       resetGlobalIngestionState()
-      resetAllIngestionCaches()
+      clearActiveShallowRefs()
 
       const metricsStore = useDynamicMetricsStore()
-      metricsStore.resetAllDynamicMetricsCaches()
-
       const targetSprintId = String(config?.sprintId || '').trim()
+
       if (targetSprintId) {
+        delete preservedOtherSprints[targetSprintId]
         datasetLruCache.delete(targetSprintId)
         metricsStore.invalidateSprintCaches(targetSprintId)
         try {
           if (typeof localStorage !== 'undefined') {
-            localStorage.removeItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${targetSprintId}`)
+            localStorage.removeItem(
+              `${LOCAL_CACHE_SPRINT_KEY_PREFIX}${targetSprintId}`
+            )
           }
         } catch {}
       }
-      const activeRecipes = metricsStore.getEffectiveRecipesForSprint(targetSprintId)
 
+      sprintsDatasetMap.value = preservedOtherSprints
+
+      const activeRecipes = metricsStore.getEffectiveRecipesForSprint(targetSprintId)
       const worker = getMetricsWorker()
       const workerResult = await worker.processRawCsvFullPipeline(
         csvText,
@@ -376,16 +514,19 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
 
   /**
    * 2. Conciliación Incremental "Viernes a Viernes" (`updateActiveSprintCsvMidSprint`):
-   *    Toma las filas previas del `sprintId` indicado y las concilia contra el nuevo
-   *    corte CSV semanal (`newFridayCsvText`) indexando por `'Task ID'` (#13):
-   *      - Actualiza estados existentes (ej. de `'EN CURSO'` a `'EN PROGRESO'` o `'APROBADO'`).
-   *      - Anexa nuevas tareas ingresadas durante la semana.
-   *      - Incorpora y clasifica automáticamente cualquier Campo Nuevo añadido al CSV.
-   *      - Invalida cachés obsoletas de ese Sprint y recalcula los 8 KPIs + recetas dinámicas.
+   *    Toma las filas previas del `sprintId` indicado y las concilia de forma NO
+   *    destructiva contra el nuevo corte CSV semanal (`newFridayCsvText`) indexando
+   *    por `'Task ID'`:
+   *      - Actualiza estados existentes auditando `previousStatus` y `statusChangedOnUpdate`.
+   *      - Preserva columnas históricas (`tags`, `Parent ID`, `Date Created`, etc.) si el
+   *        corte del viernes viene en `'SOLO_VISIBLES'`.
+   *      - Anexa nuevas tareas e incorpora automáticamente cualquier Campo Nuevo.
+   *      - Invalida cachés obsoletas de ese Sprint, recalcula los **7 KPIs** + recetas
+   *        dinámicas y persiste comprimido vía `PayloadCompressionService`.
    *
    * @param {string} sprintId - Identificador del Sprint existente a actualizar
    * @param {string|Blob|File} newFridayCsvText - Nuevo archivo o cadena CSV del viernes actual
-   * @param {Object} [config={}] - Parámetros adicionales opcionales (`sprintName`, `complexityWeights`)
+   * @param {Object} [config={}] - Parámetros adicionales opcionales (`sprintName`, `squadId`, `complexityWeights`)
    * @returns {Promise<Object>} Resultado conciliado con `reconciliationAudit` y métricas al día
    */
   async function updateActiveSprintCsvMidSprint(
@@ -405,14 +546,15 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
 
     try {
       // Capturar filas previas ANTES de reiniciar cachés en memoria
-      const existingDataset = getSprintDatasetById(cleanSprintId)
-      const previousRows = Array.isArray(config?.previousRows) && config.previousRows.length > 0
-        ? config.previousRows
-        : existingDataset
-          ? existingDataset.prunedRows
-          : activeSprintId.value === cleanSprintId
-            ? prunedRows.value
-            : []
+      const existingDataset = getSprintDatasetById(cleanSprintId, config)
+      const previousRows =
+        Array.isArray(config?.previousRows) && config.previousRows.length > 0
+          ? config.previousRows
+          : existingDataset
+            ? existingDataset.prunedRows
+            : activeSprintId.value === cleanSprintId
+              ? prunedRows.value
+              : []
       const fallbackSprintName =
         config?.sprintName || existingDataset?.sprintName || detectedSprintName.value
 
@@ -458,17 +600,21 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
    * un Sprint previamente cargado sin requerir re-subir el CSV.
    *
    * @param {string} sprintId - Identificador del Sprint a activar
+   * @param {Object} [options={}] - Opciones contextuales (`squadId`, `productId`)
    * @returns {boolean} `true` si el Sprint fue hallado y activado
    */
-  function activateSprintDataset(sprintId) {
-    const dataset = getSprintDatasetById(sprintId)
+  function activateSprintDataset(sprintId, options = {}) {
+    const dataset = getSprintDatasetById(sprintId, options)
     if (!dataset) return false
 
     activeSprintId.value = dataset.sprintId
     detectedSprintName.value = dataset.detectedSprintName
+    exportFormat.value = dataset.exportFormat || 'SOLO_VISIBLES'
     prunedRows.value = dataset.prunedRows
     schemaCatalog.value = dataset.schemaCatalog
     groupedFieldsForUi.value = dataset.groupedFieldsForUi
+    columnAvailability.value = dataset.columnAvailability || {}
+    incongruentTasks.value = dataset.incongruentTasks || []
     newlyDetectedColumns.value = dataset.newlyDetectedColumns
     ingestionAudit.value =
       dataset.ingestionAudit ||
@@ -478,12 +624,23 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     lastReconciliationAudit.value = dataset.reconciliationAudit
 
     const metricsStore = useDynamicMetricsStore()
-    const restored = metricsStore.restoreCachedSprintMetricsIfAvailable(dataset.sprintId)
-    if (!restored && Array.isArray(dataset.prunedRows) && dataset.prunedRows.length > 0) {
+    const restored = metricsStore.restoreCachedSprintMetricsIfAvailable(
+      dataset.sprintId
+    )
+    if (
+      !restored &&
+      Array.isArray(dataset.prunedRows) &&
+      dataset.prunedRows.length > 0
+    ) {
       metricsStore
         .recalculateMetricsFromRows(dataset.prunedRows, {
           sprintId: dataset.sprintId,
           sprintName: dataset.sprintName,
+          schemaCatalog: dataset.schemaCatalog,
+          columnAvailability: dataset.columnAvailability,
+          incongruentTasks: dataset.incongruentTasks,
+          squadId: options?.squadId,
+          productId: options?.productId,
         })
         .catch(() => {})
     }
@@ -492,11 +649,12 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
   }
 
   /**
-   * Hidrata un Sprint comprimido proveniente de Cloud Firestore (`compressForFirestore`).
+   * Hidrata un Sprint comprimido proveniente de Cloud Firestore (`compressForFirestore` /
+   * `decompressFromFirestore`).
    *
    * @param {string} sprintId - Identificador del Sprint
    * @param {string|Object} firestoreBase64Payload - Cadena Base64 o sobre comprimido
-   * @param {Object} [config={}] - Configuración adicional
+   * @param {Object} [config={}] - Configuración adicional (`sprintName`, `squadId`, `complexityWeights`)
    * @returns {Promise<Object|null>} Dataset hidratado y métricas calculadas
    */
   async function hydrateSprintFromFirestorePayload(
@@ -511,18 +669,32 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     const reprocessedRows = reprocessStoredSprintRows(unpacked.prunedRows, {
       targetSprintName,
       previousAudit: unpacked.ingestionAudit || null,
+      squadId: config?.squadId,
+      squadName: config?.squadName,
+      productId: config?.productId,
     })
 
-    const profiled = profileDynamicSchema({
-      prunedRows: reprocessedRows,
-      detectedSprintName: targetSprintName,
-    })
+    const profiled = profileDynamicSchema(
+      {
+        prunedRows: reprocessedRows,
+        detectedSprintName: targetSprintName,
+        exportFormat: unpacked.exportFormat,
+      },
+      config
+    )
+
+    const resolvedIncongruent = resolveIncongruentTasksFromBundle(
+      profiled.prunedRows,
+      reprocessedRows.incongruentTasks || unpacked.incongruentTasks
+    )
 
     const record = commitDatasetBundleToState({
       sprintId: sprintId || unpacked.sprintId,
-      sprintName: config?.sprintName || unpacked.sprintName || profiled.detectedSprintName,
+      sprintName:
+        config?.sprintName || unpacked.sprintName || profiled.detectedSprintName,
       ingestionAudit:
         reprocessedRows.ingestionAudit || unpacked.ingestionAudit || null,
+      incongruentTasks: resolvedIncongruent,
       ...profiled,
     })
 
@@ -530,6 +702,13 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     await metricsStore.recalculateMetricsFromRows(record.prunedRows, {
       sprintId: record.sprintId,
       sprintName: record.sprintName,
+      schemaCatalog: record.schemaCatalog,
+      columnAvailability: record.columnAvailability,
+      incongruentTasks: record.incongruentTasks,
+      squadId: config?.squadId,
+      squadName: config?.squadName,
+      productId: config?.productId,
+      isWebSquad: config?.isWebSquad,
       complexityWeights: config?.complexityWeights,
     })
 
@@ -548,39 +727,33 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
       delete nextMap[sprintIdToRemove]
       sprintsDatasetMap.value = nextMap
 
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem(
+            `${LOCAL_CACHE_SPRINT_KEY_PREFIX}${sprintIdToRemove}`
+          )
+        }
+      } catch {}
+
       if (activeSprintId.value === sprintIdToRemove) {
-        activeSprintId.value = ''
-        detectedSprintName.value = ''
-        prunedRows.value = []
-        schemaCatalog.value = {}
-        groupedFieldsForUi.value = createEmptyGroupedFieldsForUi()
-        newlyDetectedColumns.value = []
-        ingestionAudit.value = null
-        lastReconciliationAudit.value = null
+        clearActiveShallowRefs()
       }
       return
     }
 
-    datasetLruCache.clear()
-    activeSprintId.value = ''
-    detectedSprintName.value = ''
-    prunedRows.value = []
-    schemaCatalog.value = {}
-    groupedFieldsForUi.value = createEmptyGroupedFieldsForUi()
-    newlyDetectedColumns.value = []
-    sprintsDatasetMap.value = {}
-    ingestionAudit.value = null
-    lastReconciliationAudit.value = null
-    ingestionError.value = null
+    resetAllIngestionCaches()
   }
 
   return {
     // Estado shallowRef
     activeSprintId,
     detectedSprintName,
+    exportFormat,
     prunedRows,
     schemaCatalog,
     groupedFieldsForUi,
+    columnAvailability,
+    incongruentTasks,
     newlyDetectedColumns,
     sprintsDatasetMap,
     ingestionAudit,
@@ -591,10 +764,12 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     // Computadas
     hasRealCsvData,
     totalActiveRowsCount,
+    totalIncongruentTasksCount,
     availableSprintIds,
 
     // Acciones
     resetAllIngestionCaches,
+    purgeAllPersistedSprintDatasets,
     ingestCsvForSprintCreation,
     updateActiveSprintCsvMidSprint,
     activateSprintDataset,
@@ -606,4 +781,3 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
 })
 
 export default useSchemaCatalogStore
-

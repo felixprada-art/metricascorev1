@@ -26,7 +26,7 @@
  * ============================================================================
  */
 
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import {
   Users,
   Search,
@@ -40,10 +40,16 @@ import {
   Clock,
   RotateCcw
 } from 'lucide-vue-next'
-import { isEpicMilestoneTask } from '../../../domain/schema/clickupStatusVocabulary.js'
+import {
+  isEpicMilestoneTask,
+  hasExitedDevelopmentStatus
+} from '../../../domain/schema/clickupStatusVocabulary.js'
 import { enrichRowsWithHierarchy } from '../../../domain/schema/taskHierarchy.js'
 import {
+  calculateConstructionDays,
   parseClickUpDate,
+  resolveExplicitDevEndDate,
+  resolveExplicitStartDate,
   stripOrdinalDateSuffixes
 } from '../../../domain/schema/dateResolutionPolicy.js'
 import {
@@ -74,6 +80,7 @@ import {
 import { extractAppVersions } from '../../../infrastructure/csv/CsvIngestionAdapter.js'
 import { useUsersStore } from '../../stores/usersStore.js'
 import {
+  computeUserInitials,
   normalizePersonName,
   isUserAssignedToSprint,
   isUserInSquad,
@@ -112,6 +119,10 @@ const props = defineProps({
   sprintId: {
     type: String,
     default: ''
+  },
+  isWebSquad: {
+    type: Boolean,
+    default: undefined
   }
 })
 
@@ -121,6 +132,7 @@ const selectedDev = ref(null)
 const modalSearch = ref('')
 const selectedStatus = ref('ALL')
 const selectedType = ref('ALL')
+const activeDevPreFilter = ref(null)
 
 const isUnlinkModalOpen = ref(false)
 const devToUnlink = ref(null)
@@ -146,15 +158,18 @@ function cancelUnlinkDev() {
 
 const effectiveSprintKey = computed(() => props.sprintName || props.sprintId || '')
 
-// Exclusivamente activo para App Web (oculto al 100% en Backend, Blockchain y App Mobile)
-const isTimeLoggedMode = computed(() =>
-  isTimeLoggedActiveForContext({
+// Exclusivamente activo para App Web (cero referencias a horas en Backend, Blockchain y App Mobile)
+const isTimeLoggedMode = computed(() => {
+  if (typeof props.isWebSquad === 'boolean') {
+    return props.isWebSquad
+  }
+  return isTimeLoggedActiveForContext({
     squadName: props.squadLabel,
     productId: props.productId,
     sprintName: props.sprintName,
     rows: props.rows
   })
-)
+})
 
 watch(
   () => [props.sprintId, props.rows],
@@ -163,6 +178,7 @@ watch(
     modalSearch.value = ''
     selectedStatus.value = 'ALL'
     selectedType.value = 'ALL'
+    activeDevPreFilter.value = null
     openDevIncongruences.value = {}
   }
 )
@@ -204,38 +220,40 @@ function purgeLegacyOrderKeys() {
   } catch {}
 }
 
+function handleEscapeKey(event) {
+  if (event.key !== 'Escape') return
+  if (isUnlinkModalOpen.value) {
+    cancelUnlinkDev()
+  } else if (isManageExcludedModalOpen.value) {
+    isManageExcludedModalOpen.value = false
+  } else if (selectedDev.value) {
+    selectedDev.value = null
+  }
+}
+
 onMounted(() => {
   purgeLegacyOrderKeys()
+  if (typeof document !== 'undefined') {
+    document.addEventListener('keydown', handleEscapeKey)
+  }
 })
 
-const AVATAR_PALETTE = [
-  'bg-emerald-500/20 text-emerald-400 border-emerald-500/40',
-  'bg-cyan-500/20 text-cyan-400 border-cyan-500/40',
-  'bg-amber-500/20 text-amber-400 border-amber-500/40',
-  'bg-rose-500/20 text-rose-400 border-rose-500/40',
-  'bg-sky-500/20 text-sky-400 border-sky-500/40',
-  'bg-teal-500/20 text-teal-400 border-teal-500/40',
-  'bg-lime-500/20 text-lime-400 border-lime-500/40'
-]
+onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('keydown', handleEscapeKey)
+  }
+})
 
 function getAvatarColorClass(name) {
   if (!name || name === 'Sin asignar' || name === 'Sin responsable') {
-    return 'bg-slate-700/60 text-slate-300 border-slate-600/50'
+    return 'bg-slate-800/80 text-slate-300 border-slate-600/50'
   }
-  let hash = 0
-  for (let i = 0; i < name.length; i++) {
-    hash = (hash << 5) - hash + name.charCodeAt(i)
-    hash |= 0
-  }
-  const idx = Math.abs(hash) % AVATAR_PALETTE.length
-  return AVATAR_PALETTE[idx]
+  return 'bg-slate-800/90 text-slate-200 border-white/15'
 }
 
 function getInitials(name) {
   if (!name || name === 'Sin asignar' || name === 'Sin responsable') return '?'
-  const parts = name.split(/\s+/).filter(Boolean)
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+  return computeUserInitials(name)
 }
 
 /**
@@ -345,9 +363,9 @@ function resolveTaskFlowState(rawStatus) {
       progressPct: 0,
       isApproved: false,
       hasCheck: false,
-      color: '#38BDF8',
-      textClass: 'text-sky-400',
-      badgeClass: 'border-sky-500/40 bg-sky-500/10 text-sky-300',
+      color: '#F59E0B',
+      textClass: 'text-amber-400',
+      badgeClass: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
       iconBox: '⏸️',
       iconType: 'box'
     }
@@ -396,12 +414,26 @@ function resolveTaskFlowState(rawStatus) {
     isApproved: false,
     hasCheck: false,
     color: '#94A3B8',
-    textClass: 'text-slate-300',
-    badgeClass: 'border-slate-600/40 bg-slate-800/40 text-slate-300',
-    iconBox: '⬜',
+    textClass: 'text-slate-400',
+    badgeClass: 'border-slate-400/40 bg-slate-400/10 text-slate-400',
+    iconBox: '⚪',
     iconType: 'box'
   }
 }
+
+/**
+ * Micro-badge compacto 'N/C' para campos vacíos (fechas, complejidad, aprobador).
+ * El tooltip flotante "No cargado por el DEV" lo pinta `.nc-badge::after` (style.css).
+ */
+const NC_BADGE_CLASS =
+  'nc-badge inline-flex items-center rounded border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300/90 cursor-help'
+
+/** Píldora semántica de complejidad (idéntica a la Grilla de Trazabilidad). */
+const COMPLEXITY_PILL_CLASS = Object.freeze({
+  Alta: 'border-rose-400/40 bg-rose-500/10 text-rose-300',
+  Media: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+  Baja: 'border-emerald-400/40 bg-emerald-500/10 text-emerald-300'
+})
 
 function parseDate(val) {
   if (!val) return null
@@ -409,7 +441,7 @@ function parseDate(val) {
 }
 
 function formatDate(d) {
-  if (!d) return '—'
+  if (!d) return ''
   const dd = String(d.getDate()).padStart(2, '0')
   const mm = String(d.getMonth() + 1).padStart(2, '0')
   const yyyy = d.getFullYear()
@@ -613,7 +645,7 @@ const processedData = computed(() => {
       // Nomenclatura Agile Estándar universal
       const agileType = classifyHumanizedTaskType(r)
       const typeLabel = agileType.label
-      if (agileType.key === 'user_stories') {
+      if (agileType.key === 'features' || agileType.key === 'user_stories') {
         huCount += 1
       } else if (agileType.key === 'milestones') {
         epicMilestoneCount += 1
@@ -669,18 +701,12 @@ const processedData = computed(() => {
       const versionData = extractAppVersions(r)
       const versionLabel = r.versionLabel || versionData.versionLabel || null
 
-      const startDateObj = parseDate(r['Start Date'] || r['Date Created'] || r.startDate)
-      const endDateObj = parseDate(
-        r['Fecha de Fin (DES) (date)'] ||
-          r['Fecha de Fin (DES)'] ||
-          r['Date Done'] ||
-          r['Date Closed'] ||
-          r['Due Date'] ||
-          r.endDate
-      )
+      const startDateObj = resolveExplicitStartDate(r)
+      const endDateObj = resolveExplicitDevEndDate(r)
 
-      const cycleDays = calculateDaysBetween(startDateObj, endDateObj)
-      if (cycleDays !== null) {
+      const isContainerEpicWithSubs = typeLabel === 'Épica / Hito' && childCountInCsv > 0
+      const cycleDays = calculateConstructionDays(r)
+      if (cycleDays !== null && !isContainerEpicWithSubs) {
         cycleDurations.push(cycleDays)
       }
 
@@ -707,8 +733,11 @@ const processedData = computed(() => {
           const parentIsUnassigned =
             parentAssignees.length === 0 ||
             (parentAssignees.length === 1 && parentAssignees[0] === 'Sin asignar')
-          const parentMins = hoursIndex.parentMinutesById.get(parentId) || 0
-          const siblingsSum = hoursIndex.childMinutesSumByParent.get(parentId) || 0
+          const parentMins = hoursIndex?.parentMinutesById?.get(parentId) || 0
+          const siblingsSum =
+            hoursIndex?.childrenMinutesByParentId?.get(parentId) ??
+            hoursIndex?.childMinutesSumByParent?.get(parentId) ??
+            0
 
           if (parentIsUnassigned && parentMins > 0 && siblingsSum === 0) {
             const assignedSiblings = (childrenByParentId.get(parentId) || []).filter((sib) => {
@@ -740,7 +769,7 @@ const processedData = computed(() => {
       const complexityRaw = String(
         r['Complejidad (drop down)'] || r['Complejidad'] || r.complexity || ''
       ).trim()
-      let cleanComplexity = '—'
+      let cleanComplexity = ''
       if (/alta|critica|crítica/i.test(complexityRaw)) cleanComplexity = 'Alta'
       else if (/media/i.test(complexityRaw)) cleanComplexity = 'Media'
       else if (/baja/i.test(complexityRaw)) cleanComplexity = 'Baja'
@@ -749,7 +778,7 @@ const processedData = computed(() => {
       const cleanApprover =
         rawApprover && rawApprover !== '—' && rawApprover !== '[]'
           ? capitalizePersonName(rawApprover) || rawApprover
-          : '—'
+          : ''
 
       return {
         id: taskId || `task-${Math.random().toString(36).slice(2, 7)}`,
@@ -824,9 +853,19 @@ const processedData = computed(() => {
       maxDeliverables = totalDeliverables
     }
 
-    // Escala Oficial Unificada de Avance Ponderado (idéntica a KPIs y Ritmo por Persona)
+    // Escala Oficial Unificada de Avance Ponderado (idéntica a KPI 06 del Motor Limpio:
+    // excluye épicas contenedoras con subtareas del promedio para no duplicar peso, pero
+    // conserva el 100% de ítems asignados en deliverables y en los <select> del modal)
+    const nonContainerScoringItems = enrichedDeliverables.filter(
+      (d) => !(d.type === 'Épica / Hito' && d.isContainerWithSubtasks)
+    )
+    const scoringUniverse =
+      nonContainerScoringItems.length > 0 ? nonContainerScoringItems : enrichedDeliverables
+    const scoringSumPct = scoringUniverse.reduce((acc, d) => acc + d.progressPct, 0)
     const percentage =
-      totalDeliverables > 0 ? Math.round(sumProgressPct / totalDeliverables) : 0
+      scoringUniverse.length > 0
+        ? Math.round((scoringSumPct / scoringUniverse.length) * 10) / 10
+        : 0
 
     const avgDays =
       cycleDurations.length > 0
@@ -856,7 +895,8 @@ const processedData = computed(() => {
       }))
 
     const userEntity = bucket.userEntity || null
-    const avatarUrl = userEntity?.avatarUrl || ''
+    const avatar = String(userEntity?.avatar || userEntity?.avatarUrl || '').trim()
+    const avatarUrl = avatar
     const role = userEntity?.role || ''
     const areaName = userEntity?.areaName || ''
 
@@ -864,6 +904,7 @@ const processedData = computed(() => {
       id: rawBucketName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
       rawBucketName,
       name: displayName,
+      avatar,
       avatarUrl,
       role,
       areaName,
@@ -963,27 +1004,56 @@ const chartDevelopers = computed(() => processedData.value.chartDevelopers)
 function openDevModal(dev, preFilter = null) {
   selectedDev.value = dev
   modalSearch.value = ''
-  selectedStatus.value = preFilter?.status ? String(preFilter.status) : 'ALL'
-  selectedType.value = preFilter?.type ? String(preFilter.type) : 'ALL'
+  // Siempre inicializa ambos <select> desbloqueados en 'ALL'
+  selectedStatus.value = 'ALL'
+  selectedType.value = 'ALL'
+
+  if (preFilter?.status) {
+    const cleanStatus = String(preFilter.status).trim()
+    activeDevPreFilter.value = {
+      kind: 'status',
+      value: cleanStatus.toLowerCase(),
+      label: `Estado: ${cleanStatus}`
+    }
+  } else if (preFilter?.type) {
+    const cleanType = String(preFilter.type).trim()
+    activeDevPreFilter.value = {
+      kind: 'type',
+      value: cleanType.toLowerCase(),
+      label: `Tipo: ${cleanType}`
+    }
+  } else {
+    activeDevPreFilter.value = null
+  }
+}
+
+function handleDevSelectChange() {
+  // Si el usuario selecciona manualmente una opción en <select>, se libera el pre-filtro inicial
+  // para evaluar el universo completo de ítems asignados sin quedar trabado en un estado
+  if (activeDevPreFilter.value !== null) {
+    activeDevPreFilter.value = null
+  }
 }
 
 function resetDevModalFilters() {
   modalSearch.value = ''
   selectedStatus.value = 'ALL'
   selectedType.value = 'ALL'
+  activeDevPreFilter.value = null
 }
 
 function closeDevModal() {
   selectedDev.value = null
+  activeDevPreFilter.value = null
 }
 
-// Opciones de estado dinámicas extraídas del pool completo de tareas asignadas al desarrollador
+// Opciones de estado dinámicas extraídas del pool completo de ítems del desarrollador (subtareas + tareas directas + épicas)
 const modalStatusOptions = computed(() => {
   if (!selectedDev.value) return []
   const list = selectedDev.value.deliverables || []
   const map = new Map()
   for (const item of list) {
-    const label = item.flowState?.label || item.statusRaw || 'Por Hacer'
+    const label = String(item.flowState?.label || item.statusRaw || 'Por Hacer').trim()
     const norm = label.toLowerCase().trim()
     if (!map.has(norm)) {
       map.set(norm, { label, count: 0 })
@@ -997,6 +1067,7 @@ const hasActiveModalFilter = computed(() => {
   return (
     selectedStatus.value !== 'ALL' ||
     selectedType.value !== 'ALL' ||
+    Boolean(activeDevPreFilter.value) ||
     Boolean(modalSearch.value.trim())
   )
 })
@@ -1007,8 +1078,26 @@ const modalFilteredDeliverables = computed(() => {
   const q = modalSearch.value.trim().toLowerCase()
   const normStatus = String(selectedStatus.value || 'ALL').toLowerCase().trim()
   const normType = String(selectedType.value || 'ALL').toLowerCase().trim()
+  const preFilter = activeDevPreFilter.value
 
   return list.filter((item) => {
+    if (preFilter) {
+      if (preFilter.kind === 'status') {
+        const itemStatusNorm = String(item.flowState?.label || item.statusRaw || '')
+          .toLowerCase()
+          .trim()
+        const itemRawNorm = String(item.statusRaw || '').toLowerCase().trim()
+        if (itemStatusNorm !== preFilter.value && itemRawNorm !== preFilter.value) {
+          return false
+        }
+      } else if (preFilter.kind === 'type') {
+        const itemTypeNorm = String(item.type || '').toLowerCase().trim()
+        if (itemTypeNorm !== preFilter.value) {
+          return false
+        }
+      }
+    }
+
     if (q) {
       const matchText =
         item.taskId.toLowerCase().includes(q) ||
@@ -1487,7 +1576,7 @@ const modalFilteredDeliverables = computed(() => {
     </div>
 
     <!-- ====================================================================== -->
-    <!-- MODAL DE AUDITORÍA DETALLADA DEL DESARROLLADOR (`z-[9999]`, `max-w-6xl`)-->
+    <!-- MODAL DE AUDITORÍA DETALLADA DEL DESARROLLADOR (`z-[9999]`, `max-w-7xl`)-->
     <!-- ====================================================================== -->
     <Teleport to="body">
       <div
@@ -1496,7 +1585,7 @@ const modalFilteredDeliverables = computed(() => {
         @click.self="closeDevModal"
       >
         <div
-          class="w-[95vw] max-w-6xl rounded-2xl border border-white/15 bg-[#111827] p-4 sm:p-6 shadow-[0_0_70px_rgba(0,0,0,0.95)] relative text-left my-4 max-h-[92vh] flex flex-col overflow-hidden"
+          class="w-[96vw] max-w-7xl rounded-2xl border border-white/15 bg-[#111827] p-4 sm:p-6 shadow-[0_0_70px_rgba(0,0,0,0.95)] relative text-left my-4 max-h-[92vh] flex flex-col overflow-hidden"
           role="dialog"
           aria-modal="true"
         >
@@ -1512,12 +1601,12 @@ const modalFilteredDeliverables = computed(() => {
           <div class="border-b border-white/10 pb-4 mb-4 pr-12 shrink-0">
             <div class="flex items-center gap-3.5 mb-3">
               <div
-                class="flex h-12 w-12 items-center justify-center rounded-2xl text-base font-bold font-mono border relative overflow-hidden shrink-0"
+                class="flex h-12 w-12 items-center justify-center rounded-full text-base font-bold font-mono border relative overflow-hidden shrink-0"
                 :class="selectedDev.avatarColor"
               >
                 <img
-                  v-if="selectedDev.avatarUrl"
-                  :src="selectedDev.avatarUrl"
+                  v-if="selectedDev.avatar || selectedDev.avatarUrl"
+                  :src="selectedDev.avatar || selectedDev.avatarUrl"
                   :alt="selectedDev.name"
                   class="absolute inset-0 h-full w-full object-cover"
                   @error="$event.target.style.display = 'none'"
@@ -1563,14 +1652,15 @@ const modalFilteredDeliverables = computed(() => {
               <!-- Horas Invertidas EXCLUSIVAMENTE para el Squad App Web -->
               <span
                 v-if="isTimeLoggedMode"
-                class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-[#00E5FF]/50 bg-[#00E5FF]/15 text-[#00E5FF] font-bold shadow-[0_0_12px_rgba(0,229,255,0.2)]"
+                class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[#22D3EE]/50 bg-[#22D3EE]/15 text-[#22D3EE] font-bold shadow-[0_0_12px_rgba(34,211,238,0.22)]"
               >
-                ⏱ Horas invertidas: {{ selectedDev.totalHoursFormatted || '0h 0m' }}
+                <Clock class="h-3.5 w-3.5 shrink-0" />
+                <span>Horas invertidas: {{ selectedDev.totalHoursFormatted || '0h 0m' }}</span>
               </span>
             </div>
           </div>
 
-          <!-- Controles Globales Reparados: Búsqueda + Select Estado + Select Tipo Agile -->
+          <!-- Controles Globales Desbloqueados: Búsqueda + Select Estado (ALL) + Select Tipo Agile (ALL) -->
           <div class="flex flex-col md:flex-row md:items-center justify-between gap-2.5 mb-3 shrink-0">
             <div class="relative flex-1 max-w-md">
               <Search class="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
@@ -1578,14 +1668,22 @@ const modalFilteredDeliverables = computed(() => {
                 v-model="modalSearch"
                 type="text"
                 placeholder="Buscar por ID (#), nombre, estado, tipo o épica padre..."
-                class="w-full pl-9 pr-3 py-2 rounded-xl border border-white/10 bg-[#0B0F17] text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-[#00E5FF]"
+                class="w-full pl-9 pr-3 py-2 rounded-xl border border-white/10 bg-[#0B0F17] text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-[#22D3EE]"
               />
             </div>
 
             <div class="flex items-center gap-2 flex-wrap">
+              <span
+                v-if="activeDevPreFilter"
+                class="inline-flex items-center gap-1.5 rounded-xl border border-[#22D3EE]/45 bg-[#22D3EE]/15 px-2.5 py-1.5 text-[11px] font-mono font-bold text-[#22D3EE]"
+              >
+                <span>Filtro: {{ activeDevPreFilter.label }}</span>
+              </span>
+
               <select
                 v-model="selectedStatus"
-                class="rounded-xl border border-white/15 bg-[#0B0F17] px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-[#00E5FF] cursor-pointer"
+                class="rounded-xl border border-white/15 bg-[#0B0F17] px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-[#22D3EE] cursor-pointer"
+                @change="handleDevSelectChange"
               >
                 <option value="ALL">Todos los estados ({{ selectedDev.deliverables.length }})</option>
                 <option
@@ -1599,7 +1697,8 @@ const modalFilteredDeliverables = computed(() => {
 
               <select
                 v-model="selectedType"
-                class="rounded-xl border border-white/15 bg-[#0B0F17] px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-[#00E5FF] cursor-pointer"
+                class="rounded-xl border border-white/15 bg-[#0B0F17] px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-[#22D3EE] cursor-pointer"
+                @change="handleDevSelectChange"
               >
                 <option value="ALL">Todos los tipos</option>
                 <option
@@ -1614,7 +1713,7 @@ const modalFilteredDeliverables = computed(() => {
               <button
                 v-if="hasActiveModalFilter"
                 type="button"
-                class="inline-flex items-center gap-1.5 rounded-xl border border-[#00E5FF]/50 bg-[#00E5FF]/15 px-3 py-2 text-xs font-mono font-bold text-[#00E5FF] hover:bg-[#00E5FF]/25 transition cursor-pointer"
+                class="inline-flex items-center gap-1.5 rounded-xl border border-[#22D3EE]/50 bg-[#22D3EE]/15 px-3 py-2 text-xs font-mono font-bold text-[#22D3EE] hover:bg-[#22D3EE]/25 transition cursor-pointer"
                 @click="resetDevModalFilters"
               >
                 <RotateCcw class="h-3.5 w-3.5" />
@@ -1628,7 +1727,7 @@ const modalFilteredDeliverables = computed(() => {
               <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <h4 class="text-xs font-mono font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
                   <span>📋 Tareas, Subtareas y Épicas Asignadas</span>
-                  <span class="rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[11px] text-[#00E5FF]">
+                  <span class="rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[11px] text-[#22D3EE]">
                     Mostrando {{ modalFilteredDeliverables.length }} de {{ selectedDev.deliverables.length }} tareas
                   </span>
                 </h4>
@@ -1642,26 +1741,26 @@ const modalFilteredDeliverables = computed(() => {
                 <button
                   v-if="hasActiveModalFilter"
                   type="button"
-                  class="inline-flex items-center gap-1.5 rounded-lg border border-[#00E5FF]/40 bg-[#00E5FF]/15 px-3 py-1.5 text-xs font-bold text-[#00E5FF] hover:bg-[#00E5FF]/25 transition cursor-pointer"
+                  class="inline-flex items-center gap-1.5 rounded-lg border border-[#22D3EE]/40 bg-[#22D3EE]/15 px-3 py-1.5 text-xs font-bold text-[#22D3EE] hover:bg-[#22D3EE]/25 transition cursor-pointer"
                   @click="resetDevModalFilters"
                 >
                   Ver todas ({{ selectedDev.deliverables.length }})
                 </button>
               </div>
 
-              <div v-else class="overflow-x-auto rounded-xl border border-white/10 bg-[#0B0F17]">
-                <table class="w-full table-fixed text-left text-xs border-collapse">
+              <div v-else class="overflow-x-auto lg:overflow-visible rounded-xl border border-white/10 bg-[#0B0F17]">
+                <table class="min-w-[860px] lg:min-w-0 w-full table-fixed text-left text-xs border-collapse">
                   <thead class="bg-[#161c2c] text-[10px] font-mono uppercase text-slate-400 border-b border-white/10">
                     <tr>
                       <th class="w-[10%] px-2.5 py-2.5">ID</th>
                       <th class="w-[14%] px-2 py-2.5">Tipo Agile</th>
-                      <th class="w-[27%] px-2.5 py-2.5">Tarea / Relación Padre</th>
+                      <th class="w-[25%] px-2.5 py-2.5">Tarea / Relación Padre</th>
                       <th class="w-[15%] px-2 py-2.5">Estado · Avance</th>
                       <th class="w-[13%] px-2 py-2.5">Complej. / MR</th>
                       <th class="w-[12%] px-2 py-2.5">
                         {{ isTimeLoggedMode ? 'Días / Horas' : 'Fechas / Días' }}
                       </th>
-                      <th class="w-[9%] px-2.5 py-2.5 text-right">CLICKUP</th>
+                      <th class="w-[11%] min-w-[96px] px-2.5 py-2.5 text-right">CLICKUP</th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-white/5 font-mono">
@@ -1761,33 +1860,36 @@ const modalFilteredDeliverables = computed(() => {
 
                       <!-- 5. Complejidad / Aprobador MR -->
                       <td class="px-2 py-2.5 text-[11px] min-w-0">
-                        <div class="text-slate-200 truncate">
+                        <div class="flex items-center gap-1 truncate">
                           <span class="text-slate-500">C:</span>
                           <span
-                            class="font-bold ml-1"
-                            :class="{
-                              'text-rose-400': item.complexity === 'Alta',
-                              'text-cyan-400': item.complexity === 'Media',
-                              'text-emerald-400': item.complexity === 'Baja',
-                              'text-slate-400': item.complexity === '—'
-                            }"
+                            v-if="item.complexity"
+                            class="inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                            :class="COMPLEXITY_PILL_CLASS[item.complexity]"
                           >
                             {{ item.complexity }}
                           </span>
+                          <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
                         </div>
-                        <div class="text-[10px] text-slate-400 truncate" :title="item.approver">
-                          {{ item.approver }}
+                        <div class="mt-1 text-[10px] text-slate-400 truncate" :title="item.approver || 'N/C'">
+                          <template v-if="item.approver">{{ item.approver }}</template>
+                          <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
                         </div>
                       </td>
 
                       <!-- 6. Fechas / Días + Horas Activas (Solo App Web) -->
                       <td class="px-2 py-2.5 text-[10.5px] text-slate-300 min-w-0">
-                        <div class="truncate" :title="`${item.startDateFormatted} → ${item.endDateFormatted}`">
-                          {{ item.startDateFormatted }} → {{ item.endDateFormatted }}
+                        <div class="flex items-center gap-1 whitespace-nowrap">
+                          <span v-if="item.startDateFormatted">{{ item.startDateFormatted }}</span>
+                          <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
+                          <span class="text-slate-500">→</span>
+                          <span v-if="item.endDateFormatted">{{ item.endDateFormatted }}</span>
+                          <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
                         </div>
                         <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
                           <span class="text-slate-400">
-                            {{ item.cycleDays !== null ? `${item.cycleDays}d` : '—' }}
+                            <template v-if="item.cycleDays !== null">{{ item.cycleDays }}d</template>
+                            <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
                           </span>
                           <span
                             v-if="isTimeLoggedMode && item.taskMinutes > 0"
@@ -1839,15 +1941,15 @@ const modalFilteredDeliverables = computed(() => {
                 </p>
               </div>
 
-              <div class="overflow-x-auto rounded-xl border border-amber-500/30 bg-[#0B0F17]">
-                <table class="w-full table-fixed text-left text-xs border-collapse">
+              <div class="overflow-x-auto lg:overflow-visible rounded-xl border border-amber-500/30 bg-[#0B0F17]">
+                <table class="min-w-[860px] lg:min-w-0 w-full table-fixed text-left text-xs border-collapse">
                   <thead class="bg-black/40 text-[10px] font-mono uppercase text-amber-300/80 border-b border-amber-500/20">
                     <tr>
                       <th class="w-[14%] px-3 py-2.5">ID ClickUp</th>
-                      <th class="w-[42%] px-3 py-2.5">Nombre de la Épica / Hito</th>
+                      <th class="w-[40%] px-3 py-2.5">Nombre de la Épica / Hito</th>
                       <th class="w-[18%] px-3 py-2.5">Estado · Avance</th>
                       <th class="w-[16%] px-3 py-2.5">Subtareas Hijas</th>
-                      <th class="w-[10%] px-3 py-2.5 text-right">CLICKUP</th>
+                      <th class="w-[12%] min-w-[96px] px-3 py-2.5 text-right">CLICKUP</th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-white/5 font-mono">

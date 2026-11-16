@@ -1,0 +1,61 @@
+<script setup>
+/**
+ * ============================================================================
+ * Componente: EpicEChart.vue
+ * Capa: Presentation / Charts
+ * Descripción:
+ *   Envoltorio reactivo de `vue-echarts` (Apache ECharts).
+ *
+ *   Estabilidad al cambiar Barras | Área | Torta:
+ *   - Se calcula una "firma estructural" de la opción (tipo de serie, nº de series,
+ *     nº de puntos y categorías). Si cambia, la gráfica se REMONTA (`:key`) y entra
+ *     con la animación de 600 ms `cubicOut`. Así nunca queda dibujo residual del
+ *     tipo anterior ni hay que refrescar la página.
+ *   - Si la firma no cambia (filtros 100% / 25%, unidades, tema) se actualiza en
+ *     caliente por fusión, sin reiniciar la animación.
+ *
+ *   Emite `select` al tocar una serie/barra/tajada/punto (filtro dinámico).
+ * ============================================================================
+ */
+import { computed } from 'vue'
+import VChart from 'vue-echarts'
+import '../charts/echartsKit.js'
+
+const props = defineProps({
+  option: { type: Object, required: true },
+  height: { type: [Number, String], default: 240 }
+})
+
+const emit = defineEmits(['select'])
+
+const structureKey = computed(() => {
+  const opt = props.option || {}
+  const series = Array.isArray(opt.series) ? opt.series : []
+  const cats = Array.isArray(opt.xAxis?.data) ? opt.xAxis.data.join('|') : ''
+  const sig = series
+    .map((s) => `${s.type}:${Array.isArray(s.data) ? s.data.length : 0}:${s.stack || ''}`)
+    .join(',')
+  return `${sig}#${cats}#${opt.title ? 't' : ''}`
+})
+
+function onChartClick(params) {
+  const data = params?.data || {}
+  emit('select', {
+    itemKey: data._item?.key ?? null,
+    itemName: data._item?.name ?? params?.name ?? null,
+    seriesKey: data._series?.key ?? null,
+    seriesName: data._series?.name ?? params?.seriesName ?? null
+  })
+}
+</script>
+
+<template>
+  <VChart
+    :key="structureKey"
+    class="epic-echart w-full"
+    :option="option"
+    :style="{ height: typeof height === 'number' ? `${height}px` : height, cursor: 'pointer' }"
+    autoresize
+    @click="onChartClick"
+  />
+</template>

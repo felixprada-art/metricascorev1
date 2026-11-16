@@ -10,10 +10,10 @@
  *   Propósito Arquitectónico:
  *   - Evitar recálculos redundantes en el Web Worker cuando el usuario alterna
  *     rápidamente entre Sprints visitados, cambia de pestaña gráfica o re-ejecuta
- *     recetas personalizadas idénticas.
+ *     recetas personalizadas idénticas en el Constructor Dinámico.
  *   - Acotar estrictamente el consumo máximo de memoria RAM en sesiones prolongadas
- *     (`maxEntries = 50` por defecto), desalojando automáticamente la entrada más
- *     antigua al superar la capacidad configurada.
+ *     (`maxEntries = 50` por defecto), desalojando automáticamente la entrada menos
+ *     recientemente utilizada al alcanzar la capacidad configurada.
  * ============================================================================
  */
 
@@ -49,6 +49,16 @@ export class LRUCache {
    */
   has(key) {
     return this.store.has(key)
+  }
+
+  /**
+   * Inspecciona el valor asociado a `key` sin promover su orden de recencia ni alterar contadores.
+   *
+   * @param {string} key - Clave a consultar
+   * @returns {any|undefined} Valor almacenado o `undefined`
+   */
+  peek(key) {
+    return this.store.get(key)
   }
 
   /**
@@ -106,6 +116,15 @@ export class LRUCache {
   }
 
   /**
+   * Devuelve un arreglo con las claves actualmente almacenadas (de la más antigua a la más reciente).
+   *
+   * @returns {Array<string>} Claves activas
+   */
+  keys() {
+    return Array.from(this.store.keys())
+  }
+
+  /**
    * Invalida todas las entradas cuyas claves comiencen con `prefix`.
    * Resulta esencial al actualizar un Sprint un viernes (`updateActiveSprintCsvMidSprint`)
    * para purgar cálculos previos de ese `sprintId` conservando intactos los demás Sprints.
@@ -158,5 +177,14 @@ export class LRUCache {
   }
 }
 
-export default LRUCache
+/**
+ * Fábrica funcional conveniente para instanciar `LRUCache(maxEntries = 50)`.
+ *
+ * @param {number} [maxEntries=50] - Capacidad máxima de entradas
+ * @returns {LRUCache} Instancia de caché LRU
+ */
+export function createLRUCache(maxEntries = 50) {
+  return new LRUCache(maxEntries)
+}
 
+export default LRUCache
