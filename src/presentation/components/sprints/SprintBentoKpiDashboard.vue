@@ -302,14 +302,6 @@ const isScrolledPast = ref(false)
 
 function handleFocusTabChange(tabKey) {
   activeFocusTab.value = tabKey
-  if (subNavBarRef.value && typeof window !== 'undefined') {
-    const rect = subNavBarRef.value.getBoundingClientRect()
-    // Si la barra está anclada cerca del tope o el usuario ha bajado en el scroll,
-    // re-alineamos suavemente la vista para que el nuevo tópico quede en campo visual óptimo
-    if (rect.top <= 80 || window.scrollY > 300) {
-      subNavBarRef.value.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }
-  }
 }
 
 function handleWindowScroll() {
@@ -2519,7 +2511,7 @@ const bentoCustomMetricCards = computed(() =>
     <!-- ==================================================================== -->
     <div
       ref="subNavBarRef"
-      class="sticky top-16 md:top-3 z-30 bg-[#0b101c]/95 backdrop-blur-xl border border-slate-800/90 rounded-2xl p-3 sm:p-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-4 shadow-[0_12px_32px_rgba(0,0,0,0.85)] transition-all duration-300 ease-out"
+      class="bg-[#0b101c] border border-slate-800/80 rounded-xl p-3 sm:p-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-4 transition-all duration-300 ease-out"
     >
       <!-- Izquierda: Enfoque de lectura + Segmented Control + Corte App Web -->
       <div class="flex items-center gap-3 flex-wrap" @click.stop>
@@ -4849,26 +4841,50 @@ const bentoCustomMetricCards = computed(() =>
     </Teleport>
 
     <!-- ==================================================================== -->
-    <!-- BOTÓN FLOTANTE "VOLVER ARRIBA" (SCROLL-TO-TOP FAB EJECUTIVO)         -->
+    <!-- FLOATING DOCK INFERIOR (OPCIÓN 2: ESTILO IOS / SPOTIFY)              -->
     <!-- ==================================================================== -->
     <Transition
       enter-active-class="transition duration-300 ease-out"
-      enter-from-class="opacity-0 translate-y-4 scale-95"
+      enter-from-class="opacity-0 translate-y-6 scale-95"
       enter-to-class="opacity-100 translate-y-0 scale-100"
       leave-active-class="transition duration-200 ease-in"
       leave-from-class="opacity-100 translate-y-0 scale-100"
-      leave-to-class="opacity-0 translate-y-4 scale-95"
+      leave-to-class="opacity-0 translate-y-6 scale-95"
     >
-      <button
+      <nav
         v-if="isScrolledPast"
-        type="button"
-        class="fixed bottom-6 right-6 z-40 flex items-center gap-2 rounded-full border border-cyan-400/40 bg-[#0b101c]/95 px-3.5 py-2.5 text-xs font-semibold text-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.3)] backdrop-blur-xl hover:border-cyan-300 hover:bg-cyan-400 hover:text-slate-950 transition-all duration-200 cursor-pointer active:scale-95"
-        title="Volver al inicio del dashboard"
-        @click="scrollToTop"
+        class="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 p-1.5 rounded-full border border-slate-700/80 bg-[#070b14]/92 backdrop-blur-2xl shadow-[0_12px_40px_rgba(0,0,0,0.85)] max-w-[95vw] overflow-x-auto custom-bento-scroll"
+        role="navigation"
+        aria-label="Barra flotante inferior de tópicos"
       >
-        <ArrowUp class="h-4 w-4" />
-        <span class="hidden sm:inline font-mono text-[11px] font-bold">Subir</span>
-      </button>
+        <button
+          v-for="tab in FOCUS_TABS"
+          :key="'dock-' + tab.key"
+          type="button"
+          role="tab"
+          :aria-selected="activeFocusTab === tab.key"
+          class="cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-200 whitespace-nowrap active:scale-95"
+          :class="
+            activeFocusTab === tab.key
+              ? 'bg-cyan-400 text-slate-950 font-bold shadow-[0_0_16px_rgba(34,211,238,0.5)]'
+              : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+          "
+          @click.stop="handleFocusTabChange(tab.key)"
+        >
+          {{ tab.label }}
+        </button>
+
+        <div class="h-4 w-px bg-slate-700/80 mx-0.5 shrink-0" aria-hidden="true" />
+
+        <button
+          type="button"
+          class="cursor-pointer flex items-center justify-center h-7 w-7 rounded-full text-slate-400 hover:text-cyan-300 hover:bg-slate-800/80 transition-all shrink-0 active:scale-95"
+          title="Volver al inicio del dashboard"
+          @click.stop="scrollToTop"
+        >
+          <ArrowUp class="h-3.5 w-3.5" />
+        </button>
+      </nav>
     </Transition>
   </div>
 </template>
