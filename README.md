@@ -4,7 +4,7 @@ Plataforma corporativa de alta fidelidad para la auditoría, trazabilidad y anal
 
 ---
 
-## 1. Visión General y Reglas de Oro del Sistema
+## 1. Visión General y Reglas del Sistema
 
 EPIC centraliza la salud operativa, velocidad de entrega, cuellos de botella y trazabilidad de los equipos técnicos (**Backend Core**, **Blockchain**, **App Mobile**, **App Web** y **Dinacode**). Opera sobre una interfaz ejecutiva oscura (`#0B0F17` / `#111827`) con acentos lima (`#BEF264`) y cian (`#22D3EE`).
 
