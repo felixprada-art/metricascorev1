@@ -271,10 +271,11 @@ function getIssueBadgeClass(issueText) {
 
 <template>
   <!-- ====================================================================== -->
-  <!-- BARRA EJECUTIVA INFERIOR DE ALTO CONTRASTE CON ACCIÓN A MODAL          -->
+  <!-- BARRA EJECUTIVA MODULAR DE AUDITORÍA CSV CON SLOT DE ARRASTRE (`⠿`)   -->
   <!-- ====================================================================== -->
-  <div class="rounded-2xl border border-white/20 bg-[#111520]/95 backdrop-blur-xl shadow-2xl px-5 py-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+  <div class="rounded-[12px] border border-[#1e293b] bg-[#111827] shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] px-5 py-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
     <div class="flex items-start sm:items-center gap-3.5 min-w-0">
+      <slot name="drag-handle" />
       <span
         class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border"
         :class="

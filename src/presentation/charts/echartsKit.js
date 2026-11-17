@@ -119,7 +119,7 @@ function defaultFormat(v) {
  */
 export function buildEChartOption(spec) {
   const {
-    mode = 'bar',
+    mode = 'donut',
     items = [],
     series = [],
     distributed = false,
@@ -130,7 +130,7 @@ export function buildEChartOption(spec) {
     formatValue = defaultFormat,
     formatAxis = formatValue,
     yMax = undefined,
-    rotateLabels = items.length > 5
+    rotateLabels = false
   } = spec
 
   const animation = {
@@ -174,8 +174,8 @@ export function buildEChartOption(spec) {
             left: 'center',
             top: 'center',
             itemGap: 2,
-            textStyle: { color: '#FFFFFF', fontSize: 24, fontWeight: 900, fontFamily: 'inherit' },
-            subtextStyle: { color: '#94A3B8', fontSize: 10.5, fontWeight: 700, fontFamily: 'inherit' }
+            textStyle: { color: '#FFFFFF', fontSize: 28, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif" },
+            subtextStyle: { color: '#CBD5E1', fontSize: 12, fontWeight: 600, fontFamily: "'Plus Jakarta Sans', sans-serif" }
           }
         : undefined,
       tooltip: {
@@ -200,18 +200,19 @@ export function buildEChartOption(spec) {
         {
           id: 's0',
           type: 'pie',
-          radius: ['44%', '66%'],
+          radius: ['48%', '72%'],
           center: ['50%', '50%'],
           avoidLabelOverlap: true,
+          minAngle: 14,
           // Separación entre tajadas SIN borde negro: solo un pequeño ángulo de relleno
-          padAngle: 2.5,
+          padAngle: 2,
           itemStyle: {
             borderRadius: 6,
             borderWidth: 0,
             shadowBlur: 15,
             shadowColor: 'rgba(34, 211, 238, 0.35)'
           },
-          // Datos pintados en la gráfica: etiquetas externas con línea guía
+          // Datos pintados en la gráfica: etiquetas externas con línea guía sin duplicar porcentajes
           label: {
             show: true,
             position: 'outside',
@@ -220,23 +221,24 @@ export function buildEChartOption(spec) {
             fontFamily: 'inherit',
             formatter: (p) => {
               const item = p.data?._item
-              const val = formatValue(p.value, { item, percent: p.percent, label: true })
-              const pct = donutShowPercent ? ` · ${Math.round(p.percent)}%` : ''
+              const val = String(formatValue(p.value, { item, percent: p.percent, label: true }) || '')
+              const hasPct = val.includes('%')
+              const pct = !hasPct && donutShowPercent ? ` · ${defaultFormat(p.percent)}%` : ''
               return `{n|${p.name}}\n{v|${val}${pct}}`
             },
             rich: {
-              n: { color: '#CBD5E1', fontSize: 10.5, fontWeight: 700, lineHeight: 15 },
-              v: { color: '#FFFFFF', fontSize: 11, fontWeight: 800, lineHeight: 15 }
+              n: { color: '#E2E8F0', fontSize: 11.5, fontWeight: 600, lineHeight: 15 },
+              v: { color: '#FFFFFF', fontSize: 12, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif", lineHeight: 16 }
             }
           },
           labelLine: {
             show: true,
-            length: 10,
-            length2: 8,
+            length: 8,
+            length2: 6,
             smooth: true,
             lineStyle: { color: 'rgba(255, 255, 255, 0.28)', width: 1 }
           },
-          labelLayout: { hideOverlap: false, moveOverlap: 'shiftY' },
+          labelLayout: { hideOverlap: true, moveOverlap: 'shiftY' },
           emphasis: {
             scale: true,
             scaleSize: 8,
@@ -287,13 +289,13 @@ export function buildEChartOption(spec) {
       emphasis: { focus: 'series', blurScope: 'coordinateSystem' },
       blur: { itemStyle: { opacity: DIM_ALPHA }, lineStyle: { opacity: DIM_ALPHA }, areaStyle: { opacity: DIM_ALPHA } },
       label: {
-        show: true,
+        show: !(isArea && stacked),
         position: stacked ? 'inside' : 'top',
         // Datos pintados en la gráfica: en multi-serie cada etiqueta toma el color de su serie
         color: series.length > 1 && !stacked ? s.color : '#F8FAFC',
         textBorderColor: '#070A0F',
         textBorderWidth: 3,
-        fontSize: 10.5,
+        fontSize: 12,
         fontWeight: 800,
         fontFamily: 'inherit',
         formatter: (p) => {
@@ -312,27 +314,28 @@ export function buildEChartOption(spec) {
       return {
         ...common,
         type: 'line',
-        smooth: 0.4,
+        stack: stacked ? 'total' : undefined,
+        smooth: stacked ? 0.45 : 0.4,
         symbol: 'circle',
-        symbolSize: 8,
+        symbolSize: stacked ? 6 : 8,
         showSymbol: true,
         lineStyle: {
-          width: 3.2,
+          width: stacked ? 2.4 : 3.2,
           color: withAlpha(s.color, sAlpha),
-          shadowBlur: 12,
-          shadowColor: withAlpha(s.color, 0.7 * sAlpha)
+          shadowBlur: stacked ? 6 : 12,
+          shadowColor: withAlpha(s.color, (stacked ? 0.35 : 0.7) * sAlpha)
         },
         areaStyle: {
           color: new graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: withAlpha(s.color, 0.38 * sAlpha) },
-            { offset: 1, color: withAlpha(s.color, 0.02) }
+            { offset: 0, color: withAlpha(s.color, (stacked ? 0.48 : 0.38) * sAlpha) },
+            { offset: 1, color: withAlpha(s.color, stacked ? 0.06 * sAlpha : 0.02) }
           ])
         },
         emphasis: {
           focus: 'series',
           blurScope: 'coordinateSystem',
-          scale: 1.5,
-          lineStyle: { width: 3.8 }
+          scale: 1.4,
+          lineStyle: { width: stacked ? 3 : 3.8 }
         }
       }
     }
@@ -355,9 +358,9 @@ export function buildEChartOption(spec) {
       ...TOOLTIP_BASE,
       trigger: 'axis',
       axisPointer: {
-        type: 'shadow',
+        type: isArea && stacked ? 'line' : 'shadow',
         shadowStyle: { color: 'rgba(255, 255, 255, 0.04)' },
-        lineStyle: { color: 'rgba(255, 255, 255, 0.18)' }
+        lineStyle: { color: 'rgba(255, 255, 255, 0.22)' }
       },
       formatter: (params) => {
         const list = Array.isArray(params) ? params : [params]
@@ -374,23 +377,34 @@ export function buildEChartOption(spec) {
               )}</strong></div>`
           )
           .join('')
+        const totalRow =
+          isArea && stacked && list.length > 1
+            ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:6px;padding-top:5px;border-top:1px solid rgba(255,255,255,0.12);color:#22D3EE">` +
+              `<span style="font-weight:700">Total acumulado</span>` +
+              `<strong>${escapeHtml(
+                formatValue(
+                  list.reduce((acc, p) => acc + (Number(p.value) || 0), 0),
+                  { item, tooltip: true }
+                )
+              )}</strong></div>`
+            : ''
         const detail = (item?.detail || [])
           .map(
             (l) => `<div style="color:#94A3B8;font-size:11px;margin-top:3px">${escapeHtml(l)}</div>`
           )
           .join('')
-        return `<div style="font-weight:800;color:#FFFFFF">${title}</div>${rows}${detail}`
+        return `<div style="font-weight:800;color:#FFFFFF">${title}</div>${rows}${totalRow}${detail}`
       }
     },
     xAxis: {
       type: 'category',
-      boundaryGap: true,
+      boundaryGap: !(isArea && stacked),
       data: items.map((i) => i.name),
       axisLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.10)' } },
       axisTick: { show: false },
       axisLabel: {
         color: '#CBD5E1',
-        fontSize: 10.5,
+        fontSize: 12,
         fontWeight: 600,
         interval: 0,
         rotate: rotateLabels ? 25 : 0,
@@ -405,7 +419,7 @@ export function buildEChartOption(spec) {
       axisLine: { show: false },
       axisTick: { show: false },
       splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)', type: 'dashed' } },
-      axisLabel: { color: '#64748B', fontSize: 10, formatter: (v) => formatAxis(v) }
+      axisLabel: { color: '#94A3B8', fontSize: 11.5, formatter: (v) => formatAxis(v) }
     },
     series: cartesianSeries
   }

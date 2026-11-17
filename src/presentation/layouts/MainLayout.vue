@@ -45,7 +45,7 @@ const isMobileOpen = defineModel('mobileOpen', { type: Boolean, default: false, 
 
   <div
     v-else
-    class="main-layout-root relative flex min-h-screen w-full flex-col md:flex-row bg-[#070A0F] text-slate-100 overflow-x-hidden font-sans"
+    class="main-layout-root relative flex min-h-screen w-full flex-col md:flex-row bg-[#0b0f19] text-slate-100 overflow-x-hidden font-sans"
   >
     <!-- Overlay móvil del Sidebar -->
     <div
@@ -56,7 +56,7 @@ const isMobileOpen = defineModel('mobileOpen', { type: Boolean, default: false, 
 
     <!-- Barra superior móvil (< 768px) -->
     <header
-      class="mobile-top-bar sticky top-0 z-30 flex h-14 w-full items-center justify-between border-b border-white/[0.07] bg-[#0B0F17]/95 px-4 backdrop-blur-md md:hidden"
+      class="mobile-top-bar sticky top-0 z-30 flex h-14 w-full items-center justify-between border-b border-white/[0.08] bg-[#111827]/95 px-4 backdrop-blur-md md:hidden"
     >
       <button
         type="button"

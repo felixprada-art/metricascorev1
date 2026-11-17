@@ -42,7 +42,6 @@ import {
   Layers,
   Loader2,
   Minus,
-  Palette,
   PieChart,
   Pin,
   PinOff,
@@ -55,12 +54,7 @@ import {
 import { isAppWebSquad } from '../../domain/schema/clickupSchemaConstants.js'
 import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
 import { buildEChartOption, withAlpha } from '../charts/echartsKit.js'
-import {
-  CHART_THEME_LIST,
-  CHART_THEME_STORAGE_KEY,
-  DEFAULT_THEME_KEY,
-  resolveThemeKey,
-} from '../charts/chartThemes.js'
+import { CHART_THEME_LIST, DEFAULT_THEME_KEY } from '../charts/chartThemes.js'
 import EpicEChart from './EpicEChart.vue'
 
 const props = defineProps({
@@ -95,63 +89,24 @@ const emit = defineEmits(['close', 'refresh-comparison'])
 const metricsStore = useDynamicMetricsStore()
 
 // ============================================================================
-// 1. TEMAS VISUALES REACTIVOS EN VIVO (SIN TONOS MORADOS)
+// 1. ESTÉTICA CORPORATIVA CONSOLIDADA (AZUL MARINO / TURQUESA)
 // ============================================================================
-const THEME_STORAGE_KEY = CHART_THEME_STORAGE_KEY
+const CORPORATE_COMPARISON_THEME = (() => {
+  const t = CHART_THEME_LIST[0]
+  return Object.freeze({
+    key: DEFAULT_THEME_KEY,
+    name: t.name,
+    swatches: t.swatches,
+    series: t.palette.slice(0, 6),
+    softFills: t.palette.slice(0, 5).map((hex) => withAlpha(hex, 0.22)),
+    primary: t.colors.primary,
+    accent: t.colors.secondary,
+    positive: t.colors.success,
+    danger: t.colors.danger,
+  })
+})()
 
-// Temas sobrios compartidos (misma fuente que el dashboard Bento), sin morados
-const PURPLE_FREE_THEMES = Object.freeze(
-  Object.fromEntries(
-    CHART_THEME_LIST.map((t) => [
-      t.key,
-      Object.freeze({
-        key: t.key,
-        name: t.name,
-        swatches: t.swatches,
-        series: t.palette.slice(0, 6),
-        softFills: t.palette.slice(0, 5).map((hex) => withAlpha(hex, 0.22)),
-        primary: t.colors.primary,
-        accent: t.colors.secondary,
-        positive: t.colors.success,
-        danger: t.colors.danger,
-      }),
-    ])
-  )
-)
-
-const THEME_LIST = Object.values(PURPLE_FREE_THEMES)
-
-function readActiveThemeKey() {
-  try {
-    const raw = localStorage.getItem(THEME_STORAGE_KEY)
-    return resolveThemeKey(raw)
-  } catch {
-    return DEFAULT_THEME_KEY
-  }
-}
-
-const activeThemeKey = ref(readActiveThemeKey())
-const activeTheme = computed(
-  () => PURPLE_FREE_THEMES[activeThemeKey.value] || PURPLE_FREE_THEMES[DEFAULT_THEME_KEY]
-)
-
-function selectChartTheme(themeKey) {
-  if (!PURPLE_FREE_THEMES[themeKey]) return
-  activeThemeKey.value = themeKey
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, themeKey)
-    window.dispatchEvent(
-      new CustomEvent('epic:charts-theme-changed', { detail: { themeKey } })
-    )
-  } catch {}
-}
-
-function handleExternalStorageOrThemeSync(event) {
-  if (event?.type === 'storage' && event.key && event.key !== THEME_STORAGE_KEY) {
-    return
-  }
-  activeThemeKey.value = readActiveThemeKey()
-}
+const activeTheme = computed(() => CORPORATE_COMPARISON_THEME)
 
 // ============================================================================
 // 2. ESTADO DE GRÁFICAS INTERACTIVAS (`Barras | Área | Torta`) Y FILTROS DE SERIES
@@ -241,7 +196,6 @@ watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
-      activeThemeKey.value = readActiveThemeKey()
       advisorError.value = ''
     } else {
       isAdvisorPanelExpanded.value = false
@@ -260,20 +214,10 @@ function handleKeyDown(event) {
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeyDown)
-  window.addEventListener('storage', handleExternalStorageOrThemeSync)
-  window.addEventListener(
-    'epic:charts-theme-changed',
-    handleExternalStorageOrThemeSync
-  )
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeyDown)
-  window.removeEventListener('storage', handleExternalStorageOrThemeSync)
-  window.removeEventListener(
-    'epic:charts-theme-changed',
-    handleExternalStorageOrThemeSync
-  )
 })
 
 // ============================================================================
@@ -728,31 +672,8 @@ const comparisonChartOption = computed(() => {
               </div>
             </div>
 
-            <!-- Controles Superiores: Selector de Tema Activo + Botón 'Analizar Sprints Seleccionados' + Cerrar -->
+            <!-- Controles Superiores: Botón 'Analizar Sprints Seleccionados' + Cerrar -->
             <div class="flex items-center gap-2.5 flex-wrap justify-end shrink-0">
-              <!-- Selector compacto de Tema Visual Activo -->
-              <div class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0B0F17] px-2.5 py-1.5">
-                <Palette class="h-3.5 w-3.5 text-[#22D3EE] shrink-0" />
-                <button
-                  v-for="th in THEME_LIST"
-                  :key="th.key"
-                  type="button"
-                  class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-semibold transition-all"
-                  :class="
-                    activeThemeKey === th.key
-                      ? 'bg-white/15 text-white border border-white/25 shadow-sm'
-                      : 'text-slate-400 hover:text-white hover:bg-white/[0.05]'
-                  "
-                  :title="`Tema visual: ${th.name}`"
-                  @click="selectChartTheme(th.key)"
-                >
-                  <span
-                    class="h-2.5 w-2.5 rounded-full shrink-0"
-                    :style="{ backgroundColor: th.swatches[0] }"
-                  />
-                  <span class="hidden md:inline">{{ th.name }}</span>
-                </button>
-              </div>
 
               <!-- BOTÓN OBLIGATORIO SUPERIOR: 'Analizar Sprints Seleccionados' (Fase 1 Motor Local) -->
               <button

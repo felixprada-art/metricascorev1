@@ -479,7 +479,7 @@ async function handleSidebarMasterFlush() {
 
     <!-- Pie de página con versión en Sidebar -->
     <div
-      class="px-4 pt-1 pb-4 text-center text-xs text-slate-400"
+      class="px-2.5 pt-1 pb-4 text-center text-[10.5px] tracking-tight whitespace-nowrap text-slate-400"
       :class="{ 'md:hidden': isSidebarCollapsed }"
     >
       Epic Technology Developers, C.A v 1.0.0

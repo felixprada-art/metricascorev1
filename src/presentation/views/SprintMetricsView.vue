@@ -87,16 +87,83 @@ const isUpdatingFridayCsv = ref(false)
 const csvUpdateError = ref('')
 const fridayReconciliationBanner = ref(null)
 
-// Pestañas oficiales del módulo del Sprint:
-//   - 'bento': 'Panel de Rendimiento y Salud (Bento 7 KPIs)' (abre en Panel Completo)
-//   - 'builder': 'Creación de Nuevas Métricas (Cruces ClickUp)'
-const activeSprintModuleTab = ref('bento')
+// Estado de sección desplegable para Creación de Nuevas Métricas (Cruces ClickUp)
+const isBuilderSectionOpen = ref(false)
 const crossMetricBuilderRef = ref(null)
+const builderSectionRef = ref(null)
+
+// Drag & Drop Global de las 7 secciones modulares principales (activado SOLO desde ⠿)
+const mainSectionsOrder = ref([
+  'header',
+  'kpis',
+  'quality',
+  'developers',
+  'tasks',
+  'builder',
+  'csvAudit'
+])
+const armedMainSectionHandle = ref(null)
+const draggingMainSection = ref(null)
+const dragOverMainSection = ref(null)
+
+function getMainSectionOrder(sectionKey) {
+  const idx = mainSectionsOrder.value.indexOf(sectionKey)
+  return idx >= 0 ? idx + 1 : 99
+}
+
+function onMainSectionDragStart(sectionKey, event) {
+  if (armedMainSectionHandle.value !== sectionKey) {
+    event?.preventDefault?.()
+    return
+  }
+  draggingMainSection.value = sectionKey
+  if (event?.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', sectionKey)
+  }
+}
+
+function onMainSectionDragOver(targetKey) {
+  if (draggingMainSection.value && draggingMainSection.value !== targetKey) {
+    dragOverMainSection.value = targetKey
+  }
+}
+
+function onMainSectionDrop(targetKey) {
+  const sourceKey = draggingMainSection.value
+  draggingMainSection.value = null
+  dragOverMainSection.value = null
+  armedMainSectionHandle.value = null
+  if (!sourceKey || sourceKey === targetKey) return
+
+  const next = [...mainSectionsOrder.value]
+  const fromIdx = next.indexOf(sourceKey)
+  const toIdx = next.indexOf(targetKey)
+  if (fromIdx < 0 || toIdx < 0) return
+
+  const [moved] = next.splice(fromIdx, 1)
+  next.splice(toIdx, 0, moved)
+  mainSectionsOrder.value = next
+}
+
+function onMainSectionDragEnd() {
+  draggingMainSection.value = null
+  dragOverMainSection.value = null
+  armedMainSectionHandle.value = null
+}
+
+function openBuilderSection() {
+  isBuilderSectionOpen.value = true
+  nextTick(() => {
+    builderSectionRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
+}
 
 function handleLoadRecipeFromAdvisor(recipePayload) {
-  activeSprintModuleTab.value = 'builder'
+  isBuilderSectionOpen.value = true
   nextTick(() => {
     crossMetricBuilderRef.value?.loadRecipeIntoForm(recipePayload)
+    builderSectionRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   })
 }
 
@@ -847,7 +914,7 @@ watch(
   async () => {
     fridayReconciliationBanner.value = null
     csvUpdateError.value = ''
-    activeSprintModuleTab.value = 'bento'
+    isBuilderSectionOpen.value = false
 
     isDevelopersDropdownOpen.value = false
     isTasksDropdownOpen.value = false
@@ -898,407 +965,279 @@ const breadcrumbItems = computed(() => [
         text="Cargando Dashboard de KPIs del Sprint..."
       />
 
-      <div class="space-y-6 w-full">
+      <div class="space-y-5 w-full">
         <!-- Barra superior de Breadcrumbs unificada -->
         <AppBreadcrumbBar :items="breadcrumbItems" />
 
-        <!-- ================================================================ -->
-        <!-- BANNER SUPERIOR INTACTO: AUDITORÍA DE CAMPOS E INCONSISTENCIAS   -->
-        <!-- ================================================================ -->
-        <SprintIngestionAuditSection
-          v-model:isOpen="isIngestionAuditOpen"
-          :audit="activeSprintIngestionAudit"
-          :rows="allSprintCsvRows"
-          :has-real-data="hasRealSprintCsv"
-          :is-demo-active="isDemoDataActive"
-          :last-updated-at="currentSprint?.lastCsvUpdatedAt || ''"
-          :sprint-name="formattedSprintDisplayTitle"
-        />
-
-        <!-- ================================================================ -->
-        <!-- CONTENEDOR "2 EN 1": DASHBOARD EJECUTIVO ESTILO STITCH           -->
-        <!-- ================================================================ -->
-        <section class="rounded-2xl border border-slate-800/80 bg-[#070a12]/95 p-3 sm:p-5 lg:p-6 shadow-2xl space-y-6">
-          <!-- Cabecera Principal Estilo Stitch -->
-          <header class="bg-[#0d1322]/95 border border-slate-800/80 backdrop-blur rounded-2xl p-4 sm:p-5 shadow-2xl flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
-            <div class="space-y-2.5">
-              <div class="flex flex-wrap items-center gap-2.5">
-                <div class="h-3 w-3 rounded-full bg-cyan-400 animate-pulse shadow-[0_0_8px_#22d3ee]" />
-                <h1 class="text-xl sm:text-2xl font-extrabold uppercase tracking-tight text-white">
-                  DASHBOARD EJECUTIVO DE RENDIMIENTO Y SALUD DE SPRINT
-                </h1>
-              </div>
-
-              <div class="flex flex-wrap items-center gap-3 text-xs font-mono">
-                <span class="inline-flex items-center gap-1.5 text-slate-300 bg-slate-900/80 px-2.5 py-1 rounded-lg border border-slate-800">
-                  <RefreshCw class="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Sincronizado vía ClickUp &amp; Web Worker</span>
-                </span>
-                <span class="inline-flex items-center gap-1.5 bg-emerald-950/70 text-emerald-400 border border-emerald-500/60 px-3 py-1 rounded-full font-bold uppercase tracking-wider text-[11px] shadow-[0_0_12px_rgba(16,185,129,0.25)]">
-                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>{{ currentSprintCycleBadge }}</span>
-                </span>
-                <span class="text-slate-400 border-l border-slate-800 pl-3">
-                  {{ lastSyncLabel }}
-                </span>
-              </div>
-            </div>
-
-            <!-- Botón Oficial: "Actualizar CSV (Corte Semanal / Viernes)" -->
-            <div class="flex items-center gap-3 self-start xl:self-center shrink-0">
-              <input
-                type="file"
-                ref="csvFileInput"
-                accept=".csv,text/csv"
-                class="hidden"
-                @change="onCsvFileSelected"
-              />
-
-              <button
-                type="button"
-                :disabled="isUpdatingFridayCsv"
-                class="bg-lime-400 hover:bg-lime-300 text-slate-950 font-bold rounded-xl px-5 py-2.5 shadow-lg shadow-lime-400/20 transition-all duration-200 hover:scale-[1.02] active:scale-95 cursor-pointer inline-flex items-center justify-center gap-2 text-xs disabled:opacity-60 disabled:cursor-wait"
-                @click="triggerCsvUpload"
-              >
-                <Loader2 v-if="isUpdatingFridayCsv" class="h-4 w-4 animate-spin" />
-                <FileSpreadsheet v-else class="h-4 w-4 text-slate-950" />
-                <span v-if="isUpdatingFridayCsv">Conciliando corte semanal...</span>
-                <span v-else>Actualizar CSV (Corte Semanal / Viernes)</span>
-              </button>
-            </div>
-          </header>
-
-          <!-- Banner de Resumen Rápido de Conciliación Viernes a Viernes -->
-          <div
-            v-if="fridayReconciliationBanner"
-            class="relative rounded-2xl border border-lime-400/50 bg-lime-950/20 p-4 sm:p-5 shadow-[0_0_24px_rgba(163,230,53,0.12)] backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-          >
-            <div class="flex items-start gap-3 min-w-0">
-              <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-lime-400/50 bg-lime-400/15 text-lime-300">
-                <CheckCircle2 class="h-5 w-5" />
-              </div>
-              <div class="space-y-1.5 min-w-0">
-                <p class="text-xs sm:text-sm font-bold text-lime-300 leading-snug">
-                  {{ fridayReconciliationBanner.headline }}
-                </p>
-                <div class="flex items-center gap-2 flex-wrap text-[11px] font-mono text-slate-300">
-                  <span class="rounded-md border border-slate-800 bg-slate-950/70 px-2 py-0.5">
-                    Archivo: {{ fridayReconciliationBanner.fileName }}
-                  </span>
-                  <span class="rounded-md border border-cyan-500/40 bg-cyan-950/40 px-2 py-0.5 text-cyan-300">
-                    {{ fridayReconciliationBanner.updatedTasksCount }} conciliadas por Task ID
-                  </span>
-                  <span class="rounded-md border border-emerald-500/40 bg-emerald-950/40 px-2 py-0.5 text-emerald-300">
-                    +{{ fridayReconciliationBanner.newTasksAddedCount }} tareas nuevas
-                  </span>
-                  <span
-                    v-if="fridayReconciliationBanner.newColumnsCount > 0"
-                    class="rounded-md border border-amber-500/40 bg-amber-950/40 px-2 py-0.5 text-amber-300"
-                  >
-                    +{{ fridayReconciliationBanner.newColumnsCount }} columnas nuevas ({{ fridayReconciliationBanner.newColumnsNames.join(', ') }})
-                  </span>
-                  <span class="rounded-md border border-slate-800 bg-slate-950/70 px-2 py-0.5 text-white">
-                    Total Sprint: {{ fridayReconciliationBanner.totalMergedRows }} tareas
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              class="self-end sm:self-center inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-800 bg-slate-900/80 text-slate-300 hover:bg-slate-800 hover:text-white transition"
-              title="Cerrar resumen de actualización"
-              @click="fridayReconciliationBanner = null"
-            >
-              <X class="h-4 w-4" />
-            </button>
-          </div>
-
-          <!-- Banner de Error si falla la lectura del CSV -->
-          <div
-            v-if="csvUpdateError"
-            class="rounded-xl border border-rose-500/50 bg-rose-950/30 p-3.5 text-xs flex items-center justify-between text-rose-200 gap-3"
-          >
-            <div class="flex items-center gap-2.5">
-              <AlertCircle class="h-4 w-4 shrink-0 text-rose-400" />
-              <span>{{ csvUpdateError }}</span>
-            </div>
-            <button
-              type="button"
-              class="cursor-pointer font-bold underline hover:text-white"
-              @click="csvUpdateError = ''"
-            >
-              Cerrar
-            </button>
-          </div>
-
+        <!-- CONTENEDOR FLEX MODULAR REORDENABLE VÍA DRAG & DROP (`⠿`, gap: 20px) -->
+        <div
+          class="flex flex-col gap-[20px] w-full"
+          @mouseup="armedMainSectionHandle = null"
+        >
           <!-- ============================================================== -->
-          <!-- SELECTOR DE MÓDULOS EN 2 TARJETAS GRANDES LADO A LADO          -->
+          <!-- BLOQUE 1: DASHBOARD EJECUTIVO DE RENDIMIENTO Y SALUD DE SPRINT -->
           <!-- ============================================================== -->
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <!-- Tarjeta 1: Panel de Rendimiento y Salud del Sprint (7 KPIs Oficiales) -->
-            <button
-              type="button"
-              class="p-4 text-left transition-all duration-200 cursor-pointer flex items-start justify-between gap-3 rounded-2xl border"
-              :class="
-                activeSprintModuleTab === 'bento'
-                  ? 'border-cyan-400/60 bg-[#121c2e]/95 shadow-[0_0_20px_-3px_rgba(6,182,212,0.3)]'
-                  : 'border-slate-800/90 bg-[#0b101c]/90 hover:border-slate-700 hover:bg-slate-900/60'
-              "
-              @click="activeSprintModuleTab = 'bento'"
-            >
-              <div class="flex items-start gap-3 min-w-0">
-                <span
-                  class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors mt-0.5"
-                  :class="
-                    activeSprintModuleTab === 'bento'
-                      ? 'border-cyan-400/60 bg-cyan-400 text-slate-950 shadow-[0_0_12px_rgba(34,211,238,0.4)]'
-                      : 'border-slate-800 bg-slate-900 text-slate-400'
-                  "
-                >
-                  <LayoutGrid class="h-4 w-4" />
-                </span>
-                <div class="min-w-0">
-                  <div
-                    class="text-sm font-extrabold tracking-tight"
-                    :class="activeSprintModuleTab === 'bento' ? 'text-white' : 'text-slate-200'"
-                  >
-                    Panel de Rendimiento y Salud del Sprint (7 KPIs Oficiales)
-                  </div>
-                  <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
-                    Estado de entrega, cuellos de botella, calidad y carga del equipo
-                  </p>
-                </div>
-              </div>
-
-              <div class="flex items-center gap-1.5 shrink-0 font-mono text-[10px] font-bold">
-                <span
-                  class="rounded-full px-2.5 py-0.5 border"
-                  :class="
-                    activeSprintModuleTab === 'bento'
-                      ? 'border-cyan-400/50 bg-cyan-950/70 text-cyan-300'
-                      : 'border-slate-800 bg-slate-900 text-slate-400'
-                  "
-                >
-                  7 KPIs
-                </span>
-                <span
-                  v-if="effectiveEvaluatedCustomMetrics.length > 0"
-                  class="rounded-full border border-lime-400/45 bg-lime-950/40 px-2 py-0.5 text-lime-300"
-                  :title="`${pinnedCustomMetricsCount} fijada(s) globalmente`"
-                >
-                  +{{ effectiveEvaluatedCustomMetrics.length }} custom
-                </span>
-              </div>
-            </button>
-
-            <!-- Tarjeta 2: Creación de Nuevas Métricas (Cruces Dinámicos ClickUp) -->
-            <button
-              type="button"
-              class="p-4 text-left transition-all duration-200 cursor-pointer flex items-start justify-between gap-3 rounded-2xl border"
-              :class="
-                activeSprintModuleTab === 'builder'
-                  ? 'border-cyan-400/60 bg-[#121c2e]/95 shadow-[0_0_20px_-3px_rgba(6,182,212,0.3)]'
-                  : 'border-slate-800/90 bg-[#0b101c]/90 hover:border-slate-700 hover:bg-slate-900/60'
-              "
-              @click="activeSprintModuleTab = 'builder'"
-            >
-              <div class="flex items-start gap-3 min-w-0">
-                <span
-                  class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors mt-0.5"
-                  :class="
-                    activeSprintModuleTab === 'builder'
-                      ? 'border-cyan-400/60 bg-cyan-400 text-slate-950 shadow-[0_0_12px_rgba(34,211,238,0.4)]'
-                      : 'border-slate-800 bg-slate-900 text-slate-400'
-                  "
-                >
-                  <GitMerge class="h-4 w-4" />
-                </span>
-                <div class="min-w-0">
-                  <div
-                    class="text-sm font-extrabold tracking-tight"
-                    :class="activeSprintModuleTab === 'builder' ? 'text-white' : 'text-slate-200'"
-                  >
-                    Creación de Nuevas Métricas (Cruces Dinámicos ClickUp)
-                  </div>
-                  <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
-                    Explorador multidimensional a medida por responsable, estado, tipo y prioridad
-                  </p>
-                </div>
-              </div>
-
-              <span
-                class="rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold border shrink-0"
-                :class="
-                  activeSprintModuleTab === 'builder'
-                    ? 'border-cyan-400/50 bg-cyan-950/70 text-cyan-300'
-                    : 'border-slate-800 bg-slate-900 text-slate-400'
-                "
-              >
-                {{
-                  effectiveEvaluatedCustomMetrics.length > 0
-                    ? `${effectiveEvaluatedCustomMetrics.length} activa(s)`
-                    : 'Cruces & Asistente'
-                }}
-              </span>
-            </button>
-          </div>
-
-          <!-- PESTAÑA 1: BENTO GRID EJECUTIVO "2 EN 1" CONECTADO AL MOTOR LIMPIO -->
-          <SprintBentoKpiDashboard
-            v-if="activeSprintModuleTab === 'bento'"
-            :rows="activeSprintRows"
-            :all-rows="allSprintCsvRows"
-            :core-kpis="effectiveCoreKpis"
-            :column-availability="effectiveColumnAvailability"
-            :evaluated-custom-metrics="effectiveEvaluatedCustomMetrics"
-            :has-real-data="hasRealSprintCsv"
-            :is-demo-active="isDemoDataActive"
-            :squad-label="currentProject.name"
-            :product-id="productId"
-            :sprint-name="formattedSprintDisplayTitle"
-            :last-updated-at="currentSprint?.lastCsvUpdatedAt || ''"
-            @open-builder-tab="activeSprintModuleTab = 'builder'"
-            @toggle-pin-recipe="handleTogglePinCustomRecipe"
-            @remove-custom-recipe="handleRemoveCustomRecipe"
-          />
-
-          <!-- PESTAÑA 2: CREACIÓN DE NUEVAS MÉTRICAS (CRUCES CLICKUP + ASISTENTE) -->
-          <div v-else class="space-y-5">
-            <!-- Cabecera de Pestaña 2 + Botón Destacado 'Asistente de Métricas: ¿Qué puedo medir?' -->
-            <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-4 rounded-2xl border border-slate-800/90 bg-[#0d1322]/95 p-4 sm:p-5 shadow-xl">
-              <div class="space-y-1.5 min-w-0">
-                <div class="flex items-center gap-2 flex-wrap">
-                  <span class="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/50 bg-cyan-950/60 px-2.5 py-0.5 text-[10px] font-mono font-black uppercase tracking-wider text-cyan-300">
-                    <Layers class="h-3 w-3" />
-                    <span>CONSTRUCTOR MULTIDIMENSIONAL CLICKUP</span>
-                  </span>
-
-                  <span class="rounded-full border border-slate-800 bg-slate-900 px-2.5 py-0.5 text-[10.5px] font-mono text-slate-300">
-                    {{ activeSprintRows.length }} entregables · {{ effectiveExportFormat }}
-                  </span>
-
+          <section
+            :style="{ order: getMainSectionOrder('header') }"
+            :draggable="armedMainSectionHandle === 'header'"
+            class="space-y-4 transition-all duration-200"
+            :class="[
+              draggingMainSection === 'header' ? 'opacity-60' : '',
+              dragOverMainSection === 'header' ? 'ring-2 ring-cyan-400/45 rounded-[12px]' : ''
+            ]"
+            @dragstart="onMainSectionDragStart('header', $event)"
+            @dragover.prevent="onMainSectionDragOver('header')"
+            @drop.prevent="onMainSectionDrop('header')"
+            @dragend="onMainSectionDragEnd"
+          >
+            <header class="bg-[#111827] border border-[#1e293b] rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
+              <div class="space-y-2.5">
+                <div class="flex flex-wrap items-center gap-2.5">
                   <span
-                    v-if="schemaStore.newlyDetectedColumns?.length"
-                    class="inline-flex items-center gap-1 rounded-full border border-lime-400/45 bg-lime-950/40 px-2.5 py-0.5 text-[10.5px] font-mono font-bold text-lime-300"
+                    class="inline-flex items-center justify-center px-1 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
+                    title="Arrastra desde aquí para reordenar sección"
+                    aria-hidden="true"
+                    @mousedown.stop="armedMainSectionHandle = 'header'"
+                    @mouseup.stop="armedMainSectionHandle = null"
+                    @click.stop
                   >
-                    <Sparkles class="h-3 w-3" />
-                    <span>+{{ schemaStore.newlyDetectedColumns.length }} campo(s) nuevo(s) en CSV</span>
+                    ⠿
                   </span>
+                  <div class="h-2.5 w-2.5 rounded-full bg-cyan-400" />
+                  <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-white">
+                    Dashboard Ejecutivo de Rendimiento y Salud de Sprint
+                  </h1>
                 </div>
 
-                <h2 class="text-base sm:text-lg font-extrabold text-white tracking-tight">
-                  Constructor de Métricas Ejecutivas y Cruces Dinámicos del Sprint
-                </h2>
-                <p class="text-xs text-slate-400 leading-relaxed max-w-3xl">
-                  ¿Necesitas cruzar dos dimensiones de ClickUp o comparar estados específicos? Sigue los 3 pasos guiados o consulta al Asistente para pintar nuevas métricas en 1 clic.
-                </p>
+                <div class="flex flex-wrap items-center gap-2.5 text-xs">
+                  <span class="inline-flex items-center gap-1.5 text-slate-300 bg-[#182235]/90 px-3 py-1.5 rounded-xl border border-white/[0.05]">
+                    <RefreshCw class="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Sincronizado vía ClickUp &amp; Web Worker</span>
+                  </span>
+                  <span class="inline-flex items-center gap-1.5 bg-[#182235]/90 text-emerald-300 border border-white/[0.05] px-3 py-1.5 rounded-xl font-semibold font-kpi">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400" />
+                    <span>{{ currentSprintCycleBadge }}</span>
+                  </span>
+                  <span class="text-slate-400 border-l border-white/[0.08] pl-3">
+                    {{ lastSyncLabel }}
+                  </span>
+                </div>
               </div>
 
-              <div class="flex items-center gap-2.5 flex-wrap shrink-0">
-                <MetricAdvisorChatModal
-                  :sprint-id="sprintId"
-                  :sprint-name="formattedSprintDisplayTitle"
-                  :squad-id="productId"
-                  :squad-label="currentProject.name"
-                  :is-web-squad="isAppWebTimeLogged"
-                  :has-real-data="hasRealSprintCsv"
-                  @load-recipe="handleLoadRecipeFromAdvisor"
+              <!-- Botón Oficial: "Actualizar CSV (Corte Semanal / Viernes)" -->
+              <div class="flex items-center gap-3 self-start xl:self-center shrink-0">
+                <input
+                  type="file"
+                  ref="csvFileInput"
+                  accept=".csv,text/csv"
+                  class="hidden"
+                  @change="onCsvFileSelected"
                 />
 
                 <button
                   type="button"
-                  class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs font-mono font-bold text-slate-200 hover:border-cyan-400/60 hover:text-cyan-300 transition"
-                  @click="activeSprintModuleTab = 'bento'"
+                  :disabled="isUpdatingFridayCsv"
+                  class="bg-lime-400 hover:bg-lime-300 text-slate-950 font-bold rounded-xl px-5 py-2.5 shadow-lg transition-all duration-200 active:scale-95 cursor-pointer inline-flex items-center justify-center gap-2 text-xs disabled:opacity-60 disabled:cursor-wait"
+                  @click="triggerCsvUpload"
                 >
-                  <ArrowLeft class="h-3.5 w-3.5" />
-                  <span>Volver al Panel de Salud (7 KPIs)</span>
+                  <Loader2 v-if="isUpdatingFridayCsv" class="h-4 w-4 animate-spin" />
+                  <FileSpreadsheet v-else class="h-4 w-4 text-slate-950" />
+                  <span v-if="isUpdatingFridayCsv">Conciliando corte semanal...</span>
+                  <span v-else>Actualizar CSV (Corte Semanal / Viernes)</span>
                 </button>
               </div>
+            </header>
+
+            <!-- Banner de Resumen Rápido de Conciliación Viernes a Viernes -->
+            <div
+              v-if="fridayReconciliationBanner"
+              class="relative bg-[#111827] border border-[#1e293b] border-l-4 border-l-lime-400 rounded-[12px] p-5 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            >
+              <div class="flex items-start gap-3 min-w-0">
+                <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.06] bg-[#182235] text-lime-300">
+                  <CheckCircle2 class="h-5 w-5" />
+                </div>
+                <div class="space-y-1.5 min-w-0">
+                  <p class="text-sm font-bold text-lime-300 leading-snug">
+                    {{ fridayReconciliationBanner.headline }}
+                  </p>
+                  <div class="flex items-center gap-2 flex-wrap text-xs font-kpi text-slate-300">
+                    <span class="rounded-lg border border-white/[0.05] bg-[#182235]/90 px-2.5 py-1">
+                      Archivo: {{ fridayReconciliationBanner.fileName }}
+                    </span>
+                    <span class="rounded-lg border border-white/[0.05] bg-[#182235]/90 px-2.5 py-1 text-cyan-300">
+                      {{ fridayReconciliationBanner.updatedTasksCount }} conciliadas por Task ID
+                    </span>
+                    <span class="rounded-lg border border-white/[0.05] bg-[#182235]/90 px-2.5 py-1 text-emerald-300">
+                      +{{ fridayReconciliationBanner.newTasksAddedCount }} tareas nuevas
+                    </span>
+                    <span
+                      v-if="fridayReconciliationBanner.newColumnsCount > 0"
+                      class="rounded-lg border border-white/[0.05] bg-[#182235]/90 px-2.5 py-1 text-amber-300"
+                    >
+                      +{{ fridayReconciliationBanner.newColumnsCount }} columnas nuevas ({{ fridayReconciliationBanner.newColumnsNames.join(', ') }})
+                    </span>
+                    <span class="rounded-lg border border-white/[0.05] bg-[#182235]/90 px-2.5 py-1 text-white">
+                      Total Sprint: {{ fridayReconciliationBanner.totalMergedRows }} tareas
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                class="self-end sm:self-center inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.06] bg-[#182235] text-slate-300 hover:bg-[#1f2b42] hover:text-white transition"
+                title="Cerrar resumen de actualización"
+                @click="fridayReconciliationBanner = null"
+              >
+                <X class="h-4 w-4" />
+              </button>
             </div>
 
-            <!-- Constructor Dinámico de Cruces separado por grupo (`groupedFieldsForUi`) -->
-            <DynamicCrossMetricBuilder
-              ref="crossMetricBuilderRef"
-              :sprint-id="sprintId"
-              :sprint-name="formattedSprintDisplayTitle"
-              :squad-id="productId"
-              :squad-label="currentProject.name"
-              :is-web-squad="isAppWebTimeLogged"
-              :has-real-data="hasRealSprintCsv"
-              @open-advisor="metricsStore.isAdvisorModalOpen = true"
-              @switch-to-bento="activeSprintModuleTab = 'bento'"
-            />
-          </div>
-        </section>
+            <!-- Banner de Error si falla la lectura del CSV -->
+            <div
+              v-if="csvUpdateError"
+              class="bg-[#111827] border border-[#1e293b] border-l-4 border-l-rose-500 rounded-[12px] p-4 text-xs flex items-center justify-between text-rose-200 gap-3 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)]"
+            >
+              <div class="flex items-center gap-2.5">
+                <AlertCircle class="h-4 w-4 shrink-0 text-rose-400" />
+                <span>{{ csvUpdateError }}</span>
+              </div>
+              <button
+                type="button"
+                class="cursor-pointer font-bold underline hover:text-white"
+                @click="csvUpdateError = ''"
+              >
+                Cerrar
+              </button>
+            </div>
+          </section>
 
-        <!-- ================================================================ -->
-        <!-- SECCIÓN INFERIOR: HIGIENE DE CICLOS + 2 ACORDEONES OPERATIVOS    -->
-        <!-- ================================================================ -->
-        <section class="pt-4 border-t border-slate-800/80 space-y-5">
-          <!-- Bloque Restaurado: Data Inconclusa / Incongruencias de Otros Tableros y Ciclos -->
-          <div
+          <!-- ============================================================== -->
+          <!-- BLOQUE 2: TODOS LOS MÓDULOS DE INDICADORES Y GRÁFICAS (KPI 01-09) -->
+          <!-- ============================================================== -->
+          <section
+            :style="{ order: getMainSectionOrder('kpis') }"
+            :draggable="armedMainSectionHandle === 'kpis'"
+            class="bg-[#111827]/40 border rounded-[12px] p-4 sm:p-5 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] space-y-4 transition-all duration-200"
+            :class="[
+              dragOverMainSection === 'kpis' ? 'border-cyan-400/65 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+              draggingMainSection === 'kpis' ? 'opacity-60' : ''
+            ]"
+            @dragstart="onMainSectionDragStart('kpis', $event)"
+            @dragover.prevent="onMainSectionDragOver('kpis')"
+            @drop.prevent="onMainSectionDrop('kpis')"
+            @dragend="onMainSectionDragEnd"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/[0.06]">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span
+                  class="inline-flex items-center justify-center px-1 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
+                  title="Arrastra desde aquí para reordenar todo el bloque de KPIs"
+                  aria-hidden="true"
+                  @mousedown.stop="armedMainSectionHandle = 'kpis'"
+                  @mouseup.stop="armedMainSectionHandle = null"
+                  @click.stop
+                >
+                  ⠿
+                </span>
+                <LayoutGrid class="h-4 w-4 text-cyan-400 shrink-0" />
+                <span class="text-sm font-bold text-white tracking-tight">
+                  Indicadores y Gráficas del Sprint (KPI 01 – KPI 09)
+                </span>
+              </div>
+              <span class="text-xs font-medium text-slate-400">
+                Arrastra desde ⠿ para mover este módulo completo o cada tarjeta individual
+              </span>
+            </div>
+
+            <SprintBentoKpiDashboard
+              :rows="activeSprintRows"
+              :all-rows="allSprintCsvRows"
+              :core-kpis="effectiveCoreKpis"
+              :column-availability="effectiveColumnAvailability"
+              :evaluated-custom-metrics="effectiveEvaluatedCustomMetrics"
+              :has-real-data="hasRealSprintCsv"
+              :is-demo-active="isDemoDataActive"
+              :squad-label="currentProject.name"
+              :product-id="productId"
+              :sprint-name="formattedSprintDisplayTitle"
+              :last-updated-at="currentSprint?.lastCsvUpdatedAt || ''"
+              @open-builder-tab="openBuilderSection"
+              @toggle-pin-recipe="handleTogglePinCustomRecipe"
+              @remove-custom-recipe="handleRemoveCustomRecipe"
+            />
+          </section>
+
+          <!-- ============================================================== -->
+          <!-- BLOQUE 3: CONTROL Y CALIDAD DE DATOS DEL TABLERO               -->
+          <!-- ============================================================== -->
+          <section
             v-if="hasRealSprintCsv || isDemoDataActive"
-            class="rounded-2xl border p-4 sm:p-5 backdrop-blur-xl shadow-xl transition-all duration-300 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-            :class="
-              incongruentItems.length > 0
-                ? 'border-amber-500/45 bg-gradient-to-r from-amber-950/35 via-[#0d1322]/95 to-[#0d1322]/95 shadow-[0_0_24px_rgba(245,158,11,0.12)]'
-                : 'border-emerald-500/35 bg-[#0d1322]/95'
-            "
+            :style="{ order: getMainSectionOrder('quality') }"
+            :draggable="armedMainSectionHandle === 'quality'"
+            class="bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] transition-all duration-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+            :class="[
+              incongruentItems.length > 0 ? 'border-l-4 border-l-amber-400' : 'border-l-4 border-l-emerald-400',
+              dragOverMainSection === 'quality' ? 'border-cyan-400/65 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+              draggingMainSection === 'quality' ? 'opacity-60' : ''
+            ]"
+            @dragstart="onMainSectionDragStart('quality', $event)"
+            @dragover.prevent="onMainSectionDragOver('quality')"
+            @drop.prevent="onMainSectionDrop('quality')"
+            @dragend="onMainSectionDragEnd"
           >
             <div class="flex items-start gap-3.5 min-w-0">
               <span
-                class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border"
-                :class="
-                  incongruentItems.length > 0
-                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-300 shadow-[0_0_14px_rgba(245,158,11,0.25)]'
-                    : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-                "
+                class="inline-flex items-center justify-center px-1 pt-2 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
+                title="Arrastra desde aquí para reordenar sección"
+                aria-hidden="true"
+                @mousedown.stop="armedMainSectionHandle = 'quality'"
+                @mouseup.stop="armedMainSectionHandle = null"
+                @click.stop
+              >
+                ⠿
+              </span>
+
+              <span
+                class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.06] bg-[#182235]"
+                :class="incongruentItems.length > 0 ? 'text-amber-300' : 'text-emerald-400'"
               >
                 <AlertTriangle v-if="incongruentItems.length > 0" class="h-5 w-5" />
                 <CheckCircle2 v-else class="h-5 w-5" />
               </span>
 
               <div class="min-w-0 space-y-1.5">
-                <div class="flex items-center gap-2 flex-wrap">
-                  <h3 class="text-sm sm:text-base font-extrabold text-white">
-                    Auditoría de Higiene del Tablero: Tareas de Otros Ciclos o Fuera del Sprint
+                <div class="flex items-center gap-2.5 flex-wrap">
+                  <h3 class="text-base font-bold text-white">
+                    Control y Calidad de Datos del Tablero
                   </h3>
                   <span
-                    class="rounded-full px-2.5 py-0.5 text-[11px] font-mono font-bold border"
-                    :class="
-                      incongruentItems.length > 0
-                        ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
-                        : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    "
+                    class="rounded-lg px-2.5 py-0.5 text-xs font-kpi font-bold border border-white/[0.06] bg-[#182235]"
+                    :class="incongruentItems.length > 0 ? 'text-amber-300' : 'text-emerald-300'"
                   >
                     {{
                       incongruentItems.length > 0
                         ? `${incongruentItems.length} detectada(s)`
-                        : '0 incongruencias'
+                        : '0 datos faltantes'
                     }}
                   </span>
                 </div>
 
                 <p class="text-xs text-slate-400 leading-relaxed">
-                  <template v-if="incongruentItems.length > 0">
-                    ¿Existen tarjetas contaminando este corte CSV? Detectamos filas de otros Sprints/tableros o sin Sprint válido para auditarlas sin distorsionar los KPIs.
-                  </template>
-                  <template v-else>
-                    El 100% de las tareas activas del CSV están correctamente asociadas al ciclo actual sin cruces de otros Sprints ni tableros externos.
-                  </template>
+                  Resumen del estado de las tareas registradas y detección de datos faltantes.
                 </p>
 
-                <div v-if="incongruentItems.length > 0" class="flex items-center gap-2 flex-wrap pt-0.5">
+                <div v-if="incongruentItems.length > 0" class="flex items-center gap-2 flex-wrap pt-1">
                   <button
                     v-for="rc in incongruenceReasonCards.filter((c) => c.count > 0)"
                     :key="rc.key"
                     type="button"
-                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-slate-950/70 px-2.5 py-1 text-[11px] font-mono font-semibold text-cyan-300 hover:bg-cyan-950/50 hover:border-cyan-400 transition"
+                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-white/[0.05] bg-[#182235]/90 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#1f2b42] transition"
                     @click="openIncongruenceModal(rc.key)"
                   >
-                    <span>⚠️ {{ rc.label }}:</span>
-                    <strong class="text-white">{{ rc.count }}</strong>
+                    <span>{{ rc.label }}:</span>
+                    <strong class="font-kpi text-white">{{ rc.count }}</strong>
                   </button>
                 </div>
               </div>
@@ -1307,11 +1246,11 @@ const breadcrumbItems = computed(() => [
             <div class="flex items-center justify-end shrink-0">
               <button
                 type="button"
-                class="cursor-pointer inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-mono font-extrabold transition-all duration-300"
+                class="cursor-pointer inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold transition-all duration-200"
                 :class="
                   incongruentItems.length > 0
-                    ? 'border-cyan-400/70 bg-cyan-400 text-slate-950 shadow-[0_0_18px_rgba(34,211,238,0.28)] hover:bg-cyan-300'
-                    : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+                    ? 'border-transparent bg-cyan-400 text-slate-950 hover:bg-cyan-300'
+                    : 'border-white/[0.08] bg-[#182235] text-slate-200 hover:bg-[#1f2b42]'
                 "
                 @click="openIncongruenceModal('ALL')"
               >
@@ -1321,51 +1260,78 @@ const breadcrumbItems = computed(() => [
                   {{
                     incongruentItems.length > 0
                       ? `Ver Detalle y Corregir (${incongruentItems.length})`
-                      : 'Ver Auditoría de Ciclos'
+                      : 'Ver Revisión de Datos'
                   }}
                 </span>
               </button>
             </div>
-          </div>
+          </section>
 
-          <!-- 1. Acordeón Operativo: Detalle Operativo e Individual por Desarrollador -->
-          <div class="rounded-2xl border border-slate-800/90 bg-[#0d1322]/95 backdrop-blur-xl shadow-2xl transition-all duration-300 overflow-hidden">
-            <button
-              type="button"
-              @click="toggleDevelopersDropdown"
-              class="w-full flex items-center justify-between p-5 hover:bg-slate-900/60 transition-colors cursor-pointer text-left select-none"
-            >
-              <div class="flex items-center gap-3.5">
-                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/35 bg-amber-950/40 text-amber-400">
-                  <Users class="h-5 w-5" />
-                </span>
-                <div>
-                  <h3 class="text-base sm:text-lg font-bold text-white flex items-center gap-2 flex-wrap">
-                    <span>👥 Detalle Operativo e Individual por Desarrollador</span>
-                    <span class="text-xs font-mono font-medium text-slate-400">
-                      ({{ isDevelopersDropdownOpen ? 'Clic para colapsar ▲' : 'Clic para desplegar ▼' }})
-                    </span>
-                  </h3>
-                  <p class="text-xs text-slate-400 mt-0.5 leading-relaxed">
-                    {{ developerAccordionSubtitle }}
-                  </p>
+          <!-- ============================================================== -->
+          <!-- BLOQUE 4: DETALLE OPERATIVO INDIVIDUAL POR DESARROLLADOR       -->
+          <!-- ============================================================== -->
+          <section
+            :style="{ order: getMainSectionOrder('developers') }"
+            :draggable="armedMainSectionHandle === 'developers'"
+            class="bg-[#111827] border rounded-[12px] shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] transition-all duration-200 overflow-hidden"
+            :class="[
+              dragOverMainSection === 'developers' ? 'border-cyan-400/65 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+              draggingMainSection === 'developers' ? 'opacity-60' : ''
+            ]"
+            @dragstart="onMainSectionDragStart('developers', $event)"
+            @dragover.prevent="onMainSectionDragOver('developers')"
+            @drop.prevent="onMainSectionDrop('developers')"
+            @dragend="onMainSectionDragEnd"
+          >
+            <div class="flex items-center gap-2 px-5 sm:px-6 hover:bg-white/[0.02] transition-colors">
+              <span
+                class="inline-flex items-center justify-center px-1 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
+                title="Arrastra desde aquí para reordenar sección"
+                aria-hidden="true"
+                @mousedown.stop="armedMainSectionHandle = 'developers'"
+                @mouseup.stop="armedMainSectionHandle = null"
+                @click.stop
+              >
+                ⠿
+              </span>
+
+              <button
+                type="button"
+                @click="toggleDevelopersDropdown"
+                class="flex-1 flex items-center justify-between py-6 cursor-pointer text-left select-none min-w-0"
+              >
+                <div class="flex items-center gap-3.5 min-w-0">
+                  <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.06] bg-[#182235] text-amber-400">
+                    <Users class="h-5 w-5" />
+                  </span>
+                  <div class="min-w-0">
+                    <h3 class="text-base sm:text-lg font-bold text-white flex items-center gap-2 flex-wrap">
+                      <span>Detalle Operativo Individual por Desarrollador</span>
+                      <span class="text-xs font-medium text-slate-400">
+                        ({{ isDevelopersDropdownOpen ? 'Clic para colapsar ▲' : 'Clic para desplegar ▼' }})
+                      </span>
+                    </h3>
+                    <p class="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                      {{ developerAccordionSubtitle }}
+                    </p>
+                  </div>
                 </div>
-              </div>
 
-              <div class="flex items-center gap-3 shrink-0">
-                <span class="hidden sm:inline-flex text-xs font-mono font-bold px-3 py-1 rounded-full border border-amber-500/35 bg-amber-950/40 text-amber-300">
-                  Equipo Activo
-                </span>
-                <div
-                  class="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-950/50 text-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.2)] hover:bg-cyan-500/20 hover:border-cyan-400 transition-all duration-300"
-                  :class="{ 'rotate-180 border-cyan-400 text-white': isDevelopersDropdownOpen }"
-                >
-                  <ChevronDown class="h-4 w-4" />
+                <div class="flex items-center gap-3 shrink-0 ml-3">
+                  <span class="hidden sm:inline-flex text-xs font-semibold px-3 py-1 rounded-xl border border-white/[0.05] bg-[#182235] text-amber-300">
+                    Equipo Activo
+                  </span>
+                  <div
+                    class="flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.06] bg-[#182235] text-cyan-300 hover:bg-[#1f2b42] transition-all duration-300"
+                    :class="{ 'rotate-180 text-white': isDevelopersDropdownOpen }"
+                  >
+                    <ChevronDown class="h-4 w-4" />
+                  </div>
                 </div>
-              </div>
-            </button>
+              </button>
+            </div>
 
-            <div v-if="isDevelopersDropdownOpen" class="border-t border-slate-800/80 p-5 space-y-6 bg-[#070b14]/60">
+            <div v-if="isDevelopersDropdownOpen" class="border-t border-white/[0.08] p-6 space-y-6 bg-[#090D16]/60">
               <SprintDeveloperCardsSection
                 :rows="activeSprintRows"
                 :all-rows="allSprintCsvRows"
@@ -1378,54 +1344,241 @@ const breadcrumbItems = computed(() => [
                 :is-web-squad="isAppWebTimeLogged"
               />
             </div>
-          </div>
+          </section>
 
-          <!-- 2. Acordeón Operativo: Sábana Auditable de Entregables y Enlaces Directos -->
-          <div class="rounded-2xl border border-slate-800/90 bg-[#0d1322]/95 backdrop-blur-xl shadow-2xl transition-all duration-300 overflow-hidden">
-            <button
-              type="button"
-              @click="toggleTasksDropdown"
-              class="w-full flex items-center justify-between p-5 hover:bg-slate-900/60 transition-colors cursor-pointer text-left select-none"
-            >
-              <div class="flex items-center gap-3.5">
-                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-lime-500/35 bg-lime-950/40 text-lime-400">
-                  <Table class="h-5 w-5" />
-                </span>
-                <div>
-                  <h3 class="text-base sm:text-lg font-bold text-white flex items-center gap-2 flex-wrap">
-                    <span>📋 Sábana Auditable de Entregables y Enlaces a ClickUp</span>
-                    <span class="text-xs font-mono font-medium text-slate-400">
-                      ({{ isTasksDropdownOpen ? 'Clic para colapsar ▲' : 'Clic para desplegar ▼' }})
-                    </span>
-                  </h3>
-                  <p class="text-xs text-slate-400 mt-0.5 leading-relaxed">
-                    ¿Necesitas verificar cada tarjeta individualmente? Explora la tabla completa con buscador en vivo, filtros por estado/complejidad y enlace directo a ClickUp.
-                  </p>
+          <!-- ============================================================== -->
+          <!-- BLOQUE 5: TABLA DETALLADA DE TAREAS Y ENTREGABLES (CLICKUP)    -->
+          <!-- ============================================================== -->
+          <section
+            :style="{ order: getMainSectionOrder('tasks') }"
+            :draggable="armedMainSectionHandle === 'tasks'"
+            class="bg-[#111827] border rounded-[12px] shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] transition-all duration-200 overflow-hidden"
+            :class="[
+              dragOverMainSection === 'tasks' ? 'border-cyan-400/65 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+              draggingMainSection === 'tasks' ? 'opacity-60' : ''
+            ]"
+            @dragstart="onMainSectionDragStart('tasks', $event)"
+            @dragover.prevent="onMainSectionDragOver('tasks')"
+            @drop.prevent="onMainSectionDrop('tasks')"
+            @dragend="onMainSectionDragEnd"
+          >
+            <div class="flex items-center gap-2 px-5 sm:px-6 hover:bg-white/[0.02] transition-colors">
+              <span
+                class="inline-flex items-center justify-center px-1 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
+                title="Arrastra desde aquí para reordenar sección"
+                aria-hidden="true"
+                @mousedown.stop="armedMainSectionHandle = 'tasks'"
+                @mouseup.stop="armedMainSectionHandle = null"
+                @click.stop
+              >
+                ⠿
+              </span>
+
+              <button
+                type="button"
+                @click="toggleTasksDropdown"
+                class="flex-1 flex items-center justify-between py-6 cursor-pointer text-left select-none min-w-0"
+              >
+                <div class="flex items-center gap-3.5 min-w-0">
+                  <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.06] bg-[#182235] text-lime-400">
+                    <Table class="h-5 w-5" />
+                  </span>
+                  <div class="min-w-0">
+                    <h3 class="text-base sm:text-lg font-bold text-white flex items-center gap-2 flex-wrap">
+                      <span>Tabla Detallada de Tareas y Entregables (ClickUp)</span>
+                      <span class="text-xs font-medium text-slate-400">
+                        ({{ isTasksDropdownOpen ? 'Clic para colapsar ▲' : 'Clic para desplegar ▼' }})
+                      </span>
+                    </h3>
+                    <p class="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                      Consulta todas las tareas del sprint con buscador en vivo y filtros rápidos por estado, responsable o prioridad.
+                    </p>
+                  </div>
                 </div>
-              </div>
 
-              <div class="flex items-center gap-3 shrink-0">
-                <span class="hidden sm:inline-flex text-xs font-mono font-bold px-3 py-1 rounded-full border border-slate-700 bg-slate-900 text-slate-300">
-                  {{ activeSprintRows.length > 0 ? `${activeSprintRows.length} tareas` : 'Auditoría' }}
-                </span>
-                <div
-                  class="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-950/50 text-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.2)] hover:bg-cyan-500/20 hover:border-cyan-400 transition-all duration-300"
-                  :class="{ 'rotate-180 border-cyan-400 text-white': isTasksDropdownOpen }"
-                >
-                  <ChevronDown class="h-4 w-4" />
+                <div class="flex items-center gap-3 shrink-0 ml-3">
+                  <span class="hidden sm:inline-flex text-xs font-semibold font-kpi px-3 py-1 rounded-xl border border-white/[0.05] bg-[#182235] text-slate-200">
+                    {{ activeSprintRows.length > 0 ? `${activeSprintRows.length} tareas` : 'Listado' }}
+                  </span>
+                  <div
+                    class="flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.06] bg-[#182235] text-cyan-300 hover:bg-[#1f2b42] transition-all duration-300"
+                    :class="{ 'rotate-180 text-white': isTasksDropdownOpen }"
+                  >
+                    <ChevronDown class="h-4 w-4" />
+                  </div>
                 </div>
-              </div>
-            </button>
+              </button>
+            </div>
 
-            <div v-if="isTasksDropdownOpen" class="border-t border-slate-800/80 p-5 space-y-4 bg-[#070b14]/60">
+            <div v-if="isTasksDropdownOpen" class="border-t border-white/[0.08] p-6 space-y-4 bg-[#090D16]/60">
               <SprintTraceabilityTableSection
                 :rows="activeSprintRows"
                 :has-real-data="hasRealSprintCsv"
                 :is-demo-active="isDemoDataActive"
               />
             </div>
-          </div>
-        </section>
+          </section>
+
+          <!-- ============================================================== -->
+          <!-- BLOQUE 6 (PENÚLTIMO): CREACIÓN DE NUEVAS MÉTRICAS (CLICKUP)    -->
+          <!-- ============================================================== -->
+          <section
+            ref="builderSectionRef"
+            :style="{ order: getMainSectionOrder('builder') }"
+            :draggable="armedMainSectionHandle === 'builder'"
+            class="bg-[#111827] border rounded-[12px] shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] transition-all duration-200 overflow-hidden"
+            :class="[
+              dragOverMainSection === 'builder' ? 'border-cyan-400/65 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+              draggingMainSection === 'builder' ? 'opacity-60' : ''
+            ]"
+            @dragstart="onMainSectionDragStart('builder', $event)"
+            @dragover.prevent="onMainSectionDragOver('builder')"
+            @drop.prevent="onMainSectionDrop('builder')"
+            @dragend="onMainSectionDragEnd"
+          >
+            <div class="flex items-center gap-2 px-5 sm:px-6 hover:bg-white/[0.02] transition-colors">
+              <span
+                class="inline-flex items-center justify-center px-1 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
+                title="Arrastra desde aquí para reordenar sección"
+                aria-hidden="true"
+                @mousedown.stop="armedMainSectionHandle = 'builder'"
+                @mouseup.stop="armedMainSectionHandle = null"
+                @click.stop
+              >
+                ⠿
+              </span>
+
+              <button
+                type="button"
+                @click="isBuilderSectionOpen = !isBuilderSectionOpen"
+                class="flex-1 flex items-center justify-between py-6 cursor-pointer text-left select-none min-w-0"
+              >
+                <div class="flex items-center gap-3.5 min-w-0">
+                  <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.06] bg-[#182235] text-cyan-400">
+                    <GitMerge class="h-5 w-5" />
+                  </span>
+                  <div class="min-w-0">
+                    <h3 class="text-base sm:text-lg font-bold text-white flex items-center gap-2 flex-wrap">
+                      <span>Creación de Nuevas Métricas (Cruces Dinámicos ClickUp)</span>
+                      <span class="text-xs font-medium text-slate-400">
+                        ({{ isBuilderSectionOpen ? 'Clic para colapsar ▲' : 'Clic para desplegar ▼' }})
+                      </span>
+                    </h3>
+                    <p class="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                      Crea indicadores propios combinando campos de ClickUp por responsable, estado, tipo o prioridad.
+                    </p>
+                  </div>
+                </div>
+
+                <div class="flex items-center gap-3 shrink-0 ml-3">
+                  <span class="hidden sm:inline-flex text-xs font-semibold font-kpi px-3 py-1 rounded-xl border border-white/[0.05] bg-[#182235] text-cyan-300">
+                    {{
+                      effectiveEvaluatedCustomMetrics.length > 0
+                        ? `${effectiveEvaluatedCustomMetrics.length} activa(s)`
+                        : 'Cruces & Asistente'
+                    }}
+                  </span>
+                  <div
+                    class="flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.06] bg-[#182235] text-cyan-300 hover:bg-[#1f2b42] transition-all duration-300"
+                    :class="{ 'rotate-180 text-white': isBuilderSectionOpen }"
+                  >
+                    <ChevronDown class="h-4 w-4" />
+                  </div>
+                </div>
+              </button>
+            </div>
+
+            <div v-if="isBuilderSectionOpen" class="border-t border-white/[0.08] p-6 space-y-5 bg-[#090D16]/60">
+              <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-[#111827] border border-[#1e293b] rounded-[12px] p-5">
+                <div class="space-y-1.5 min-w-0">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.06] bg-[#182235] px-2.5 py-1 text-xs font-semibold font-kpi text-cyan-300">
+                      <Layers class="h-3.5 w-3.5" />
+                      <span>Constructor de Métricas</span>
+                    </span>
+                    <span class="rounded-lg border border-white/[0.06] bg-[#182235] px-2.5 py-1 text-xs font-kpi text-slate-300">
+                      {{ activeSprintRows.length }} entregables · {{ effectiveExportFormat }}
+                    </span>
+                    <span
+                      v-if="schemaStore.newlyDetectedColumns?.length"
+                      class="inline-flex items-center gap-1 rounded-lg border border-white/[0.06] bg-[#182235] px-2.5 py-1 text-xs font-kpi font-semibold text-lime-300"
+                    >
+                      <Sparkles class="h-3.5 w-3.5" />
+                      <span>+{{ schemaStore.newlyDetectedColumns.length }} campo(s) nuevo(s) en CSV</span>
+                    </span>
+                  </div>
+                  <p class="text-xs text-slate-400 leading-relaxed max-w-3xl">
+                    Sigue los 3 pasos guiados o consulta al Asistente para pintar nuevas métricas en el tablero en 1 clic.
+                  </p>
+                </div>
+
+                <div class="flex items-center gap-2.5 flex-wrap shrink-0">
+                  <MetricAdvisorChatModal
+                    :sprint-id="sprintId"
+                    :sprint-name="formattedSprintDisplayTitle"
+                    :squad-id="productId"
+                    :squad-label="currentProject.name"
+                    :is-web-squad="isAppWebTimeLogged"
+                    :has-real-data="hasRealSprintCsv"
+                    @load-recipe="handleLoadRecipeFromAdvisor"
+                  />
+                </div>
+              </div>
+
+              <DynamicCrossMetricBuilder
+                ref="crossMetricBuilderRef"
+                :sprint-id="sprintId"
+                :sprint-name="formattedSprintDisplayTitle"
+                :squad-id="productId"
+                :squad-label="currentProject.name"
+                :is-web-squad="isAppWebTimeLogged"
+                :has-real-data="hasRealSprintCsv"
+                @open-advisor="metricsStore.isAdvisorModalOpen = true"
+                @switch-to-bento="isBuilderSectionOpen = false"
+              />
+            </div>
+          </section>
+
+          <!-- ============================================================== -->
+          <!-- BLOQUE 7 (FINAL): AUDITORÍA DE CAMPOS E INCONSISTENCIAS DEL CSV -->
+          <!-- ============================================================== -->
+          <section
+            :style="{ order: getMainSectionOrder('csvAudit') }"
+            :draggable="armedMainSectionHandle === 'csvAudit'"
+            class="transition-all duration-200 rounded-[12px]"
+            :class="[
+              draggingMainSection === 'csvAudit' ? 'opacity-60' : '',
+              dragOverMainSection === 'csvAudit' ? 'ring-2 ring-cyan-400/50' : ''
+            ]"
+            @dragstart="onMainSectionDragStart('csvAudit', $event)"
+            @dragover.prevent="onMainSectionDragOver('csvAudit')"
+            @drop.prevent="onMainSectionDrop('csvAudit')"
+            @dragend="onMainSectionDragEnd"
+          >
+            <SprintIngestionAuditSection
+              v-model:isOpen="isIngestionAuditOpen"
+              :audit="activeSprintIngestionAudit"
+              :rows="allSprintCsvRows"
+              :has-real-data="hasRealSprintCsv"
+              :is-demo-active="isDemoDataActive"
+              :last-updated-at="currentSprint?.lastCsvUpdatedAt || ''"
+              :sprint-name="formattedSprintDisplayTitle"
+            >
+              <template #drag-handle>
+                <span
+                  class="inline-flex items-center justify-center px-1 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
+                  title="Arrastra desde aquí para reordenar sección"
+                  aria-hidden="true"
+                  @mousedown.stop="armedMainSectionHandle = 'csvAudit'"
+                  @mouseup.stop="armedMainSectionHandle = null"
+                  @click.stop
+                >
+                  ⠿
+                </span>
+              </template>
+            </SprintIngestionAuditSection>
+          </section>
+        </div>
       </div>
 
       <!-- Pie global de la aplicación -->

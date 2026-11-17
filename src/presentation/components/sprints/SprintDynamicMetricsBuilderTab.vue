@@ -77,28 +77,28 @@ function handleLoadRecipeFromAdvisor(recipePayload) {
     <!-- ================================================================== -->
     <!-- CABECERA DE LA PESTAÑA 2 + BOTÓN DESTACADO ASISTENTE DE MÉTRICAS   -->
     <!-- ================================================================== -->
-    <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-4 rounded-2xl border border-slate-800/90 bg-[#0d1322]/95 p-4 sm:p-5 shadow-xl">
+    <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-[#111827] border border-white/[0.08] rounded-2xl p-6 shadow-xl">
       <div class="space-y-1.5 min-w-0">
         <div class="flex items-center gap-2 flex-wrap">
-          <span class="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/50 bg-cyan-950/60 px-2.5 py-0.5 text-[10px] font-mono font-black uppercase tracking-wider text-cyan-300">
-            <Layers class="h-3 w-3" />
-            <span>CONSTRUCTOR MULTIDIMENSIONAL CLICKUP</span>
+          <span class="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.06] bg-[#182235] px-2.5 py-1 text-xs font-semibold font-kpi text-cyan-300">
+            <Layers class="h-3.5 w-3.5" />
+            <span>Constructor Multidimensional ClickUp</span>
           </span>
 
-          <span class="rounded-full border border-slate-800 bg-slate-900 px-2.5 py-0.5 text-[10.5px] font-mono text-slate-300">
+          <span class="rounded-lg border border-white/[0.06] bg-[#182235] px-2.5 py-1 text-xs font-kpi text-slate-300">
             {{ totalRowsCount }} entregables · {{ schemaStore.exportFormat }}
           </span>
 
           <span
             v-if="newColumnsCount > 0"
-            class="inline-flex items-center gap-1 rounded-full border border-lime-400/45 bg-lime-950/40 px-2.5 py-0.5 text-[10.5px] font-mono font-bold text-lime-300"
+            class="inline-flex items-center gap-1 rounded-lg border border-white/[0.06] bg-[#182235] px-2.5 py-1 text-xs font-kpi font-semibold text-lime-300"
           >
-            <Sparkles class="h-3 w-3" />
+            <Sparkles class="h-3.5 w-3.5" />
             <span>+{{ newColumnsCount }} campo(s) nuevo(s) en CSV</span>
           </span>
         </div>
 
-        <h2 class="text-base sm:text-lg font-extrabold text-white tracking-tight">
+        <h2 class="text-lg font-bold text-white tracking-tight">
           Constructor de Métricas Ejecutivas y Cruces Dinámicos del Sprint
         </h2>
         <p class="text-xs text-slate-400 leading-relaxed max-w-3xl">
@@ -120,7 +120,7 @@ function handleLoadRecipeFromAdvisor(recipePayload) {
 
         <button
           type="button"
-          class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs font-mono font-bold text-slate-200 hover:border-cyan-400/60 hover:text-cyan-300 transition"
+          class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#182235] px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-[#1f2b42] hover:text-white transition"
           @click="emit('switch-to-bento')"
         >
           <ArrowLeft class="h-3.5 w-3.5" />

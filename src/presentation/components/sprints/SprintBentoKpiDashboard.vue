@@ -83,8 +83,6 @@ import { runAllSprintKpis } from '../../../application/metrics/MetricsEngineOrch
 import { buildEChartOption } from '../../charts/echartsKit.js'
 import {
   CHART_THEMES,
-  CHART_THEME_LIST,
-  CHART_THEME_STORAGE_KEY,
   DEFAULT_THEME_KEY
 } from '../../charts/chartThemes.js'
 import {
@@ -92,6 +90,7 @@ import {
   filterRowsByTimeWindow,
   AGILE_TASK_TYPE_OPTIONS
 } from '../../../application/metrics/bentoSprintAnalytics.js'
+import epicMascotFabUrl from '../../../assets/epic-mascot-fab.png'
 
 // Gráficas reactivas con Apache ECharts (carga diferida del canvas + transición universal)
 const EpicEChart = defineAsyncComponent(() => import('../EpicEChart.vue'))
@@ -150,23 +149,10 @@ const emit = defineEmits([
 ])
 
 // ============================================================================
-// 1. TEMAS VISUALES REACTIVOS EN VIVO (CERO TONOS MORADOS)
+// 1. ESTÉTICA CORPORATIVA ÚNICA (AZUL MARINO, TURQUESA, GRIS Y ESTADOS CLICKUP)
 // ============================================================================
-const THEME_STORAGE_KEY = CHART_THEME_STORAGE_KEY
-const THEME_LIST = CHART_THEME_LIST
-
-function readStoredTheme() {
-  try {
-    const stored = localStorage.getItem(THEME_STORAGE_KEY)
-    return stored && CHART_THEMES[stored] ? stored : DEFAULT_THEME_KEY
-  } catch {
-    return DEFAULT_THEME_KEY
-  }
-}
-
-const activeThemeKey = ref(readStoredTheme())
 const activeTheme = computed(
-  () => CHART_THEMES[activeThemeKey.value] || CHART_THEMES[DEFAULT_THEME_KEY]
+  () => CHART_THEMES[DEFAULT_THEME_KEY] || Object.values(CHART_THEMES)[0]
 )
 
 const themeCssVars = computed(() => {
@@ -182,25 +168,7 @@ const themeCssVars = computed(() => {
   }
 })
 
-/**
- * Convierte un color hexadecimal `#RRGGBB` a `rgba(r, g, b, alpha)` para aplicar
- * el sombreado tipo filtro (`100%` en la serie activa y `25%` en las demás).
- */
-function hexToRgba(hex, alpha = 1) {
-  const clean = String(hex || '#22D3EE').replace('#', '').trim()
-  if (clean.length !== 6) return `rgba(34, 211, 238, ${alpha})`
-  const r = parseInt(clean.slice(0, 2), 16)
-  const g = parseInt(clean.slice(2, 4), 16)
-  const b = parseInt(clean.slice(4, 6), 16)
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`
-}
-
-function applyFilterShadingColor(baseHex, isSelected, hasActiveSelection) {
-  if (!hasActiveSelection || isSelected) return baseHex
-  return hexToRgba(baseHex, 0.25)
-}
-
-function resolveStatusThemeColor(statusKey, fallbackHex = '#94A3B8') {
+function resolveStatusThemeColor(statusKey, fallbackHex = '#64748B') {
   const norm = String(statusKey || '')
     .trim()
     .toLowerCase()
@@ -212,34 +180,12 @@ function resolvePillThemeColor(pillKey, fallbackHex = '#22D3EE') {
   return activeTheme.value.colors.pills?.[pillKey] || fallbackHex
 }
 
-const isThemeMenuOpen = ref(false)
-const themeMenuRef = ref(null)
 const isGlobalChartMenuOpen = ref(false)
 const globalChartMenuRef = ref(null)
-
-function selectTheme(key) {
-  if (!CHART_THEMES[key]) return
-  activeThemeKey.value = key
-  isThemeMenuOpen.value = false
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, key)
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('epic-charts-theme-change', { detail: key }))
-    }
-  } catch {}
-}
-
-function handleExternalThemeSync(e) {
-  const next = e?.detail || readStoredTheme()
-  if (next && CHART_THEMES[next]) {
-    activeThemeKey.value = next
-  }
-}
+const isFabSpeedDialOpen = ref(false)
+const fabSpeedDialRef = ref(null)
 
 function handleDocumentClick(e) {
-  if (isThemeMenuOpen.value && themeMenuRef.value && !themeMenuRef.value.contains(e.target)) {
-    isThemeMenuOpen.value = false
-  }
   if (
     isGlobalChartMenuOpen.value &&
     globalChartMenuRef.value &&
@@ -247,14 +193,21 @@ function handleDocumentClick(e) {
   ) {
     isGlobalChartMenuOpen.value = false
   }
+  if (
+    isFabSpeedDialOpen.value &&
+    fabSpeedDialRef.value &&
+    !fabSpeedDialRef.value.contains(e.target)
+  ) {
+    isFabSpeedDialOpen.value = false
+  }
 }
 
 function handleKeyDown(e) {
   if (e.key === 'Escape') {
     if (auditModal.isOpen) {
       closeAuditModal()
-    } else if (isThemeMenuOpen.value) {
-      isThemeMenuOpen.value = false
+    } else if (isFabSpeedDialOpen.value) {
+      isFabSpeedDialOpen.value = false
     } else if (isGlobalChartMenuOpen.value) {
       isGlobalChartMenuOpen.value = false
     }
@@ -267,8 +220,6 @@ onMounted(() => {
     document.addEventListener('keydown', handleKeyDown)
   }
   if (typeof window !== 'undefined') {
-    window.addEventListener('storage', handleExternalThemeSync)
-    window.addEventListener('epic-charts-theme-change', handleExternalThemeSync)
     window.addEventListener('scroll', handleWindowScroll, { passive: true })
     handleWindowScroll()
   }
@@ -280,8 +231,6 @@ onBeforeUnmount(() => {
     document.removeEventListener('keydown', handleKeyDown)
   }
   if (typeof window !== 'undefined') {
-    window.removeEventListener('storage', handleExternalThemeSync)
-    window.removeEventListener('epic-charts-theme-change', handleExternalThemeSync)
     window.removeEventListener('scroll', handleWindowScroll)
   }
 })
@@ -301,7 +250,13 @@ const subNavBarRef = ref(null)
 const isScrolledPast = ref(false)
 
 function handleFocusTabChange(tabKey) {
-  activeFocusTab.value = tabKey
+  // Si el usuario hace clic sobre el botón que ya está activo (ej. 'team', 'complexity' o 'health'),
+  // lo desmarca y regresa al estado predeterminado ('all' = Panel Completo).
+  if (activeFocusTab.value === tabKey && tabKey !== 'all') {
+    activeFocusTab.value = 'all'
+  } else {
+    activeFocusTab.value = tabKey
+  }
 }
 
 function handleWindowScroll() {
@@ -323,10 +278,139 @@ const CHART_SWITCH_OPTIONS = Object.freeze([
 ])
 
 const chartTypes = reactive({
-  workState: 'area',
-  bottleneck: 'bar',
-  bugs: 'bar'
+  workState: 'donut',
+  bottleneck: 'donut',
+  bugs: 'donut'
 })
+
+// Estado Drag-and-Drop Modular (Tarjetas KPI 01..09 y Filas de KPI 08 — Activado SOLO desde `⠿`)
+const topKpisOrder = ref(['kpi01', 'kpi02', 'kpi03', 'kpi04'])
+const section2ColumnsOrder = ref(['flow', 'team']) // 'flow' (izquierda) | 'team' (KPI 08)
+const leftCardsOrder = ref(['kpi06', 'kpi05']) // 'kpi06' (Estado del Trabajo) | 'kpi05' (Valor vs Bugs)
+const bottomCardsOrder = ref(['bottleneck', 'bugs'])
+const armedPanelHandle = ref(null)
+const draggingPanelId = ref(null)
+const dragOverPanelId = ref(null)
+
+function getOrderedPosition(orderList, itemId) {
+  const idx = orderList.indexOf(itemId)
+  return idx >= 0 ? idx + 1 : 99
+}
+
+function swapOrderItems(listRef, sourceId, targetId) {
+  const next = [...listRef.value]
+  const fromIdx = next.indexOf(sourceId)
+  const toIdx = next.indexOf(targetId)
+  if (fromIdx < 0 || toIdx < 0) return false
+  const [moved] = next.splice(fromIdx, 1)
+  next.splice(toIdx, 0, moved)
+  listRef.value = next
+  return true
+}
+
+function onPanelDragStart(panelId, event) {
+  if (armedPanelHandle.value !== panelId) {
+    event?.preventDefault?.()
+    return
+  }
+  draggingPanelId.value = panelId
+  if (event?.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', panelId)
+  }
+}
+
+function onPanelDragOver(targetId) {
+  if (draggingPanelId.value && draggingPanelId.value !== targetId) {
+    dragOverPanelId.value = targetId
+  }
+}
+
+function onPanelDrop(targetId) {
+  const sourceId = draggingPanelId.value
+  draggingPanelId.value = null
+  dragOverPanelId.value = null
+  armedPanelHandle.value = null
+  if (!sourceId || sourceId === targetId) return
+
+  if (topKpisOrder.value.includes(sourceId) && topKpisOrder.value.includes(targetId)) {
+    swapOrderItems(topKpisOrder, sourceId, targetId)
+    return
+  }
+
+  if (bottomCardsOrder.value.includes(sourceId) && bottomCardsOrder.value.includes(targetId)) {
+    swapOrderItems(bottomCardsOrder, sourceId, targetId)
+    return
+  }
+
+  if (
+    (sourceId === 'kpi06' || sourceId === 'kpi05') &&
+    (targetId === 'kpi06' || targetId === 'kpi05')
+  ) {
+    leftCardsOrder.value = [...leftCardsOrder.value].reverse()
+    return
+  }
+
+  if (
+    (sourceId === 'kpi08' && (targetId === 'kpi06' || targetId === 'kpi05' || targetId === 'flow')) ||
+    ((sourceId === 'kpi06' || sourceId === 'kpi05' || sourceId === 'flow') && targetId === 'kpi08')
+  ) {
+    section2ColumnsOrder.value = [...section2ColumnsOrder.value].reverse()
+  }
+}
+
+function onPanelDragEnd() {
+  draggingPanelId.value = null
+  dragOverPanelId.value = null
+  armedPanelHandle.value = null
+}
+
+const customDevOrderKeys = ref([])
+const armedDevHandle = ref(null)
+const draggingDevKey = ref(null)
+const dragOverDevKey = ref(null)
+
+function onDevDragStart(devKey, event) {
+  if (armedDevHandle.value !== devKey) {
+    event?.preventDefault?.()
+    return
+  }
+  draggingDevKey.value = devKey
+  if (event?.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', devKey)
+  }
+}
+
+function onDevDragOver(targetKey) {
+  if (draggingDevKey.value && draggingDevKey.value !== targetKey) {
+    dragOverDevKey.value = targetKey
+  }
+}
+
+function onDevDrop(targetKey) {
+  const sourceKey = draggingDevKey.value
+  draggingDevKey.value = null
+  dragOverDevKey.value = null
+  armedDevHandle.value = null
+  if (!sourceKey || sourceKey === targetKey) return
+
+  const currentKeys = orderedKpi08Developers.value.map((d) => d.key)
+  const fromIdx = currentKeys.indexOf(sourceKey)
+  const toIdx = currentKeys.indexOf(targetKey)
+  if (fromIdx < 0 || toIdx < 0) return
+
+  const next = [...currentKeys]
+  const [moved] = next.splice(fromIdx, 1)
+  next.splice(toIdx, 0, moved)
+  customDevOrderKeys.value = next
+}
+
+function onDevDragEnd() {
+  draggingDevKey.value = null
+  dragOverDevKey.value = null
+  armedDevHandle.value = null
+}
 
 const GLOBAL_CHART_MODE_OPTIONS = Object.freeze([
   { type: 'area', label: 'Gráfico Línea / Área' },
@@ -336,8 +420,13 @@ const GLOBAL_CHART_MODE_OPTIONS = Object.freeze([
 
 const globalChartModeLabel = computed(() => {
   const found = GLOBAL_CHART_MODE_OPTIONS.find((opt) => opt.type === chartTypes.workState)
-  return found ? found.label : 'Gráfico Línea'
+  return found ? found.label : 'Gráfico Torta'
 })
+
+const activeChartScope = ref('workState')
+const activeFabChartType = computed(
+  () => chartTypes[activeChartScope.value] || chartTypes.workState
+)
 
 function applyGlobalChartMode(mode) {
   chartTypes.workState = mode
@@ -346,12 +435,79 @@ function applyGlobalChartMode(mode) {
   isGlobalChartMenuOpen.value = false
 }
 
+const FAB_SPEED_DIAL_OPTIONS = Object.freeze([
+  { type: 'area', label: 'Gráfico de Área (Stacked Area)' },
+  { type: 'bar', label: 'Gráfico de Barras' },
+  { type: 'donut', label: 'Gráfico de Torta / Donut' }
+])
+
+function selectFabChartMode(type) {
+  // Si el usuario hace clic en el tipo que ya está activo (ej. 'bar' o 'area'),
+  // lo desmarca y regresa al estado predeterminado ('donut' = Torta).
+  const nextType = chartTypes.workState === type && type !== 'donut' ? 'donut' : type
+  chartTypes.workState = nextType
+  chartTypes.bottleneck = nextType
+  chartTypes.bugs = nextType
+  const customMode = nextType === 'donut' ? 'doughnut' : nextType
+  for (const metric of props.evaluatedCustomMetrics || []) {
+    if (metric?.recipeId) {
+      customBentoChartModes[metric.recipeId] = customMode
+    }
+  }
+}
+
+function restoreDashboardDefaultState() {
+  // 1. Gráficas al formato predeterminado (Donut / Torta)
+  chartTypes.workState = 'donut'
+  chartTypes.bottleneck = 'donut'
+  chartTypes.bugs = 'donut'
+  for (const metric of props.evaluatedCustomMetrics || []) {
+    if (metric?.recipeId) {
+      customBentoChartModes[metric.recipeId] = 'doughnut'
+    }
+  }
+
+  // 2. Vista al Panel Completo ('all' = todas las secciones visibles)
+  activeFocusTab.value = 'all'
+
+  // 3. Limpiar filtros de estado ClickUp en KPI 06 y resaltados de leyendas
+  hiddenWorkStatusKeys.value = []
+  legendHighlights.workState = null
+  legendHighlights.bottleneck = null
+  legendHighlights.bugs = null
+}
+
+const isDashboardModified = computed(() => {
+  return (
+    activeFocusTab.value !== 'all' ||
+    chartTypes.workState !== 'donut' ||
+    chartTypes.bottleneck !== 'donut' ||
+    chartTypes.bugs !== 'donut' ||
+    (hiddenWorkStatusKeys.value && hiddenWorkStatusKeys.value.length > 0) ||
+    Boolean(legendHighlights.workState || legendHighlights.bottleneck || legendHighlights.bugs)
+  )
+})
+
+function toggleFabSpeedDial() {
+  if (isFabSpeedDialOpen.value) {
+    // Al pulsar la mascota con el menú abierto: restablece todo a su estado inicial y cierra
+    restoreDashboardDefaultState()
+    isFabSpeedDialOpen.value = false
+  } else {
+    // Si el tablero quedó en un estado modificado, al pulsar la mascota también se restablece al estado inicial
+    if (isDashboardModified.value) {
+      restoreDashboardDefaultState()
+    }
+    isFabSpeedDialOpen.value = true
+  }
+}
+
 const unitModes = reactive({
   kpi02Card: 'pct', // 'pct' | 'count'
   kpi03Card: 'days', // 'days' | 'count' | 'pct'
   kpi04Card: 'pct', // 'pct' | 'count'
   workStateChart: 'pct', // 'pct' | 'count'
-  kpi05Pills: 'count', // 'count' | 'pct'
+  kpi05Pills: 'pct', // 'pct' | 'count' (predeterminado por %)
   bottleneckChart: 'days', // 'days' | 'count' | 'pct'
   bugsChart: 'count', // 'count' | 'pct'
   devColumn: 'pct' // 'pct' | 'days' | 'count' | 'hours'
@@ -916,43 +1072,213 @@ const kpi04View = computed(() => {
 const kpi05View = computed(() => {
   const src = activeCoreKpis.value?.kpi05 || {}
   const categories = Array.isArray(src.categories) ? src.categories : []
+  const pills = categories.map((cat) => ({
+    key: cat.key,
+    label: cat.label,
+    borderHex: cat.colorHex || '#22D3EE',
+    count: Number(cat.count || 0),
+    pct: Number(cat.percentage || 0),
+    tasks: adaptTaskCollection(cat.tasks)
+  }))
+  // Orden oficial solicitado: Épica primero, luego Historias, Tareas técnicas y Bugs
+  const KPI05_ORDER = ['epicMilestone', 'userStory', 'technicalTask', 'bugError']
+  pills.sort((a, b) => {
+    const idxA = KPI05_ORDER.indexOf(a.key)
+    const idxB = KPI05_ORDER.indexOf(b.key)
+    return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB)
+  })
   return {
     totalCount: Number(src.totalTasksCount || 0),
     containerEpicsCount: Number(src.containerEpicsWithSubtasksCount || 0),
-    pills: categories.map((cat) => ({
-      key: cat.key,
-      label: cat.label,
-      borderHex: cat.colorHex || '#22D3EE',
-      count: Number(cat.count || 0),
-      pct: Number(cat.percentage || 0),
-      tasks: adaptTaskCollection(cat.tasks)
-    }))
+    pills
   }
 })
+
+function buildDevSparkline(dev, prRevCount, inProgressCount) {
+  const total = Math.max(1, Number(dev.totalTasks || 0))
+  const progress = Number(dev.progressPct || 0)
+  const approved = Number(dev.approvedCount || 0)
+  const nameSeed = Array.from(String(dev.name || 'dev')).reduce(
+    (acc, ch) => acc + ch.charCodeAt(0),
+    0
+  )
+
+  const baseActivity = Math.max(
+    0.18,
+    Math.min(0.92, (progress + prRevCount * 8 + approved * 12) / (total * 28 + 30))
+  )
+  const slope = Math.min(0.52, approved * 0.14 + prRevCount * 0.08 + progress / 220)
+  const waveAmp = 0.14 + (nameSeed % 5) * 0.025
+
+  const rawPoints = [0, 1, 2, 3, 4, 5, 6].map((idx) => {
+    const t = idx / 6
+    const wave = Math.sin(idx * 1.45 + (nameSeed % 7)) * waveAmp
+    const trend = baseActivity * 0.55 + t * slope + wave
+    return Math.max(0.1, Math.min(0.95, trend))
+  })
+
+  const w = 72
+  const h = 26
+  const padY = 3
+  const coords = rawPoints.map((val, idx) => ({
+    x: Math.round((idx / (rawPoints.length - 1)) * (w - 4) + 2),
+    y: Math.round(h - padY - val * (h - padY * 2))
+  }))
+
+  let d = `M ${coords[0].x} ${coords[0].y}`
+  for (let i = 0; i < coords.length - 1; i += 1) {
+    const p0 = coords[i]
+    const p1 = coords[i + 1]
+    const cx = Math.round((p0.x + p1.x) / 2)
+    d += ` C ${cx} ${p0.y}, ${cx} ${p1.y}, ${p1.x} ${p1.y}`
+  }
+
+  const areaD = `${d} L ${coords[coords.length - 1].x} ${h} L ${coords[0].x} ${h} Z`
+  const isHealthy = progress >= 30 || approved > 0 || prRevCount > 0 || inProgressCount > 2
+  return {
+    linePath: d,
+    areaPath: areaD,
+    strokeHex: isHealthy ? '#22D3EE' : '#F59E0B'
+  }
+}
+
+function summarizeStageBuckets(adaptedTasks, fallbackTotal = 0) {
+  let approvedFromTasks = 0
+  let prRevCount = 0
+  let inProgressCount = 0
+  let todoCount = 0
+  let progressSum = 0
+
+  for (const t of adaptedTasks) {
+    progressSum += Number(t.progressPct || 0)
+    const sk = String(t.statusKey || '')
+      .toLowerCase()
+      .trim()
+    if (sk === 'aprobado') {
+      approvedFromTasks += 1
+    } else if (['listo para qa', 'en qa', 'pr aprobado', 'en revision'].includes(sk)) {
+      prRevCount += 1
+    } else if (['en progreso', 'pausado'].includes(sk)) {
+      inProgressCount += 1
+    } else {
+      todoCount += 1
+    }
+  }
+
+  const taskSum = Math.max(1, adaptedTasks.length || fallbackTotal)
+  return {
+    approvedFromTasks,
+    prRevCount,
+    inProgressCount,
+    todoCount,
+    avgProgressPct:
+      adaptedTasks.length > 0 ? Math.round((progressSum / adaptedTasks.length) * 10) / 10 : 0,
+    segments: {
+      approvedPct: Math.round((approvedFromTasks / taskSum) * 1000) / 10,
+      prRevPct: Math.round((prRevCount / taskSum) * 1000) / 10,
+      inProgressPct: Math.round((inProgressCount / taskSum) * 1000) / 10,
+      todoPct: Math.round((todoCount / taskSum) * 1000) / 10
+    }
+  }
+}
 
 const kpi06View = computed(() => {
   const src = activeCoreKpis.value?.kpi06 || {}
   const devs = Array.isArray(src.developers) ? src.developers : []
-  return {
-    isHoursEnabled: Boolean(src.isHoursEnabled),
-    developers: devs.map((d) => ({
+  const mappedDevs = devs.map((d) => {
+    const adaptedTasks = adaptTaskCollection(d.tasks)
+    const fallbackTotal = Number(d.totalAssignedCount ?? d.totalTasks ?? 0)
+    const buckets = summarizeStageBuckets(adaptedTasks, fallbackTotal)
+
+    const devObj = {
       key: d.key,
+      isUnassignedCard: false,
       name: d.developer || d.name,
       initials: d.initials || 'DV',
-      totalTasks: Number(d.totalAssignedCount ?? d.totalTasks ?? 0),
+      totalTasks: fallbackTotal,
       progressPct: Number(d.progressPercent || 0),
-      approvedCount: Number(d.approvedCount || 0),
+      approvedCount: Number(d.approvedCount ?? buckets.approvedFromTasks),
+      prRevCount: buckets.prRevCount,
+      inProgressCount: buckets.inProgressCount,
+      todoCount: buckets.todoCount,
+      segments: buckets.segments,
       inCourseCount: Number(d.inCourseCount || 0),
       avgBuildDays: d.averageBuildDays ?? null,
       formattedHours: d.formattedHours || '0h 0m',
-      tasks: adaptTaskCollection(d.tasks)
-    })),
-    unassignedCount: Number(src.unassignedCount || 0),
-    unassignedPct: Number(src.unassignedPercentOfSprint || 0),
-    unassignedFormattedHours:
-      src.unassignedBlock?.formattedHours || src.unassignedFormattedHours || '0h 0m',
-    unassignedTasks: adaptTaskCollection(src.unassignedTasks)
+      tasks: adaptedTasks
+    }
+    devObj.sparkline = buildDevSparkline(devObj, buckets.prRevCount, buckets.inProgressCount)
+    return devObj
+  })
+
+  const unassignedCount = Number(src.unassignedCount || 0)
+  const unassignedPct = Number(src.unassignedPercentOfSprint || 0)
+  const unassignedFormattedHours =
+    src.unassignedBlock?.formattedHours || src.unassignedFormattedHours || '0h 0m'
+  const unassignedTasks = adaptTaskCollection(src.unassignedTasks)
+
+  if (unassignedCount > 0) {
+    const uBuckets = summarizeStageBuckets(unassignedTasks, unassignedCount)
+    const uDaysList = unassignedTasks
+      .map((t) => Number(t.buildDays))
+      .filter((n) => Number.isFinite(n) && n >= 0)
+    const uAvgDays =
+      src.unassignedBlock?.averageBuildDays ??
+      (uDaysList.length > 0
+        ? Math.round((uDaysList.reduce((acc, n) => acc + n, 0) / uDaysList.length) * 10) / 10
+        : null)
+
+    const unassignedCard = {
+      key: '__unassigned__',
+      isUnassignedCard: true,
+      name: 'Sin responsable',
+      subtitleTag: '(No afecta el promedio del equipo)',
+      initials: '⚠️',
+      totalTasks: unassignedCount,
+      unassignedPct,
+      progressPct:
+        src.unassignedBlock?.progressPercent !== undefined
+          ? Number(src.unassignedBlock.progressPercent)
+          : uBuckets.avgProgressPct,
+      approvedCount: uBuckets.approvedFromTasks,
+      prRevCount: uBuckets.prRevCount,
+      inProgressCount: uBuckets.inProgressCount,
+      todoCount: uBuckets.todoCount,
+      segments: uBuckets.segments,
+      inCourseCount: uBuckets.prRevCount + uBuckets.inProgressCount,
+      avgBuildDays: uAvgDays,
+      formattedHours: unassignedFormattedHours,
+      tasks: unassignedTasks
+    }
+    unassignedCard.sparkline = buildDevSparkline(
+      unassignedCard,
+      uBuckets.prRevCount,
+      uBuckets.inProgressCount
+    )
+    mappedDevs.push(unassignedCard)
   }
+
+  return {
+    isHoursEnabled: Boolean(src.isHoursEnabled),
+    activeDevelopersCount: devs.length,
+    developers: mappedDevs,
+    unassignedCount,
+    unassignedPct,
+    unassignedFormattedHours,
+    unassignedTasks
+  }
+})
+
+const orderedKpi08Developers = computed(() => {
+  const list = kpi06View.value.developers || []
+  const order = customDevOrderKeys.value
+  if (!order.length) return list
+  const rankMap = new Map(order.map((k, idx) => [k, idx]))
+  return [...list].sort((a, b) => {
+    const ra = rankMap.has(a.key) ? rankMap.get(a.key) : Number.MAX_SAFE_INTEGER
+    const rb = rankMap.has(b.key) ? rankMap.get(b.key) : Number.MAX_SAFE_INTEGER
+    return ra - rb
+  })
 })
 
 const kpi07View = computed(() => {
@@ -1023,34 +1349,34 @@ const workStatePeakStatus = computed(() => {
 
 const KPI05_PILL_STYLES = Object.freeze({
   userStory: {
-    displayLabel: 'Historia de Usuario',
+    displayLabel: 'Historia de usuario',
     hint: 'Nuevas funcionalidades',
     icon: Bookmark,
-    cardClass: 'border-cyan-500/50 bg-cyan-950/15 hover:border-cyan-400',
-    valueTextClass: 'text-cyan-400',
+    cardClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-cyan-400 hover:bg-[#1f2b42]',
+    valueTextClass: 'text-cyan-300',
     iconClass: 'text-cyan-400'
   },
   epicMilestone: {
-    displayLabel: 'Épica Directa / Hito',
+    displayLabel: 'Épica directa',
     hint: 'Objetivos macro evaluables',
     icon: Flag,
-    cardClass: 'border-lime-500/50 bg-lime-950/15 hover:border-lime-400',
-    valueTextClass: 'text-lime-400',
+    cardClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-lime-400 hover:bg-[#1f2b42]',
+    valueTextClass: 'text-lime-300',
     iconClass: 'text-lime-400'
   },
   technicalTask: {
-    displayLabel: 'Tarea Técnica',
+    displayLabel: 'Tarea técnica',
     hint: 'Arquitectura y soporte',
     icon: Wrench,
-    cardClass: 'border-sky-500/50 bg-sky-950/15 hover:border-sky-400',
-    valueTextClass: 'text-sky-400',
+    cardClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-sky-400 hover:bg-[#1f2b42]',
+    valueTextClass: 'text-sky-300',
     iconClass: 'text-sky-400'
   },
   bugError: {
     displayLabel: 'Bug / Error',
     hint: 'Corrección de incidencias',
     icon: Bug,
-    cardClass: 'border-rose-500/50 bg-rose-950/15 hover:border-rose-400',
+    cardClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-rose-500 hover:bg-[#1f2b42]',
     valueTextClass: 'text-rose-400',
     iconClass: 'text-rose-400'
   }
@@ -1106,28 +1432,28 @@ const kpi07BugsVsTotalPct = computed(() => {
 
 const COMPLEXITY_CARD_STYLES = Object.freeze({
   Alta: {
-    borderClass: 'border-rose-500/45 bg-rose-950/15 hover:border-rose-400',
+    borderClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-rose-500 hover:bg-[#1f2b42]',
     barClass: 'bg-rose-500',
     dotClass: 'bg-rose-500',
-    labelClass: 'text-rose-300'
+    labelClass: 'text-white'
   },
   Media: {
-    borderClass: 'border-cyan-500/45 bg-cyan-950/15 hover:border-cyan-400',
+    borderClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-cyan-400 hover:bg-[#1f2b42]',
     barClass: 'bg-cyan-400',
     dotClass: 'bg-cyan-400',
-    labelClass: 'text-cyan-300'
+    labelClass: 'text-white'
   },
   Baja: {
-    borderClass: 'border-lime-500/45 bg-lime-950/15 hover:border-lime-400',
+    borderClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-lime-400 hover:bg-[#1f2b42]',
     barClass: 'bg-lime-400',
     dotClass: 'bg-lime-400',
-    labelClass: 'text-lime-300'
+    labelClass: 'text-white'
   },
   'Sin estimar': {
-    borderClass: 'border-slate-700/80 bg-slate-900/60 hover:border-slate-500',
+    borderClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-slate-500 hover:bg-[#1f2b42]',
     barClass: 'bg-slate-500',
     dotClass: 'bg-slate-500',
-    labelClass: 'text-slate-400'
+    labelClass: 'text-slate-200'
   }
 })
 
@@ -1314,11 +1640,10 @@ const workStateLegendItems = computed(() => {
 })
 
 /**
- * Gráfica Principal (KPI 02): Estado del Trabajo con los 9 estados reales de ClickUp.
- * Instancia reactiva de Apache ECharts alimentada 100% por `coreKpisResult.kpi02`.
- * Barras | Área | Torta comparten datos y transicionan con `universalTransition`.
- * La dona NO incrusta porcentajes: el detalle vive en el tooltip flotante y en la
- * lista interactiva de estados reales.
+ * Gráfica Principal (KPI 06): Estado del Trabajo con los 9 estados reales de ClickUp.
+ * Eje X directo con los nombres de los estados activos de ClickUp; en modo `Área` dibuja
+ * curva suave (spline) con relleno degradado traslúcido, puntos por estado, tooltip
+ * interactivo idéntico al de KPI 09 y reescalado dinámico del eje Y al filtrar checkboxes.
  */
 const workStateChartConfig = computed(() => {
   const theme = activeTheme.value.colors
@@ -1334,7 +1659,7 @@ const workStateChartConfig = computed(() => {
 
   const items = visibleStatuses.map((st) => ({
     key: st.key,
-    name: st.shortLabel,
+    name: st.label,
     fullName: st.label,
     color: resolveStatusThemeColor(st.key),
     dimmed: hasHighlight && activeHighlight !== st.key,
@@ -1347,34 +1672,62 @@ const workStateChartConfig = computed(() => {
 
   const values = visibleStatuses.map((st) => (isPct ? st.pct : st.count))
   const maxVal = Math.max(0, ...values)
-  // Eje Y con escalones "limpios" (0 · 20 · 40 · 60 · 80 en lugar de 0 · 19 · 39 · 58 · 77)
-  const yStep = isPct ? 20 : maxVal > 40 ? 20 : maxVal > 20 ? 10 : maxVal > 8 ? 5 : 2
-  const yMax = Math.max(yStep * 2, Math.ceil((maxVal * 1.18) / yStep) * yStep)
+  // Eje Y con escalones limpios y reescalado automático al máximo de los estados visibles
+  const yStep = isPct
+    ? maxVal > 40
+      ? 20
+      : maxVal > 15
+        ? 10
+        : 5
+    : maxVal > 40
+      ? 20
+      : maxVal > 16
+        ? 5
+        : maxVal > 6
+          ? 2
+          : 1
+  const rawYMax = Math.max(yStep * 2, Math.ceil((maxVal * 1.18) / yStep) * yStep)
+  const yMax = isPct && maxVal <= 100 && rawYMax > 100 ? 100 : rawYMax
 
-  const areaStrokeHex = theme.primary
+  // En modo Torta (Donut), omitir estados con count === 0 para cerrar el anillo al 100%
+  // continuo (sin huecos vacíos) y sincronizar los colores 1:1 con la leyenda lateral
+  const activeDonutStatuses = visibleStatuses.filter((st) => st.count > 0)
+  const donutItems = activeDonutStatuses.map((st) => ({
+    key: st.key,
+    name: st.label,
+    fullName: st.label,
+    color: resolveStatusThemeColor(st.key),
+    dimmed: hasHighlight && activeHighlight !== st.key,
+    focused: hasHighlight && activeHighlight === st.key,
+    detail: [
+      `${st.count} ${st.count === 1 ? 'tarea' : 'tareas'} · ${fmtNum(st.pct)}% del Sprint`,
+      `${visibleSum} visibles de ${totalSprint} tareas`
+    ]
+  }))
 
   return {
     hasData: totalSprint > 0 && visibleStatuses.length > 0,
     option: buildEChartOption({
       mode: type,
-      items,
+      items: type === 'donut' ? donutItems : items,
       series: [
         {
           key: 'estado',
           name: isPct ? '% del Sprint' : 'Tareas',
-          color: type === 'area' ? areaStrokeHex : theme.primary,
-          values
+          color: theme.primary,
+          values: type === 'donut' ? activeDonutStatuses.map((st) => (isPct ? st.pct : st.count)) : values
         }
       ],
       distributed: true,
-      donutValues: visibleStatuses.map((st) => st.count),
+      rotateLabels: type !== 'donut' && visibleStatuses.length > 5,
+      donutValues: activeDonutStatuses.map((st) => st.count),
       donutCenter: {
-        value: isPct ? `${fmtNum(kpi02View.value.readyPct)}%` : `${visibleSum}/${totalSprint}`,
-        label: isPct ? 'Listo para entregar' : 'Activas visibles'
+        value: isPct ? `${fmtNum(kpi02View.value.readyPct)}%` : `${visibleSum}`,
+        label: isPct ? `${totalSprint} tareas` : 'Total tareas'
       },
       yMax,
       formatValue: (v, ctx) => {
-        if (ctx?.label) return `${Math.round(Number(v) || 0)}`
+        if (ctx?.label) return isPct ? `${fmtNum(v)}%` : `${Math.round(Number(v) || 0)}`
         if (ctx?.percent !== undefined) return `${Math.round(Number(v) || 0)} tareas`
         return isPct ? `${fmtNum(v)}%` : `${Math.round(Number(v) || 0)}`
       },
@@ -2383,10 +2736,10 @@ const customBentoLegendHighlights = reactive({})
 function resolveCustomBentoMode(metric) {
   const override = customBentoChartModes[metric?.recipeId]
   if (override) return override
-  const pref = String(metric?.preferredChartType || 'bar').toLowerCase()
-  if (pref === 'doughnut' || pref === 'donut' || pref === 'pie') return 'doughnut'
+  const pref = String(metric?.preferredChartType || 'doughnut').toLowerCase()
+  if (pref === 'bar') return 'bar'
   if (pref === 'area' || pref === 'line') return 'area'
-  return 'bar'
+  return 'doughnut'
 }
 
 function setCustomBentoMode(recipeId, mode) {
@@ -2504,58 +2857,35 @@ const bentoCustomMetricCards = computed(() =>
 </script>
 
 <template>
-  <div class="bento-theme-scope space-y-4 transition-all duration-300 ease-out" :style="themeCssVars">
+  <div
+    class="bento-theme-scope space-y-4 transition-all duration-300 ease-out"
+    :style="themeCssVars"
+    @mouseup="armedPanelHandle = null; armedDevHandle = null"
+  >
 
     <!-- ==================================================================== -->
-    <!-- 1. BARRA DE SUB-NAVEGACIÓN Y UNIVERSO EVALUABLE (ESTILO STITCH)      -->
+    <!-- 1. BARRA SUPERIOR: FILTRO CORTE WEB (SOLO APP WEB) Y UNIVERSO        -->
     <!-- ==================================================================== -->
     <div
       ref="subNavBarRef"
-      class="bg-[#0b101c] border border-slate-800/80 rounded-xl p-3 sm:p-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-4 transition-all duration-300 ease-out"
+      class="bg-[#111827] border border-[#1e293b] rounded-[12px] px-4 py-3 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] flex flex-col xl:flex-row xl:items-center justify-between gap-3 transition-all duration-300 ease-out"
     >
-      <!-- Izquierda: Enfoque de lectura + Segmented Control + Corte App Web -->
+      <!-- Izquierda: Filtro exclusivo de Fechas App Web o resumen de vista activa -->
       <div class="flex items-center gap-3 flex-wrap" @click.stop>
-        <span class="text-xs font-semibold text-slate-400">
-          Enfoque de lectura:
-        </span>
-
-        <div
-          class="flex items-center bg-[#070b13] p-1 rounded-lg border border-slate-800 text-xs font-medium gap-1 flex-wrap"
-          role="tablist"
-          aria-label="Vistas del Dashboard Bento"
-        >
-          <button
-            v-for="tab in FOCUS_TABS"
-            :key="tab.key"
-            type="button"
-            role="tab"
-            :aria-selected="activeFocusTab === tab.key"
-            class="cursor-pointer rounded-md px-3 py-1.5 transition-all duration-200"
-            :class="
-              activeFocusTab === tab.key
-                ? 'bg-cyan-400 text-slate-950 font-bold shadow-[0_0_12px_rgba(34,211,238,0.45)]'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-            "
-            @click.stop="handleFocusTabChange(tab.key)"
-          >
-            {{ tab.label }}
-          </button>
-        </div>
-
         <!-- Filtro exclusivo de Rango de Fechas / Corte Mensual (SOLO App Web) -->
         <div
           v-if="isWebSquadContext"
-          class="flex items-center gap-2 flex-wrap rounded-xl border border-cyan-500/40 px-2.5 py-1 text-xs bg-slate-950/90 transition-all duration-300 ease-out"
+          class="flex items-center gap-2 flex-wrap rounded-xl border border-white/[0.06] px-3 py-1.5 text-xs bg-[#182235]/90 transition-all duration-300 ease-out"
           @click.stop
         >
-          <span class="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-cyan-400">
+          <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
             <Calendar class="h-3.5 w-3.5" />
             Corte Web:
           </span>
 
           <select
             v-model="selectedMonthCutoff"
-            class="cursor-pointer rounded-lg border border-slate-800 bg-[#070b14] px-2 py-1 text-[11px] font-mono text-white focus:outline-none"
+            class="cursor-pointer rounded-lg border border-white/[0.08] bg-[#090D16] px-2.5 py-1 text-xs font-kpi text-white focus:outline-none"
             aria-label="Corte mensual App Web"
           >
             <option value="ALL">Todos los meses</option>
@@ -2571,352 +2901,367 @@ const bentoCustomMetricCards = computed(() =>
           <input
             v-model="dateFilterFrom"
             type="date"
-            class="rounded-lg border border-slate-800 bg-[#070b14] px-2 py-0.5 text-[11px] font-mono text-slate-200 focus:outline-none"
+            class="rounded-lg border border-white/[0.08] bg-[#090D16] px-2 py-0.5 text-xs font-kpi text-slate-200 focus:outline-none"
             title="Fecha inicial"
           />
-          <span class="text-slate-500 font-mono text-[10px]">→</span>
+          <span class="text-slate-400 text-xs">→</span>
           <input
             v-model="dateFilterTo"
             type="date"
-            class="rounded-lg border border-slate-800 bg-[#070b14] px-2 py-0.5 text-[11px] font-mono text-slate-200 focus:outline-none"
+            class="rounded-lg border border-white/[0.08] bg-[#090D16] px-2 py-0.5 text-xs font-kpi text-slate-200 focus:outline-none"
             title="Fecha final"
           />
 
           <button
             v-if="hasActiveDateFilter"
             type="button"
-            class="cursor-pointer rounded-md border border-rose-500/40 bg-rose-950/40 px-2 py-0.5 text-[10px] font-mono font-bold text-rose-300 hover:bg-rose-950/70 transition"
+            class="cursor-pointer rounded-lg border border-white/[0.08] bg-[#090D16] px-2.5 py-1 text-xs font-semibold text-rose-300 hover:bg-rose-500/15 transition"
             @click.stop="clearDateWindowFilter"
           >
             Limpiar
           </button>
         </div>
+
+        <span v-else class="text-xs font-medium text-slate-400">
+          Usa el botón flotante de la esquina inferior derecha para alternar vistas y tipos de gráfica.
+        </span>
       </div>
 
-      <!-- Derecha: Universo Evaluable + Selector Global de Gráfico + Selector de Tema -->
-      <div class="flex items-center justify-between sm:justify-end gap-2.5 flex-wrap border-t xl:border-t-0 xl:border-l border-slate-800/80 pt-2.5 xl:pt-0 xl:pl-4" @click.stop>
-        <span class="text-xs font-mono text-slate-400">
-          Universo entregables:
-          <strong class="text-white">{{ totalDeliverableTasks }}</strong>
-          tareas evaluables (sin épicas contenedoras)
+      <!-- Derecha: Universo Evaluable -->
+      <div class="flex items-center justify-between sm:justify-end gap-2.5 flex-wrap border-t xl:border-t-0 xl:border-l border-white/[0.08] pt-2 xl:pt-0 xl:pl-4" @click.stop>
+        <span class="text-xs text-slate-300">
+          Entregables:
+          <strong class="font-kpi text-white text-sm">{{ totalDeliverableTasks }}</strong>
+          tareas evaluables
         </span>
-
-        <!-- Selector global de modalidad de gráfico -->
-        <div ref="globalChartMenuRef" class="relative">
-          <button
-            type="button"
-            class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-[11px] font-mono text-slate-200 hover:border-cyan-500/50 transition"
-            @click.stop="isGlobalChartMenuOpen = !isGlobalChartMenuOpen"
-          >
-            <span class="w-2 h-2 rounded-full bg-cyan-400" />
-            <span>{{ globalChartModeLabel }}</span>
-            <ChevronDown
-              class="w-3 h-3 text-slate-400 transition-transform duration-200"
-              :class="{ 'rotate-180': isGlobalChartMenuOpen }"
-            />
-          </button>
-
-          <div
-            v-if="isGlobalChartMenuOpen"
-            class="absolute right-0 mt-1.5 z-50 w-48 rounded-xl border border-slate-700 bg-[#070b14]/95 p-1.5 shadow-2xl backdrop-blur-xl"
-          >
-            <button
-              v-for="gOpt in GLOBAL_CHART_MODE_OPTIONS"
-              :key="`gcm-${gOpt.type}`"
-              type="button"
-              class="cursor-pointer w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-mono transition"
-              :class="
-                chartTypes.workState === gOpt.type
-                  ? 'bg-cyan-500/20 text-cyan-300 font-bold'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              "
-              @click.stop="applyGlobalChartMode(gOpt.type)"
-            >
-              <span>{{ gOpt.label }}</span>
-              <Check v-if="chartTypes.workState === gOpt.type" class="h-3.5 w-3.5 text-cyan-400" />
-            </button>
-          </div>
-        </div>
-
-        <!-- Selector Reactivo de Temas Visuales -->
-        <div ref="themeMenuRef" class="relative">
-          <button
-            type="button"
-            class="cursor-pointer inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-white hover:border-cyan-500/50 transition-all duration-200"
-            @click.stop="isThemeMenuOpen = !isThemeMenuOpen"
-          >
-            <span class="flex items-center gap-1">
-              <span
-                v-for="(hex, idx) in activeTheme.swatches"
-                :key="idx"
-                class="h-2 w-2 rounded-full"
-                :style="{ backgroundColor: hex, boxShadow: `0 0 6px ${hex}` }"
-              />
-            </span>
-            <span>{{ activeTheme.name }}</span>
-            <ChevronDown
-              class="h-3 w-3 text-slate-400 transition-transform duration-200"
-              :class="{ 'rotate-180': isThemeMenuOpen }"
-            />
-          </button>
-
-          <div
-            v-if="isThemeMenuOpen"
-            class="absolute right-0 mt-1.5 z-50 w-52 rounded-xl border border-slate-700 bg-[#070b14]/95 p-1.5 shadow-2xl backdrop-blur-xl"
-          >
-            <button
-              v-for="themeOpt in THEME_LIST"
-              :key="themeOpt.key"
-              type="button"
-              class="cursor-pointer w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition-all duration-200"
-              :class="
-                activeThemeKey === themeOpt.key
-                  ? 'bg-slate-800 text-white'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              "
-              @click.stop="selectTheme(themeOpt.key)"
-            >
-              <span class="flex items-center gap-2">
-                <span class="flex items-center gap-1">
-                  <span
-                    v-for="(hex, sIdx) in themeOpt.swatches"
-                    :key="sIdx"
-                    class="h-2.5 w-2.5 rounded-full"
-                    :style="{ backgroundColor: hex }"
-                  />
-                </span>
-                <span>{{ themeOpt.name }}</span>
-              </span>
-              <Check
-                v-if="activeThemeKey === themeOpt.key"
-                class="h-3.5 w-3.5"
-                :style="{ color: themeOpt.colors.primary }"
-              />
-            </button>
-          </div>
-        </div>
       </div>
     </div>
 
     <!-- ==================================================================== -->
     <!-- 2. SECCIÓN 1: RESUMEN EJECUTIVO DE ENTREGA Y SALUD DEL SPRINT        -->
     <!-- ==================================================================== -->
-    <section aria-label="Resumen Ejecutivo de Entrega y Salud del Sprint" class="space-y-3.5">
-      <!-- Nivel 1 — Encabezado de Sección con Propósito -->
+    <section aria-label="Resumen Ejecutivo de Entrega y Salud del Sprint" class="space-y-4">
       <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2 px-0.5">
         <div>
-          <h2 class="text-base sm:text-lg font-extrabold tracking-tight text-white">
-            1. Resumen Ejecutivo de Entrega y Salud del Sprint
+          <h2 class="text-lg font-bold tracking-tight text-white">
+            Resumen Ejecutivo de Entrega y Salud del Sprint
           </h2>
           <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
-            ¿Cuánto hemos avanzado realmente según la escala oficial, qué está listo para producción y dónde están los frenos?
+            Avance ponderado, trabajo listo para entrega, tiempos de espera en revisión/QA y bloqueos activos.
           </p>
         </div>
       </div>
 
-      <!-- Fila de 4 KPIs Principales -->
+      <!-- Fila de 4 KPIs Principales (Reordenables desde `⠿` + Alineación Horizontal Exacta) -->
       <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
-        <!-- TARJETA 1: KPI 01 — AVANCE GENERAL PONDERADO (Acento Cian) -->
+        <!-- KPI 01: Avance Real del Sprint -->
         <article
           role="button"
           tabindex="0"
-          class="rounded-2xl border border-slate-800/90 bg-slate-950/80 hover:border-cyan-500/45 p-5 transition-all duration-200 relative overflow-hidden group cursor-pointer flex flex-col justify-between"
+          :style="{ order: getOrderedPosition(topKpisOrder, 'kpi01') }"
+          :draggable="armedPanelHandle === 'kpi01'"
+          class="bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] transition-all duration-200 cursor-pointer flex flex-col justify-between h-full"
+          :class="[
+            dragOverPanelId === 'kpi01' ? 'border-cyan-400/55 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+            draggingPanelId === 'kpi01' ? 'opacity-60' : ''
+          ]"
+          @dragstart.stop="onPanelDragStart('kpi01', $event)"
+          @dragover.prevent.stop="onPanelDragOver('kpi01')"
+          @drop.prevent.stop="onPanelDrop('kpi01')"
+          @dragend.stop="onPanelDragEnd"
           @click="openKpiModal('kpi01')"
           @keydown.enter="openKpiModal('kpi01')"
         >
-          <div class="absolute top-0 right-0 w-28 h-28 bg-cyan-500/5 rounded-full blur-2xl -mr-10 -mt-10 pointer-events-none" />
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <div class="inline-flex items-center gap-1.5">
+                <span
+                  class="inline-flex items-center justify-center px-0.5 text-base leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors"
+                  title="Arrastra para reordenar KPI 01"
+                  aria-hidden="true"
+                  @mousedown.stop="armedPanelHandle = 'kpi01'"
+                  @mouseup.stop="armedPanelHandle = null"
+                  @click.stop
+                >
+                  ⠿
+                </span>
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-slate-300">
+                  <TrendingUp class="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span>KPI 01</span>
+                </span>
+              </div>
+              <span class="inline-flex items-center gap-1 rounded-lg bg-[#182235] border border-white/[0.06] px-2.5 py-1 text-xs font-medium text-slate-300 shrink-0">
+                <span>Meta 100%</span>
+                <ArrowUpRight class="h-3.5 w-3.5 text-slate-400" />
+              </span>
+            </div>
+
+            <div class="group/kpitip relative inline-flex items-center gap-1.5 mt-3 cursor-help" @click.stop>
+              <h3 class="text-lg font-bold text-white leading-snug truncate group-hover/kpitip:text-cyan-300 transition-colors">
+                Avance Real del Sprint
+              </h3>
+              <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-cyan-400 transition-colors shrink-0" />
+
+              <!-- Tooltip flotante corporativo -->
+              <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-cyan-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                  <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 01 · Guía Ejecutiva</span>
+                  <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                </div>
+                <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
+                  Indicador global del grado de cumplimiento del Sprint.
+                </p>
+                <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
+                  Computa el avance proporcional de cada entregable según su fase actual, ofreciendo una proyección ejecutiva confiable del porcentaje real completado.
+                </p>
+              </div>
+            </div>
+            <p class="text-xs text-slate-400 truncate mt-0.5">
+              Progreso global ponderado hacia la meta
+            </p>
+          </div>
 
           <div>
-            <div class="flex items-center justify-between gap-2 mb-1.5">
-              <span class="text-[11px] font-bold tracking-wider text-slate-300 uppercase inline-flex items-center gap-1.5">
-                <TrendingUp class="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                <span>AVANCE GENERAL PONDERADO</span>
-              </span>
-              <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950/70 text-cyan-400 border border-cyan-800/60 font-semibold inline-flex items-center gap-0.5 shrink-0">
-                KPI 01
-                <ArrowUpRight class="h-3 w-3" />
-              </span>
-            </div>
-
-            <!-- Nivel 2 — Explicación en 1 línea -->
-            <p class="text-xs text-slate-400 leading-relaxed mb-3">
-              Progreso acumulado según peso oficial de estados (En Progreso 25% → Aprobado 100%).
-            </p>
-
-            <div class="flex items-baseline gap-2 mb-3">
-              <span class="text-3xl sm:text-4xl font-black tracking-tight text-white font-mono">
+            <div class="flex items-baseline gap-2.5 my-3">
+              <span class="text-4xl xl:text-5xl font-bold font-kpi text-white tracking-tight">
                 {{ fmtNum(kpi01View.weightedPct) }}%
               </span>
-              <span class="text-xs text-slate-400 font-medium">del Sprint</span>
+              <span class="text-xs sm:text-sm font-medium text-slate-400 truncate">
+                del Sprint
+              </span>
             </div>
 
-            <!-- Barra de progreso delgada en cian -->
-            <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#182235]">
               <div
-                class="h-full rounded-full bg-cyan-400 transition-all duration-300 ease-out shadow-[0_0_10px_rgba(34,211,238,0.6)]"
+                class="h-full rounded-full bg-cyan-400 transition-all duration-300 ease-out"
                 :style="{ width: `${Math.min(100, Math.max(0, kpi01View.weightedPct))}%` }"
               />
             </div>
           </div>
 
-          <!-- Nivel 3 — 2 Cajitas Inferiores Independientes con Borde -->
-          <div class="grid grid-cols-2 gap-2.5 mt-4">
+          <div class="grid grid-cols-2 gap-2.5 mt-5">
             <button
               type="button"
-              class="cursor-pointer rounded-lg border border-slate-800 bg-slate-900/70 hover:border-cyan-500/40 px-2.5 py-2 text-left text-[11px] font-mono text-slate-300 transition"
+              class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left transition hover:bg-[#1f2b42]"
               @click.stop="openKpiModal('kpi01', { subFilterLabel: 'Aprobadas (100%)' })"
             >
-              <span class="block text-[10px] text-slate-400 truncate">Terminadas (100%)</span>
-              <strong class="text-white text-xs">{{ fmtNum(kpi01CompletedPct) }}%</strong>
+              <span class="block text-xs font-medium text-slate-300 truncate">Terminadas (100%)</span>
+              <strong class="block text-lg font-bold font-kpi text-white mt-0.5">{{ fmtNum(kpi01CompletedPct) }}%</strong>
             </button>
             <button
               type="button"
-              class="cursor-pointer rounded-lg border border-slate-800 bg-slate-900/70 hover:border-cyan-500/40 px-2.5 py-2 text-left text-[11px] font-mono text-slate-300 transition"
+              class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left transition hover:bg-[#1f2b42]"
               @click.stop="openKpiModal('kpi01', { subFilterLabel: 'Activas (> 0%)' })"
             >
-              <span class="block text-[10px] text-slate-400 truncate">Activas en curso</span>
-              <strong class="text-cyan-400 text-xs">{{ kpi01View.activeCount }}/{{ kpi01View.totalCount }}</strong>
+              <span class="block text-xs font-medium text-slate-300 truncate">Activas en curso</span>
+              <strong class="block text-lg font-bold font-kpi text-white mt-0.5">{{ kpi01View.activeCount }}/{{ kpi01View.totalCount }}</strong>
             </button>
           </div>
         </article>
 
-        <!-- TARJETA 2: KPI 02 — LISTO PARA ENTREGAR (Acento Verde Lima) -->
+        <!-- KPI 02: Listo para Entregar -->
         <article
           role="button"
           tabindex="0"
-          class="rounded-2xl border border-slate-800/90 bg-slate-950/80 hover:border-lime-500/45 p-5 transition-all duration-200 relative overflow-hidden group cursor-pointer flex flex-col justify-between"
+          :style="{ order: getOrderedPosition(topKpisOrder, 'kpi02') }"
+          :draggable="armedPanelHandle === 'kpi02'"
+          class="bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] transition-all duration-200 cursor-pointer flex flex-col justify-between h-full"
+          :class="[
+            dragOverPanelId === 'kpi02' ? 'border-cyan-400/55 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+            draggingPanelId === 'kpi02' ? 'opacity-60' : ''
+          ]"
+          @dragstart.stop="onPanelDragStart('kpi02', $event)"
+          @dragover.prevent.stop="onPanelDragOver('kpi02')"
+          @drop.prevent.stop="onPanelDrop('kpi02')"
+          @dragend.stop="onPanelDragEnd"
           @click="openKpiModal('kpi02')"
           @keydown.enter="openKpiModal('kpi02')"
         >
-          <div class="absolute top-0 right-0 w-28 h-28 bg-lime-500/5 rounded-full blur-2xl -mr-10 -mt-10 pointer-events-none" />
-
           <div>
-            <div class="flex items-center justify-between gap-2 mb-1.5">
-              <span class="text-[11px] font-bold tracking-wider text-slate-300 uppercase inline-flex items-center gap-1.5">
-                <CheckCircle2 class="w-3.5 h-3.5 text-lime-400 shrink-0" />
-                <span>LISTO PARA ENTREGAR</span>
-              </span>
-
-              <div class="flex items-center gap-1.5 shrink-0" @click.stop>
-                <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-lime-950/70 text-lime-400 border border-lime-700/60 font-semibold">
-                  KPI 02
+            <div class="flex items-center justify-between gap-2" @click.stop>
+              <div class="inline-flex items-center gap-1.5">
+                <span
+                  class="inline-flex items-center justify-center px-0.5 text-base leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors"
+                  title="Arrastra para reordenar KPI 02"
+                  aria-hidden="true"
+                  @mousedown.stop="armedPanelHandle = 'kpi02'"
+                  @mouseup.stop="armedPanelHandle = null"
+                  @click.stop
+                >
+                  ⠿
                 </span>
-                <div class="inline-flex items-center rounded-md border border-slate-800 bg-[#070b14] p-0.5 text-[10px] font-mono">
-                  <button
-                    type="button"
-                    class="cursor-pointer rounded px-1.5 py-0.5 font-bold transition"
-                    :class="unitModes.kpi02Card === 'pct' ? 'bg-lime-400 text-slate-950' : 'text-slate-400 hover:text-white'"
-                    @click.stop="unitModes.kpi02Card = 'pct'"
-                  >
-                    %
-                  </button>
-                  <button
-                    type="button"
-                    class="cursor-pointer rounded px-1.5 py-0.5 font-bold transition"
-                    :class="unitModes.kpi02Card === 'count' ? 'bg-lime-400 text-slate-950' : 'text-slate-400 hover:text-white'"
-                    @click.stop="unitModes.kpi02Card = 'count'"
-                  >
-                    Cant.
-                  </button>
-                </div>
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-slate-300">
+                  <CheckCircle2 class="w-3.5 h-3.5 text-lime-400 shrink-0" />
+                  <span>KPI 02</span>
+                </span>
+              </div>
+
+              <div class="inline-flex items-center rounded-lg border border-white/[0.06] bg-[#182235] p-0.5 text-xs font-semibold shrink-0">
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-md px-2 py-0.5 transition"
+                  :class="unitModes.kpi02Card === 'pct' ? 'bg-lime-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                  @click.stop="unitModes.kpi02Card = 'pct'"
+                >
+                  %
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-md px-2 py-0.5 transition"
+                  :class="unitModes.kpi02Card === 'count' ? 'bg-lime-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                  @click.stop="unitModes.kpi02Card = 'count'"
+                >
+                  Cant.
+                </button>
               </div>
             </div>
 
-            <!-- Nivel 2 — Explicación en 1 línea -->
-            <p class="text-xs text-slate-400 leading-relaxed mb-3">
-              Trabajo finalizado por desarrollo en estado Aprobado (100%) o Listo para QA (90%).
-            </p>
+            <div class="group/kpitip relative inline-flex items-center gap-1.5 mt-3 cursor-help" @click.stop>
+              <h3 class="text-lg font-bold text-white leading-snug truncate group-hover/kpitip:text-lime-300 transition-colors">
+                Listo para Entregar
+              </h3>
+              <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-lime-400 transition-colors shrink-0" />
 
-            <div class="flex items-baseline gap-2 mb-3">
-              <span class="text-3xl sm:text-4xl font-black tracking-tight text-lime-400 font-mono">
+              <!-- Tooltip flotante corporativo -->
+              <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-lime-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                  <span class="text-[11px] font-bold font-kpi text-lime-300 uppercase tracking-wider">KPI 02 · Guía Ejecutiva</span>
+                  <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                </div>
+                <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
+                  Consolida los entregables que superaron las fases críticas de desarrollo.
+                </p>
+                <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
+                  Reúne las tareas aprobadas al 100% y las que están en validación técnica final (QA y PR), listas para su puesta a disposición del usuario.
+                </p>
+              </div>
+            </div>
+            <p class="text-xs text-slate-400 truncate mt-0.5">
+              Tareas terminadas (100%) o listas en QA
+            </p>
+          </div>
+
+          <div>
+            <div class="flex items-baseline gap-2.5 my-3">
+              <span class="text-4xl xl:text-5xl font-bold font-kpi text-white tracking-tight">
                 {{
                   unitModes.kpi02Card === 'pct'
                     ? `${fmtNum(kpi02View.readyPct)}%`
-                    : `${kpi02View.readyCount}/${kpi02View.totalCount}`
+                    : `${kpi02View.readyCount}`
                 }}
               </span>
-              <span class="text-xs text-slate-400 font-medium">
-                {{
-                  unitModes.kpi02Card === 'pct'
-                    ? `${kpi02View.readyCount} de ${kpi02View.totalCount} entregables`
-                    : `${fmtNum(kpi02View.readyPct)}% en recta final`
-                }}
+              <span class="text-xs sm:text-sm font-medium text-slate-400 truncate">
+                de {{ kpi02View.totalCount }} tareas
               </span>
             </div>
 
-            <!-- Barra en verde lima -->
-            <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#182235]">
               <div
-                class="h-full rounded-full bg-lime-400 transition-all duration-300 ease-out shadow-[0_0_10px_rgba(163,230,53,0.6)]"
+                class="h-full rounded-full bg-lime-400 transition-all duration-300 ease-out"
                 :style="{ width: `${Math.min(100, Math.max(0, kpi02View.readyPct))}%` }"
               />
             </div>
           </div>
 
-          <!-- Nivel 3 — 2 Cajitas Inferiores Independientes con Borde -->
-          <div class="grid grid-cols-2 gap-2.5 mt-4">
+          <div class="grid grid-cols-2 gap-2.5 mt-5">
             <button
               type="button"
-              class="cursor-pointer rounded-lg border border-lime-500/40 bg-lime-950/25 hover:border-lime-400 px-2.5 py-2 text-left text-[11px] font-mono text-lime-300 transition"
+              class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left transition hover:bg-[#1f2b42]"
               @click.stop="openKpiModal('kpi02', { subFilterLabel: 'Aprobadas (100%)' })"
             >
-              <span class="block text-[10px] text-lime-300/80 truncate">Aprobadas (100%)</span>
-              <strong class="text-white text-xs">{{ kpi02View.approvedCount }}</strong>
+              <span class="block text-xs font-medium text-slate-300 truncate">Aprobadas (100%)</span>
+              <strong class="block text-lg font-bold font-kpi text-white mt-0.5">{{ kpi02View.approvedCount }}</strong>
             </button>
             <button
               type="button"
-              class="cursor-pointer rounded-lg border border-slate-800 bg-slate-900/70 hover:border-cyan-500/40 px-2.5 py-2 text-left text-[11px] font-mono text-slate-300 transition"
+              class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left transition hover:bg-[#1f2b42]"
               @click.stop="openKpiModal('kpi02', { subFilterLabel: 'Listo QA / PR Aprobado' })"
             >
-              <span class="block text-[10px] text-slate-400 truncate">En QA / PR Aprob.</span>
-              <strong class="text-cyan-400 text-xs">{{ kpi02View.qaAndPrCount }}</strong>
+              <span class="block text-xs font-medium text-slate-300 truncate">En QA / PR Aprob.</span>
+              <strong class="block text-lg font-bold font-kpi text-white mt-0.5">{{ kpi02View.qaAndPrCount }}</strong>
             </button>
           </div>
         </article>
 
-        <!-- TARJETA 3: KPI 03 — TIEMPOS DE ESPERA Y CICLO (Acento Ámbar) + CANDADO SIN_DATOS_CSV -->
+        <!-- KPI 03: Demora en Revisión y QA + CANDADO SIN_DATOS_CSV -->
         <article
           role="button"
           tabindex="0"
-          class="rounded-2xl border border-slate-800/90 bg-slate-950/80 hover:border-amber-500/45 p-5 transition-all duration-200 relative overflow-hidden group cursor-pointer flex flex-col justify-between"
+          :style="{ order: getOrderedPosition(topKpisOrder, 'kpi03') }"
+          :draggable="armedPanelHandle === 'kpi03'"
+          class="bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] transition-all duration-200 cursor-pointer flex flex-col justify-between h-full"
+          :class="[
+            dragOverPanelId === 'kpi03' ? 'border-cyan-400/55 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+            draggingPanelId === 'kpi03' ? 'opacity-60' : ''
+          ]"
+          @dragstart.stop="onPanelDragStart('kpi03', $event)"
+          @dragover.prevent.stop="onPanelDragOver('kpi03')"
+          @drop.prevent.stop="onPanelDrop('kpi03')"
+          @dragend.stop="onPanelDragEnd"
           @click="openKpiModal('kpi03')"
           @keydown.enter="openKpiModal('kpi03')"
         >
-          <div class="absolute top-0 right-0 w-28 h-28 bg-amber-500/5 rounded-full blur-2xl -mr-10 -mt-10 pointer-events-none" />
-
           <div>
-            <div class="flex items-center justify-between gap-2 mb-1.5">
-              <span class="text-[11px] font-bold tracking-wider text-slate-300 uppercase inline-flex items-center gap-1.5">
-                <Clock class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span>TIEMPOS DE ESPERA Y CICLO</span>
-              </span>
-
-              <div class="flex items-center gap-1.5 shrink-0" @click.stop>
-                <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-950/70 text-amber-400 border border-amber-800/60 font-semibold">
-                  KPI 03
+            <div class="flex items-center justify-between gap-2" @click.stop>
+              <div class="inline-flex items-center gap-1.5">
+                <span
+                  class="inline-flex items-center justify-center px-0.5 text-base leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors"
+                  title="Arrastra para reordenar KPI 03"
+                  aria-hidden="true"
+                  @mousedown.stop="armedPanelHandle = 'kpi03'"
+                  @mouseup.stop="armedPanelHandle = null"
+                  @click.stop
+                >
+                  ⠿
                 </span>
-                <div class="inline-flex items-center rounded-md border border-slate-800 bg-[#070b14] p-0.5 text-[10px] font-mono">
-                  <button
-                    v-for="uOpt in [{ k: 'days', l: 'Días' }, { k: 'count', l: 'Cant.' }, { k: 'pct', l: '%' }]"
-                    :key="uOpt.k"
-                    type="button"
-                    class="cursor-pointer rounded px-1.5 py-0.5 font-bold transition"
-                    :class="unitModes.kpi03Card === uOpt.k ? 'bg-amber-400 text-slate-950' : 'text-slate-400 hover:text-white'"
-                    @click.stop="unitModes.kpi03Card = uOpt.k"
-                  >
-                    {{ uOpt.l }}
-                  </button>
-                </div>
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-slate-300">
+                  <Clock class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>KPI 03</span>
+                </span>
+              </div>
+
+              <div class="inline-flex items-center rounded-lg border border-white/[0.06] bg-[#182235] p-0.5 text-xs font-semibold shrink-0">
+                <button
+                  v-for="uOpt in [{ k: 'days', l: 'Días' }, { k: 'count', l: 'Cant.' }, { k: 'pct', l: '%' }]"
+                  :key="uOpt.k"
+                  type="button"
+                  class="cursor-pointer rounded-md px-2 py-0.5 transition"
+                  :class="unitModes.kpi03Card === uOpt.k ? 'bg-amber-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                  @click.stop="unitModes.kpi03Card = uOpt.k"
+                >
+                  {{ uOpt.l }}
+                </button>
               </div>
             </div>
 
-            <!-- Nivel 2 — Explicación en 1 línea -->
-            <p class="text-xs text-slate-400 leading-relaxed mb-3">
-              Demora promedio en colas de revisión post-desarrollo y días reales de construcción.
-            </p>
+            <div class="group/kpitip relative inline-flex items-center gap-1.5 mt-3 cursor-help" @click.stop>
+              <h3 class="text-lg font-bold text-white leading-snug truncate group-hover/kpitip:text-amber-300 transition-colors">
+                Demora en Revisión y QA
+              </h3>
+              <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-amber-400 transition-colors shrink-0" />
 
-            <div class="flex items-baseline gap-2 mb-3">
-              <span class="text-3xl sm:text-4xl font-black tracking-tight text-white font-mono">
+              <!-- Tooltip flotante corporativo -->
+              <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-amber-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                  <span class="text-[11px] font-bold font-kpi text-amber-300 uppercase tracking-wider">KPI 03 · Guía Ejecutiva</span>
+                  <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                </div>
+                <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
+                  Registra los días promedio que las tareas permanecen en espera.
+                </p>
+                <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
+                  Mide la demora en revisión de código y validación técnica, facilitando la detección temprana de cuellos de botella en el ciclo de entrega.
+                </p>
+              </div>
+            </div>
+            <p class="text-xs text-slate-400 truncate mt-0.5">
+              Días promedio esperando revisión o pruebas
+            </p>
+          </div>
+
+          <div>
+            <div class="flex items-baseline gap-2.5 my-3">
+              <span class="text-4xl xl:text-5xl font-bold font-kpi text-white tracking-tight">
                 <template v-if="unitModes.kpi03Card === 'days'">
                   {{ fmtNum(kpi03View.avgWaitDays) }}d
                 </template>
@@ -2927,53 +3272,49 @@ const bentoCustomMetricCards = computed(() =>
                   {{ fmtNum(kpi03View.waitingPctOfSprint) }}%
                 </template>
               </span>
-              <span class="text-xs text-slate-400 font-medium">
-                {{ unitModes.kpi03Card === 'days' ? 'espera media' : 'en cola revisión' }}
+              <span class="text-xs sm:text-sm font-medium text-slate-400 truncate">
+                {{ unitModes.kpi03Card === 'days' ? 'espera media' : 'en espera media' }}
               </span>
             </div>
 
-            <!-- Barra indicadora ámbar -->
-            <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#182235]">
               <div
-                class="h-full rounded-full bg-amber-400 transition-all duration-300 ease-out shadow-[0_0_10px_rgba(251,191,36,0.5)]"
+                class="h-full rounded-full bg-amber-400 transition-all duration-300 ease-out"
                 :style="{ width: `${Math.min(100, Math.max(kpi03View.totalWaitingCount > 0 ? 12 : 0, kpi03View.waitingPctOfSprint))}%` }"
               />
             </div>
           </div>
 
-          <!-- Nivel 3 — 2 Cajitas Inferiores Independientes con Borde -->
-          <div class="grid grid-cols-2 gap-2.5 mt-4">
+          <div class="grid grid-cols-2 gap-2.5 mt-5">
             <button
               type="button"
-              class="cursor-pointer rounded-lg border border-slate-800 bg-slate-900/70 hover:border-amber-500/40 px-2.5 py-2 text-left text-[11px] font-mono text-slate-300 transition"
+              class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left transition hover:bg-[#1f2b42]"
               @click.stop="openKpiModal('kpi03', { subFilterLabel: 'En cola' })"
             >
-              <span class="block text-[10px] text-slate-400 truncate">En cola revisión</span>
-              <strong class="text-white text-xs">{{ kpi03View.totalWaitingCount }}</strong>
+              <span class="block text-xs font-medium text-slate-300 truncate">En cola revisión</span>
+              <strong class="block text-lg font-bold font-kpi text-white mt-0.5">{{ kpi03View.totalWaitingCount }}</strong>
             </button>
 
             <!-- CANDADO NORMATIVO OBLIGATORIO SIN_DATOS_CSV -->
             <div
               v-if="kpi03View.isMrDataMissing"
-              class="rounded-lg border border-amber-500/40 bg-amber-950/30 px-2.5 py-2 text-left text-[11px] font-mono text-amber-300"
+              class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left"
               title="La columna Aprobador MR (users) viene vacía en este corte CSV"
             >
-              <span class="block text-[10px] text-amber-300/80 truncate">Gobernanza MR</span>
-              <strong class="text-amber-200 text-[11px]">SIN_DATOS_CSV</strong>
+              <span class="block text-xs font-medium text-slate-300 truncate">Gobernanza MR</span>
+              <strong class="block text-sm font-bold font-kpi text-amber-300 mt-1.5 truncate">SIN_DATOS_CSV</strong>
             </div>
             <button
               v-else
               type="button"
-              class="cursor-pointer rounded-lg border px-2.5 py-2 text-left text-[11px] font-mono transition"
-              :class="
-                kpi03View.inReviewWithoutApproverCount > 0
-                  ? 'border-amber-500/40 bg-amber-950/30 text-amber-300 hover:border-amber-400'
-                  : 'border-emerald-500/35 bg-emerald-950/25 text-emerald-300 hover:border-emerald-400'
-              "
+              class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left transition hover:bg-[#1f2b42]"
               @click.stop="openKpiModal('kpi03', { subFilterLabel: 'Aprobador MR' })"
             >
-              <span class="block text-[10px] opacity-80 truncate">Sin Aprobador MR</span>
-              <strong class="text-white text-xs">
+              <span class="block text-xs font-medium text-slate-300 truncate">Sin Aprobador MR</span>
+              <strong
+                class="block text-lg font-bold font-kpi mt-0.5 truncate"
+                :class="kpi03View.inReviewWithoutApproverCount > 0 ? 'text-amber-300' : 'text-emerald-300'"
+              >
                 {{
                   kpi03View.inReviewWithoutApproverCount > 0
                     ? kpi03View.inReviewWithoutApproverCount
@@ -2984,100 +3325,127 @@ const bentoCustomMetricCards = computed(() =>
           </div>
         </article>
 
-        <!-- TARJETA 4: KPI 04 — FRENOS Y URGENCIAS (Acento Rosa/Rojo) -->
+        <!-- KPI 04: Tareas Detenidas o Críticas -->
         <article
           role="button"
           tabindex="0"
-          class="rounded-2xl border border-slate-800/90 bg-slate-950/80 hover:border-rose-500/45 p-5 transition-all duration-200 relative overflow-hidden group cursor-pointer flex flex-col justify-between"
+          :style="{ order: getOrderedPosition(topKpisOrder, 'kpi04') }"
+          :draggable="armedPanelHandle === 'kpi04'"
+          class="bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] transition-all duration-200 cursor-pointer flex flex-col justify-between h-full"
+          :class="[
+            dragOverPanelId === 'kpi04' ? 'border-cyan-400/55 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+            draggingPanelId === 'kpi04' ? 'opacity-60' : ''
+          ]"
+          @dragstart.stop="onPanelDragStart('kpi04', $event)"
+          @dragover.prevent.stop="onPanelDragOver('kpi04')"
+          @drop.prevent.stop="onPanelDrop('kpi04')"
+          @dragend.stop="onPanelDragEnd"
           @click="openKpiModal('kpi04')"
           @keydown.enter="openKpiModal('kpi04')"
         >
-          <div class="absolute top-0 right-0 w-28 h-28 bg-rose-500/5 rounded-full blur-2xl -mr-10 -mt-10 pointer-events-none" />
-
           <div>
-            <div class="flex items-center justify-between gap-2 mb-1.5">
-              <span class="text-[11px] font-bold tracking-wider text-slate-300 uppercase inline-flex items-center gap-1.5">
-                <AlertOctagon class="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                <span>FRENOS Y URGENCIAS</span>
-              </span>
-
-              <div class="flex items-center gap-1.5 shrink-0" @click.stop>
-                <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-950/70 text-rose-400 border border-rose-800/60 font-semibold">
-                  KPI 04
+            <div class="flex items-center justify-between gap-2" @click.stop>
+              <div class="inline-flex items-center gap-1.5">
+                <span
+                  class="inline-flex items-center justify-center px-0.5 text-base leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors"
+                  title="Arrastra para reordenar KPI 04"
+                  aria-hidden="true"
+                  @mousedown.stop="armedPanelHandle = 'kpi04'"
+                  @mouseup.stop="armedPanelHandle = null"
+                  @click.stop
+                >
+                  ⠿
                 </span>
-                <div class="inline-flex items-center rounded-md border border-slate-800 bg-[#070b14] p-0.5 text-[10px] font-mono">
-                  <button
-                    type="button"
-                    class="cursor-pointer rounded px-1.5 py-0.5 font-bold transition"
-                    :class="unitModes.kpi04Card === 'pct' ? 'bg-rose-500 text-white' : 'text-slate-400 hover:text-white'"
-                    @click.stop="unitModes.kpi04Card = 'pct'"
-                  >
-                    %
-                  </button>
-                  <button
-                    type="button"
-                    class="cursor-pointer rounded px-1.5 py-0.5 font-bold transition"
-                    :class="unitModes.kpi04Card === 'count' ? 'bg-rose-500 text-white' : 'text-slate-400 hover:text-white'"
-                    @click.stop="unitModes.kpi04Card = 'count'"
-                  >
-                    Cant.
-                  </button>
-                </div>
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-slate-300">
+                  <AlertOctagon class="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span>KPI 04</span>
+                </span>
+              </div>
+
+              <div class="inline-flex items-center rounded-lg border border-white/[0.06] bg-[#182235] p-0.5 text-xs font-semibold shrink-0">
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-md px-2 py-0.5 transition"
+                  :class="unitModes.kpi04Card === 'pct' ? 'bg-rose-500 text-white font-bold' : 'text-slate-300 hover:text-white'"
+                  @click.stop="unitModes.kpi04Card = 'pct'"
+                >
+                  %
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-md px-2 py-0.5 transition"
+                  :class="unitModes.kpi04Card === 'count' ? 'bg-rose-500 text-white font-bold' : 'text-slate-300 hover:text-white'"
+                  @click.stop="unitModes.kpi04Card = 'count'"
+                >
+                  Cant.
+                </button>
               </div>
             </div>
 
-            <!-- Nivel 2 — Explicación en 1 línea -->
-            <p class="text-xs text-slate-400 leading-relaxed mb-3">
-              Porcentaje del Sprint detenido por bloqueos externos, pausas o prioridades críticas.
-            </p>
+            <div class="group/kpitip relative inline-flex items-center gap-1.5 mt-3 cursor-help" @click.stop>
+              <h3 class="text-lg font-bold text-white leading-snug truncate group-hover/kpitip:text-rose-300 transition-colors">
+                Tareas Detenidas o Críticas
+              </h3>
+              <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-rose-400 transition-colors shrink-0" />
 
-            <div class="flex items-baseline gap-2 mb-3">
-              <span
-                class="text-3xl sm:text-4xl font-black tracking-tight font-mono"
-                :class="kpi04View.stoppedCount > 0 ? 'text-rose-400' : 'text-emerald-400'"
-              >
+              <!-- Tooltip flotante corporativo -->
+              <div class="pointer-events-none absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-rose-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                  <span class="text-[11px] font-bold font-kpi text-rose-300 uppercase tracking-wider">KPI 04 · Guía Ejecutiva</span>
+                  <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                </div>
+                <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
+                  Monitorea bloqueos operativos y prioridades críticas.
+                </p>
+                <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
+                  Supervisa las tareas detenidas por dependencias o impedimentos, así como actividades de máxima urgencia que demandan atención para evitar desvíos.
+                </p>
+              </div>
+            </div>
+            <p class="text-xs text-slate-400 truncate mt-0.5">
+              Bloqueadas, pausadas o urgencias abiertas
+            </p>
+          </div>
+
+          <div>
+            <div class="flex items-baseline gap-2.5 my-3">
+              <span class="text-4xl xl:text-5xl font-bold font-kpi text-white tracking-tight">
                 {{
                   unitModes.kpi04Card === 'pct'
                     ? `${fmtNum(kpi04View.stoppedPct)}%`
                     : `${kpi04View.stoppedCount}`
                 }}
               </span>
-              <span class="text-xs text-slate-400 font-medium">
-                {{
-                  unitModes.kpi04Card === 'pct'
-                    ? 'tareas detenidas'
-                    : `de ${totalDeliverableTasks} detenidas`
-                }}
+              <span class="text-xs sm:text-sm font-medium text-slate-400 truncate">
+                requieren atención
               </span>
             </div>
 
-            <!-- Barra de frenos rosa -->
-            <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#182235]">
               <div
                 class="h-full rounded-full transition-all duration-300 ease-out"
-                :class="kpi04View.stoppedCount > 0 ? 'bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.6)]' : 'bg-emerald-400'"
+                :class="kpi04View.stoppedCount > 0 ? 'bg-rose-500' : 'bg-emerald-400'"
                 :style="{ width: `${Math.min(100, Math.max(kpi04View.stoppedCount > 0 ? 8 : 0, kpi04View.stoppedPct))}%` }"
               />
             </div>
           </div>
 
-          <!-- Nivel 3 — 2 Cajitas Inferiores Independientes con Borde -->
-          <div class="grid grid-cols-2 gap-2.5 mt-4">
+          <div class="grid grid-cols-2 gap-2.5 mt-5">
             <button
               type="button"
-              class="cursor-pointer rounded-lg border border-rose-500/40 bg-rose-950/25 hover:border-rose-400 px-2.5 py-2 text-left text-[11px] font-mono text-rose-300 transition"
+              class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left transition hover:bg-[#1f2b42]"
               @click.stop="openKpiModal('kpi04', { subFilterLabel: 'Total Detenidas' })"
             >
-              <span class="block text-[10px] text-rose-300/80 truncate">Bloq. / Pausadas</span>
-              <strong class="text-white text-xs">{{ kpi04View.stoppedCount }}</strong>
+              <span class="block text-xs font-medium text-slate-300 truncate">Bloq. / Pausadas</span>
+              <strong class="block text-lg font-bold font-kpi text-white mt-0.5">{{ kpi04View.stoppedCount }}</strong>
             </button>
             <button
               type="button"
-              class="cursor-pointer rounded-lg border border-amber-500/40 bg-amber-950/25 hover:border-amber-400 px-2.5 py-2 text-left text-[11px] font-mono text-amber-300 transition"
+              class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left transition hover:bg-[#1f2b42]"
               @click.stop="openKpiModal('kpi04', { subFilterLabel: 'Prioridad Crítica' })"
             >
-              <span class="block text-[10px] text-amber-300/80 truncate">Críticas / Urgentes</span>
-              <strong class="text-white text-xs">{{ kpi04View.criticalPriorityCount }}</strong>
+              <span class="block text-xs font-medium text-slate-300 truncate">Críticas / Urgentes</span>
+              <strong class="block text-lg font-bold font-kpi text-white mt-0.5">{{ kpi04View.criticalPriorityCount }}</strong>
             </button>
           </div>
         </article>
@@ -3088,16 +3456,16 @@ const bentoCustomMetricCards = computed(() =>
         v-if="isHoursModeActive"
         role="button"
         tabindex="0"
-        class="rounded-2xl border border-cyan-500/35 bg-slate-950/85 hover:border-cyan-400/70 p-5 transition-all duration-200 cursor-pointer flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_0_20px_-6px_rgba(34,211,238,0.2)]"
+        class="bg-[#111827] border border-white/[0.08] rounded-2xl p-6 shadow-xl hover:bg-[#151e30] transition-all duration-200 cursor-pointer flex flex-col lg:flex-row lg:items-center justify-between gap-4"
         @click="openKpiModal('kpi04_hours')"
         @keydown.enter="openKpiModal('kpi04_hours')"
       >
         <div class="space-y-1.5 min-w-0">
-          <div class="flex items-center gap-2 flex-wrap">
-            <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950/70 text-cyan-400 border border-cyan-700/60 font-bold">
-              TIME LOGGED · EXCLUSIVO APP WEB
+          <div class="flex items-center gap-2.5 flex-wrap">
+            <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-cyan-300">
+              Time Logged · App Web
             </span>
-            <h3 class="text-sm font-extrabold uppercase tracking-wider text-white inline-flex items-center gap-1.5">
+            <h3 class="text-lg font-bold text-white inline-flex items-center gap-2">
               <Clock class="h-4 w-4 text-cyan-400" />
               <span>Horas Reales Invertidas en el Sprint</span>
             </h3>
@@ -3108,21 +3476,21 @@ const bentoCustomMetricCards = computed(() =>
         </div>
 
         <div class="flex flex-wrap items-center gap-3 shrink-0">
-          <div class="rounded-xl border border-cyan-500/40 bg-cyan-950/25 px-4 py-2 text-right">
-            <span class="block text-[10px] font-mono uppercase text-cyan-300/80">Total Registrado</span>
-            <strong class="font-mono text-2xl font-black text-cyan-400">{{ kpi04View.totalHoursFormatted }}</strong>
+          <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-right min-w-[130px]">
+            <span class="block text-xs font-medium text-slate-300">Total registrado</span>
+            <strong class="font-kpi text-2xl font-bold text-cyan-300">{{ kpi04View.totalHoursFormatted }}</strong>
           </div>
-          <div class="rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 py-2 text-left font-mono text-xs">
-            <span class="block text-[10px] text-slate-400">Promedio / entregable</span>
-            <strong class="text-white">{{ kpi04View.avgHoursPerTaskFormatted }}</strong>
+          <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left">
+            <span class="block text-xs font-medium text-slate-300">Promedio / tarea</span>
+            <strong class="font-kpi text-lg font-bold text-white">{{ kpi04View.avgHoursPerTaskFormatted }}</strong>
           </div>
           <button
             type="button"
-            class="cursor-pointer rounded-xl border border-lime-500/40 bg-lime-950/25 hover:border-lime-400 px-3.5 py-2 text-left font-mono text-xs text-lime-300 transition"
+            class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3.5 text-left transition"
             @click.stop="openKpiModal('kpi04_hours', { subFilterLabel: 'Horas en Listas' })"
           >
-            <span class="block text-[10px] text-lime-300/80">Horas en listas (QA/Aprob.)</span>
-            <strong class="text-white">{{ fmtNum(kpi04View.readyHoursPct) }}% ({{ kpi04View.readyHoursFormatted }})</strong>
+            <span class="block text-xs font-medium text-slate-300">Horas en listas (QA/Aprob.)</span>
+            <strong class="font-kpi text-lg font-bold text-lime-300">{{ fmtNum(kpi04View.readyHoursPct) }}% ({{ kpi04View.readyHoursFormatted }})</strong>
           </button>
         </div>
       </article>
@@ -3134,202 +3502,197 @@ const bentoCustomMetricCards = computed(() =>
     <section
       v-if="activeFocusTab !== 'complexity'"
       aria-label="Flujo de Estados, Balance Tareas vs Bugs y Carga por Persona"
-      class="space-y-3.5 transition-all duration-300 ease-out"
+      class="space-y-4 transition-all duration-300 ease-out"
     >
-      <!-- Nivel 1 — Encabezado de Sección con Propósito -->
       <div class="px-0.5">
-        <h2 class="text-base sm:text-lg font-extrabold tracking-tight text-white">
-          2. Flujo de Estados en ClickUp, Balance Tareas vs. Bugs y Carga por Persona
+        <h2 class="text-lg font-bold tracking-tight text-white">
+          Flujo de Estados, Balance Tareas vs. Bugs y Ritmo del Equipo
         </h2>
         <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
-          ¿En qué etapa se concentran las tareas, qué proporción del esfuerzo se va en construir valor frente a corregir bugs y cómo avanza cada desarrollador?
+          Distribución en ClickUp, proporción entre desarrollo de producto y corrección de bugs, y avance por persona.
         </p>
       </div>
 
-      <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
         <!-- COLUMNA IZQUIERDA (8 cols en Panel Completo, 12 cols en Panorama) -->
         <div
           v-if="activeFocusTab !== 'team'"
-          class="flex flex-col gap-6 h-full"
-          :class="activeFocusTab === 'all' ? 'xl:col-span-8' : 'xl:col-span-12'"
+          class="flex flex-col gap-4"
+          :class="[
+            activeFocusTab === 'all' ? 'xl:col-span-8' : 'xl:col-span-12',
+            section2ColumnsOrder[0] === 'flow' ? 'xl:order-1' : 'xl:order-2'
+          ]"
         >
-          <!-- TARJETA SUPERIOR: KPI 05 — Estado del Trabajo en el Flujo -->
+          <!-- TARJETA SUPERIOR: KPI 06 — Estado del Trabajo en el Flujo -->
           <section
             role="button"
             tabindex="0"
-            class="flex-1 cursor-pointer bg-[#0d1322] border border-slate-800 hover:border-cyan-500/40 rounded-2xl p-5 flex flex-col justify-between transition-all duration-200"
+            :draggable="armedPanelHandle === 'kpi06'"
+            class="cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col justify-between transition-all duration-200"
+            :class="[
+              leftCardsOrder[0] === 'kpi06' ? 'order-1' : 'order-2',
+              dragOverPanelId === 'kpi06' ? 'border-cyan-400/55 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+              draggingPanelId === 'kpi06' ? 'opacity-60' : ''
+            ]"
+            @mouseenter="activeChartScope = 'workState'"
+            @dragstart.stop="onPanelDragStart('kpi06', $event)"
+            @dragover.prevent.stop="onPanelDragOver('kpi06')"
+            @drop.prevent.stop="onPanelDrop('kpi06')"
+            @dragend.stop="onPanelDragEnd"
             @click="openKpiModal('kpi02')"
             @keydown.enter="openKpiModal('kpi02')"
           >
             <div>
-              <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
+              <div class="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-white/[0.08]">
                 <div class="flex items-center gap-2.5 flex-wrap">
-                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-cyan-950/70 text-cyan-400 border border-cyan-800/60 font-semibold">
-                    KPI 05
+                  <span
+                    class="inline-flex items-center justify-center px-0.5 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors"
+                    title="Arrastra desde aquí para reordenar panel"
+                    aria-hidden="true"
+                    @mousedown.stop="armedPanelHandle = 'kpi06'"
+                    @mouseup.stop="armedPanelHandle = null"
+                    @click.stop
+                  >
+                    ⠿
                   </span>
-                  <h3 class="text-base font-bold text-white flex items-center gap-2">
-                    <span>Estado del Trabajo en el Flujo</span>
-                    <span class="text-xs font-mono text-slate-400 font-normal bg-slate-900 border border-slate-800 px-2 py-0.5 rounded">
-                      {{ kpi02View.totalCount }} tareas
-                    </span>
-                  </h3>
+                  <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-cyan-300 whitespace-nowrap shrink-0">
+                    KPI 06
+                  </span>
+                  <div class="group/kpitip relative inline-flex items-center gap-1.5 cursor-help" @click.stop>
+                    <h3 class="text-lg font-bold text-white flex items-center gap-2.5 flex-wrap group-hover/kpitip:text-cyan-300 transition-colors">
+                      <span>Estado del Trabajo en el Flujo</span>
+                      <span class="text-xs font-semibold font-kpi text-slate-300 bg-[#182235] border border-white/[0.06] px-2.5 py-0.5 rounded-lg">
+                        {{ kpi02View.totalCount }} tareas
+                      </span>
+                    </h3>
+                    <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-cyan-400 transition-colors shrink-0" />
+
+                    <!-- Tooltip flotante corporativo -->
+                    <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-cyan-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                      <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                        <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 06 · Guía Ejecutiva</span>
+                        <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                      </div>
+                      <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
+                        Visualiza la distribución de todas las actividades del sprint a lo largo de sus fases operativas.
+                      </p>
+                      <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
+                        Permite supervisar cuántas tareas están por iniciar, cuántas se encuentran en desarrollo activo y cuántas están en proceso de verificación o listas para entrega.
+                      </p>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="flex items-center gap-2 flex-wrap" @click.stop>
-                  <div class="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-[11px] font-mono">
+                  <div class="flex items-center bg-[#182235] border border-white/[0.06] rounded-xl p-0.5 text-xs font-semibold">
                     <button
                       type="button"
-                      class="cursor-pointer px-2.5 py-1 rounded font-medium transition"
-                      :class="unitModes.workStateChart === 'pct' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'"
+                      class="cursor-pointer px-2.5 py-1 rounded-lg transition"
+                      :class="unitModes.workStateChart === 'pct' ? 'bg-[#111827] text-white' : 'text-slate-400 hover:text-white'"
                       @click.stop="unitModes.workStateChart = 'pct'"
                     >
                       %
                     </button>
                     <button
                       type="button"
-                      class="cursor-pointer px-2.5 py-1 rounded font-medium transition"
-                      :class="unitModes.workStateChart === 'count' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'"
+                      class="cursor-pointer px-2.5 py-1 rounded-lg transition"
+                      :class="unitModes.workStateChart === 'count' ? 'bg-[#111827] text-white' : 'text-slate-400 hover:text-white'"
                       @click.stop="unitModes.workStateChart = 'count'"
                     >
                       Cantidad
                     </button>
                   </div>
-
-                  <div class="flex items-center bg-[#080d16] border border-slate-800 rounded-lg p-0.5 text-[11px] font-medium">
-                    <button
-                      v-for="opt in CHART_SWITCH_OPTIONS"
-                      :key="`ws-${opt.type}`"
-                      type="button"
-                      class="cursor-pointer px-2.5 py-1 rounded transition"
-                      :class="
-                        chartTypes.workState === opt.type
-                          ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
-                          : 'text-slate-400 hover:text-white border border-transparent'
-                      "
-                      @click.stop="chartTypes.workState = opt.type"
-                    >
-                      {{ opt.label }}
-                    </button>
-                  </div>
                 </div>
               </div>
 
-              <!-- Nivel 2 — Subtítulo Explicativo -->
-              <p class="text-xs text-slate-400 leading-relaxed mt-2.5 mb-4">
-                Distribución de los entregables en los estados oficiales de ClickUp. Haz clic en cualquier estado, leyenda o punto del gráfico para filtrar y auditar las tareas.
+              <p class="text-xs text-slate-400 leading-relaxed mt-3 mb-4">
+                Distribución de entregables por estado oficial de ClickUp. Toca un estado o segmento para filtrar y auditar.
               </p>
 
               <!-- Layout Interno en 2 Columnas -->
               <div class="grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch">
-                <!-- Izquierda: Curva suave cian + Leyenda inferior con indicadores de colores -->
+                <!-- Izquierda: Gráfico Áreas Apiladas / Barras / Torta -->
                 <div
-                  class="md:col-span-7 bg-[#070b14] border border-slate-800/80 rounded-xl p-4 flex flex-col justify-between min-h-[280px]"
+                  class="md:col-span-7 bg-[#0b0f19]/65 border border-white/[0.06] rounded-[12px] p-3.5 flex flex-col justify-between min-h-[290px]"
                   @click.stop
                 >
-                  <div class="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400 mb-2">
-                    <span>Dist. Volumen por Estado</span>
-                    <span v-if="workStatePeakStatus" class="text-cyan-400 font-semibold truncate">
-                      Pico: {{ workStatePeakStatus.label }} ({{ fmtNum(workStatePeakStatus.pct) }}%)
-                    </span>
+                  <div class="flex items-center justify-between gap-2 text-xs text-slate-300 mb-2">
+                    <span class="font-medium">Distribución por estado</span>
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span v-if="workStatePeakStatus" class="text-cyan-300 font-semibold font-kpi truncate">
+                        Mayor: {{ workStatePeakStatus.label }} ({{ fmtNum(workStatePeakStatus.pct) }}%)
+                      </span>
+                      <button
+                        v-if="legendHighlights.workState"
+                        type="button"
+                        class="cursor-pointer text-xs font-semibold text-cyan-300 hover:underline shrink-0"
+                        @click.stop="clearLegendFilter('workState')"
+                      >
+                        Ver todos
+                      </button>
+                    </div>
                   </div>
 
-                  <div class="flex-1 flex items-center justify-center min-h-[195px]">
+                  <div class="flex-1 flex items-center justify-center min-h-[250px]">
                     <EpicEChart
                       v-if="workStateChartConfig.hasData"
-                      :height="220"
+                      :height="250"
                       class="bento-chart-canvas"
                       :option="workStateChartConfig.option"
                       @select="handleChartSelect('workState', workStateLegendItems, $event)"
                     />
                     <div
                       v-else
-                      class="w-full rounded-xl border border-dashed border-slate-800 bg-slate-950/60 py-12 text-center text-xs font-mono text-slate-400"
+                      class="w-full rounded-xl border border-dashed border-white/[0.1] bg-[#090D16]/60 py-14 text-center text-xs text-slate-400"
                     >
                       Carga un CSV de ClickUp para visualizar los estados reales del Sprint
                     </div>
                   </div>
-
-                  <!-- Pills inferiores por estado con toggle visual -->
-                  <div
-                    v-if="workStateLegendItems.length > 0"
-                    class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800/80 text-[10px] font-mono"
-                  >
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      <button
-                        v-for="item in workStateLegendItems"
-                        :key="`wsl-${item.id}`"
-                        type="button"
-                        class="cursor-pointer inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 transition-all duration-200"
-                        :class="
-                          !legendHighlights.workState || legendHighlights.workState === item.id
-                            ? 'border-slate-700 bg-slate-900/90 text-slate-200 opacity-100'
-                            : 'border-slate-800/60 bg-transparent text-slate-500 opacity-30'
-                        "
-                        :title="`Filtrar visualmente ${item.fullLabel}`"
-                        @click.stop="toggleLegendFilter('workState', item.id)"
-                      >
-                        <span
-                          class="w-2 h-2 rounded-sm shrink-0"
-                          :style="{ backgroundColor: item.color, boxShadow: `0 0 6px ${item.color}` }"
-                        />
-                        <span>{{ item.label }}</span>
-                      </button>
-                    </div>
-
-                    <button
-                      v-if="legendHighlights.workState"
-                      type="button"
-                      class="cursor-pointer text-[10px] font-mono font-bold text-cyan-400 hover:underline shrink-0"
-                      @click.stop="clearLegendFilter('workState')"
-                    >
-                      100% todas
-                    </button>
-                  </div>
                 </div>
 
-                <!-- Derecha: Caja encuadrada ESTADOS CLICKUP -->
+                <!-- Derecha: Lista interactiva de los 9 Estados ClickUp (Tipografía legible) -->
                 <div
-                  class="md:col-span-5 bg-[#090e1a] border border-slate-800/80 rounded-xl p-3.5 text-xs flex flex-col justify-between"
+                  class="md:col-span-5 bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 flex flex-col justify-between"
                   @click.stop
                 >
                   <div>
-                    <div class="flex items-center justify-between pb-2 mb-2 border-b border-slate-800 text-[11px] font-mono text-slate-400">
-                      <span class="uppercase tracking-wider">
-                        ESTADOS CLICKUP ({{ kpi02View.statuses.length - hiddenWorkStatusKeys.length }}/{{ kpi02View.statuses.length }})
+                    <div class="flex items-center justify-between pb-2.5 mb-2.5 border-b border-white/[0.06] text-xs text-slate-300">
+                      <span class="font-semibold">
+                        Estados ClickUp ({{ kpi02View.statuses.length - hiddenWorkStatusKeys.length }}/{{ kpi02View.statuses.length }})
                       </span>
                       <button
                         type="button"
-                        class="cursor-pointer inline-flex items-center gap-1 bg-slate-800/80 hover:bg-slate-700 px-2 py-0.5 rounded text-[10px] text-cyan-300 transition"
+                        class="cursor-pointer inline-flex items-center gap-1 bg-[#111827] hover:bg-slate-800 border border-white/[0.06] px-2.5 py-1 rounded-lg text-xs font-medium text-cyan-300 transition"
                         @click.stop="resetWorkStatusSeries"
                       >
-                        <RotateCcw class="h-2.5 w-2.5" />
-                        <span>Todos / Reset</span>
+                        <RotateCcw class="h-3 w-3" />
+                        <span>Reset</span>
                       </button>
                     </div>
 
-                    <div class="max-h-[245px] overflow-y-auto custom-bento-scroll space-y-1 font-mono pr-0.5">
+                    <div class="max-h-[270px] overflow-y-auto custom-bento-scroll space-y-1 pr-0.5">
                       <div
                         v-for="st in kpi02View.statuses"
                         :key="st.key"
-                        class="flex items-center justify-between gap-1.5 p-1.5 rounded-lg hover:bg-slate-800/50 transition-all duration-200"
+                        class="flex items-center justify-between gap-2 p-1.5 rounded-lg hover:bg-white/[0.04] transition-all duration-200"
                         :class="[
                           !isWorkStatusVisible(st.key)
                             ? 'opacity-40'
                             : legendHighlights.workState && legendHighlights.workState !== st.key
                               ? 'opacity-30'
                               : 'opacity-100',
-                          legendHighlights.workState === st.key ? 'bg-slate-800/60 ring-1 ring-cyan-500/40' : ''
+                          legendHighlights.workState === st.key ? 'bg-white/[0.06]' : ''
                         ]"
                       >
                         <!-- Checkbox de serie -->
                         <button
                           type="button"
-                          class="cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+                          class="cursor-pointer inline-flex items-center gap-2 shrink-0"
                           :title="isWorkStatusVisible(st.key) ? `Ocultar ${st.label}` : `Mostrar ${st.label}`"
                           @click.stop="toggleWorkStatusSeries(st.key)"
                         >
                           <span
-                            class="flex h-3.5 w-3.5 items-center justify-center rounded border transition"
+                            class="flex h-4 w-4 items-center justify-center rounded border transition"
                             :style="
                               isWorkStatusVisible(st.key)
                                 ? {
@@ -3341,16 +3704,13 @@ const bentoCustomMetricCards = computed(() =>
                           >
                             <Check
                               v-if="isWorkStatusVisible(st.key)"
-                              class="h-2.5 w-2.5"
+                              class="h-3 w-3"
                               :style="{ color: resolveStatusThemeColor(st.key) }"
                             />
                           </span>
                           <span
-                            class="w-2 h-2 rounded-sm shrink-0"
-                            :style="{
-                              backgroundColor: resolveStatusThemeColor(st.key),
-                              boxShadow: `0 0 6px ${resolveStatusThemeColor(st.key)}`
-                            }"
+                            class="w-2.5 h-2.5 rounded-sm shrink-0"
+                            :style="{ backgroundColor: resolveStatusThemeColor(st.key) }"
                           />
                         </button>
 
@@ -3361,15 +3721,12 @@ const bentoCustomMetricCards = computed(() =>
                           :title="`Filtrar la gráfica por ${st.label}`"
                           @click.stop="selectWorkStatusFilter(st.key)"
                         >
-                          <span class="truncate text-slate-200 font-sans font-medium">
+                          <span class="truncate text-sm font-semibold text-slate-100">
                             {{ st.label }}
                           </span>
-                          <span class="flex items-center gap-2 shrink-0 text-[11px]">
-                            <strong class="text-white">{{ st.count }}</strong>
-                            <span
-                              class="w-11 text-right"
-                              :class="st.count > 0 ? 'text-cyan-400 font-semibold' : 'text-slate-500'"
-                            >
+                          <span class="flex items-center gap-2 shrink-0 text-sm font-bold font-kpi text-white">
+                            <span>{{ st.count }}</span>
+                            <span class="w-12 text-right text-slate-300">
                               {{ fmtNum(st.pct) }}%
                             </span>
                           </span>
@@ -3378,7 +3735,7 @@ const bentoCustomMetricCards = computed(() =>
                         <!-- Botón auditar estado -->
                         <button
                           type="button"
-                          class="cursor-pointer shrink-0 rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-white transition"
+                          class="cursor-pointer shrink-0 rounded p-1 text-slate-400 hover:bg-white/[0.08] hover:text-white transition"
                           :title="`Auditar tareas en ${st.label}`"
                           @click.stop="openKpiModal('kpi02', { statusItem: st })"
                         >
@@ -3389,9 +3746,9 @@ const bentoCustomMetricCards = computed(() =>
                   </div>
 
                   <!-- Pie Universo Entregable -->
-                  <div class="mt-3 pt-2.5 border-t border-slate-800 flex items-center justify-between font-mono font-bold text-xs">
-                    <span class="text-slate-300">Universo Entregable</span>
-                    <span class="text-emerald-400 bg-emerald-950/60 px-2.5 py-0.5 rounded border border-emerald-800/50">
+                  <div class="mt-3 pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-xs font-semibold">
+                    <span class="text-slate-300">Universo entregable</span>
+                    <span class="font-kpi text-emerald-300 bg-[#111827] px-2.5 py-1 rounded-lg border border-white/[0.06]">
                       {{ kpi02View.totalCount }} = {{ kpi02View.totalCount > 0 ? '100%' : '0%' }}
                     </span>
                   </div>
@@ -3400,11 +3757,21 @@ const bentoCustomMetricCards = computed(() =>
             </div>
           </section>
 
-          <!-- TARJETA INFERIOR: KPI 06 — ¿En qué se trabaja? (Composición y Comparativa Tareas vs. Bugs) -->
+          <!-- TARJETA INFERIOR: KPI 05 — Tareas de Valor vs. Bugs del Sprint -->
           <section
-            class="bg-[#0d1322] border border-slate-800 rounded-2xl p-5 space-y-4 transition-all duration-200"
+            :draggable="armedPanelHandle === 'kpi05'"
+            class="bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] space-y-5 transition-all duration-200"
+            :class="[
+              leftCardsOrder[0] === 'kpi05' ? 'order-1' : 'order-2',
+              dragOverPanelId === 'kpi05' ? 'border-cyan-400/55 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+              draggingPanelId === 'kpi05' ? 'opacity-60' : ''
+            ]"
+            @dragstart.stop="onPanelDragStart('kpi05', $event)"
+            @dragover.prevent.stop="onPanelDragOver('kpi05')"
+            @drop.prevent.stop="onPanelDrop('kpi05')"
+            @dragend.stop="onPanelDragEnd"
           >
-            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800/80">
+            <div class="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-white/[0.08]">
               <div
                 role="button"
                 tabindex="0"
@@ -3412,35 +3779,62 @@ const bentoCustomMetricCards = computed(() =>
                 @click="openKpiModal('kpi05')"
                 @keydown.enter="openKpiModal('kpi05')"
               >
-                <div class="flex items-center gap-2 flex-wrap">
-                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-cyan-950/70 text-cyan-400 border border-cyan-800/60 font-semibold">
-                    KPI 06
+                <div class="flex items-center gap-2.5 flex-wrap">
+                  <span
+                    class="inline-flex items-center justify-center px-0.5 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors"
+                    title="Arrastra desde aquí para reordenar panel"
+                    aria-hidden="true"
+                    @mousedown.stop="armedPanelHandle = 'kpi05'"
+                    @mouseup.stop="armedPanelHandle = null"
+                    @click.stop
+                  >
+                    ⠿
                   </span>
-                  <h3 class="text-base font-bold text-white">
-                    ¿En qué se trabaja? — Composición y Comparativa Tareas vs. Bugs
-                  </h3>
+                  <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-cyan-300 whitespace-nowrap shrink-0">
+                    KPI 05
+                  </span>
+                  <div class="group/kpitip relative inline-flex items-center gap-1.5 cursor-help" @click.stop>
+                    <h3 class="text-lg font-bold text-white group-hover/kpitip:text-cyan-300 transition-colors">
+                      Tareas de Valor vs. Bugs del Sprint
+                    </h3>
+                    <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-cyan-400 transition-colors shrink-0" />
+
+                    <!-- Tooltip flotante corporativo -->
+                    <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-cyan-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                      <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                        <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 05 · Guía Ejecutiva</span>
+                        <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                      </div>
+                      <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
+                        Mide el balance entre la creación de nuevas funcionalidades e inversión en corrección de incidencias.
+                      </p>
+                      <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
+                        Construcción alta indica foco en generar nuevas capacidades; incidencias altas señala desvío de capacidad a estabilizar entregas previas.
+                      </p>
+                    </div>
+                  </div>
                 </div>
                 <p class="text-xs text-slate-400 leading-relaxed">
-                  Clasificación oficial de entregables para auditar cuánto esfuerzo del Sprint se invierte en construir producto nuevo frente a resolver incidencias (Bugs).
+                  Esfuerzo dedicado a construir nuevas capacidades frente a corregir incidencias reportadas.
                 </p>
               </div>
 
               <div
-                class="inline-flex items-center rounded-lg border border-slate-800 bg-[#070b14] p-0.5 text-[11px] font-mono shrink-0"
+                class="inline-flex items-center rounded-xl border border-white/[0.06] bg-[#182235] p-0.5 text-xs font-semibold shrink-0"
                 @click.stop
               >
                 <button
                   type="button"
-                  class="cursor-pointer rounded px-2.5 py-1 font-bold transition"
-                  :class="unitModes.kpi05Pills === 'count' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'"
+                  class="cursor-pointer rounded-lg px-2.5 py-1 transition"
+                  :class="unitModes.kpi05Pills === 'count' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
                   @click.stop="unitModes.kpi05Pills = 'count'"
                 >
                   Cantidad
                 </button>
                 <button
                   type="button"
-                  class="cursor-pointer rounded px-2.5 py-1 font-bold transition"
-                  :class="unitModes.kpi05Pills === 'pct' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'"
+                  class="cursor-pointer rounded-lg px-2.5 py-1 transition"
+                  :class="unitModes.kpi05Pills === 'pct' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
                   @click.stop="unitModes.kpi05Pills = 'pct'"
                 >
                   %
@@ -3448,23 +3842,23 @@ const bentoCustomMetricCards = computed(() =>
               </div>
             </div>
 
-            <!-- CAJA COMPARATIVA DESTACADA: Balance de Esfuerzo: Tareas de Valor vs. Bugs Generales -->
-            <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
-              <div class="flex items-center justify-between gap-2 text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                <span class="inline-flex items-center gap-1.5 text-slate-300 font-bold">
-                  <Scale class="w-3.5 h-3.5 text-cyan-400" />
-                  Balance de Esfuerzo: Tareas de Valor vs. Bugs Generales
+            <!-- MARCADOR EJECUTIVO AMPLIO: Tareas de Construcción vs. Bugs del Sprint -->
+            <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-4 sm:p-5 space-y-4">
+              <div class="flex items-center justify-between gap-2 text-xs font-semibold text-slate-300">
+                <span class="inline-flex items-center gap-2">
+                  <Scale class="w-4 h-4 text-cyan-400" />
+                  <span>Marcador de Esfuerzo del Sprint</span>
                 </span>
-                <span class="text-slate-400">
+                <span class="font-kpi text-slate-400">
                   {{ workBalanceComparison.total }} entregables evaluados
                 </span>
               </div>
 
-              <div class="grid grid-cols-1 lg:grid-cols-11 gap-3 items-center">
-                <!-- Lado Izquierdo: Tareas de Construcción y Valor -->
+              <div class="grid grid-cols-1 lg:grid-cols-11 gap-4 items-center">
+                <!-- Lado Izquierdo: Tareas de Construcción -->
                 <button
                   type="button"
-                  class="lg:col-span-4 cursor-pointer rounded-xl border border-cyan-500/40 bg-cyan-950/20 hover:border-cyan-400 p-3 text-left transition"
+                  class="lg:col-span-5 cursor-pointer rounded-xl bg-[#111827] border border-white/[0.06] hover:bg-[#161f33] p-4 text-center flex flex-col items-center justify-center transition"
                   @click="
                     openKpiModal('kpi05', {
                       customSubset: {
@@ -3476,31 +3870,33 @@ const bentoCustomMetricCards = computed(() =>
                     })
                   "
                 >
-                  <div class="text-xs font-bold text-cyan-300">
-                    🛠️ Tareas de Construcción y Valor:
-                    <span class="font-mono text-white">
-                      {{ workBalanceComparison.valueTasksCount }} entregables ({{ fmtNum(workBalanceComparison.valueTasksPct) }}%)
+                  <div class="text-sm font-semibold text-slate-200">
+                    Tareas de Construcción
+                  </div>
+                  <div class="flex items-baseline justify-center gap-2.5 mt-1.5">
+                    <span class="text-3xl md:text-4xl font-bold font-kpi text-white tracking-tight">
+                      {{ workBalanceComparison.valueTasksCount }}
+                    </span>
+                    <span class="text-lg font-bold font-kpi text-cyan-300">
+                      {{ fmtNum(workBalanceComparison.valueTasksPct) }}%
                     </span>
                   </div>
-                  <p class="text-[11px] text-slate-400 mt-0.5">
-                    Historias de Usuario, Tareas Técnicas y Épicas
+                  <p class="text-xs text-slate-400 mt-1">
+                    Historias, tareas técnicas y épicas
                   </p>
                 </button>
 
-                <!-- Badge Central VS -->
-                <div class="lg:col-span-3 flex flex-col items-center justify-center gap-1 text-center">
-                  <span class="inline-flex items-center justify-center rounded-full border border-slate-700 bg-slate-950 px-3 py-0.5 text-[10px] font-mono font-black tracking-widest text-slate-200">
+                <!-- VS Central (sin píldora inferior) -->
+                <div class="lg:col-span-1 flex items-center justify-center">
+                  <span class="inline-flex items-center justify-center rounded-full border border-white/[0.08] bg-[#111827] px-3.5 py-1.5 text-xs font-bold font-kpi tracking-widest text-slate-300 shadow-md">
                     VS
-                  </span>
-                  <span class="inline-flex items-center justify-center rounded-full border border-slate-700/80 bg-slate-950/90 px-3 py-1 text-[10.5px] font-mono font-semibold text-slate-200">
-                    {{ workBalanceComparison.vsBadgeLabel }}
                   </span>
                 </div>
 
-                <!-- Lado Derecho: Bugs Generales del Sprint -->
+                <!-- Lado Derecho: Bugs del Sprint -->
                 <button
                   type="button"
-                  class="lg:col-span-4 cursor-pointer rounded-xl border border-rose-500/40 bg-rose-950/20 hover:border-rose-400 p-3 text-left lg:text-right transition"
+                  class="lg:col-span-5 cursor-pointer rounded-xl bg-[#111827] border border-white/[0.06] hover:bg-[#161f33] p-4 text-center flex flex-col items-center justify-center transition"
                   @click="
                     openKpiModal('kpi05', {
                       customSubset: {
@@ -3512,75 +3908,78 @@ const bentoCustomMetricCards = computed(() =>
                     })
                   "
                 >
-                  <div class="text-xs font-bold text-rose-300">
-                    🐞 Bugs Generales del Sprint:
-                    <span class="font-mono text-white">
+                  <div class="text-sm font-semibold text-slate-200">
+                    Bugs del Sprint
+                  </div>
+                  <div class="flex items-baseline justify-center gap-2.5 mt-1.5">
+                    <span class="text-3xl md:text-4xl font-bold font-kpi text-white tracking-tight">
                       {{ workBalanceComparison.bugsCount }}
-                      {{ workBalanceComparison.bugsCount === 1 ? 'error' : 'errores' }}
-                      ({{ fmtNum(workBalanceComparison.bugsPct) }}%)
+                    </span>
+                    <span class="text-lg font-bold font-kpi text-rose-400">
+                      {{ fmtNum(workBalanceComparison.bugsPct) }}%
                     </span>
                   </div>
-                  <p class="text-[11px] text-slate-400 mt-0.5">
-                    Incidencias y correcciones reportadas
+                  <p class="text-xs text-slate-400 mt-1">
+                    Incidencias y correcciones
                   </p>
                 </button>
               </div>
 
-              <!-- Barra de Proporción Dual (100% ancho) -->
-              <div class="space-y-1.5">
-                <div class="h-2.5 w-full rounded-full bg-slate-950 border border-slate-800 overflow-hidden flex">
+              <!-- Barra Bicolor Gruesa (h-3.5 rounded-full) -->
+              <div class="space-y-2">
+                <div class="h-3.5 w-full rounded-full bg-[#090D16] overflow-hidden flex">
                   <div
                     class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-500"
                     :style="{ width: `${workBalanceComparison.valueTasksPct}%` }"
-                    :title="`Construcción y Valor: ${fmtNum(workBalanceComparison.valueTasksPct)}%`"
+                    :title="`Tareas de Construcción: ${fmtNum(workBalanceComparison.valueTasksPct)}%`"
                   />
                   <div
                     class="h-full bg-gradient-to-r from-rose-500 to-red-500 transition-all duration-500"
                     :style="{ width: `${workBalanceComparison.bugsPct}%` }"
-                    :title="`Bugs Generales: ${fmtNum(workBalanceComparison.bugsPct)}%`"
+                    :title="`Bugs del Sprint: ${fmtNum(workBalanceComparison.bugsPct)}%`"
                   />
                 </div>
-                <div class="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                  <span class="text-cyan-300">Valor / Producto: {{ fmtNum(workBalanceComparison.valueTasksPct) }}%</span>
-                  <span class="text-rose-300">Incidencias (Bugs): {{ fmtNum(workBalanceComparison.bugsPct) }}%</span>
+                <div class="flex items-center justify-between text-xs font-medium text-slate-300">
+                  <span class="font-kpi text-cyan-300">Construcción: {{ fmtNum(workBalanceComparison.valueTasksPct) }}%</span>
+                  <span class="font-kpi text-rose-400">Bugs: {{ fmtNum(workBalanceComparison.bugsPct) }}%</span>
                 </div>
               </div>
             </div>
 
-            <!-- 4 Tarjetas Independientes de Desglose con Bordes de Color Semántico -->
+            <!-- 4 Tarjetas de Tipo (Acento Lateral Izquierdo Semántico) -->
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <button
                 v-for="pill in kpi05View.pills"
                 :key="pill.key"
                 type="button"
-                class="group cursor-pointer rounded-xl border p-3.5 text-left transition-all duration-200 hover:-translate-y-0.5 flex flex-col justify-between gap-2"
+                class="group cursor-pointer rounded-xl p-4 text-left transition-all duration-200 flex flex-col justify-between gap-2.5"
                 :class="resolveKpi05PillUi(pill.key).cardClass"
                 @click.stop="openKpiModal('kpi05', { pill })"
               >
-                <div class="flex items-center justify-between gap-1.5 w-full">
-                  <span class="text-xs font-bold text-slate-200 truncate">
+                <div class="flex items-center justify-between gap-2 w-full">
+                  <span class="text-sm font-bold text-white truncate">
                     {{ resolveKpi05PillUi(pill.key).displayLabel }}
                   </span>
                   <component
                     :is="resolveKpi05PillUi(pill.key).icon"
-                    class="w-3.5 h-3.5 shrink-0"
+                    class="w-4 h-4 shrink-0"
                     :class="resolveKpi05PillUi(pill.key).iconClass"
                   />
                 </div>
 
-                <div class="flex items-baseline gap-1.5 font-mono">
-                  <span class="text-xl font-black text-white">
+                <div class="flex items-baseline gap-2 font-kpi">
+                  <span class="text-2xl font-bold text-white">
                     {{ unitModes.kpi05Pills === 'count' ? pill.count : `${fmtNum(pill.pct)}%` }}
                   </span>
                   <span
-                    class="text-xs font-bold"
+                    class="text-sm font-bold"
                     :class="resolveKpi05PillUi(pill.key).valueTextClass"
                   >
                     {{ unitModes.kpi05Pills === 'count' ? `(${fmtNum(pill.pct)}%)` : `(${pill.count})` }}
                   </span>
                 </div>
 
-                <span class="text-[11px] text-slate-400 leading-snug">
+                <span class="text-xs text-slate-400 leading-snug">
                   {{ resolveKpi05PillUi(pill.key).hint }}
                 </span>
               </button>
@@ -3588,118 +3987,225 @@ const bentoCustomMetricCards = computed(() =>
           </section>
         </div>
 
-        <!-- COLUMNA DERECHA VERTICAL: KPI 08 RITMO Y CARGA POR PERSONA -->
+        <!-- COLUMNA DERECHA: KPI 08 RITMO POR PERSONA (Altura automática + Sin responsable integrado) -->
         <aside
           v-if="activeFocusTab === 'all' || activeFocusTab === 'team'"
-          class="bg-[#0d1322] border border-slate-800 rounded-2xl p-5 h-full flex flex-col justify-between gap-4 transition-all duration-200"
-          :class="activeFocusTab === 'team' ? 'xl:col-span-12' : 'xl:col-span-4'"
+          :draggable="armedPanelHandle === 'kpi08'"
+          class="bg-[#111827] border rounded-[12px] p-5 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] h-full flex flex-col transition-all duration-200"
+          :class="[
+            activeFocusTab === 'team' ? 'xl:col-span-12' : 'xl:col-span-4',
+            section2ColumnsOrder[0] === 'team' ? 'xl:order-1' : 'xl:order-2',
+            dragOverPanelId === 'kpi08' ? 'border-cyan-400/55 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+            draggingPanelId === 'kpi08' ? 'opacity-60' : ''
+          ]"
+          @dragstart.stop="onPanelDragStart('kpi08', $event)"
+          @dragover.prevent.stop="onPanelDragOver('kpi08')"
+          @drop.prevent.stop="onPanelDrop('kpi08')"
+          @dragend.stop="onPanelDragEnd"
         >
-          <div>
+          <div class="flex flex-col">
             <!-- Cabecera KPI 08 -->
-            <div class="flex items-start justify-between gap-2 pb-3 border-b border-slate-800/80 flex-wrap">
-              <div
-                role="button"
-                tabindex="0"
-                class="cursor-pointer space-y-1 hover:opacity-95"
-                @click="openKpiModal('kpi06')"
-                @keydown.enter="openKpiModal('kpi06')"
-              >
-                <div class="flex items-center gap-2 flex-wrap">
-                  <span class="text-xs font-mono px-2 py-0.5 rounded bg-cyan-950/70 text-cyan-400 border border-cyan-800/60 font-semibold">
+            <div class="pb-3 border-b border-white/[0.08] space-y-2">
+              <!-- Fila 1: Tirador + KPI 08 a la izquierda, Selector de unidades a la derecha -->
+              <div class="flex items-center justify-between gap-2">
+                <div
+                  role="button"
+                  tabindex="0"
+                  class="flex items-center gap-2 cursor-pointer hover:opacity-95 shrink-0"
+                  @click="openKpiModal('kpi06')"
+                  @keydown.enter="openKpiModal('kpi06')"
+                >
+                  <span
+                    class="inline-flex items-center justify-center px-0.5 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors"
+                    title="Arrastra desde aquí para reordenar panel"
+                    aria-hidden="true"
+                    @mousedown.stop="armedPanelHandle = 'kpi08'"
+                    @mouseup.stop="armedPanelHandle = null"
+                    @click.stop
+                  >
+                    ⠿
+                  </span>
+                  <span class="inline-flex items-center px-2 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-cyan-300 whitespace-nowrap shrink-0">
                     KPI 08
                   </span>
-                  <h3 class="text-base font-bold text-white flex items-center gap-1.5">
-                    <Users class="w-4 h-4 text-cyan-400 shrink-0" />
-                    <span>Ritmo y Carga por Persona</span>
-                  </h3>
-                  <span class="text-xs font-mono text-slate-400">
-                    · {{ kpi06View.developers.length }} activos
-                  </span>
                 </div>
-                <p class="text-xs text-slate-400 leading-relaxed">
-                  Avance individual ponderado y días reales de construcción sobre las tareas asignadas a cada integrante activo.
-                </p>
+
+                <!-- Selector de Unidades (% | Cant. | Días | Horas en App Web) -->
+                <div
+                  class="inline-flex items-center rounded-xl border border-white/[0.06] bg-[#182235] p-0.5 text-xs font-semibold shrink-0"
+                  @click.stop
+                >
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-lg px-2.5 py-1 transition"
+                    :class="unitModes.devColumn === 'pct' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                    @click.stop="unitModes.devColumn = 'pct'"
+                  >
+                    %
+                  </button>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-lg px-2.5 py-1 transition"
+                    :class="unitModes.devColumn === 'count' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                    @click.stop="unitModes.devColumn = 'count'"
+                  >
+                    Cant.
+                  </button>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-lg px-2.5 py-1 transition"
+                    :class="unitModes.devColumn === 'days' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                    @click.stop="unitModes.devColumn = 'days'"
+                  >
+                    Días
+                  </button>
+                  <!-- Horas EXCLUSIVAMENTE en App Web -->
+                  <button
+                    v-if="isHoursModeActive"
+                    type="button"
+                    class="cursor-pointer rounded-lg px-2.5 py-1 transition"
+                    :class="unitModes.devColumn === 'hours' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                    @click.stop="unitModes.devColumn = 'hours'"
+                  >
+                    Horas
+                  </button>
+                </div>
               </div>
 
-              <div
-                class="inline-flex items-center rounded-lg border border-slate-800 bg-[#070b14] p-0.5 text-[10px] font-mono shrink-0"
-                @click.stop
-              >
-                <button
-                  type="button"
-                  class="cursor-pointer rounded px-1.5 py-0.5 font-bold transition"
-                  :class="unitModes.devColumn === 'pct' ? 'bg-cyan-400 text-slate-950' : 'text-slate-400 hover:text-white'"
-                  @click.stop="unitModes.devColumn = 'pct'"
-                >
-                  %
-                </button>
-                <button
-                  type="button"
-                  class="cursor-pointer rounded px-1.5 py-0.5 font-bold transition"
-                  :class="unitModes.devColumn === 'count' ? 'bg-cyan-400 text-slate-950' : 'text-slate-400 hover:text-white'"
-                  @click.stop="unitModes.devColumn = 'count'"
-                >
-                  Cant.
-                </button>
-                <button
-                  type="button"
-                  class="cursor-pointer rounded px-1.5 py-0.5 font-bold transition"
-                  :class="unitModes.devColumn === 'days' ? 'bg-cyan-400 text-slate-950' : 'text-slate-400 hover:text-white'"
-                  @click.stop="unitModes.devColumn = 'days'"
-                >
-                  Días
-                </button>
-                <!-- Horas EXCLUSIVAMENTE en App Web -->
-                <button
-                  v-if="isHoursModeActive"
-                  type="button"
-                  class="cursor-pointer rounded px-1.5 py-0.5 font-bold transition"
-                  :class="unitModes.devColumn === 'hours' ? 'bg-cyan-400 text-slate-950' : 'text-slate-400 hover:text-white'"
-                  @click.stop="unitModes.devColumn = 'hours'"
-                >
-                  Horas
-                </button>
+              <!-- Fila 2: Título con Icono + Tooltip ejecutivo (con todo el ancho disponible) -->
+              <div class="group/kpitip relative inline-flex items-center gap-2 cursor-help" @click.stop>
+                <h3 class="text-base font-bold text-white flex items-center gap-1.5 whitespace-nowrap group-hover/kpitip:text-cyan-300 transition-colors">
+                  <Users class="w-4 h-4 text-cyan-400 shrink-0" />
+                  <span>Ritmo por Persona</span>
+                </h3>
+                <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-cyan-400 transition-colors shrink-0" />
+
+                <!-- Tooltip flotante corporativo -->
+                <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-cyan-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                  <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                    <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 08 · Guía Ejecutiva</span>
+                    <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                  </div>
+                  <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
+                    Refleja el avance efectivo de cada colaborador en función de sus tareas asignadas.
+                  </p>
+                  <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
+                    Pondera el progreso real a través de las etapas de desarrollo y validación, permitiendo identificar de forma temprana quién mantiene un flujo constante y quién requiere apoyo.
+                  </p>
+                </div>
+              </div>
+
+              <!-- Fila 3: Escala oficial justificada y estilizada (sin 100% Aprobado) -->
+              <div class="rounded-lg bg-[#0e1626] border border-white/[0.06] px-3 py-1.5 flex items-center justify-between text-[11px] font-medium">
+                <span class="text-slate-400 font-semibold">Pesos:</span>
+                <span class="inline-flex items-center gap-1 text-amber-400 font-semibold">
+                  <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+                  Progreso 25%
+                </span>
+                <span class="text-slate-600 font-bold">·</span>
+                <span class="inline-flex items-center gap-1 text-cyan-400 font-semibold">
+                  <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
+                  Rev. 50%
+                </span>
+                <span class="text-slate-600 font-bold">·</span>
+                <span class="inline-flex items-center gap-1 text-sky-400 font-semibold">
+                  <span class="w-1.5 h-1.5 rounded-full bg-sky-400"></span>
+                  PR 70%
+                </span>
+                <span class="text-slate-600 font-bold">·</span>
+                <span class="inline-flex items-center gap-1 text-indigo-400 font-semibold">
+                  <span class="w-1.5 h-1.5 rounded-full bg-indigo-400"></span>
+                  QA 90%
+                </span>
               </div>
             </div>
 
-            <!-- Lista de Tarjetas de Desarrollador Encuadradas -->
+            <!-- Lista Compacta de Tarjetas de Desarrollador + "Sin responsable" integrado -->
             <div
-              v-if="kpi06View.developers.length > 0"
-              class="mt-4"
+              v-if="orderedKpi08Developers.length > 0"
+              class="mt-3"
               :class="
                 activeFocusTab === 'team'
                   ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3'
-                  : 'space-y-3 max-h-[540px] overflow-y-auto pr-1 custom-bento-scroll'
+                  : 'space-y-2.5'
               "
             >
               <div
-                v-for="(dev, dIdx) in kpi06View.developers"
+                v-for="(dev, dIdx) in orderedKpi08Developers"
                 :key="dev.key"
                 role="button"
                 tabindex="0"
-                class="group cursor-pointer rounded-xl border border-slate-800 bg-slate-900/50 hover:border-cyan-500/40 p-4 transition-colors"
-                @click.stop="openKpiModal('kpi06', { developer: dev })"
-                @keydown.enter.stop="openKpiModal('kpi06', { developer: dev })"
+                :draggable="armedDevHandle === dev.key"
+                class="group cursor-pointer bg-[#182235]/90 border rounded-[12px] px-[14px] py-[12px] hover:bg-[#1e2b42] hover:border-cyan-400/25 hover:shadow-md transition-all duration-200"
+                :class="[
+                  dev.isUnassignedCard ? 'border-l-4 border-l-amber-400' : '',
+                  dragOverDevKey === dev.key ? 'border-cyan-400/60 bg-[#1e2b42] ring-1 ring-cyan-400/40' : 'border-[#1e293b]',
+                  draggingDevKey === dev.key ? 'opacity-55 scale-[0.99]' : ''
+                ]"
+                @dragstart.stop="onDevDragStart(dev.key, $event)"
+                @dragover.prevent.stop="onDevDragOver(dev.key)"
+                @drop.prevent.stop="onDevDrop(dev.key)"
+                @dragend.stop="onDevDragEnd"
+                @click.stop="dev.isUnassignedCard ? openKpiModal('kpi06', { unassignedOnly: true }) : openKpiModal('kpi06', { developer: dev })"
+                @keydown.enter.stop="dev.isUnassignedCard ? openKpiModal('kpi06', { unassignedOnly: true }) : openKpiModal('kpi06', { developer: dev })"
               >
-                <div class="flex items-center justify-between gap-2 mb-2">
-                  <div class="flex items-center gap-2.5 min-w-0">
+                <!-- Fila Superior: [Tirador ⠿] + [Avatar] + [Nombre (+ nota Sin responsable)] + [Porcentaje / Métrica] -->
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span
+                      class="inline-flex items-center justify-center text-base leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] group-hover:text-slate-200 transition-colors shrink-0"
+                      title="Arrastra desde aquí para reordenar"
+                      aria-hidden="true"
+                      @mousedown.stop="armedDevHandle = dev.key"
+                      @mouseup.stop="armedDevHandle = null"
+                      @click.stop
+                    >
+                      ⠿
+                    </span>
                     <div
-                      class="w-7 h-7 rounded-full border font-mono text-[11px] font-bold flex items-center justify-center shrink-0"
+                      v-if="dev.isUnassignedCard"
+                      class="w-7 h-7 rounded-full border border-amber-400/45 bg-amber-500/15 text-xs flex items-center justify-center shrink-0"
+                    >
+                      ⚠️
+                    </div>
+                    <div
+                      v-else
+                      class="w-7 h-7 rounded-full border font-kpi text-[11px] font-bold flex items-center justify-center shrink-0"
                       :class="getDevAvatarTintClass(dIdx)"
                     >
                       {{ dev.initials }}
                     </div>
-                    <span class="text-xs sm:text-sm font-semibold text-white truncate">
-                      {{ dev.name }}
-                    </span>
+
+                    <div class="min-w-0">
+                      <div class="flex items-baseline gap-1.5 min-w-0">
+                        <span
+                          class="text-sm font-bold truncate"
+                          :class="dev.isUnassignedCard ? 'text-amber-300' : 'text-white'"
+                        >
+                          {{ dev.name }}
+                        </span>
+                        <span
+                          v-if="dev.isUnassignedCard"
+                          class="text-[11px] font-kpi font-semibold text-amber-200/90 shrink-0"
+                        >
+                          {{ dev.totalTasks }} tareas ({{ fmtNum(dev.unassignedPct) }}%)
+                        </span>
+                      </div>
+                      <p v-if="dev.isUnassignedCard" class="text-[10.5px] text-slate-400 leading-tight truncate">
+                        {{ dev.subtitleTag }}
+                      </p>
+                    </div>
                   </div>
 
-                  <span class="text-xs sm:text-sm font-mono font-bold text-cyan-400 shrink-0">
+                  <span
+                    class="text-lg font-bold font-kpi shrink-0 tabular-nums"
+                    :class="dev.isUnassignedCard ? 'text-amber-300' : 'text-cyan-300'"
+                  >
                     <template v-if="unitModes.devColumn === 'count'">
                       {{ dev.approvedCount }}/{{ dev.totalTasks }}
                     </template>
                     <template v-else-if="unitModes.devColumn === 'days'">
-                      {{ dev.avgBuildDays !== null ? `${fmtNum(dev.avgBuildDays)}d` : '—' }}
+                      {{ dev.avgBuildDays !== null ? `${fmtNum(dev.avgBuildDays)}d` : '0d' }}
                     </template>
                     <template v-else-if="unitModes.devColumn === 'hours' && isHoursModeActive">
                       {{ dev.formattedHours }}
@@ -3710,27 +4216,94 @@ const bentoCustomMetricCards = computed(() =>
                   </span>
                 </div>
 
-                <!-- Barra de progreso cian -->
-                <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-800 mb-2.5">
-                  <div
-                    class="h-full rounded-full transition-all duration-300 ease-out"
-                    :class="dev.progressPct >= 80 ? 'bg-emerald-400' : 'bg-cyan-400'"
-                    :style="{ width: `${Math.min(100, Math.max(0, dev.progressPct))}%` }"
-                  />
+                <!-- Franja Central: 72% Barra Multicolor Segmentada + 28% Mini Gráfico Sparkline -->
+                <div class="flex items-center gap-2.5 my-2 w-full">
+                  <div class="w-[72%] h-2 overflow-hidden rounded-full bg-[#0b0f19] flex gap-[1px]">
+                    <div
+                      v-if="dev.segments.approvedPct > 0"
+                      class="h-full bg-[#22C55E] transition-all duration-300"
+                      :style="{ width: `${dev.segments.approvedPct}%` }"
+                      :title="`Aprobado: ${dev.approvedCount}`"
+                    />
+                    <div
+                      v-if="dev.segments.prRevPct > 0"
+                      class="h-full bg-[#38BDF8] transition-all duration-300"
+                      :style="{ width: `${dev.segments.prRevPct}%` }"
+                      :title="`PR / Revisión / QA: ${dev.prRevCount}`"
+                    />
+                    <div
+                      v-if="dev.segments.inProgressPct > 0"
+                      class="h-full bg-[#F59E0B] transition-all duration-300"
+                      :style="{ width: `${dev.segments.inProgressPct}%` }"
+                      :title="`En Progreso: ${dev.inProgressCount}`"
+                    />
+                    <div
+                      v-if="dev.segments.todoPct > 0"
+                      class="h-full bg-[#64748B] transition-all duration-300"
+                      :style="{ width: `${dev.segments.todoPct}%` }"
+                      :title="`Por Hacer: ${dev.todoCount}`"
+                    />
+                  </div>
+
+                  <div class="w-[28%] flex items-center justify-end">
+                    <svg
+                      viewBox="0 0 72 26"
+                      class="w-full h-[24px] overflow-visible"
+                      preserveAspectRatio="none"
+                      aria-label="Tendencia últimos 30 días"
+                    >
+                      <defs>
+                        <linearGradient :id="`spark-grad-${dIdx}`" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" :stop-color="dev.sparkline.strokeHex" stop-opacity="0.32" />
+                          <stop offset="100%" :stop-color="dev.sparkline.strokeHex" stop-opacity="0" />
+                        </linearGradient>
+                      </defs>
+                      <path
+                        :d="dev.sparkline.areaPath"
+                        :fill="`url(#spark-grad-${dIdx})`"
+                      />
+                      <path
+                        :d="dev.sparkline.linePath"
+                        fill="none"
+                        :stroke="dev.sparkline.strokeHex"
+                        stroke-width="1.8"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  </div>
                 </div>
 
-                <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/60 text-[11px] font-mono text-slate-400 flex-wrap">
-                  <span class="flex items-center gap-1.5">
-                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                    <span>
-                      <strong class="text-emerald-300">{{ dev.approvedCount }}</strong> aprob. ·
-                      <strong class="text-slate-200">{{ dev.inCourseCount }}</strong> en curso
+                <!-- Pie en Una Sola Línea Horizontal: Contadores a la izquierda + Tiempo Promedio a la derecha -->
+                <div class="flex items-center justify-between gap-2 whitespace-nowrap text-[11px] leading-none pt-1.5 border-t border-white/[0.06] text-slate-300 overflow-hidden">
+                  <div class="inline-flex items-center gap-1.5 whitespace-nowrap min-w-0 truncate">
+                    <span class="inline-flex items-center gap-1">
+                      <span class="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />
+                      <strong class="font-kpi text-white">{{ dev.approvedCount }}</strong> aprob.
                     </span>
-                  </span>
-                  <span class="text-slate-400">
-                    {{ dev.avgBuildDays !== null ? `${fmtNum(dev.avgBuildDays)}d const.` : 'En const.' }}
+                    <span class="text-slate-500">·</span>
+                    <span class="inline-flex items-center gap-1">
+                      <span class="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0" />
+                      <strong class="font-kpi text-white">{{ dev.prRevCount }}</strong> PR/Rev
+                    </span>
+                    <span class="text-slate-500">·</span>
+                    <span class="inline-flex items-center gap-1">
+                      <span class="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0" />
+                      <strong class="font-kpi text-white">{{ dev.inProgressCount }}</strong> en prog.
+                    </span>
+                    <span class="text-slate-500">·</span>
+                    <span class="inline-flex items-center gap-1">
+                      <span class="w-1.5 h-1.5 rounded-full bg-[#64748B] shrink-0" />
+                      <strong class="font-kpi text-white">{{ dev.todoCount }}</strong> por hacer
+                    </span>
+                  </div>
+
+                  <span class="inline-flex items-center gap-1 shrink-0 whitespace-nowrap font-kpi text-slate-300">
+                    <Clock class="w-3 h-3 text-cyan-400 shrink-0" />
+                    <span>{{ dev.avgBuildDays !== null ? `${fmtNum(dev.avgBuildDays)}d prom.` : '0d prom.' }}</span>
                     <template v-if="isHoursModeActive">
-                      · <strong class="text-cyan-400">⏱ {{ dev.formattedHours }}</strong>
+                      <span class="text-slate-500">·</span>
+                      <strong class="text-cyan-300">{{ dev.formattedHours }}</strong>
                     </template>
                   </span>
                 </div>
@@ -3739,40 +4312,9 @@ const bentoCustomMetricCards = computed(() =>
 
             <div
               v-else
-              class="mt-4 flex items-center justify-center rounded-xl border border-dashed border-slate-800 bg-[#070b14]/60 py-10 px-4 text-center text-xs font-mono text-slate-400"
+              class="mt-4 flex items-center justify-center rounded-[12px] border border-dashed border-white/[0.1] bg-[#182235]/50 py-10 px-4 text-center text-xs text-slate-400"
             >
               Sin integrantes con tareas activas en el corte actual
-            </div>
-          </div>
-
-          <!-- Caja Inferior de Alerta Ámbar (Tareas Huérfanas / Sin Asignar) -->
-          <div class="pt-3 border-t border-slate-800 shrink-0">
-            <button
-              v-if="kpi06View.unassignedCount > 0"
-              type="button"
-              class="w-full cursor-pointer group flex items-center justify-between gap-2 p-3.5 rounded-xl border border-amber-500/60 bg-amber-950/20 text-amber-300 hover:border-amber-400 transition-all text-left"
-              @click.stop="openKpiModal('kpi06', { unassignedOnly: true })"
-            >
-              <div class="flex items-start gap-2.5 min-w-0">
-                <AlertTriangle class="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <span class="text-xs font-bold leading-snug text-amber-200 group-hover:text-amber-100">
-                  ⚠️ Sin responsable asignado: {{ kpi06View.unassignedCount }}
-                  {{ kpi06View.unassignedCount === 1 ? 'tarea' : 'tareas' }}
-                  ({{ fmtNum(kpi06View.unassignedPct) }}% del Sprint) — Aisladas fuera del promedio del equipo
-                </span>
-              </div>
-              <ArrowUpRight class="w-4 h-4 text-amber-400 shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-            </button>
-
-            <div
-              v-else
-              class="rounded-xl border border-emerald-500/35 bg-emerald-950/20 px-3.5 py-3 flex items-center justify-between text-xs font-mono text-emerald-300"
-            >
-              <span class="inline-flex items-center gap-1.5 font-bold">
-                <CheckCircle2 class="h-3.5 w-3.5 text-emerald-400" />
-                0 tareas sin responsable
-              </span>
-              <span class="text-[11px] text-slate-400">Asignación completa</span>
             </div>
           </div>
         </aside>
@@ -3785,15 +4327,14 @@ const bentoCustomMetricCards = computed(() =>
     <section
       v-if="activeFocusTab === 'all' || activeFocusTab === 'complexity' || activeFocusTab === 'health'"
       aria-label="Cuellos de Botella Post-Desarrollo, Complejidad y Resolución de Errores"
-      class="space-y-3.5 transition-all duration-300 ease-out"
+      class="space-y-4 transition-all duration-300 ease-out"
     >
-      <!-- Nivel 1 — Encabezado de Sección con Propósito -->
       <div class="px-0.5">
-        <h2 class="text-base sm:text-lg font-extrabold tracking-tight text-white">
-          3. Cuellos de Botella Post-Desarrollo, Complejidad y Resolución de Errores (Bugs)
+        <h2 class="text-lg font-bold tracking-tight text-white">
+          Espera Post-Desarrollo, Complejidad y Errores (Bugs)
         </h2>
         <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
-          ¿Cuánto demoran las tareas en revisión de código o QA según su dificultad y quién está resolviendo los bugs del Sprint?
+          Demoras en revisión de código o QA según dificultad y distribución de bugs en el Sprint.
         </p>
       </div>
 
@@ -3802,90 +4343,110 @@ const bentoCustomMetricCards = computed(() =>
         <section
           role="button"
           tabindex="0"
-          class="h-full cursor-pointer bg-[#0d1322] border border-slate-800 hover:border-amber-500/40 rounded-2xl p-5 flex flex-col justify-between gap-4 transition-all duration-200"
+          :style="{ order: getOrderedPosition(bottomCardsOrder, 'bottleneck') }"
+          :draggable="armedPanelHandle === 'bottleneck'"
+          class="h-full cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col justify-between gap-4 transition-all duration-200"
+          :class="[
+            dragOverPanelId === 'bottleneck' ? 'border-cyan-400/55 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+            draggingPanelId === 'bottleneck' ? 'opacity-60' : ''
+          ]"
+          @mouseenter="activeChartScope = 'bottleneck'"
+          @dragstart.stop="onPanelDragStart('bottleneck', $event)"
+          @dragover.prevent.stop="onPanelDragOver('bottleneck')"
+          @drop.prevent.stop="onPanelDrop('bottleneck')"
+          @dragend.stop="onPanelDragEnd"
           @click="openKpiModal('kpi03')"
           @keydown.enter="openKpiModal('kpi03')"
         >
           <div class="space-y-4">
             <!-- Cabecera + Selectores -->
-            <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-xs font-mono px-2 py-0.5 rounded bg-amber-950/70 text-amber-400 border border-amber-800/60 font-semibold">
+            <div class="flex items-center justify-between gap-3 pb-3.5 border-b border-white/[0.08]">
+              <div class="flex items-center gap-2.5 shrink-0 flex-nowrap">
+                <span
+                  class="inline-flex items-center justify-center px-0.5 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
+                  title="Arrastra desde aquí para reordenar panel"
+                  aria-hidden="true"
+                  @mousedown.stop="armedPanelHandle = 'bottleneck'"
+                  @mouseup.stop="armedPanelHandle = null"
+                  @click.stop
+                >
+                  ⠿
+                </span>
+                <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-amber-300 whitespace-nowrap shrink-0">
                   KPI 03
                 </span>
-                <h3 class="text-base font-bold text-white">
-                  Espera Post-Desarrollo y Dificultad Técnica
-                </h3>
-                <span class="text-[11px] text-slate-500 font-mono">
+                <div class="group/kpitip relative inline-flex items-center gap-1.5 cursor-help shrink-0" @click.stop>
+                  <h3 class="text-lg font-bold text-white whitespace-nowrap group-hover/kpitip:text-amber-300 transition-colors">
+                    Espera Post-Desarrollo
+                  </h3>
+                  <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-amber-400 transition-colors shrink-0" />
+
+                  <!-- Tooltip flotante corporativo -->
+                  <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-amber-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                    <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                      <span class="text-[11px] font-bold font-kpi text-amber-300 uppercase tracking-wider">KPI 03 · Guía Ejecutiva</span>
+                      <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                    </div>
+                    <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
+                      Registra los días promedio que las tareas permanecen detenidas.
+                    </p>
+                    <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
+                      Mide la demora en revisión de código y validación técnica, facilitando la detección temprana de cuellos de botella en el ciclo de entrega.
+                    </p>
+                  </div>
+                </div>
+                <span class="text-xs font-kpi text-slate-400 shrink-0 whitespace-nowrap">
                   · Corte {{ kpi03View.cutoffFormatted }}
                 </span>
               </div>
 
-              <div class="flex items-center gap-2 flex-wrap" @click.stop>
-                <div class="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-[10px] font-mono">
+              <div class="flex items-center gap-2 shrink-0" @click.stop>
+                <div class="flex items-center bg-[#182235] border border-white/[0.06] rounded-xl p-0.5 text-xs font-semibold">
                   <button
                     v-for="mOpt in [{ k: 'days', l: 'Días' }, { k: 'count', l: 'Cantidad' }, { k: 'pct', l: '%' }]"
                     :key="`bn-u-${mOpt.k}`"
                     type="button"
-                    class="cursor-pointer rounded px-2 py-0.5 font-bold transition"
+                    class="cursor-pointer rounded-lg px-2.5 py-1 transition"
                     :class="
                       unitModes.bottleneckChart === mOpt.k
-                        ? 'bg-amber-500/20 text-amber-300'
-                        : 'text-slate-400 hover:text-white'
+                        ? 'bg-[#111827] text-amber-300 font-bold'
+                        : 'text-slate-300 hover:text-white'
                     "
                     @click.stop="unitModes.bottleneckChart = mOpt.k"
                   >
                     {{ mOpt.l }}
                   </button>
                 </div>
-
-                <div class="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-[10px] font-mono">
-                  <button
-                    v-for="opt in CHART_SWITCH_OPTIONS"
-                    :key="`bn-${opt.type}`"
-                    type="button"
-                    class="cursor-pointer rounded px-2 py-0.5 font-bold transition"
-                    :class="
-                      chartTypes.bottleneck === opt.type
-                        ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                        : 'text-slate-400 hover:text-white border border-transparent'
-                    "
-                    @click.stop="chartTypes.bottleneck = opt.type"
-                  >
-                    {{ opt.label }}
-                  </button>
-                </div>
               </div>
             </div>
 
-            <!-- Nivel 2 — Explicación de 1 línea -->
             <p class="text-xs text-slate-400 leading-relaxed">
-              Analiza las tareas que ya finalizaron programación pero aguardan revisión de código (PR/MR) o certificación QA, cruzadas por nivel de complejidad.
+              Tareas que finalizaron desarrollo y esperan revisión (PR/MR) o pruebas QA, cruzadas por complejidad.
             </p>
 
-            <!-- Parte 1: Gráfico Superior (Barras | Área | Torta) -->
-            <div class="bg-[#070b14] border border-slate-800/80 rounded-xl p-3" @click.stop>
+            <!-- Parte 1: Gráfico Superior (Predeterminado en Torta) -->
+            <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5" @click.stop>
               <EpicEChart
                 v-if="bottleneckChartConfig.hasData"
-                :height="215"
+                :height="250"
                 class="bento-chart-canvas"
                 :option="bottleneckChartConfig.option"
                 @select="handleChartSelect('bottleneck', bottleneckLegendItems, $event)"
               />
               <div
                 v-else
-                class="w-full rounded-lg border border-dashed border-slate-800 bg-slate-950/60 py-10 text-center text-xs font-mono text-slate-400"
+                class="w-full rounded-xl border border-dashed border-white/[0.1] bg-[#090D16]/60 py-12 text-center text-xs text-slate-400"
               >
                 Sin tareas en espera post-desarrollo en este corte
               </div>
             </div>
 
-            <!-- Parte 2: FRENOS EN COLA POST-DESARROLLO (3 Filas Encuadradas Individuales) -->
-            <div class="bg-[#070b14] border border-slate-800/80 rounded-xl p-3.5 space-y-2.5 text-xs font-mono" @click.stop>
-              <div class="flex items-center justify-between text-[11px] text-slate-400 border-b border-slate-800 pb-2">
-                <span class="uppercase tracking-wider font-bold">FRENOS EN COLA POST-DESARROLLO</span>
-                <span class="text-cyan-400">
-                  ESPERA GLOBAL: <strong class="text-white">{{ fmtNum(kpi03View.avgWaitDays) }}d</strong>
+            <!-- Parte 2: Etapas en cola post-desarrollo -->
+            <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 space-y-2.5" @click.stop>
+              <div class="flex items-center justify-between text-xs text-slate-300 border-b border-white/[0.06] pb-2">
+                <span class="font-semibold">Frenos en cola post-desarrollo</span>
+                <span class="text-slate-300">
+                  Espera media: <strong class="font-kpi text-white">{{ fmtNum(kpi03View.avgWaitDays) }}d</strong>
                 </span>
               </div>
 
@@ -3894,39 +4455,39 @@ const bentoCustomMetricCards = computed(() =>
                   v-for="(st, sIdx) in kpi03HorizontalStages"
                   :key="st.key"
                   type="button"
-                  class="cursor-pointer w-full rounded-lg border border-slate-800/80 bg-[#090e1a] hover:border-slate-700 px-3 py-2 text-left transition-all duration-200"
+                  class="cursor-pointer w-full rounded-xl border border-white/[0.06] bg-[#111827] hover:bg-[#161f33] px-3.5 py-2.5 text-left transition-all duration-200"
                   :class="st.isDimmed ? 'opacity-25' : 'opacity-100'"
                   @click.stop="openKpiModal('kpi03', { stageItem: st })"
                 >
-                  <div class="flex items-center justify-between gap-2 text-[11px] mb-1.5 flex-wrap">
-                    <span class="font-semibold flex items-center gap-1.5" :class="sIdx === 0 ? 'text-amber-300' : sIdx === 1 ? 'text-cyan-300' : 'text-lime-300'">
+                  <div class="flex items-center justify-between gap-2 text-xs mb-1.5 flex-wrap">
+                    <span class="font-semibold flex items-center gap-2 text-slate-100">
                       <span
-                        class="w-2 h-2 rounded-sm shrink-0"
+                        class="w-2.5 h-2.5 rounded-sm shrink-0"
                         :class="sIdx === 0 ? 'bg-amber-400' : sIdx === 1 ? 'bg-cyan-400' : 'bg-lime-400'"
                       />
                       <span>{{ st.label }}</span>
                       <span
                         v-if="st.key === 'en revision' && kpi03View.isMrDataMissing"
-                        class="text-[9.5px] bg-amber-950/80 text-amber-300 px-1.5 py-0.5 rounded border border-amber-700/60"
+                        class="text-xs font-kpi bg-[#182235] text-amber-300 px-2 py-0.5 rounded border border-white/[0.06]"
                       >
                         SIN_DATOS_CSV
                       </span>
                       <span
                         v-else-if="st.key === 'en revision' && st.withoutApproverCount > 0"
-                        class="text-[9.5px] bg-amber-950/80 text-amber-300 px-1.5 py-0.5 rounded border border-amber-700/60"
+                        class="text-xs font-kpi bg-[#182235] text-amber-300 px-2 py-0.5 rounded border border-white/[0.06]"
                       >
-                        ⚠️ {{ st.withoutApproverCount }} SIN MR
+                        {{ st.withoutApproverCount }} sin MR
                       </span>
                     </span>
 
-                    <span class="text-white font-bold">
+                    <span class="font-kpi font-bold text-white text-sm">
                       {{ fmtNum(st.avgDays) }}d · {{ st.count }}
                       {{ st.count === 1 ? 'tarea' : 'tareas' }}
                       <span class="text-slate-400 font-normal">({{ fmtNum(st.pctOfSprint) }}%)</span>
                     </span>
                   </div>
 
-                  <div class="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                  <div class="w-full bg-[#182235] h-1.5 rounded-full overflow-hidden">
                     <div
                       class="h-1.5 rounded-full transition-all duration-300"
                       :class="sIdx === 0 ? 'bg-amber-400' : sIdx === 1 ? 'bg-cyan-400' : 'bg-lime-400'"
@@ -3937,53 +4498,53 @@ const bentoCustomMetricCards = computed(() =>
               </div>
             </div>
 
-            <!-- Parte 3: DESGLOSE POR DIFICULTAD / COMPLEJIDAD (Cuadrícula 2x2 o Candado Vacío) -->
-            <div class="space-y-2.5 pt-2 border-t border-slate-800/80" @click.stop>
-              <div class="flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                <span>DESGLOSE POR DIFICULTAD / COMPLEJIDAD</span>
-                <span v-if="kpi03View.isMrDataMissing" class="text-amber-300 font-bold">
+            <!-- Parte 3: Desglose por Complejidad (4 tarjetas border-l-4 o candado vacío) -->
+            <div class="space-y-2.5 pt-2 border-t border-white/[0.08]" @click.stop>
+              <div class="flex items-center justify-between text-xs font-semibold text-slate-300">
+                <span>Desglose por complejidad</span>
+                <span v-if="kpi03View.isMrDataMissing" class="font-kpi text-amber-300">
                   MR: SIN_DATOS_CSV
                 </span>
-                <span v-else>
-                  COBERTURA MR: <strong class="text-emerald-300">{{ fmtNum(kpi03View.mrCoveragePercent) }}%</strong>
+                <span v-else class="font-kpi">
+                  Cobertura MR: <strong class="text-emerald-300">{{ fmtNum(kpi03View.mrCoveragePercent) }}%</strong>
                 </span>
               </div>
 
               <!-- CANDADO OBLIGATORIO cuando complexityDataMissing === true -->
               <div
                 v-if="kpi03View.complexityDataMissing"
-                class="rounded-xl border border-amber-500/40 bg-amber-950/20 px-3.5 py-3 flex items-start gap-2.5"
+                class="bg-[#182235]/90 border border-white/[0.06] border-l-4 border-l-amber-400 rounded-xl p-3.5 flex items-start gap-2.5"
               >
                 <Info class="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
                 <div class="space-y-0.5">
-                  <p class="text-xs font-extrabold text-amber-200">
+                  <p class="text-xs font-bold text-amber-200">
                     Complejidad no cargada en ClickUp
                   </p>
-                  <p class="text-[11px] text-slate-300 leading-relaxed">
-                    La columna <span class="font-mono text-white">Complejidad (drop down)</span> no contiene estimaciones en este corte CSV. Se auditan directamente las etapas reales de espera post-desarrollo.
+                  <p class="text-xs text-slate-300 leading-relaxed">
+                    La columna <span class="font-kpi text-white">Complejidad (drop down)</span> no contiene estimaciones en este corte CSV.
                   </p>
                 </div>
               </div>
 
-              <!-- Cuadrícula exacta 2x2 cuando hay complejidad estimada -->
-              <div v-else class="grid grid-cols-2 gap-3 text-xs font-mono">
+              <!-- Cuadrícula 2x2 con acento lateral izquierdo border-l-4 -->
+              <div v-else class="grid grid-cols-2 gap-3">
                 <button
                   v-for="comp in kpi03ComplexityGridCards"
                   :key="comp.complexity"
                   type="button"
-                  class="cursor-pointer rounded-xl border p-3 text-left transition-all duration-200"
+                  class="cursor-pointer rounded-xl p-3.5 text-left transition-all duration-200"
                   :class="comp.style.borderClass"
                   @click.stop="openKpiModal('kpi03', { complexityItem: comp })"
                 >
-                  <div class="flex items-center justify-between gap-2 mb-1.5">
-                    <span class="text-[11px] font-bold inline-flex items-center gap-1.5" :class="comp.style.labelClass">
+                  <div class="flex items-center justify-between gap-2 mb-2">
+                    <span class="text-sm font-bold inline-flex items-center gap-2" :class="comp.style.labelClass">
                       <span class="w-2 h-2 rounded-full" :class="comp.style.dotClass" />
                       <span>{{ comp.complexity }}</span>
                     </span>
-                    <strong class="text-white font-black">{{ fmtNum(comp.avgWaitDays) }}d</strong>
+                    <strong class="text-lg font-bold font-kpi text-white">{{ fmtNum(comp.avgWaitDays) }}d</strong>
                   </div>
 
-                  <div class="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden mb-1.5">
+                  <div class="h-1.5 w-full rounded-full bg-[#090D16] overflow-hidden mb-2">
                     <div
                       class="h-full rounded-full transition-all duration-300"
                       :class="comp.style.barClass"
@@ -3991,48 +4552,12 @@ const bentoCustomMetricCards = computed(() =>
                     />
                   </div>
 
-                  <span class="text-[10.5px] text-slate-400 block">
-                    {{ comp.totalCount }} {{ comp.totalCount === 1 ? 'Tarea' : 'Tareas' }} · {{ comp.waitingCount }} en cola
+                  <span class="text-xs text-slate-300 font-kpi block">
+                    {{ comp.totalCount }} {{ comp.totalCount === 1 ? 'tarea' : 'tareas' }} · {{ comp.waitingCount }} en cola
                   </span>
                 </button>
               </div>
             </div>
-          </div>
-
-          <!-- Leyenda Inferior Interactiva Sombreado Filtro (100% / 25%) para KPI 03 -->
-          <div
-            v-if="bottleneckLegendItems.length > 0"
-            class="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2 flex-wrap text-[10px] font-mono text-slate-400"
-            @click.stop
-          >
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <button
-                v-for="item in bottleneckLegendItems"
-                :key="`bnl-${item.id}`"
-                type="button"
-                class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 font-semibold transition-all duration-200"
-                :class="
-                  !legendHighlights.bottleneck || legendHighlights.bottleneck === item.id
-                    ? 'border-slate-700 bg-slate-900 text-slate-200 opacity-100'
-                    : 'border-slate-800/50 bg-transparent text-slate-500 opacity-30'
-                "
-                @click.stop="toggleLegendFilter('bottleneck', item.id)"
-              >
-                <span
-                  class="w-2 h-2 rounded-full shrink-0"
-                  :style="{ backgroundColor: item.color, boxShadow: `0 0 6px ${item.color}` }"
-                />
-                <span>{{ item.label }}</span>
-              </button>
-            </div>
-            <button
-              v-if="legendHighlights.bottleneck"
-              type="button"
-              class="cursor-pointer text-[10px] font-mono font-bold text-cyan-400 hover:underline"
-              @click.stop="clearLegendFilter('bottleneck')"
-            >
-              100% todas
-            </button>
           </div>
         </section>
 
@@ -4040,117 +4565,144 @@ const bentoCustomMetricCards = computed(() =>
         <section
           role="button"
           tabindex="0"
-          class="h-full cursor-pointer bg-[#0d1322] border border-slate-800 hover:border-rose-500/40 rounded-2xl p-5 flex flex-col justify-between gap-4 transition-all duration-200"
+          :style="{ order: getOrderedPosition(bottomCardsOrder, 'bugs') }"
+          :draggable="armedPanelHandle === 'bugs'"
+          class="h-full cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col justify-between gap-4 transition-all duration-200"
+          :class="[
+            dragOverPanelId === 'bugs' ? 'border-cyan-400/55 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
+            draggingPanelId === 'bugs' ? 'opacity-60' : ''
+          ]"
+          @mouseenter="activeChartScope = 'bugs'"
+          @dragstart.stop="onPanelDragStart('bugs', $event)"
+          @dragover.prevent.stop="onPanelDragOver('bugs')"
+          @drop.prevent.stop="onPanelDrop('bugs')"
+          @dragend.stop="onPanelDragEnd"
           @click="openKpiModal('kpi07')"
           @keydown.enter="openKpiModal('kpi07')"
         >
-          <div class="space-y-3.5">
+          <div class="space-y-4">
             <!-- Cabecera -->
-            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800/80">
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-xs font-mono px-2 py-0.5 rounded bg-rose-950/70 text-rose-400 border border-rose-800/60 font-semibold">
+            <div class="flex items-center justify-between gap-2 pb-3.5 border-b border-white/[0.08]">
+              <div class="flex items-center gap-2.5 shrink-0 flex-nowrap">
+                <span
+                  class="inline-flex items-center justify-center px-0.5 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
+                  title="Arrastra desde aquí para reordenar panel"
+                  aria-hidden="true"
+                  @mousedown.stop="armedPanelHandle = 'bugs'"
+                  @mouseup.stop="armedPanelHandle = null"
+                  @click.stop
+                >
+                  ⠿
+                </span>
+                <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-rose-300 whitespace-nowrap shrink-0">
                   KPI 07
                 </span>
-                <h3 class="text-base font-bold text-white flex items-center gap-1.5">
-                  <Bug class="w-4 h-4 text-rose-400 shrink-0" />
-                  <span>Errores (Bugs) y Quién los Resuelve</span>
-                </h3>
+                <div class="group/kpitip relative inline-flex items-center gap-1.5 cursor-help shrink-0" @click.stop>
+                  <h3 class="text-lg font-bold text-white flex items-center gap-2 whitespace-nowrap group-hover/kpitip:text-rose-300 transition-colors">
+                    <Bug class="w-4 h-4 text-rose-400 shrink-0" />
+                    <span>Errores / Bugs</span>
+                  </h3>
+                  <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-rose-400 transition-colors shrink-0" />
+
+                  <!-- Tooltip flotante corporativo -->
+                  <div class="pointer-events-none absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-rose-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                    <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                      <span class="text-[11px] font-bold font-kpi text-rose-300 uppercase tracking-wider">KPI 07 · Guía Ejecutiva</span>
+                      <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                    </div>
+                    <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
+                      Supervisa la trazabilidad de las incidencias reportadas y su resolución.
+                    </p>
+                    <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
+                      Detalla la cantidad de bugs abiertos vs. resueltos, tiempo de respuesta y la colaboración del equipo para asegurar la estabilidad del producto.
+                    </p>
+                  </div>
+                </div>
                 <span
-                  class="rounded-full px-2 py-0.5 text-[10px] font-mono font-bold border"
-                  :class="
-                    kpi07View.totalBugs > 0
-                      ? 'border-rose-500/50 bg-rose-950/60 text-rose-300'
-                      : 'border-emerald-500/50 bg-emerald-950/60 text-emerald-300'
-                  "
+                  class="rounded-lg px-2.5 py-0.5 text-xs font-semibold font-kpi border border-white/[0.06] bg-[#182235]"
+                  :class="kpi07View.totalBugs > 0 ? 'text-rose-300' : 'text-emerald-300'"
                 >
                   {{ kpi07View.totalBugs }} bugs
                 </span>
               </div>
 
-              <div class="flex items-center gap-2 flex-wrap" @click.stop>
-                <div class="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-[10px] font-mono">
+              <div class="flex items-center gap-2 shrink-0" @click.stop>
+                <div class="flex items-center bg-[#182235] border border-white/[0.06] rounded-xl p-0.5 text-xs font-semibold">
                   <button
                     type="button"
-                    class="cursor-pointer rounded px-2 py-0.5 font-bold transition"
-                    :class="unitModes.bugsChart === 'count' ? 'bg-rose-500 text-white' : 'text-slate-400 hover:text-white'"
+                    class="cursor-pointer rounded-lg px-2.5 py-1 transition"
+                    :class="unitModes.bugsChart === 'count' ? 'bg-rose-500 text-white font-bold' : 'text-slate-300 hover:text-white'"
                     @click.stop="unitModes.bugsChart = 'count'"
                   >
                     Cantidad
                   </button>
                   <button
                     type="button"
-                    class="cursor-pointer rounded px-2 py-0.5 font-bold transition"
-                    :class="unitModes.bugsChart === 'pct' ? 'bg-rose-500 text-white' : 'text-slate-400 hover:text-white'"
+                    class="cursor-pointer rounded-lg px-2.5 py-1 transition"
+                    :class="unitModes.bugsChart === 'pct' ? 'bg-rose-500 text-white font-bold' : 'text-slate-300 hover:text-white'"
                     @click.stop="unitModes.bugsChart = 'pct'"
                   >
                     %
                   </button>
                 </div>
-
-                <div class="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-[10px] font-mono">
-                  <button
-                    v-for="opt in CHART_SWITCH_OPTIONS"
-                    :key="`bg-${opt.type}`"
-                    type="button"
-                    class="cursor-pointer rounded px-2 py-0.5 font-bold transition"
-                    :class="
-                      chartTypes.bugs === opt.type
-                        ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                        : 'text-slate-400 hover:text-white border border-transparent'
-                    "
-                    @click.stop="chartTypes.bugs = opt.type"
-                  >
-                    {{ opt.label }}
-                  </button>
-                </div>
               </div>
             </div>
 
-            <!-- Nivel 2 — Explicación de 1 línea -->
             <p class="text-xs text-slate-400 leading-relaxed">
-              Balance de errores resueltos frente a abiertos en el Sprint, peso de los bugs frente al total de tareas, desarrollador asignado y módulo padre de origen.
+              Bugs resueltos frente a abiertos, peso sobre el total del Sprint, responsable y módulo de origen.
             </p>
 
-            <!-- Fila de 4 Badges Superiores con Borde Semántico -->
-            <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
+            <!-- 4 Contadores Superiores Limpios (sin bordes neón) -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <button
                 type="button"
-                class="cursor-pointer px-2.5 py-1 rounded-lg border border-emerald-500/50 bg-emerald-950/20 text-emerald-300 hover:border-emerald-400 transition"
+                class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3 text-left transition"
                 @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Resueltos / En QA' })"
               >
-                Resueltos: <strong class="text-white">{{ kpi07View.resolvedCount }} ({{ fmtNum(kpi07View.resolvedPct) }}%)</strong>
+                <span class="block text-xs font-medium text-emerald-300 truncate">Resueltos</span>
+                <strong class="block text-base font-bold font-kpi text-white mt-0.5">
+                  {{ kpi07View.resolvedCount }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07View.resolvedPct) }}%)</span>
+                </strong>
               </button>
 
               <button
                 type="button"
-                class="cursor-pointer px-2.5 py-1 rounded-lg border border-rose-500/50 bg-rose-950/20 text-rose-300 hover:border-rose-400 font-bold transition"
+                class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3 text-left transition"
                 @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Abiertos' })"
               >
-                Abiertos: <strong class="text-white">{{ kpi07View.openCount }} ({{ fmtNum(kpi07View.openPct) }}%)</strong>
+                <span class="block text-xs font-medium text-rose-300 truncate">Abiertos</span>
+                <strong class="block text-base font-bold font-kpi text-white mt-0.5">
+                  {{ kpi07View.openCount }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07View.openPct) }}%)</span>
+                </strong>
               </button>
 
               <button
                 type="button"
-                class="cursor-pointer px-2.5 py-1 rounded-lg border border-indigo-500/50 bg-indigo-950/20 text-indigo-300 hover:border-indigo-400 transition"
+                class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3 text-left transition"
                 @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Total Reportados' })"
               >
-                Bugs vs. Tareas: <strong class="text-white">{{ kpi07View.totalBugs }} Bugs / {{ totalDeliverableTasks }} Tareas ({{ fmtNum(kpi07BugsVsTotalPct) }}%)</strong>
+                <span class="block text-xs font-medium text-slate-300 truncate">Bugs / Total</span>
+                <strong class="block text-base font-bold font-kpi text-white mt-0.5">
+                  {{ kpi07View.totalBugs }}/{{ totalDeliverableTasks }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07BugsVsTotalPct) }}%)</span>
+                </strong>
               </button>
 
               <button
                 type="button"
-                class="cursor-pointer px-2.5 py-1 rounded-lg border border-slate-800 bg-slate-900/90 text-slate-300 hover:border-amber-500/40 inline-flex items-center gap-1.5 transition"
+                class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3 text-left transition"
                 @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Apoyo Cruzado' })"
               >
-                <span class="text-amber-400">🤝</span>
-                <span>Apoyo cruzado: <strong class="text-white">{{ kpi07View.crossSupportCount }}</strong></span>
+                <span class="block text-xs font-medium text-amber-300 truncate">Apoyo cruzado</span>
+                <strong class="block text-base font-bold font-kpi text-white mt-0.5">
+                  {{ kpi07View.crossSupportCount }}
+                </strong>
               </button>
             </div>
           </div>
 
-          <!-- Gráfico Central -->
-          <div class="bg-[#070b14] border border-slate-800/80 rounded-xl p-3.5 flex-1 flex flex-col justify-between min-h-[245px]" @click.stop>
-            <div class="relative flex-1 min-h-[200px]">
+          <!-- Gráfico Central (Predeterminado en Torta, sin mini-píldoras redundantes al pie) -->
+          <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 flex-1 flex flex-col justify-center min-h-[275px]" @click.stop>
+            <div class="relative flex-1 min-h-[250px]">
               <div v-if="bugsChartConfig.hasData" class="absolute inset-0">
                 <EpicEChart
                   height="100%"
@@ -4161,92 +4713,50 @@ const bentoCustomMetricCards = computed(() =>
               </div>
               <div
                 v-else
-                class="h-full flex flex-col items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-950/15 p-6 text-center gap-1.5"
+                class="h-full flex flex-col items-center justify-center rounded-xl border border-white/[0.06] bg-[#111827] p-6 text-center gap-2"
               >
-                <CheckCircle2 class="h-7 w-7 text-emerald-400" />
-                <div class="text-sm font-extrabold text-emerald-300">
-                  ✓ 0 Bug / Error reportados en este Sprint
+                <CheckCircle2 class="h-8 w-8 text-emerald-400" />
+                <div class="text-sm font-bold text-emerald-300">
+                  0 Bug / Error reportados en este Sprint
                 </div>
-                <p class="text-xs font-mono text-slate-400 max-w-sm">
+                <p class="text-xs text-slate-400 max-w-sm">
                   Estabilidad del 100% en el corte activo: no existen incidencias clasificadas como Bug / Error.
                 </p>
-              </div>
-            </div>
-
-            <div class="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400 mt-2.5 pt-2 border-t border-slate-800/80 flex-wrap">
-              <div class="flex items-center gap-4">
-                <span class="flex items-center gap-1.5">
-                  <span class="w-2 h-2 rounded bg-emerald-400" />
-                  <span>RESUELTOS: <strong class="text-white">{{ kpi07View.resolvedCount }}</strong></span>
-                </span>
-                <span class="flex items-center gap-1.5">
-                  <span class="w-2 h-2 rounded bg-rose-500" />
-                  <span>ABIERTOS: <strong class="text-white">{{ kpi07View.openCount }}</strong></span>
-                </span>
-              </div>
-
-              <div v-if="bugsLegendItems.length > 0" class="flex items-center gap-1.5 flex-wrap">
-                <button
-                  v-for="item in bugsLegendItems"
-                  :key="`bgl-${item.id}`"
-                  type="button"
-                  class="cursor-pointer inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] transition"
-                  :class="
-                    !legendHighlights.bugs || legendHighlights.bugs === item.id
-                      ? 'border-slate-700 bg-slate-900 text-slate-200 opacity-100'
-                      : 'border-slate-800 bg-transparent text-slate-500 opacity-30'
-                  "
-                  @click.stop="toggleLegendFilter('bugs', item.id)"
-                >
-                  <span
-                    class="w-1.5 h-1.5 rounded-full"
-                    :style="{ backgroundColor: item.color }"
-                  />
-                  <span>{{ item.label }}</span>
-                </button>
-                <button
-                  v-if="legendHighlights.bugs"
-                  type="button"
-                  class="cursor-pointer text-[10px] font-bold text-cyan-400 hover:underline"
-                  @click.stop="clearLegendFilter('bugs')"
-                >
-                  100%
-                </button>
               </div>
             </div>
           </div>
 
           <!-- Pie de Tarjeta: Módulo / Tarea Padre de Origen -->
-          <div class="pt-3 border-t border-slate-800/80 text-[11px] font-mono space-y-1.5" @click.stop>
-            <div class="flex items-center justify-between gap-2 text-slate-400">
-              <span>
+          <div class="pt-3 border-t border-white/[0.08] text-xs space-y-2" @click.stop>
+            <div class="flex items-center justify-between gap-2 text-slate-300">
+              <span class="font-medium">
                 {{
                   kpi07View.totalBugs > 0
-                    ? `Módulo / Tarea Padre de Origen (${kpi07View.bugsWithParentCount} con tarea padre):`
-                    : 'Módulo / Tarea Padre de Origen:'
+                    ? `Módulo / Padre de origen (${kpi07View.bugsWithParentCount} con tarea padre):`
+                    : 'Módulo / Padre de origen:'
                 }}
               </span>
               <span
                 v-if="kpi07View.byReporter.length > 0"
-                class="text-[10px] text-slate-400 truncate max-w-[180px]"
+                class="text-xs text-slate-400 truncate max-w-[200px]"
                 :title="`Reportado por: ${kpi07View.byReporter.map((r) => `${r.name} (${r.count})`).join(', ')}`"
               >
                 Reportó: <strong class="text-slate-200">{{ kpi07View.byReporter[0].name }}</strong>
               </span>
             </div>
 
-            <div v-if="kpi07View.byModule.length > 0" class="flex flex-wrap gap-2 text-[10.5px] text-slate-200">
+            <div v-if="kpi07View.byModule.length > 0" class="flex flex-wrap gap-2 text-xs text-slate-200">
               <button
                 v-for="mod in kpi07View.byModule.slice(0, 6)"
                 :key="mod.module"
                 type="button"
-                class="cursor-pointer bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-800 hover:border-cyan-500/50 transition"
+                class="cursor-pointer bg-[#182235] px-3 py-1.5 rounded-xl border border-white/[0.06] hover:bg-[#1f2b42] transition font-medium"
                 @click.stop="openKpiModal('kpi07', { moduleItem: mod })"
               >
-                {{ mod.module }}: <strong class="text-cyan-400">{{ mod.count }}</strong>
+                {{ mod.module }}: <strong class="font-kpi text-cyan-300">{{ mod.count }}</strong>
               </button>
             </div>
-            <span v-else class="text-emerald-300 font-bold block">
+            <span v-else class="text-emerald-300 font-semibold block">
               Sin bloqueos por defectos en QA / Producción
             </span>
           </div>
@@ -4259,27 +4769,27 @@ const bentoCustomMetricCards = computed(() =>
     <!-- ==================================================================== -->
     <section
       v-if="evaluatedCustomMetrics.length > 0"
-      class="rounded-2xl border border-slate-800 bg-[#0d1322] p-5 space-y-4 transition-all duration-300 ease-out"
+      class="bg-[#111827] border border-white/[0.08] rounded-2xl p-6 shadow-xl space-y-4 transition-all duration-300 ease-out"
     >
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.08] pb-3.5">
         <div>
           <div class="flex items-center gap-2 flex-wrap">
             <Sparkles class="h-4 w-4 text-lime-400" />
-            <h3 class="text-base font-extrabold text-white">
-              4. Métricas Personalizadas y Cruces Fijados por Gerencia
+            <h3 class="text-lg font-bold text-white">
+              Métricas Personalizadas y Cruces Fijados
             </h3>
-            <span class="rounded-full border border-lime-400/40 bg-lime-950/40 px-2.5 py-0.5 text-[10px] font-mono font-bold text-lime-300">
+            <span class="rounded-lg border border-white/[0.06] bg-[#182235] px-2.5 py-0.5 text-xs font-semibold font-kpi text-lime-300">
               {{ evaluatedCustomMetrics.length }} activa(s)
             </span>
           </div>
           <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
-            Indicadores construidos a medida desde el explorador multidimensional ClickUp e integrados al tablero ejecutivo.
+            Indicadores construidos a medida desde el explorador multidimensional ClickUp.
           </p>
         </div>
 
         <button
           type="button"
-          class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/45 bg-cyan-950/40 px-3 py-1.5 text-xs font-mono font-bold text-cyan-300 hover:bg-cyan-950/70 transition shrink-0"
+          class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#182235] px-3.5 py-2 text-xs font-semibold text-cyan-300 hover:bg-[#1f2b42] transition shrink-0"
           @click="emit('open-builder-tab')"
         >
           <Sparkles class="h-3.5 w-3.5" />
@@ -4293,7 +4803,7 @@ const bentoCustomMetricCards = computed(() =>
           :key="card.metric.recipeId"
           role="button"
           tabindex="0"
-          class="lg:col-span-6 bento-neon-card cursor-pointer rounded-2xl border border-slate-800/90 bg-[#090e1a] p-4 flex flex-col justify-between gap-3 transition-all duration-300 ease-out hover:-translate-y-0.5 hover:border-cyan-500/45"
+          class="lg:col-span-6 cursor-pointer rounded-2xl border border-white/[0.06] bg-[#182235]/90 p-4 flex flex-col justify-between gap-3 transition-all duration-200 hover:bg-[#1f2b42]"
           @click="openKpiModal('custom', { metric: card.metric })"
           @keydown.enter="openKpiModal('custom', { metric: card.metric })"
         >
@@ -4302,37 +4812,33 @@ const bentoCustomMetricCards = computed(() =>
             <div class="min-w-0">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <span
-                  class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9.5px] font-mono font-bold border"
-                  :class="
-                    card.metric.isPinnedGlobal
-                      ? 'border-[#BEF264]/45 bg-[#BEF264]/15 text-[#BEF264]'
-                      : 'border-[#22D3EE]/35 bg-[#22D3EE]/10 text-[#22D3EE]'
-                  "
+                  class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold border border-white/[0.06] bg-[#111827]"
+                  :class="card.metric.isPinnedGlobal ? 'text-lime-300' : 'text-cyan-300'"
                 >
-                  {{ card.metric.isPinnedGlobal ? '📌 FIJADA GLOBAL' : 'CRUCE SPRINT' }}
+                  {{ card.metric.isPinnedGlobal ? 'Fijada Global' : 'Cruce Sprint' }}
                 </span>
-                <span class="rounded border border-white/[0.07] bg-[#0B0F17] px-1.5 py-0.5 text-[9.5px] font-mono text-slate-400">
+                <span class="rounded-md border border-white/[0.06] bg-[#111827] px-2 py-0.5 text-xs text-slate-300">
                   {{ card.metric.dimensionField }}{{ card.metric.secondaryDimensionField ? ` × ${card.metric.secondaryDimensionField}` : '' }}
                 </span>
               </div>
-              <h4 class="text-xs sm:text-sm font-extrabold text-white mt-1.5 truncate" :title="card.metric.name">
+              <h4 class="text-sm font-bold text-white mt-2 truncate" :title="card.metric.name">
                 {{ card.metric.name }}
               </h4>
             </div>
 
-            <div class="flex items-center gap-1 shrink-0" @click.stop>
+            <div class="flex items-center gap-1.5 shrink-0" @click.stop>
               <button
                 type="button"
-                class="cursor-pointer rounded-lg border border-white/[0.07] bg-white/[0.04] p-1.5 text-slate-300 hover:text-[#BEF264] transition"
+                class="cursor-pointer rounded-lg border border-white/[0.06] bg-[#111827] p-1.5 text-slate-300 hover:text-lime-300 transition"
                 :title="card.metric.isPinnedGlobal ? 'Desfijar métrica global' : 'Fijar globalmente'"
                 @click.stop="emit('toggle-pin-recipe', card.metric.recipeId)"
               >
-                <PinOff v-if="card.metric.isPinnedGlobal" class="h-3.5 w-3.5 text-[#BEF264]" />
+                <PinOff v-if="card.metric.isPinnedGlobal" class="h-3.5 w-3.5 text-lime-300" />
                 <Pin v-else class="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
-                class="cursor-pointer rounded-lg border border-rose-500/25 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20 transition"
+                class="cursor-pointer rounded-lg border border-white/[0.06] bg-[#111827] p-1.5 text-rose-300 hover:bg-rose-500/20 transition"
                 title="Eliminar métrica"
                 @click.stop="emit('remove-custom-recipe', card.metric.recipeId)"
               >
@@ -4343,29 +4849,29 @@ const bentoCustomMetricCards = computed(() =>
 
           <!-- KPI Resumen + Selector propio Barras | Área | Torta -->
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-baseline gap-1.5">
+            <div class="flex items-baseline gap-2">
               <span
-                class="font-mono text-2xl sm:text-3xl font-black tracking-tight"
+                class="font-kpi text-3xl font-bold tracking-tight"
                 :style="{ color: activeTheme.colors.primary }"
               >
                 {{ fmtNum(card.metric.summaryValue) }}
               </span>
-              <span class="text-xs font-mono text-slate-400">{{ card.metric.unitLabel }}</span>
+              <span class="text-xs font-medium text-slate-300">{{ card.metric.unitLabel }}</span>
             </div>
 
             <div
-              class="inline-flex items-center gap-1 rounded-xl border border-white/[0.07] bg-[#0B0F17] p-0.5"
+              class="inline-flex items-center gap-1 rounded-xl border border-white/[0.06] bg-[#111827] p-0.5"
               @click.stop
             >
               <button
                 v-for="mod in CUSTOM_CHART_MODALITIES"
                 :key="`bento-${card.metric.recipeId}-${mod.key}`"
                 type="button"
-                class="cursor-pointer rounded-lg px-2 py-1 text-[10px] font-mono font-bold transition"
+                class="cursor-pointer rounded-lg px-2.5 py-1 text-xs font-semibold transition"
                 :class="
                   card.mode === mod.key
-                    ? 'bg-[#22D3EE]/20 text-[#22D3EE] border border-[#22D3EE]/50 shadow-[0_0_10px_rgba(34,211,238,0.2)]'
-                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    ? 'bg-cyan-400 text-slate-950 font-bold'
+                    : 'text-slate-300 hover:text-white'
                 "
                 @click.stop="setCustomBentoMode(card.metric.recipeId, mod.key)"
               >
@@ -4374,53 +4880,32 @@ const bentoCustomMetricCards = computed(() =>
             </div>
           </div>
 
-          <!-- Gráfica interactiva Apache ECharts con Glow Neón -->
+          <!-- Gráfica interactiva Apache ECharts -->
           <div
-            class="bento-glow-chart rounded-xl border border-white/5 bg-[#0B0F17]/70 p-2"
+            class="rounded-xl border border-white/[0.05] bg-[#111827] p-2.5"
             @click.stop
           >
             <EpicEChart
               v-if="card.chartModel.hasData"
-              :height="210"
+              :height="230"
               :option="card.chartModel.option"
               @select="handleCustomChartSelect(card.metric.recipeId, card.chartModel.legendItems, $event)"
             />
             <div
               v-else
-              class="h-[130px] flex items-center justify-center text-xs font-mono text-slate-400"
+              class="h-[140px] flex items-center justify-center text-xs text-slate-400"
             >
               Sin datos graficables para esta receta en el corte actual.
             </div>
           </div>
 
-          <!-- Leyenda interactiva inferior (100% activa / 25% resto) + acceso a Auditoría ClickUp -->
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-white/5 pt-2">
-            <div
-              v-if="card.chartModel.legendItems.length > 0"
-              class="flex flex-wrap items-center gap-1"
-              @click.stop
-            >
-              <button
-                v-for="leg in card.chartModel.legendItems.slice(0, 6)"
-                :key="`bento-leg-${card.metric.recipeId}-${leg.label}`"
-                type="button"
-                class="cursor-pointer inline-flex items-center gap-1 rounded-md border border-white/[0.07] bg-[#0B0F17] px-1.5 py-0.5 text-[9.5px] font-mono transition-opacity duration-200"
-                :class="
-                  !card.highlightedLabel || card.highlightedLabel === leg.label
-                    ? 'opacity-100 text-slate-100 border-white/20'
-                    : 'opacity-30 text-slate-400'
-                "
-                @click.stop="toggleCustomBentoLegend(card.metric.recipeId, leg.label)"
-              >
-                <span class="h-1.5 w-1.5 rounded-full shrink-0" :style="{ backgroundColor: leg.color }" />
-                <span class="truncate max-w-[95px]">{{ leg.label }}</span>
-              </button>
-            </div>
-            <span v-else class="text-[10.5px] font-mono text-slate-400 truncate">
+          <!-- Pie con acceso a Auditoría ClickUp -->
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
+            <span class="text-xs text-slate-300 truncate">
               {{ card.metric.dimensionField }}
             </span>
 
-            <span class="text-[10.5px] font-mono text-[#22D3EE] font-bold shrink-0">
+            <span class="text-xs font-semibold font-kpi text-cyan-300 shrink-0">
               {{ card.metric.matchedCount }} tareas ClickUp ↗
             </span>
           </div>
@@ -4841,51 +5326,269 @@ const bentoCustomMetricCards = computed(() =>
     </Teleport>
 
     <!-- ==================================================================== -->
-    <!-- FLOATING DOCK INFERIOR (OPCIÓN 2: ESTILO IOS / SPOTIFY)              -->
+    <!-- FAB SPEED DIAL: BOTÓN FLOTANTE FIJO (GRÁFICAS + VISTAS + IR ARRIBA)  -->
     <!-- ==================================================================== -->
-    <Transition
-      enter-active-class="transition duration-300 ease-out"
-      enter-from-class="opacity-0 translate-y-6 scale-95"
-      enter-to-class="opacity-100 translate-y-0 scale-100"
-      leave-active-class="transition duration-200 ease-in"
-      leave-from-class="opacity-100 translate-y-0 scale-100"
-      leave-to-class="opacity-0 translate-y-6 scale-95"
+    <div
+      ref="fabSpeedDialRef"
+      class="fixed bottom-[24px] right-[28px] z-50 w-[96px] h-[96px]"
+      @click.stop
     >
-      <nav
-        v-if="isScrolledPast"
-        class="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 p-1.5 rounded-full border border-slate-700/80 bg-[#070b14]/92 backdrop-blur-2xl shadow-[0_12px_40px_rgba(0,0,0,0.85)] max-w-[95vw] overflow-x-auto custom-bento-scroll"
-        role="navigation"
-        aria-label="Barra flotante inferior de tópicos"
+      <!-- Menú desplegable hacia arriba (permanece abierto al alternar hasta clic fuera) -->
+      <div
+        role="menu"
+        aria-label="Controles de gráfica y vistas del tablero"
+        class="epic-fab-menu absolute bottom-[104px] right-[28px] flex flex-col items-center gap-2"
+        :class="
+          isFabSpeedDialOpen
+            ? 'opacity-100 translate-y-0 pointer-events-auto'
+            : 'opacity-0 translate-y-2 pointer-events-none'
+        "
+        :aria-hidden="!isFabSpeedDialOpen"
       >
+        <!-- Opciones de Tipo de Gráfica -->
+        <button
+          v-for="opt in FAB_SPEED_DIAL_OPTIONS"
+          :key="`fab-${opt.type}`"
+          type="button"
+          role="menuitemradio"
+          :aria-checked="activeFabChartType === opt.type"
+          :aria-label="opt.label"
+          :tabindex="isFabSpeedDialOpen ? 0 : -1"
+          class="group relative w-[40px] h-[40px] rounded-full flex items-center justify-center cursor-pointer transition-all duration-200 focus:outline-none"
+          :class="activeFabChartType === opt.type ? 'epic-fab-option-active' : 'epic-fab-option-idle'"
+          @click.stop="selectFabChartMode(opt.type)"
+        >
+          <span
+            class="pointer-events-none absolute right-[52px] top-1/2 -translate-y-1/2 whitespace-nowrap rounded-lg bg-[#0B0F19]/95 border border-white/20 px-3 py-1.5 text-[13px] font-semibold text-white shadow-xl opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
+          >
+            {{ opt.label }}{{ activeFabChartType === opt.type && opt.type !== 'donut' ? ' (Clic para volver a Torta)' : '' }}
+          </span>
+
+          <svg
+            v-if="opt.type === 'area'"
+            viewBox="0 0 24 24"
+            class="w-[18px] h-[18px]"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 19h18" />
+            <path d="M3 15c2.5-3.5 5-5 7.5-3s4.5-4.5 10.5-5v12H3v-4Z" fill="currentColor" fill-opacity="0.22" />
+            <path d="M3 17c3-1.5 5-2.5 8-1s5-2.5 10-3.5" />
+          </svg>
+
+          <svg
+            v-else-if="opt.type === 'bar'"
+            viewBox="0 0 24 24"
+            class="w-[18px] h-[18px]"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 20h18" />
+            <rect x="5" y="11" width="3.5" height="6" rx="1" fill="currentColor" fill-opacity="0.25" />
+            <rect x="10.25" y="6" width="3.5" height="11" rx="1" fill="currentColor" fill-opacity="0.25" />
+            <rect x="15.5" y="9" width="3.5" height="8" rx="1" fill="currentColor" fill-opacity="0.25" />
+          </svg>
+
+          <svg
+            v-else
+            viewBox="0 0 24 24"
+            class="w-[18px] h-[18px]"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
+            <path d="M22 12A10 10 0 0 0 12 2v10z" fill="currentColor" fill-opacity="0.25" />
+          </svg>
+        </button>
+
+        <!-- Divisor sutil entre Gráficas y Enfoques de Vista -->
+        <div class="w-6 h-px bg-white/20 my-0.5 shrink-0" aria-hidden="true" />
+
+        <!-- Opciones de Vista (`Panel Completo`, `Equipo`, `Complejidad`, `Panorama`) -->
         <button
           v-for="tab in FOCUS_TABS"
-          :key="'dock-' + tab.key"
+          :key="`fab-tab-${tab.key}`"
           type="button"
-          role="tab"
-          :aria-selected="activeFocusTab === tab.key"
-          class="cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-200 whitespace-nowrap active:scale-95"
-          :class="
-            activeFocusTab === tab.key
-              ? 'bg-cyan-400 text-slate-950 font-bold shadow-[0_0_16px_rgba(34,211,238,0.5)]'
-              : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-          "
+          role="menuitemradio"
+          :aria-checked="activeFocusTab === tab.key"
+          :aria-label="tab.label"
+          :tabindex="isFabSpeedDialOpen ? 0 : -1"
+          class="group relative w-[40px] h-[40px] rounded-full flex items-center justify-center cursor-pointer transition-all duration-200 focus:outline-none"
+          :class="activeFocusTab === tab.key ? 'epic-fab-option-active' : 'epic-fab-option-idle'"
           @click.stop="handleFocusTabChange(tab.key)"
         >
-          {{ tab.label }}
+          <span
+            class="pointer-events-none absolute right-[52px] top-1/2 -translate-y-1/2 whitespace-nowrap rounded-lg bg-[#0B0F19]/95 border border-white/20 px-3 py-1.5 text-[13px] font-semibold text-white shadow-xl opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
+          >
+            Vista: {{ tab.label }}{{ activeFocusTab === tab.key && tab.key !== 'all' ? ' (Clic para volver a Panel Completo)' : '' }}
+          </span>
+
+          <!-- Panel Completo -->
+          <svg
+            v-if="tab.key === 'all'"
+            viewBox="0 0 24 24"
+            class="w-[17px] h-[17px]"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="3" width="7" height="9" rx="1.5" />
+            <rect x="14" y="3" width="7" height="5" rx="1.5" />
+            <rect x="14" y="12" width="7" height="9" rx="1.5" />
+            <rect x="3" y="16" width="7" height="5" rx="1.5" />
+          </svg>
+
+          <!-- Equipo -->
+          <svg
+            v-else-if="tab.key === 'team'"
+            viewBox="0 0 24 24"
+            class="w-[17px] h-[17px]"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+          </svg>
+
+          <!-- Complejidad -->
+          <svg
+            v-else-if="tab.key === 'complexity'"
+            viewBox="0 0 24 24"
+            class="w-[17px] h-[17px]"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 2L2 7l10 5 10-5-10-5z" />
+            <path d="M2 12l10 5 10-5" />
+            <path d="M2 17l10 5 10-5" />
+          </svg>
+
+          <!-- Panorama -->
+          <svg
+            v-else
+            viewBox="0 0 24 24"
+            class="w-[17px] h-[17px]"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
         </button>
 
-        <div class="h-4 w-px bg-slate-700/80 mx-0.5 shrink-0" aria-hidden="true" />
+        <!-- Botón Ir Arriba -->
+        <button
+          type="button"
+          role="menuitem"
+          aria-label="Ir arriba"
+          :tabindex="isFabSpeedDialOpen ? 0 : -1"
+          class="epic-fab-option-idle group relative w-[40px] h-[40px] rounded-full flex items-center justify-center cursor-pointer transition-all duration-200 focus:outline-none"
+          @click.stop="scrollToTop"
+        >
+          <span
+            class="pointer-events-none absolute right-[52px] top-1/2 -translate-y-1/2 whitespace-nowrap rounded-lg bg-[#0B0F19]/95 border border-white/20 px-3 py-1.5 text-[13px] font-semibold text-white shadow-xl opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
+          >
+            Ir arriba ↑
+          </span>
+
+          <svg
+            viewBox="0 0 24 24"
+            class="w-[18px] h-[18px]"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 19V5" />
+            <path d="m5 12 7-7 7 7" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Botón Principal: Mascota 3D Epic (96x96) + Cuadro de diálogo tooltip al hover -->
+      <div class="group/mascot relative w-[96px] h-[96px]">
+        <div
+          v-show="!isFabSpeedDialOpen"
+          role="tooltip"
+          class="pointer-events-none absolute right-[108px] top-1/2 -translate-y-1/2 w-[244px] rounded-xl bg-[#0B0F19]/95 border border-cyan-400/40 px-3.5 py-2.5 text-left shadow-2xl opacity-0 translate-x-1 group-hover/mascot:opacity-100 group-hover/mascot:translate-x-0 transition-all duration-200"
+        >
+          <span
+            class="absolute -right-[6px] top-1/2 -translate-y-1/2 w-3 h-3 rotate-45 bg-[#0B0F19] border-t border-r border-cyan-400/40"
+            aria-hidden="true"
+          />
+          <p class="text-[13px] font-bold text-white leading-snug">
+            Controles del tablero
+          </p>
+          <p class="text-xs font-medium text-slate-200 leading-relaxed mt-0.5">
+            Haz clic para alternar gráficas (Área, Barras o Torta), vistas del tablero o ir arriba.
+          </p>
+        </div>
+
+        <div
+          v-show="isFabSpeedDialOpen"
+          role="tooltip"
+          class="pointer-events-none absolute right-[108px] top-1/2 -translate-y-1/2 w-[244px] rounded-xl bg-[#0B0F19]/95 border border-lime-400/40 px-3.5 py-2.5 text-left shadow-2xl opacity-0 translate-x-1 group-hover/mascot:opacity-100 group-hover/mascot:translate-x-0 transition-all duration-200"
+        >
+          <span
+            class="absolute -right-[6px] top-1/2 -translate-y-1/2 w-3 h-3 rotate-45 bg-[#0B0F19] border-t border-r border-lime-400/40"
+            aria-hidden="true"
+          />
+          <p class="text-[13px] font-bold text-white leading-snug flex items-center gap-1.5">
+            <span class="text-lime-300">↺</span> Restablecer tablero
+          </p>
+          <p class="text-xs font-medium text-slate-200 leading-relaxed mt-0.5">
+            Haz clic para volver a Tortas y Panel Completo (estado inicial) y cerrar controles.
+          </p>
+        </div>
 
         <button
           type="button"
-          class="cursor-pointer flex items-center justify-center h-7 w-7 rounded-full text-slate-400 hover:text-cyan-300 hover:bg-slate-800/80 transition-all shrink-0 active:scale-95"
-          title="Volver al inicio del dashboard"
-          @click.stop="scrollToTop"
+          class="epic-mascot-fab-btn w-[96px] h-[96px] flex items-center justify-center cursor-pointer select-none bg-transparent border-0 p-0 focus:outline-none"
+          :aria-expanded="isFabSpeedDialOpen ? 'true' : 'false'"
+          aria-haspopup="menu"
+          aria-label="Abrir controles de gráficas y vistas del tablero"
+          @click.stop="toggleFabSpeedDial"
         >
-          <ArrowUp class="h-3.5 w-3.5" />
+          <img
+            :src="epicMascotFabUrl"
+            alt="Selector de gráficas y vistas Epic"
+            class="w-full h-full object-contain pointer-events-none select-none"
+            draggable="false"
+          />
         </button>
-      </nav>
-    </Transition>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -4898,6 +5601,48 @@ select option {
 .bento-neon-card:hover {
   border-color: color-mix(in srgb, var(--bento-primary, #22d3ee) 55%, transparent);
   box-shadow: 0 0 26px color-mix(in srgb, var(--bento-glow, #22d3ee) 18%, transparent);
+}
+
+.epic-fab-menu {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.epic-mascot-fab-btn {
+  filter:
+    drop-shadow(0 0 5px rgba(163, 230, 53, 0.85))
+    drop-shadow(0 0 14px rgba(0, 212, 255, 0.45))
+    drop-shadow(0 6px 12px rgba(0, 0, 0, 0.65));
+  transition: filter 0.2s ease;
+}
+
+.epic-mascot-fab-btn:hover {
+  filter:
+    drop-shadow(0 0 8px rgba(163, 230, 53, 1))
+    drop-shadow(0 0 20px rgba(0, 212, 255, 0.65))
+    drop-shadow(0 6px 14px rgba(0, 0, 0, 0.75));
+}
+
+.epic-fab-option-active {
+  background: linear-gradient(135deg, #00D4FF 0%, #06B6D4 100%);
+  color: #0B0F19;
+  border: 2.5px solid rgba(163, 230, 53, 0.95);
+  box-shadow:
+    0 0 0 3px rgba(163, 230, 53, 0.28),
+    0 0 18px 4px rgba(163, 230, 53, 0.65),
+    0 0 34px 8px rgba(0, 212, 255, 0.38);
+}
+
+.epic-fab-option-idle {
+  background-color: #111827;
+  color: #BAE6FD;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+}
+
+.epic-fab-option-idle:hover {
+  color: #ffffff;
+  border-color: rgba(0, 212, 255, 0.65);
+  background-color: #182235;
 }
 
 /* Canvas ECharts: tooltips y glow se definen en echartsKit.js */

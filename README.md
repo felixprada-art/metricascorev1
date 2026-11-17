@@ -322,16 +322,19 @@ sequenceDiagram
 * **Salidas:** Presentación visual al usuario con botón para profundizar en la matriz detallada.
 
 #### [src/presentation/components/sprints/SprintBentoKpiDashboard.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/sprints/SprintBentoKpiDashboard.vue)
-* **Qué hace:** Tablero ejecutivo Bento Grid "2 en 1" con los 7 KPIs del Sprint:
+* **Qué hace:** Tablero ejecutivo Bento Grid modular con los indicadores analíticos (`KPI 01` al `KPI 09`) del Sprint:
   - `KPI 01`: Avance General Ponderado.
-  - `KPI 02`: Listo para Entregar + Estado del Trabajo (`Barras | Área | Torta`).
-  - `KPI 03`: Tiempos de Espera y Dificultad (Complejidad).
-  - `KPI 04`: Frenos y Urgencias / Horas Invertidas (`App Web`).
-  - `KPI 05`: ¿En qué se trabaja? (Distribución por Tipo de Tarea).
-  - `KPI 06`: Ritmo y Tareas por Persona.
-  - `KPI 07`: Errores y Quién los Resuelve (con detección de Apoyo Cruzado).
+  - `KPI 02`: Listo para Entregar + En Proceso de Cierre.
+  - `KPI 03`: Dificultad del Trabajo y Tiempos de Espera.
+  - `KPI 04`: Frenos y Bloqueos Operativos / Horas Invertidas (`App Web`).
+  - `KPI 05`: Tiempos de Espera y Dificultad por Complejidad.
+  - `KPI 06`: Estado del Trabajo en el Flujo (Área suave por estado ClickUp y reescalado dinámico).
+  - `KPI 07`: Tipos de Tareas (Historias, Tareas Técnicas, Errores).
+  - `KPI 08`: Ritmo por Persona (Avance ponderado, sparklines, arrastre `⠿` e integración de "Sin Responsable").
+  - `KPI 09`: Errores y Calidad de Entrega (Tasa de fallos y resolución con apoyo cruzado).
+  - **Botón Flotante Fijo (FAB):** Despliegue Speed Dial con la Mascota 3D de Epic, alternador de formatos (`Torta`, `Barras`, `Área`), filtros de vista y auto-reset al formato predeterminado.
 * **Entradas:** `bentoSprintAnalytics.js` y `sprintsStore.js`.
-* **Salidas:** Interfaz gráfica reactiva con curvas de brillo SVG y temas ejecutivos.
+* **Salidas:** Interfaz gráfica reactiva con curvas de brillo SVG, gráficos ECharts/ApexCharts y temas ejecutivos.
 
 ---
 
@@ -349,14 +352,59 @@ sequenceDiagram
 
 ---
 
-## 5. Operación Local, Despliegue y Herramientas DEV
+## 5. Experiencia de Usuario (UI/UX) y Tablero Interactivo
 
-### 5.1. Requisitos Previos
+### 5.1. Botón Circular Flotante Fijo (FAB Speed Dial) con la Mascota 3D de Epic
+Ubicado de forma permanente en la esquina inferior derecha (`position: fixed; bottom: 24px; right: 28px; z-index: 50`), el lanzador interactivo incorpora la mascota corporativa tridimensional de Epic:
+- **Renderizado y Estilo Epic Glow:** Imagen PNG optimizada (`src/assets/epic-mascot-fab.png`, `96px x 96px`) recortada con canal alfa transparente y resplandor exterior permanente en Verde Limón Epic (`#A3E635`) y Azul Cyan Epic (`#00D4FF`).
+- **Tooltip Informativo Flotante:** Al posar el cursor, despliega un cuadro de diálogo con tipografía nítida y legible que explica su propósito (*"Controles Rápidos del Sprint"*).
+- **Menú Speed Dial Desplegable:** Al hacer clic, despliega un menú vertical hacia arriba con opciones de visualización rápida:
+  - **Alternador de Modos de Gráficos:** `Torta` (Donut predeterminado), `Barras` y `Área Apilada`.
+  - **Vistas Ejecutivas Filtradas:** `Panel Completo`, `Equipo`, `Complejidad` y `Panorama`.
+  - **Navegación Rápida:** Botón `Ir arriba ↑` para retorno suave a la cabecera.
+- **Exploración No Intrusiva y Auto-Reset:** El menú permanece abierto mientras el usuario alterna entre formatos de gráficos para permitir la evaluación visual. Al pulsar nuevamente la mascota 3D para cerrar el menú, el tablero **restablece automáticamente todas las gráficas a su formato predeterminado (`donut` / Torta)**. Al hacer clic fuera del menú, este se cierra conservando el modo seleccionado.
+
+### 5.2. Sistema Global de Drag & Drop Modular (`⠿`)
+Todas las secciones principales de la vista de métricas (`SprintMetricsView.vue`) han sido transformadas en módulos independientes con esquinas redondeadas (`12px`), bordes sutiles en `#1e293b` y sombras de alta fidelidad, permitiendo su libre reorganización:
+1. **Dashboard Ejecutivo de Rendimiento y Salud de Sprint** (`header`).
+2. **Módulos de Indicadores y Gráficas** (`KPI 01` al `KPI 09`).
+3. **Control y Calidad de Datos del Tablero** (antes *"Auditoría e higiene del tablero"*).
+4. **Detalle Operativo Individual por Desarrollador** (`developers`).
+5. **Tabla Detallada de Tareas y Entregables (ClickUp)** (antes *"Sábana auditable"*).
+6. **Creación de Nuevas Métricas (Cruces Dinámicos ClickUp)** (`builder`).
+7. **Auditoría de Campos e Inconsistencias del CSV** (`csvAudit`).
+
+*Gobernanza del Arrastre:* El evento de Drag & Drop se activa **exclusivamente** desde el tirador `⠿` (`cursor: grab`), evitando cualquier conflicto con botones internos, selectores, campos de búsqueda o interacción en tablas. También se aplica dentro de cada contenedor para reordenar individualmente las tarjetas de KPIs, columnas de métricas y la lista de desarrolladores.
+
+### 5.3. Claridad de Lenguaje y Simplificación de Títulos
+Se sustituyó la jerga técnica o ambigua por terminología transparente y directa:
+- **"Tabla Detallada de Tareas y Entregables (ClickUp)":** Con subtítulo explicativo de búsqueda y filtros rápidos en vivo.
+- **"Control y Calidad de Datos del Tablero":** Enfocado en el estado de tareas registradas y detección de datos faltantes.
+- Subtítulos claros en todos los módulos de indicadores para facilitar la comprensión directiva.
+
+### 5.4. Modernización de KPI 06 (Estado del Trabajo en el Flujo)
+- **Eje X con Estados Reales:** Sustitución de los hitos artificiales de "% Flujo" por los nombres oficiales de ClickUp (`Aprobado`, `Listo para QA`, `PR Aprobado`, `En Revisión`, `En Progreso`, `Por Hacer`, etc.).
+- **Curva Suave (Spline Area) y Tooltip Interactivo:** Área degradada bajo la curva con puntos de referencia en cada estado y tooltip flotante con conteos y porcentajes exactos.
+- **Reescalado Dinámico por Filtros:** Al desmarcar cualquier estado en la lista lateral (por ejemplo, omitir tareas masivas en `Por Hacer`), el eje vertical (Y) se reescala automáticamente en tiempo real al valor máximo de los estados visibles.
+
+### 5.5. Optimización de KPI 08 (Ritmo por Persona)
+- **Fichas Compactas en Una Sola Línea:** Distribución optimizada (`72%` barra segmentada / `28%` sparkline) con los contadores de estado y promedio de días (`0d prom.`) compactados en una única línea horizontal continua sin saltos de renglón (`whitespace-nowrap`).
+- **Desacoplamiento de Arrastre y Auditoría:** Arrastrar desde `⠿` reordena la posición del integrante; hacer clic sobre la tarjeta abre inmediatamente la **Auditoría de tareas asignadas**.
+- **Integración de "Sin Responsable":** Inclusión nativa de la tarjeta `⚠️ Sin responsable` dentro de la lista de desarrolladores con barra de progreso, sparkline y clic de auditoría, indicando de forma explícita que no altera el promedio del equipo.
+
+### 5.6. Pie de Barra Lateral (Sidebar)
+- Ajuste del texto de versión corporativo `"Epic Technology Developers, C.A v 1.0.0"` a una sola línea fluida (`whitespace-nowrap`) sin desbordes.
+
+---
+
+## 6. Operación Local, Despliegue y Herramientas DEV
+
+### 6.1. Requisitos Previos
 - **Node.js:** Versión `>= 18.0.0` (recomendado `>= 20.0.0`).
 - **NPM:** `>= 9.0.0`.
 - **Firebase CLI:** Opcional para despliegue de hosting y cloud functions (`npm i -g firebase-tools`).
 
-### 5.2. Instalación y Ejecución Local
+### 6.2. Instalación y Ejecución Local
 
 ```bash
 # 1. Instalar dependencias del proyecto
@@ -373,7 +421,7 @@ npm run build
 npm run preview
 ```
 
-### 5.3. Procedimiento del Reset Maestro: `Refrescar Caché DEV`
+### 6.3. Procedimiento del Reset Maestro: `Refrescar Caché DEV`
 
 Para sanitizar el entorno de desarrollo y eliminar cualquier inconsistencia de datos generada durante pruebas de ingesta:
 
@@ -388,7 +436,7 @@ Para sanitizar el entorno de desarrollo y eliminar cualquier inconsistencia de d
    - Registro de la marca anti-reinyección `flushed_at`.
    - Recarga automática limpia de la aplicación.
 
-### 5.4. Despliegue en Firebase
+### 6.4. Despliegue en Firebase
 
 ```bash
 # Iniciar sesión en Firebase (si aplica)
@@ -400,7 +448,7 @@ firebase deploy --only hosting,functions
 
 ---
 
-## 6. Convenciones de Desarrollo y Buenas Prácticas
+## 7. Convenciones de Desarrollo y Buenas Prácticas
 
 - **Cero Morados:** La paleta ejecutiva de la aplicación prohíbe terminantemente tonalidades moradas o violetas (`indigo`, `violet`, `purple`) en componentes de métricas o fondos, reservando los acentos exclusivamente para verde lima (`#BEF264`) y cian (`#22D3EE`).
 - **Inmutabilidad del Dominio:** Los archivos en `src/domain/` jamás deben importar módulos de `src/presentation/` o `src/infrastructure/`.

@@ -32,11 +32,12 @@ const structureKey = computed(() => {
   const opt = props.option || {}
   const series = Array.isArray(opt.series) ? opt.series : []
   const cats = Array.isArray(opt.xAxis?.data) ? opt.xAxis.data.join('|') : ''
-  const sig = series
-    .map((s) => `${s.type}:${Array.isArray(s.data) ? s.data.length : 0}:${s.stack || ''}`)
-    .join(',')
+  const first = series[0]
+  const sig = first ? `${first.type}:${first.stack || ''}:${series.length > 0 ? 'has' : 'no'}` : 'empty'
   return `${sig}#${cats}#${opt.title ? 't' : ''}`
 })
+
+const chartUpdateOptions = Object.freeze({ notMerge: true, lazyUpdate: false })
 
 function onChartClick(params) {
   const data = params?.data || {}
@@ -54,6 +55,7 @@ function onChartClick(params) {
     :key="structureKey"
     class="epic-echart w-full"
     :option="option"
+    :update-options="chartUpdateOptions"
     :style="{ height: typeof height === 'number' ? `${height}px` : height, cursor: 'pointer' }"
     autoresize
     @click="onChartClick"

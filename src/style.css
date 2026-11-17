@@ -1,9 +1,12 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
 /* ============================================================================
- * Paleta base unificada: #070A0F (fondo) / #0B0F17 (superficies), bordes
- * rgba(255,255,255,0.07), acentos lima #BEF264 y cian #22D3EE (cero morados).
- * `--epic-accent` lo sincroniza `useActiveChartTheme` con el tema de gráficas.
+ * Paleta base corporativa unificada: #0b0f19 (fondo) / #111827 (superficies),
+ * azul marino, turquesa #22D3EE, gris pizarra y acentos de estado ClickUp.
  * ============================================================================ */
 :root {
   --epic-accent: #22d3ee;
@@ -14,7 +17,14 @@ html,
 body,
 #app {
   min-height: 100%;
-  background-color: #070a0f;
+  background-color: #0b0f19;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.font-kpi {
+  font-family: 'Space Grotesk', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
 }
 
 /* ============================================================================
