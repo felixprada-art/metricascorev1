@@ -895,8 +895,9 @@ export function calculateKpi06DeveloperRhythmAndLoad(
   }
 
   /**
-   * Sintetiza las métricas operativas de una colección de ítems asignados respetando
-   * la no duplicación de peso entre Épicas contenedoras y sus subtareas presentes.
+   * Sintetiza las métricas operativas de una colección de ítems asignados
+   * evaluando el mismo universo visible y contabilizado en `totalAssignedCount` / `statusCounts`
+   * para garantizar coherencia 1:1 entre estados mostrados y % ponderado.
    *
    * @param {Array<Object>} items - Todos los ítems asignados (subtareas + tareas + épicas)
    * @param {Array<number>} buildSamples - Muestras válidas de días de construcción
@@ -904,9 +905,7 @@ export function calculateKpi06DeveloperRhythmAndLoad(
    * @returns {Object} Resumen estadístico del bloque
    */
   const summarizePersonItems = (items, buildSamples, accumulatedMinutes) => {
-    const nonContainerItems = items.filter((item) => !item.isContainerEpicWithSubtasks)
-    const scoringUniverse =
-      nonContainerItems.length > 0 ? nonContainerItems : items
+    const scoringUniverse = items
 
     const totalAssignedCount = items.length
     const deliverableAssignedCount = scoringUniverse.length

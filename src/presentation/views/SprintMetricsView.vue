@@ -1273,7 +1273,7 @@ const breadcrumbItems = computed(() => [
           <section
             :style="{ order: getMainSectionOrder('developers') }"
             :draggable="armedMainSectionHandle === 'developers'"
-            class="bg-[#111827] border rounded-[12px] shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] transition-all duration-200 overflow-hidden"
+            class="bg-[#111827] border rounded-[12px] shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] transition-all duration-200"
             :class="[
               dragOverMainSection === 'developers' ? 'border-cyan-400/65 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
               draggingMainSection === 'developers' ? 'opacity-60' : ''
@@ -1331,7 +1331,7 @@ const breadcrumbItems = computed(() => [
               </button>
             </div>
 
-            <div v-if="isDevelopersDropdownOpen" class="border-t border-white/[0.08] p-6 space-y-6 bg-[#090D16]/60">
+            <div v-if="isDevelopersDropdownOpen" class="border-t border-white/[0.08] p-6 space-y-6 bg-[#090D16]/60 rounded-b-[12px]">
               <SprintDeveloperCardsSection
                 :rows="activeSprintRows"
                 :all-rows="allSprintCsvRows"

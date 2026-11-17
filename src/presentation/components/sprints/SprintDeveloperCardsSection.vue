@@ -853,18 +853,12 @@ const processedData = computed(() => {
       maxDeliverables = totalDeliverables
     }
 
-    // Escala Oficial Unificada de Avance Ponderado (idéntica a KPI 06 del Motor Limpio:
-    // excluye épicas contenedoras con subtareas del promedio para no duplicar peso, pero
-    // conserva el 100% de ítems asignados en deliverables y en los <select> del modal)
-    const nonContainerScoringItems = enrichedDeliverables.filter(
-      (d) => !(d.type === 'Épica / Hito' && d.isContainerWithSubtasks)
-    )
-    const scoringUniverse =
-      nonContainerScoringItems.length > 0 ? nonContainerScoringItems : enrichedDeliverables
-    const scoringSumPct = scoringUniverse.reduce((acc, d) => acc + d.progressPct, 0)
+    // Evalúa exactamente el mismo universo de tareas activas asignadas y visibles
+    // en el desglose de estados de la tarjeta (coherencia 1:1 numerador/denominador)
+    const scoringSumPct = sumProgressPct
     const percentage =
-      scoringUniverse.length > 0
-        ? Math.round((scoringSumPct / scoringUniverse.length) * 10) / 10
+      totalDeliverables > 0
+        ? Math.round((scoringSumPct / totalDeliverables) * 10) / 10
         : 0
 
     const avgDays =
@@ -891,6 +885,7 @@ const processedData = computed(() => {
       .filter((st) => st && st.count > 0)
       .map((st) => ({
         ...st,
+        points: st.count * st.progressPct,
         pct: totalDeliverables > 0 ? Math.round((st.count / totalDeliverables) * 100) : 0
       }))
 
@@ -915,6 +910,7 @@ const processedData = computed(() => {
       sinTerminarCount: enCursoCount,
       terminadoCount: aprobadasCount,
       totalDeliverables,
+      totalPoints: scoringSumPct,
       percentage,
       huCount,
       epicMilestoneCount,
@@ -1177,7 +1173,7 @@ const modalFilteredDeliverables = computed(() => {
     <div v-else class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
       <!-- TARJETA 1 (TOP-LEFT): GRÁFICO "Carga de trabajo" -->
       <article
-        class="col-span-1 sm:col-span-2 md:col-span-3 lg:col-span-4 xl:col-span-4 bg-[#111827] border border-white/[0.08] rounded-2xl p-6 shadow-xl flex flex-col justify-between transition hover:bg-[#151e30] select-none min-h-[300px]"
+        class="relative hover:z-30 col-span-1 sm:col-span-2 md:col-span-3 lg:col-span-4 xl:col-span-4 bg-[#111827] border border-white/[0.08] rounded-2xl p-6 shadow-xl flex flex-col justify-between transition hover:bg-[#151e30] select-none min-h-[300px]"
       >
         <div>
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1201,7 +1197,7 @@ const modalFilteredDeliverables = computed(() => {
             tabindex="0"
             @click="openDevModal(dev)"
             @keydown.enter="openDevModal(dev)"
-            class="flex flex-col items-center h-full gap-2 cursor-pointer group/bar relative flex-1"
+            class="flex flex-col items-center h-full gap-2 cursor-pointer group/bar relative hover:z-30 flex-1"
             :class="isAlertDev(dev) ? 'max-w-[92px] ml-1 border-l border-dashed border-white/[0.15] pl-4' : 'max-w-[56px]'"
           >
             <div class="relative flex-1 w-full min-h-0 mt-10">
@@ -1269,7 +1265,7 @@ const modalFilteredDeliverables = computed(() => {
             </div>
 
             <div
-              class="pointer-events-none absolute bottom-full mb-2 hidden group-hover/bar:flex flex-col z-30 w-56 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left"
+              class="pointer-events-none absolute bottom-full mb-2 hidden group-hover/bar:flex flex-col z-50 w-56 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left"
             >
               <div class="flex items-center gap-2 border-b border-white/[0.08] pb-1.5 mb-1.5">
                 <div class="h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold border" :class="dev.avatarColor">
@@ -1329,7 +1325,7 @@ const modalFilteredDeliverables = computed(() => {
         tabindex="0"
         @click="openDevModal(dev)"
         @keydown.enter="openDevModal(dev)"
-        class="group bg-[#111827] border border-white/[0.08] rounded-2xl p-5 shadow-xl flex flex-col justify-between transition-all duration-200 hover:bg-[#151e30] cursor-pointer select-none"
+        class="group relative hover:z-30 bg-[#111827] border border-white/[0.08] rounded-2xl p-5 shadow-xl flex flex-col justify-between transition-all duration-200 hover:bg-[#151e30] cursor-pointer select-none"
         :class="isAlertDev(dev) ? 'border-l-4 border-l-amber-400' : ''"
       >
         <div>
@@ -1395,7 +1391,7 @@ const modalFilteredDeliverables = computed(() => {
             </div>
           </div>
 
-          <div class="flex items-center justify-between py-3 border-y border-white/[0.06] my-3">
+          <div class="relative flex items-center justify-between py-3 border-y border-white/[0.06] my-3">
             <div class="text-left">
               <div class="text-2xl font-bold font-kpi text-white leading-tight">
                 {{ dev?.sinTerminarCount || 0 }}
@@ -1414,30 +1410,32 @@ const modalFilteredDeliverables = computed(() => {
               </div>
             </div>
 
-            <div class="relative flex items-center justify-center h-14 w-14 shrink-0 group/donut cursor-pointer">
-              <svg class="h-14 w-14 -rotate-90" viewBox="0 0 54 54">
-                <circle cx="27" cy="27" r="21" stroke="#182235" stroke-width="4.5" fill="none" />
-                <circle
-                  cx="27"
-                  cy="27"
-                  r="21"
-                  stroke="#22d3ee"
-                  stroke-width="4.5"
-                  fill="none"
-                  stroke-linecap="round"
-                  stroke-dasharray="131.95"
-                  :stroke-dashoffset="131.95 - ((dev?.percentage || 0) / 100) * 131.95"
-                  class="transition-all duration-700"
-                />
-              </svg>
-              <span class="absolute text-xs font-kpi font-bold text-white group-hover/donut:text-cyan-300 transition-colors">
-                {{ dev?.percentage || 0 }}%
-              </span>
+            <div class="flex items-center justify-center h-14 w-14 shrink-0 group/donut cursor-pointer">
+              <div class="relative flex items-center justify-center h-14 w-14">
+                <svg class="h-14 w-14 -rotate-90" viewBox="0 0 54 54">
+                  <circle cx="27" cy="27" r="21" stroke="#182235" stroke-width="4.5" fill="none" />
+                  <circle
+                    cx="27"
+                    cy="27"
+                    r="21"
+                    stroke="#22d3ee"
+                    stroke-width="4.5"
+                    fill="none"
+                    stroke-linecap="round"
+                    stroke-dasharray="131.95"
+                    :stroke-dashoffset="131.95 - ((dev?.percentage || 0) / 100) * 131.95"
+                    class="transition-all duration-700"
+                  />
+                </svg>
+                <span class="absolute text-xs font-kpi font-bold text-white group-hover/donut:text-cyan-300 transition-colors">
+                  {{ dev?.percentage || 0 }}%
+                </span>
+              </div>
 
               <div
-                class="pointer-events-none absolute bottom-full right-0 mb-2 hidden group-hover/donut:flex flex-col z-30 w-64 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left"
+                class="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover/donut:flex flex-col z-50 w-64 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left"
               >
-                <div class="flex items-center justify-between border-b border-white/[0.08] pb-1.5 mb-1.5">
+                <div class="flex items-center justify-between border-b border-white/[0.08] pb-1.5 mb-2">
                   <span class="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
                     <span class="h-2 w-2 rounded-full bg-cyan-400" />
                     Escala Oficial Ponderada
@@ -1446,8 +1444,33 @@ const modalFilteredDeliverables = computed(() => {
                     {{ dev?.percentage || 0 }}%
                   </span>
                 </div>
-                <p class="text-xs text-slate-200 leading-relaxed">
-                  <strong>Aprobado:</strong> 100% · <strong>Listo QA:</strong> 90% · <strong>PR Aprobado:</strong> 70% · <strong>En Revisión:</strong> 50% · <strong>En Progreso:</strong> 25% · <strong>Pend./Bloq./Rech.:</strong> 0%.
+
+                <div v-if="dev?.activeStates && dev.activeStates.length > 0" class="space-y-1 text-[11px] font-kpi">
+                  <div
+                    v-for="st in dev.activeStates"
+                    :key="`tip-${st.key}`"
+                    class="flex items-center justify-between gap-2 text-slate-200"
+                  >
+                    <span class="flex items-center gap-1.5 truncate">
+                      <span class="h-1.5 w-1.5 rounded-full shrink-0" :style="{ backgroundColor: st.color }" />
+                      <span class="truncate">{{ st.count }} {{ st.label }} × {{ st.progressPct }}%</span>
+                    </span>
+                    <span class="font-bold text-white shrink-0">= {{ st.points }}%</span>
+                  </div>
+
+                  <div class="pt-1.5 mt-1.5 border-t border-white/[0.08] flex items-center justify-between gap-1 text-[11px] whitespace-nowrap">
+                    <strong class="text-slate-300">Total:</strong>
+                    <strong class="text-cyan-300">
+                      {{ dev.totalPoints }}% acum. / {{ dev.totalDeliverables }} {{ dev.totalDeliverables === 1 ? 'tarea' : 'tareas' }} = {{ dev.percentage }}%
+                    </strong>
+                  </div>
+                </div>
+                <p v-else class="text-[11px] font-kpi text-slate-400">
+                  Total: 0% acum. / 0 tareas = 0%
+                </p>
+
+                <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] text-slate-400 leading-snug">
+                  Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Bloq./Rech.
                 </p>
               </div>
             </div>
@@ -1608,9 +1631,53 @@ const modalFilteredDeliverables = computed(() => {
               <div class="min-w-0">
                 <h3 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2.5 flex-wrap">
                   <span>{{ selectedDev.name }}</span>
-                  <span class="text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-300">
-                    {{ selectedDev.percentage }}% Avance Oficial
-                  </span>
+                  <div class="relative inline-flex items-center group/modalpct cursor-help">
+                    <span class="text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-300">
+                      {{ selectedDev.percentage }}% Avance Oficial
+                    </span>
+
+                    <div
+                      class="pointer-events-none absolute top-full left-0 mt-2 hidden group-hover/modalpct:flex flex-col z-40 w-72 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left font-sans font-normal tracking-normal"
+                    >
+                      <div class="flex items-center justify-between border-b border-white/[0.08] pb-1.5 mb-2">
+                        <span class="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                          <span class="h-2 w-2 rounded-full bg-cyan-400" />
+                          Escala Oficial Ponderada
+                        </span>
+                        <span class="text-xs font-kpi text-cyan-300 font-bold px-2 py-0.5 rounded bg-[#182235]">
+                          {{ selectedDev?.percentage || 0 }}%
+                        </span>
+                      </div>
+
+                      <div v-if="selectedDev?.activeStates && selectedDev.activeStates.length > 0" class="space-y-1 text-[11px] font-kpi">
+                        <div
+                          v-for="st in selectedDev.activeStates"
+                          :key="`modal-tip-${st.key}`"
+                          class="flex items-center justify-between gap-2 text-slate-200"
+                        >
+                          <span class="flex items-center gap-1.5 truncate">
+                            <span class="h-1.5 w-1.5 rounded-full shrink-0" :style="{ backgroundColor: st.color }" />
+                            <span class="truncate">{{ st.count }} {{ st.label }} × {{ st.progressPct }}%</span>
+                          </span>
+                          <span class="font-bold text-white shrink-0">= {{ st.points }}%</span>
+                        </div>
+
+                        <div class="pt-1.5 mt-1.5 border-t border-white/[0.08] flex items-center justify-between text-xs">
+                          <strong class="text-slate-300">Total:</strong>
+                          <strong class="text-cyan-300">
+                            {{ selectedDev.totalPoints }}% acum. / {{ selectedDev.totalDeliverables }} {{ selectedDev.totalDeliverables === 1 ? 'tarea' : 'tareas' }} = {{ selectedDev.percentage }}%
+                          </strong>
+                        </div>
+                      </div>
+                      <p v-else class="text-[11px] font-kpi text-slate-400">
+                        Total: 0% acum. / 0 tareas = 0%
+                      </p>
+
+                      <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] text-slate-400 leading-snug">
+                        Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Bloq./Rech.
+                      </p>
+                    </div>
+                  </div>
                   <span
                     v-if="selectedDev.isApprover"
                     class="text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-300"

@@ -1142,18 +1142,52 @@ function buildDevSparkline(dev, prRevCount, inProgressCount) {
   }
 }
 
+const KPI08_CANONICAL_STAGE_DEFS = Object.freeze([
+  { key: 'aprobado', label: 'Aprobado', progressPct: 100, fallbackColor: '#22C55E' },
+  { key: 'listo para qa', label: 'Listo para QA', progressPct: 90, fallbackColor: '#14B8A6' },
+  { key: 'pr aprobado', label: 'PR Aprobado', progressPct: 70, fallbackColor: '#00E5FF' },
+  { key: 'en revision', label: 'En Revisión', progressPct: 50, fallbackColor: '#F97316' },
+  { key: 'en progreso', label: 'En Progreso', progressPct: 25, fallbackColor: '#EAB308' },
+  { key: 'por hacer', label: 'Por Hacer', progressPct: 0, fallbackColor: '#94A3B8' },
+  { key: 'pausado', label: 'Pausado', progressPct: 0, fallbackColor: '#F59E0B' },
+  { key: 'bloqueado', label: 'Bloqueado', progressPct: 0, fallbackColor: '#FB7185' },
+  { key: 'rechazado', label: 'Rechazado', progressPct: 0, fallbackColor: '#EF4444' }
+])
+
+const KPI08_CANONICAL_STAGE_BY_KEY = new Map(
+  KPI08_CANONICAL_STAGE_DEFS.map((def) => [def.key, def])
+)
+
 function summarizeStageBuckets(adaptedTasks, fallbackTotal = 0) {
   let approvedFromTasks = 0
   let prRevCount = 0
   let inProgressCount = 0
   let todoCount = 0
   let progressSum = 0
+  const stateCounter = new Map()
 
   for (const t of adaptedTasks) {
-    progressSum += Number(t.progressPct || 0)
     const sk = String(t.statusKey || '')
       .toLowerCase()
       .trim()
+    const canonicalKey =
+      sk === 'en qa' ? 'listo para qa' : KPI08_CANONICAL_STAGE_BY_KEY.has(sk) ? sk : 'por hacer'
+    const def = KPI08_CANONICAL_STAGE_BY_KEY.get(canonicalKey)
+    const taskPct = Number(t.progressPct ?? def.progressPct ?? 0)
+    progressSum += taskPct
+
+    const existing = stateCounter.get(canonicalKey) || {
+      key: def.key,
+      label: def.label,
+      progressPct: def.progressPct,
+      color: resolveStatusThemeColor(def.key, def.fallbackColor),
+      count: 0,
+      points: 0
+    }
+    existing.count += 1
+    existing.points += taskPct
+    stateCounter.set(canonicalKey, existing)
+
     if (sk === 'aprobado') {
       approvedFromTasks += 1
     } else if (['listo para qa', 'en qa', 'pr aprobado', 'en revision'].includes(sk)) {
@@ -1165,12 +1199,22 @@ function summarizeStageBuckets(adaptedTasks, fallbackTotal = 0) {
     }
   }
 
+  const activeStates = KPI08_CANONICAL_STAGE_DEFS
+    .map((def) => stateCounter.get(def.key))
+    .filter((st) => st && st.count > 0)
+    .map((st) => ({
+      ...st,
+      points: Math.round(st.points * 10) / 10
+    }))
+
   const taskSum = Math.max(1, adaptedTasks.length || fallbackTotal)
   return {
     approvedFromTasks,
     prRevCount,
     inProgressCount,
     todoCount,
+    activeStates,
+    totalPoints: Math.round(progressSum * 10) / 10,
     avgProgressPct:
       adaptedTasks.length > 0 ? Math.round((progressSum / adaptedTasks.length) * 10) / 10 : 0,
     segments: {
@@ -1197,6 +1241,8 @@ const kpi06View = computed(() => {
       initials: d.initials || 'DV',
       totalTasks: fallbackTotal,
       progressPct: Number(d.progressPercent || 0),
+      totalPoints: buckets.totalPoints,
+      activeStates: buckets.activeStates,
       approvedCount: Number(d.approvedCount ?? buckets.approvedFromTasks),
       prRevCount: buckets.prRevCount,
       inProgressCount: buckets.inProgressCount,
@@ -1240,6 +1286,8 @@ const kpi06View = computed(() => {
         src.unassignedBlock?.progressPercent !== undefined
           ? Number(src.unassignedBlock.progressPercent)
           : uBuckets.avgProgressPct,
+      totalPoints: uBuckets.totalPoints,
+      activeStates: uBuckets.activeStates,
       approvedCount: uBuckets.approvedFromTasks,
       prRevCount: uBuckets.prRevCount,
       inProgressCount: uBuckets.inProgressCount,
@@ -4136,7 +4184,7 @@ const bentoCustomMetricCards = computed(() =>
                 role="button"
                 tabindex="0"
                 :draggable="armedDevHandle === dev.key"
-                class="group cursor-pointer bg-[#182235]/90 border rounded-[12px] px-[14px] py-[12px] hover:bg-[#1e2b42] hover:border-cyan-400/25 hover:shadow-md transition-all duration-200"
+                class="group relative hover:z-30 cursor-pointer bg-[#182235]/90 border rounded-[12px] px-[14px] py-[12px] hover:bg-[#1e2b42] hover:border-cyan-400/25 hover:shadow-md transition-all duration-200"
                 :class="[
                   dev.isUnassignedCard ? 'border-l-4 border-l-amber-400' : '',
                   dragOverDevKey === dev.key ? 'border-cyan-400/60 bg-[#1e2b42] ring-1 ring-cyan-400/40' : 'border-[#1e293b]',
@@ -4197,23 +4245,67 @@ const bentoCustomMetricCards = computed(() =>
                     </div>
                   </div>
 
-                  <span
-                    class="text-lg font-bold font-kpi shrink-0 tabular-nums"
-                    :class="dev.isUnassignedCard ? 'text-amber-300' : 'text-cyan-300'"
-                  >
-                    <template v-if="unitModes.devColumn === 'count'">
-                      {{ dev.approvedCount }}/{{ dev.totalTasks }}
-                    </template>
-                    <template v-else-if="unitModes.devColumn === 'days'">
-                      {{ dev.avgBuildDays !== null ? `${fmtNum(dev.avgBuildDays)}d` : '0d' }}
-                    </template>
-                    <template v-else-if="unitModes.devColumn === 'hours' && isHoursModeActive">
-                      {{ dev.formattedHours }}
-                    </template>
-                    <template v-else>
-                      {{ fmtNum(dev.progressPct) }}%
-                    </template>
-                  </span>
+                  <div class="relative inline-flex items-center group/devpct cursor-help shrink-0">
+                    <span
+                      class="text-lg font-bold font-kpi shrink-0 tabular-nums"
+                      :class="dev.isUnassignedCard ? 'text-amber-300' : 'text-cyan-300'"
+                    >
+                      <template v-if="unitModes.devColumn === 'count'">
+                        {{ dev.approvedCount }}/{{ dev.totalTasks }}
+                      </template>
+                      <template v-else-if="unitModes.devColumn === 'days'">
+                        {{ dev.avgBuildDays !== null ? `${fmtNum(dev.avgBuildDays)}d` : '0d' }}
+                      </template>
+                      <template v-else-if="unitModes.devColumn === 'hours' && isHoursModeActive">
+                        {{ dev.formattedHours }}
+                      </template>
+                      <template v-else>
+                        {{ fmtNum(dev.progressPct) }}%
+                      </template>
+                    </span>
+
+                    <div
+                      class="pointer-events-none absolute bottom-full right-0 mb-2 hidden group-hover/devpct:flex flex-col z-50 w-72 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left font-sans font-normal"
+                    >
+                      <div class="flex items-center justify-between border-b border-white/[0.08] pb-1.5 mb-2">
+                        <span class="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                          <span class="h-2 w-2 rounded-full bg-cyan-400" />
+                          Escala Oficial Ponderada
+                        </span>
+                        <span class="text-xs font-kpi text-cyan-300 font-bold px-2 py-0.5 rounded bg-[#182235]">
+                          {{ fmtNum(dev.progressPct) }}%
+                        </span>
+                      </div>
+
+                      <div v-if="dev.activeStates && dev.activeStates.length > 0" class="space-y-1 text-[11px] font-kpi">
+                        <div
+                          v-for="st in dev.activeStates"
+                          :key="`k08-tip-${dev.key}-${st.key}`"
+                          class="flex items-center justify-between gap-2 text-slate-200"
+                        >
+                          <span class="flex items-center gap-1.5 truncate">
+                            <span class="h-1.5 w-1.5 rounded-full shrink-0" :style="{ backgroundColor: st.color }" />
+                            <span class="truncate">{{ st.count }} {{ st.label }} × {{ st.progressPct }}%</span>
+                          </span>
+                          <span class="font-bold text-white shrink-0">= {{ st.points }}%</span>
+                        </div>
+
+                        <div class="pt-1.5 mt-1.5 border-t border-white/[0.08] flex items-center justify-between text-xs">
+                          <strong class="text-slate-300">Total:</strong>
+                          <strong class="text-cyan-300">
+                            {{ dev.totalPoints }}% acum. / {{ dev.totalTasks }} {{ dev.totalTasks === 1 ? 'tarea' : 'tareas' }} = {{ fmtNum(dev.progressPct) }}%
+                          </strong>
+                        </div>
+                      </div>
+                      <p v-else class="text-[11px] font-kpi text-slate-400">
+                        Total: 0% acum. / 0 tareas = 0%
+                      </p>
+
+                      <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] text-slate-400 leading-snug">
+                        Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Bloq./Rech.
+                      </p>
+                    </div>
+                  </div>
                 </div>
 
                 <!-- Franja Central: 72% Barra Multicolor Segmentada + 28% Mini Gráfico Sparkline -->
