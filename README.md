@@ -381,7 +381,99 @@ metricascorev1/
 
 La capa de persistencia en la nube se ejecuta sobre **Google Cloud Firestore** (instancia del proyecto oficial `metricasv3-d6c3a`). Opera bajo un modelo documental NoSQL fuertemente tipado en código mediante contratos de entidad en `src/domain/entities/`, con soporte de transacciones atómicas en bloque (`writeBatch` hasta 450 documentos por lote), listeners en tiempo real (`onSnapshot`) y resiliencia local con `localStorage` como fallback transparente.
 
-### 5.1. Matriz de Colecciones Activas en Firestore
+### 5.1. Árbol Estructural de la Base de Datos (Markdown Tree)
+
+La jerarquía completa de colecciones, documentos semilla, documentos dinámicos y sub-esquemas de Cloud Firestore se organiza bajo el siguiente árbol técnico:
+
+```text
+Google Cloud Firestore (metricasv3-d6c3a)
+│
+├── 📁 areas/                                 # Catálogo maestro de áreas y células técnicas
+│   ├── 📄 backend-core                       # Área Backend Core (isDefault: true, color: #3B82F6)
+│   ├── 📄 blockchain                         # Área Blockchain (isDefault: true, color: #8B5CF6)
+│   ├── 📄 app-mobile                         # Área App Mobile (isDefault: true, color: #10B981)
+│   ├── 📄 app-web                            # Área App Web (isDefault: true, color: #F59E0B)
+│   ├── 📄 dinacode                           # Área Dinacode (isDefault: true, color: #EC4899)
+│   ├── 📄 area-general                       # Área General comodín (isDefault: false)
+│   └── 📄 {customAreaId}/                    # Áreas dinámicas creadas por el usuario
+│       ├── id: string                        # Slug canónico del área
+│       ├── name: string                      # Nombre visual descriptivo
+│       ├── description: string               # Alcance técnico del área
+│       ├── color: string                     # Código HEX distintivo
+│       ├── icon: string                      # Glifo Lucide ('server', 'link', etc.)
+│       ├── isDefault: boolean                # Candado de protección contra eliminación
+│       └── createdAt / updatedAt: string     # Marcas temporales UTC ISO 8601
+│
+├── 📁 squads/                                # Portafolio de proyectos (Auto-Siembra Inmortal)
+│   ├── 📄 backend-core                       # Proyecto Semilla 1 (sortIndex: 0, isDefault: true)
+│   ├── 📄 blockchain                         # Proyecto Semilla 2 (sortIndex: 1, isDefault: true)
+│   ├── 📄 app-mobile                         # Proyecto Semilla 3 (sortIndex: 2, isDefault: true)
+│   ├── 📄 app-web                            # Proyecto Semilla 4 (sortIndex: 3, isDefault: true)
+│   ├── 📄 dinacode                           # Proyecto Semilla 5 (sortIndex: 4, isDefault: true)
+│   └── 📄 {customSquadId}/                   # Proyectos creados dinámicamente
+│       ├── id: string                        # ID canónico del squad
+│       ├── name: string                      # Título del proyecto en el Dashboard
+│       ├── description: string               # Propósito o iniciativa
+│       ├── color: string                     # Color temático del portafolio
+│       ├── status: "active" | "archived"     # Estado operativo
+│       ├── sortIndex: number                 # Posición relativa de renderizado
+│       ├── isDefault: boolean                # Garantiza regeneración automática (Self-Healing)
+│       └── createdAt / updatedAt: string     # Trazabilidad temporal UTC ISO 8601
+│
+├── 📁 users/ (alias: epic_users_registry)    # Directorio corporativo de colaboradores
+│   ├── 🚫 admin@epicapp.io                   # [EXCLUIDO POR BACKDOOR - CERO PERSISTENCIA EN BD]
+│   ├── 📄 {userEmailOrUid}/                  # Registro de usuario (desde Auth o CSV)
+│   │   ├── id: string                        # Email normalizado o UID de Firebase Auth
+│   │   ├── email: string                     # Correo corporativo (@epicapp.io)
+│   │   ├── displayName: string               # Nombre y apellido (extraído de ClickUp)
+│   │   ├── initials: string                  # Iniciales neutras de 2 letras (sin avatar falso)
+│   │   ├── areaId: string                    # Clave foránea referenciando a areas/{areaId}
+│   │   ├── role: "admin"|"lead"|"developer"  # Rol funcional asignado
+│   │   ├── status: "active" | "inactive"     # Estado del acceso corporativo
+│   │   ├── sprintsCount: number              # Sprints acumulados con asignación activa
+│   │   ├── lastAssignedSprint: string        # Nombre del último sprint detectado
+│   │   └── createdAt / updatedAt: string     # Marcas de auditoría
+│   │
+│   └── 📁 user_roles/                        # Colección de roles de seguridad y control RBAC
+│       └── 📄 {userId}/                      # Mapeo por ID de usuario
+│           ├── role: "admin" | "member"      # Rol para acciones críticas (Flush / Borrado)
+│           └── permissions: string[]         # Lista de capacidades autorizadas
+│
+└── 📁 sprints/                               # Registro histórico de Sprints y KPIs analíticos
+    ├── 📄 {sprintId}/                        # Documento por Sprint (ej. 'sprint-10-backend-core')
+    │   ├── id: string                        # Identificador único del sprint
+    │   ├── name: string                      # Nomenclatura 'Sprint {N} - {Área} ({Fechas})'
+    │   ├── productId: string                 # ID foráneo referenciando a squads/{squadId}
+    │   ├── startDate: string (UTC ISO)       # Inicio real de desarrollo en ingeniería
+    │   ├── endDate: string (UTC ISO)         # Fecha de Fin DES oficial
+    │   ├── durationDays: number              # Duración neta en días calendario UTC
+    │   ├── durationText: string              # Resumen legible (ej. '12 días')
+    │   ├── status: "planned"|"active"|...    # Ciclo de vida del sprint
+    │   ├── sortIndex: number                 # Orden manual en lista (Drag & Drop)
+    │   ├── hasCsvDataset: boolean            # true si cuenta con tareas procesadas
+    │   ├── metrics: { ... }                  # Resumen ejecutivo de los 7 KPIs Bento
+    │   │   ├── total: number                 # Entregables netos del sprint
+    │   │   ├── totalSubtitle: string         # 'X completadas'
+    │   │   ├── qa: number                    # Bugs e incidencias de calidad
+    │   │   ├── qaSubtitle: string            # 'Bugs detectados'
+    │   │   ├── gitFlow: string               # Puntos de esfuerzo limpios (pts)
+    │   │   ├── gitFlowSubtitle: string       # '% efectividad'
+    │   │   └── velocity: number              # Velocidad aprobada oficial
+    │   ├── ingestionAuditSummary: { ... }    # Diagnóstico de higiene y paridad del CSV
+    │   │   ├── exportType: "visible"|"all"   # Corte detectado (corta vs extendida)
+    │   │   ├── rawRowCount: number           # Total de filas analizadas en el CSV
+    │   │   ├── rawColumnCount: number        # Columnas detectadas en la cabecera
+    │   │   ├── canonicalMatchedCount: number # Columnas canónicas alineadas (42 estándar)
+    │   │   ├── detectedHeaders: string[]     # Cabeceras detectadas
+    │   │   └── missingCanonicalHeaders: []   # Cabeceras omitidas
+    │   └── updatedAt: string                 # Marca temporal UTC ISO 8601
+    │
+    └── 💾 [localStorage: epic_v1_sprint_utf16] # Caché local comprimido LZW/UTF-16 (~88% ahorro)
+```
+
+---
+
+### 5.2. Matriz de Colecciones Activas en Firestore
 
 | Colección en Firestore | Tipo de Almacén | Propósito en el Sistema | Políticas de Mutación y Protección |
 | :--- | :--- | :--- | :--- |
@@ -393,7 +485,7 @@ La capa de persistencia en la nube se ejecuta sobre **Google Cloud Firestore** (
 
 ---
 
-### 5.2. Especificación Detallada de Colecciones
+### 5.3. Especificación Detallada de Colecciones
 
 #### 1. Colección `areas` (Áreas de Ingeniería)
 Gestiona la taxonomía de especialidades técnicas del portafolio. Permite clasificar colaboradores y organizar el flujo de trabajo corporativo.
