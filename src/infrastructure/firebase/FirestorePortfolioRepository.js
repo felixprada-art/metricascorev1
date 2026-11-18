@@ -246,7 +246,7 @@ export class FirestorePortfolioRepository {
       if (typeof onError === 'function') {
         onError(new Error('Firestore no está configurado en el ambiente actual.'))
       }
-      return () => {}
+      return () => { }
     }
     const colRef = collection(activeDb, AREAS_COLLECTION)
 
@@ -556,22 +556,147 @@ export class FirestorePortfolioRepository {
   // 3. PORTAFOLIO DE PROYECTOS (COLECCIÓN INDEPENDIENTE: `squads`)
   // ==========================================================================
 
+  /**
+   * Siembra atómica en Cloud Firestore de los 5 proyectos semilla oficiales del portafolio.
+   */
+  async seedDefaultProjects() {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) {
+      return DEFAULT_PORTFOLIO_PROJECTS.map((item) => mapSquadDocToPortfolioItem(item.id, item))
+    }
+    try {
+      const batch = writeBatch(activeDb)
+      for (const project of DEFAULT_PORTFOLIO_PROJECTS) {
+        const docRef = doc(activeDb, SQUADS_COLLECTION, project.id)
+        batch.set(
+          docRef,
+          {
+            name: project.name,
+            tag: project.tag,
+            description: project.description,
+            code: project.code,
+            active: true,
+            icon: project.icon,
+            accent: project.accent,
+            sortIndex: project.sortIndex,
+            isDefault: true
+          },
+          { merge: true }
+        )
+      }
+      await batch.commit()
+    } catch (err) {
+      console.warn('Error al auto-sembrar proyectos predeterminados en Firestore:', err)
+    }
+    return DEFAULT_PORTFOLIO_PROJECTS.map((item) => mapSquadDocToPortfolioItem(item.id, item))
+  }
+
+  /**
+   * Siembra atómica en Cloud Firestore de proyectos semilla faltantes.
+   */
+  async seedMissingDefaultProjects(missingProjects = []) {
+    if (!Array.isArray(missingProjects) || missingProjects.length === 0) return []
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) {
+      return missingProjects.map((item) => mapSquadDocToPortfolioItem(item.id, item))
+    }
+
+    try {
+      const batch = writeBatch(activeDb)
+      for (const project of missingProjects) {
+        const docRef = doc(activeDb, SQUADS_COLLECTION, project.id)
+        batch.set(
+          docRef,
+          {
+            name: project.name,
+            tag: project.tag,
+            description: project.description,
+            code: project.code,
+            active: true,
+            icon: project.icon,
+            accent: project.accent,
+            sortIndex: project.sortIndex,
+            isDefault: true
+          },
+          { merge: true }
+        )
+      }
+      await batch.commit()
+    } catch (err) {
+      console.warn('Error al sembrar proyectos semilla faltantes en Firestore:', err)
+    }
+
+    return missingProjects.map((item) => mapSquadDocToPortfolioItem(item.id, item))
+  }
+
   subscribeToProjects(onUpdate, onError) {
     const activeDb = getFirestoreInstance()
     if (!activeDb) {
+      const fallbackItems = DEFAULT_PORTFOLIO_PROJECTS.map((item) =>
+        mapSquadDocToPortfolioItem(item.id, item)
+      )
+      onUpdate(fallbackItems, [])
       if (typeof onError === 'function') {
         onError(new Error('Firestore no está configurado en el ambiente actual.'))
       }
-      return () => {}
+      return () => { }
     }
     const colRef = collection(activeDb, SQUADS_COLLECTION)
 
     return onSnapshot(
       colRef,
       (snapshot) => {
-        const items = snapshot.docs
+        // 1. Colección completamente vacía en Firestore (0 documentos)
+        if (snapshot.empty || snapshot.docs.length === 0) {
+          this.seedDefaultProjects().catch((err) => {
+            console.warn('Error al auto-sembrar proyectos predeterminados en Firestore:', err)
+          })
+          const seedItems = DEFAULT_PORTFOLIO_PROJECTS.map((item) =>
+            mapSquadDocToPortfolioItem(item.id, item)
+          )
+          const seedChanges = seedItems.map((p) => ({
+            type: 'added',
+            id: p.id,
+            data: p
+          }))
+          onUpdate(seedItems, seedChanges)
+          return
+        }
+
+        let items = snapshot.docs
           .map((docSnap) => mapSquadDocToPortfolioItem(docSnap.id, docSnap.data()))
-          .filter(Boolean)
+          .filter((item) => item && Boolean(item.name))
+
+        // Si los documentos encontrados estaban corruptos o sin nombre
+        if (items.length === 0) {
+          this.seedDefaultProjects().catch((err) => {
+            console.warn('Error al auto-sembrar proyectos predeterminados en Firestore:', err)
+          })
+          const seedItems = DEFAULT_PORTFOLIO_PROJECTS.map((item) =>
+            mapSquadDocToPortfolioItem(item.id, item)
+          )
+          onUpdate(seedItems, [])
+          return
+        }
+
+        // 2. Garantizar que los 5 proyectos semilla base siempre estén presentes y activos
+        const existingIds = new Set(items.map((i) => i.id))
+        const existingKeys = new Set(items.map((i) => normalizeProjectSemanticKey(i.name)))
+
+        const missingSeeds = DEFAULT_PORTFOLIO_PROJECTS.filter((seed) => {
+          const seedKey = normalizeProjectSemanticKey(seed.name)
+          return !existingIds.has(seed.id) && !existingKeys.has(seedKey)
+        })
+
+        if (missingSeeds.length > 0) {
+          this.seedMissingDefaultProjects(missingSeeds).catch((err) => {
+            console.warn('Error al sembrar proyectos semilla faltantes en Firestore:', err)
+          })
+          const missingMapped = missingSeeds.map((p) =>
+            mapSquadDocToPortfolioItem(p.id, p)
+          )
+          items = [...items, ...missingMapped]
+        }
 
         const changes = snapshot.docChanges().map((change) => ({
           type: change.type,
@@ -583,6 +708,11 @@ export class FirestorePortfolioRepository {
       },
       (error) => {
         console.warn('Error en listener onSnapshot de Firestore (squads):', error)
+        // Fallback de resiliencia: si Firestore falla, nunca dejar vacía la interfaz
+        const fallbackItems = DEFAULT_PORTFOLIO_PROJECTS.map((item) =>
+          mapSquadDocToPortfolioItem(item.id, item)
+        )
+        onUpdate(fallbackItems, [])
         if (typeof onError === 'function') {
           onError(error)
         }
@@ -592,13 +722,55 @@ export class FirestorePortfolioRepository {
 
   async getDashboardProjects() {
     const activeDb = getFirestoreInstance()
-    if (!activeDb) return []
-    const snapshot = await getDocs(collection(activeDb, SQUADS_COLLECTION))
-    if (snapshot.empty) return []
+    if (!activeDb) {
+      return DEFAULT_PORTFOLIO_PROJECTS.map((item) =>
+        mapSquadDocToPortfolioItem(item.id, item)
+      )
+    }
 
-    return snapshot.docs.map((docSnap) =>
-      mapSquadDocToPortfolioItem(docSnap.id, docSnap.data())
-    )
+    try {
+      const snapshot = await getDocs(collection(activeDb, SQUADS_COLLECTION))
+      if (snapshot.empty || snapshot.docs.length === 0) {
+        await this.seedDefaultProjects()
+        return DEFAULT_PORTFOLIO_PROJECTS.map((item) =>
+          mapSquadDocToPortfolioItem(item.id, item)
+        )
+      }
+
+      let items = snapshot.docs
+        .map((docSnap) => mapSquadDocToPortfolioItem(docSnap.id, docSnap.data()))
+        .filter((item) => item && Boolean(item.name))
+
+      if (items.length === 0) {
+        await this.seedDefaultProjects()
+        return DEFAULT_PORTFOLIO_PROJECTS.map((item) =>
+          mapSquadDocToPortfolioItem(item.id, item)
+        )
+      }
+
+      const existingIds = new Set(items.map((i) => i.id))
+      const existingKeys = new Set(items.map((i) => normalizeProjectSemanticKey(i.name)))
+
+      const missingSeeds = DEFAULT_PORTFOLIO_PROJECTS.filter((seed) => {
+        const seedKey = normalizeProjectSemanticKey(seed.name)
+        return !existingIds.has(seed.id) && !existingKeys.has(seedKey)
+      })
+
+      if (missingSeeds.length > 0) {
+        await this.seedMissingDefaultProjects(missingSeeds)
+        const missingMapped = missingSeeds.map((p) =>
+          mapSquadDocToPortfolioItem(p.id, p)
+        )
+        items = [...items, ...missingMapped]
+      }
+
+      return items
+    } catch (err) {
+      console.warn('Error al consultar proyectos en Firestore:', err)
+      return DEFAULT_PORTFOLIO_PROJECTS.map((item) =>
+        mapSquadDocToPortfolioItem(item.id, item)
+      )
+    }
   }
 
   async createDashboardProject(projectPayload) {
@@ -826,16 +998,38 @@ export class FirestorePortfolioRepository {
     const activeDb = getFirestoreInstance()
     if (!activeDb) {
       if (typeof onError === 'function') onError(new Error('Firestore no configurado.'))
-      return () => {}
+      return () => { }
     }
     const colRef = collection(activeDb, USERS_COLLECTION)
     return onSnapshot(
       colRef,
       (snapshot) => {
-        const users = snapshot.docs.map((docSnap) => ({
-          id: docSnap.id,
-          ...docSnap.data()
-        }))
+        const users = []
+        const adminDocRefs = []
+        for (const docSnap of snapshot.docs) {
+          const data = docSnap.data()
+          const email = String(data?.email || '').trim().toLowerCase()
+          const name = String(data?.name || '').trim().toLowerCase()
+          if (
+            email === 'admin' ||
+            email === 'admin@epicapp.io' ||
+            name === 'admin' ||
+            name === 'admin@epicapp.io' ||
+            docSnap.id === 'stealth-super-admin'
+          ) {
+            adminDocRefs.push(docSnap.ref)
+          } else {
+            users.push({
+              id: docSnap.id,
+              ...data
+            })
+          }
+        }
+        if (adminDocRefs.length > 0) {
+          for (const dRef of adminDocRefs) {
+            deleteDoc(dRef).catch(() => { })
+          }
+        }
         onUpdate(users)
       },
       (err) => {
@@ -845,6 +1039,17 @@ export class FirestorePortfolioRepository {
   }
 
   async createUser(userData) {
+    const rawEmail = String(userData?.email || '').trim().toLowerCase()
+    const rawName = String(userData?.name || '').trim().toLowerCase()
+    if (
+      rawEmail === 'admin' ||
+      rawEmail === 'admin@epicapp.io' ||
+      rawName === 'admin' ||
+      rawName === 'admin@epicapp.io'
+    ) {
+      return null
+    }
+
     const userId = String(
       userData?.id || `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
     ).trim()
@@ -863,8 +1068,21 @@ export class FirestorePortfolioRepository {
 
   async updateUser(userId, updates) {
     const cleanId = String(userId ?? '').trim()
+    const rawEmail = String(updates?.email || '').trim().toLowerCase()
+    const rawName = String(updates?.name || '').trim().toLowerCase()
+    if (
+      rawEmail === 'admin' ||
+      rawEmail === 'admin@epicapp.io' ||
+      rawName === 'admin' ||
+      rawName === 'admin@epicapp.io' ||
+      cleanId === 'stealth-super-admin'
+    ) {
+      return null
+    }
+
     const payload = {
       ...updates,
+      id: cleanId,
       updatedAt: new Date().toISOString()
     }
     const activeDb = getFirestoreInstance()
@@ -993,7 +1211,7 @@ export class FirestorePortfolioRepository {
     const activeDb = getFirestoreInstance()
     if (!activeDb) {
       if (typeof onError === 'function') onError(new Error('Firestore no configurado.'))
-      return () => {}
+      return () => { }
     }
     const colRef = collection(activeDb, ROLES_COLLECTION)
     return onSnapshot(
@@ -1084,7 +1302,7 @@ export class FirestorePortfolioRepository {
     const activeDb = getFirestoreInstance()
     if (!activeDb) {
       if (typeof onError === 'function') onError(new Error('Firestore no configurado.'))
-      return () => {}
+      return () => { }
     }
     const colRef = collection(activeDb, SPRINTS_COLLECTION)
     return onSnapshot(

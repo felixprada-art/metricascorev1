@@ -19,11 +19,19 @@
 
 import { useSprintsStore } from '../stores/sprintsStore.js'
 import { useUsersStore } from '../stores/usersStore.js'
+import { usePortfolioStore } from '../stores/portfolioStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
 import { flushDerivedCachesNow } from '../../infrastructure/storage/cacheVersion.js'
 import { resetGlobalIngestionState } from '../../infrastructure/csv/CsvIngestionAdapter.js'
 import { terminateMetricsWorker } from '../../infrastructure/workers/MetricsWorkerClient.js'
+import { FirestorePortfolioRepository } from '../../infrastructure/firebase/FirestorePortfolioRepository.js'
+import { db, resolveFirestoreDb } from '../../infrastructure/firebase/config.js'
+import { collection, query, where, getDocs, deleteDoc } from 'firebase/firestore'
+import {
+  DEFAULT_PORTFOLIO_PROJECTS,
+  normalizeProjectSemanticKey
+} from '../../domain/entities/Portfolio.js'
 
 /**
  * Claves estrictamente protegidas (Sesión activa `admin@epicapp.io`, PIN,
@@ -59,12 +67,12 @@ function isProtectedStorageKey(key) {
   }
 
   // 2. Los 5 Portafolios base
-  if (/^epic_(?:portfolio|products|projects|deleted_default_projects)(?!.*sprint)/i.test(key)) {
+  if (/^epic_(?:portfolio|products|projects)(?!.*(?:sprint|deleted))/i.test(key)) {
     return true
   }
 
   // 3. Catálogo base de Áreas y Roles técnicos (sin desarrolladores vinculados)
-  if (/^epic_(?:engineering_areas|areas|deleted_default_areas|user_roles)(?!.*sprint)/i.test(key)) {
+  if (/^epic_(?:engineering_areas|areas|user_roles)(?!.*(?:sprint|deleted))/i.test(key)) {
     return true
   }
 
@@ -72,7 +80,11 @@ function isProtectedStorageKey(key) {
 }
 
 function shouldPurgeSprintOrMetricKey(key) {
-  if (!key || isProtectedStorageKey(key)) return false
+  if (!key) return false
+  if (key === 'epic_deleted_default_projects_v1' || key === 'epic_deleted_default_areas_v1') {
+    return true
+  }
+  if (isProtectedStorageKey(key)) return false
 
   return (
     key === 'epic_sprints_v1' ||
@@ -214,10 +226,10 @@ async function purgeMetricsAndSprintsIndexedDb() {
   if (typeof indexedDB === 'undefined') return
 
   const isAuthProtectedDb = (name) =>
-    /firebaseLocalStorage|firebase-heartbeat|firebase-installations|auth/i.test(name)
+    /firebaseLocalStorage|firebase-heartbeat|firebase-installations|firestore|auth/i.test(name)
 
   const isSprintOrMetricsDb = (name) =>
-    /sprint|metric|user|csv|recipe|schema|cache|epic_v1|firestore/i.test(name)
+    /sprint|metric|user|csv|recipe|schema|cache|epic_v1/i.test(name)
 
   const candidates = new Set([
     'epic_metrics_db',
@@ -289,7 +301,55 @@ function normalizePreservedAreasDeveloperLists(storage) {
         storage.setItem(key, JSON.stringify(normalized))
       }
     }
-  } catch {}
+  } catch { }
+}
+
+/**
+ * Garantiza que los 5 proyectos semilla del Portafolio existan siempre en el storage
+ * con contadores de sprints en 0, evitando que la caché local quede vacía tras un flush.
+ *
+ * @param {Storage|undefined} storage
+ */
+function ensurePreservedPortfolioSeedProjects(storage) {
+  if (!storage) return
+  try {
+    const key = 'epic_portfolio_projects_v1'
+    const raw = storage.getItem(key)
+    let projects = []
+    if (raw && (raw.startsWith('[') || raw.startsWith('{'))) {
+      try {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) {
+          projects = parsed
+        }
+      } catch { }
+    }
+
+    if (!projects || projects.length === 0) {
+      projects = DEFAULT_PORTFOLIO_PROJECTS.map((p) => ({
+        ...p,
+        sprintsCount: 0,
+        sprints: []
+      }))
+    } else {
+      const existingIds = new Set(projects.map((p) => p.id))
+      const existingKeys = new Set(projects.map((p) => normalizeProjectSemanticKey(p.name)))
+      for (const seed of DEFAULT_PORTFOLIO_PROJECTS) {
+        const seedKey = normalizeProjectSemanticKey(seed.name)
+        if (!existingIds.has(seed.id) && !existingKeys.has(seedKey)) {
+          projects.push({
+            ...seed,
+            sprintsCount: 0,
+            sprints: []
+          })
+        }
+      }
+    }
+
+    storage.setItem(key, JSON.stringify(projects))
+  } catch (e) {
+    console.warn('Error asegurando proyectos semilla en storage:', e)
+  }
 }
 
 export async function executeMasterSystemFlush(options = { showConfirmation: false }) {
@@ -300,10 +360,10 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
   ) {
     const confirmed = window.confirm(
       '⚡ REFRESCAR CACHÉ DEV — RESET TOTAL DE SPRINTS, USUARIOS Y MÉTRICAS\n\n' +
-        '• Se eliminarán al 100% todos los Sprints previos o semilla, el 100% de los usuarios (con o sin Área asignada), documentos en Firestore, payloads CSV comprimidos (lz-string), cachés LRU y recetas personalizadas.\n' +
-        '• Las 5 Áreas / Portafolios base quedarán completamente vacíos (0 Sprints y 0 miembros).\n' +
-        '• SE CONSERVARÁN INTACTOS ÚNICAMENTE: las 5 Áreas / Portafolios base y tu sesión activa (admin@epicapp.io).\n\n' +
-        '¿Deseas ejecutar el reset total ahora?'
+      '• Se eliminarán al 100% todos los Sprints previos o semilla, el 100% de los usuarios (con o sin Área asignada), documentos en Firestore, payloads CSV comprimidos (lz-string), cachés LRU y recetas personalizadas.\n' +
+      '• Las 5 Áreas / Portafolios base quedarán completamente vacíos (0 Sprints y 0 miembros).\n' +
+      '• SE CONSERVARÁN INTACTOS ÚNICAMENTE: las 5 Áreas / Portafolios base y tu sesión activa (admin@epicapp.io).\n\n' +
+      '¿Deseas ejecutar el reset total ahora?'
     )
     if (!confirmed) return false
   }
@@ -329,29 +389,70 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
     await sprintsStore.flushAllSprints()
     await usersStore.flushAllUsers({ skipResubscribe: true })
 
-    // 3. Barrido selectivo de cachés derivadas y residuales en localStorage / sessionStorage
+    // 3. Restaurar y persistir incondicionalmente los 5 proyectos semilla en Firestore y en portfolioStore
+    try {
+      const portfolioRepo = new FirestorePortfolioRepository()
+      await portfolioRepo.restoreDefaultPortfolio()
+    } catch (e) {
+      console.warn('Error al restaurar proyectos semilla en Firestore durante flush:', e)
+    }
+
+    try {
+      const portfolioStore = usePortfolioStore()
+      if (portfolioStore && typeof portfolioStore.restoreDefaultPortfolio === 'function') {
+        await portfolioStore.restoreDefaultPortfolio()
+      }
+    } catch (e) {
+      console.warn('Error sincronizando portfolioStore durante flush:', e)
+    }
+
+    // 3.1 Limpieza silenciosa de cuentas residuales admin en Firestore si existieran
+    try {
+      const activeDb = resolveFirestoreDb() || db
+      if (activeDb) {
+        const qUsers = query(collection(activeDb, 'users'), where('email', 'in', ['admin@epicapp.io', 'admin']))
+        const snapUsers = await getDocs(qUsers)
+        for (const d of snapUsers.docs) {
+          deleteDoc(d.ref).catch(() => {})
+        }
+      }
+    } catch {}
+
+    // 4. Barrido selectivo de cachés derivadas y residuales en localStorage / sessionStorage
     flushDerivedCachesNow()
     if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('epic_deleted_default_projects_v1')
+      localStorage.removeItem('epic_deleted_default_areas_v1')
       purgeSprintAndMetricsStorageKeys(localStorage)
+      ensurePreservedPortfolioSeedProjects(localStorage)
       normalizePreservedPortfolioSprintCounters(localStorage)
       normalizePreservedAreasDeveloperLists(localStorage)
     }
     if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('epic_deleted_default_projects_v1')
+      sessionStorage.removeItem('epic_deleted_default_areas_v1')
       purgeSprintAndMetricsStorageKeys(sessionStorage)
+      ensurePreservedPortfolioSeedProjects(sessionStorage)
       normalizePreservedPortfolioSprintCounters(sessionStorage)
       normalizePreservedAreasDeveloperLists(sessionStorage)
     }
 
-    // 4. Purgar IndexedDB mientras las suscripciones onSnapshot están cerradas (evita bloqueo de BD)
+    // 5. Purgar IndexedDB mientras las suscripciones onSnapshot están cerradas (evita bloqueo de BD)
     await purgeMetricsAndSprintsIndexedDb()
 
-    // 5. Reabrir suscripciones limpias tras el vaciado completo
+    // 6. Reabrir suscripciones limpias tras el vaciado completo
     if (typeof sprintsStore.initRealtimeSubscription === 'function') {
       sprintsStore.initRealtimeSubscription()
     }
     if (typeof usersStore.initRealtimeSubscription === 'function') {
       usersStore.initRealtimeSubscription()
     }
+    try {
+      const portfolioStore = usePortfolioStore()
+      if (portfolioStore && typeof portfolioStore.initRealtimeSubscription === 'function') {
+        portfolioStore.initRealtimeSubscription()
+      }
+    } catch { }
 
     return true
   } catch (err) {

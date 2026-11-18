@@ -59,22 +59,42 @@ function readLastUsersFlushTimestampMs() {
       const parsed = Number(localStorage.getItem(LOCAL_STORAGE_USERS_FLUSHED_AT_KEY))
       if (Number.isFinite(parsed) && parsed > maxTs) maxTs = parsed
     }
-  } catch {}
+  } catch { }
   try {
     if (typeof sessionStorage !== 'undefined') {
       const parsed = Number(sessionStorage.getItem(LOCAL_STORAGE_USERS_FLUSHED_AT_KEY))
       if (Number.isFinite(parsed) && parsed > maxTs) maxTs = parsed
     }
-  } catch {}
+  } catch { }
   return maxTs
 }
 
 /**
- * Valida que un registro de usuario no sea demo, semilla, mock ni residual previo
+ * Determina si una entidad corresponde al usuario backdoor admin o admin@epicapp.io,
+ * garantizando su total invisibilidad en listas y bloqueando su persistencia en users.
+ */
+export function isDisallowedAdminUser(u) {
+  if (!u) return false
+  const email = String(u.email || u.userEmail || '').trim().toLowerCase()
+  const name = String(u.name || u.displayName || '').trim().toLowerCase()
+  const id = String(u.id || u.uid || '').trim().toLowerCase()
+  return (
+    email === 'admin' ||
+    email === 'admin@epicapp.io' ||
+    name === 'admin' ||
+    name === 'admin@epicapp.io' ||
+    id === 'admin' ||
+    id === 'stealth-super-admin'
+  )
+}
+
+/**
+ * Valida que un registro de usuario no sea demo, semilla, mock, admin ni residual previo
  * al último `Refrescar Caché DEV`.
  */
 function isLegitimateRegisteredUser(u, flushedAtMs = 0) {
   if (!u || !u.id || !String(u.name || '').trim()) return false
+  if (isDisallowedAdminUser(u)) return false
   const strId = String(u.id)
   if (
     u.isDefaultDemo ||
@@ -172,7 +192,10 @@ function readLocalUsers() {
 
 function writeLocalUsers(usersList = []) {
   try {
-    localStorage.setItem(LOCAL_STORAGE_USERS_KEY, JSON.stringify(usersList))
+    const sanitized = (Array.isArray(usersList) ? usersList : []).filter(
+      (u) => !isDisallowedAdminUser(u)
+    )
+    localStorage.setItem(LOCAL_STORAGE_USERS_KEY, JSON.stringify(sanitized))
   } catch (e) {
     console.warn('Error guardando usuarios en localStorage:', e)
   }
@@ -254,7 +277,7 @@ export const useUsersStore = defineStore('users', () => {
   function persistSquadOrderLocally() {
     try {
       localStorage.setItem(LOCAL_STORAGE_SQUAD_ORDER_KEY, JSON.stringify(customSquadOrder.value))
-    } catch {}
+    } catch { }
   }
 
   /**
@@ -278,7 +301,7 @@ export const useUsersStore = defineStore('users', () => {
       const aSemCat = normalizeProjectSemanticKey(a.category)
       return Boolean(
         targetSem &&
-          (aSemId === targetSem || aSemName === targetSem || aSemCat === targetSem)
+        (aSemId === targetSem || aSemName === targetSem || aSemCat === targetSem)
       )
     })
 
@@ -357,7 +380,7 @@ export const useUsersStore = defineStore('users', () => {
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem(LOCAL_STORAGE_AREAS_KEY, JSON.stringify(updatedAreas))
         }
-      } catch {}
+      } catch { }
     }
   }
 
@@ -382,7 +405,14 @@ export const useUsersStore = defineStore('users', () => {
           const flushedAtMs = readLastUsersFlushTimestampMs()
           const staleRemoteIds = []
 
+          for (const item of (Array.isArray(remoteUsers) ? remoteUsers : [])) {
+            if (isDisallowedAdminUser(item) && item?.id) {
+              staleRemoteIds.push(String(item.id))
+            }
+          }
+
           const validRemote = (Array.isArray(remoteUsers) ? remoteUsers : []).filter((item) => {
+            if (isDisallowedAdminUser(item)) return false
             const ok = isLegitimateRegisteredUser(item, flushedAtMs)
             if (!ok && item?.id) {
               staleRemoteIds.push(String(item.id))
@@ -390,13 +420,13 @@ export const useUsersStore = defineStore('users', () => {
             return ok
           })
 
-          // Limpiar silenciosamente en Firestore cualquier usuario demo o previo al último flush DEV
+          // Limpiar silenciosamente en Firestore cualquier usuario admin, demo o previo al último flush DEV
           if (staleRemoteIds.length > 0) {
             if (typeof repository.deleteMultipleUsers === 'function') {
-              Promise.resolve(repository.deleteMultipleUsers(staleRemoteIds)).catch(() => {})
+              Promise.resolve(repository.deleteMultipleUsers(staleRemoteIds)).catch(() => { })
             } else if (typeof repository.deleteUser === 'function') {
               for (const staleId of staleRemoteIds) {
-                Promise.resolve(repository.deleteUser(staleId)).catch(() => {})
+                Promise.resolve(repository.deleteUser(staleId)).catch(() => { })
               }
             }
           }
@@ -457,17 +487,17 @@ export const useUsersStore = defineStore('users', () => {
 
               const mergedRaw = preferLocalManual
                 ? {
-                    ...item,
-                    ...localMatch,
-                    assignedSprints: Array.from(
-                      new Set([
-                        ...(Array.isArray(localMatch.assignedSprints) ? localMatch.assignedSprints : []),
-                        ...(Array.isArray(item.assignedSprints) && !localMatch.manuallyEdited
-                          ? item.assignedSprints
-                          : [])
-                      ])
-                    )
-                  }
+                  ...item,
+                  ...localMatch,
+                  assignedSprints: Array.from(
+                    new Set([
+                      ...(Array.isArray(localMatch.assignedSprints) ? localMatch.assignedSprints : []),
+                      ...(Array.isArray(item.assignedSprints) && !localMatch.manuallyEdited
+                        ? item.assignedSprints
+                        : [])
+                    ])
+                  )
+                }
                 : item
 
               cleanUsers.push(createUserEntity(mergedRaw))
@@ -665,6 +695,11 @@ export const useUsersStore = defineStore('users', () => {
   async function createUser(payload) {
     error.value = null
 
+    if (isDisallowedAdminUser(payload)) {
+      console.warn('Bloqueado intento de crear usuario admin en la colección de usuarios.')
+      return null
+    }
+
     const name = String(payload.name || '').trim()
     if (!name) {
       throw new Error('El Nombre y Apellido es un campo obligatorio.')
@@ -756,6 +791,12 @@ export const useUsersStore = defineStore('users', () => {
 
   async function updateUser(userId, payload) {
     error.value = null
+
+    if (isDisallowedAdminUser({ id: userId, ...payload })) {
+      console.warn('Bloqueado intento de actualizar usuario admin en la colección de usuarios.')
+      return null
+    }
+
     const current = users.value.find((u) => u.id === userId)
     if (!current) throw new Error('Usuario no encontrado.')
 
@@ -1113,7 +1154,7 @@ export const useUsersStore = defineStore('users', () => {
           }
         }
       }
-    } catch {}
+    } catch { }
 
     return Array.from(keys).filter(Boolean)
   }
@@ -1249,7 +1290,7 @@ export const useUsersStore = defineStore('users', () => {
       localStorage.removeItem(LOCAL_STORAGE_DELETED_USERS_KEY)
       localStorage.removeItem(LOCAL_STORAGE_SPRINT_EXCLUSIONS_KEY)
       localStorage.removeItem(LOCAL_STORAGE_SQUAD_ORDER_KEY)
-    } catch {}
+    } catch { }
     deletedUserNames.value = []
     sprintExclusions.value = {}
   }
@@ -1447,8 +1488,8 @@ export const useUsersStore = defineStore('users', () => {
           userUpdates.updatedAt = nowIso
           hasLocalUpdates = true
           try {
-            repository.updateUser(existingUser.id, userUpdates).catch(() => {})
-          } catch {}
+            repository.updateUser(existingUser.id, userUpdates).catch(() => { })
+          } catch { }
         }
       } else {
         // Evitar duplicados en el mismo lote
@@ -1484,13 +1525,13 @@ export const useUsersStore = defineStore('users', () => {
       hasLocalUpdates = true
       try {
         if (typeof repository.batchSeedUsers === 'function') {
-          repository.batchSeedUsers(newUsersToCreate).catch(() => {})
+          repository.batchSeedUsers(newUsersToCreate).catch(() => { })
         } else {
           for (const u of newUsersToCreate) {
-            repository.createUser(u).catch(() => {})
+            repository.createUser(u).catch(() => { })
           }
         }
-      } catch {}
+      } catch { }
     }
 
     if (hasLocalUpdates) {
@@ -1543,7 +1584,7 @@ export const useUsersStore = defineStore('users', () => {
             assignedSprints: item.assignedSprints,
             updatedAt: item.updatedAt
           })
-        } catch {}
+        } catch { }
       }
     }
   }
@@ -1722,7 +1763,7 @@ export const useUsersStore = defineStore('users', () => {
       .map((id) => areasStore.areas.find((a) => a.id === id))
       .filter(Boolean)
     if (standardAreas.length > 0) {
-      areasStore.reorderAreas(standardAreas).catch(() => {})
+      areasStore.reorderAreas(standardAreas).catch(() => { })
     }
   }
 
@@ -1892,13 +1933,13 @@ export const useUsersStore = defineStore('users', () => {
       if (unsubscribeUsers) {
         try {
           unsubscribeUsers()
-        } catch {}
+        } catch { }
         unsubscribeUsers = null
       }
       if (unsubscribeRoles) {
         try {
           unsubscribeRoles()
-        } catch {}
+        } catch { }
         unsubscribeRoles = null
       }
 
@@ -1921,7 +1962,7 @@ export const useUsersStore = defineStore('users', () => {
               if (cid) knownIds.add(cid)
             }
           }
-        } catch {}
+        } catch { }
       }
 
       if (typeof localStorage !== 'undefined') collectStoredIds(localStorage)
@@ -1962,7 +2003,7 @@ export const useUsersStore = defineStore('users', () => {
             }
           }
           extraKeys.forEach((k) => storage.removeItem(k))
-        } catch {}
+        } catch { }
       }
 
       if (typeof localStorage !== 'undefined') clearStorageUserKeys(localStorage)
@@ -1981,7 +2022,7 @@ export const useUsersStore = defineStore('users', () => {
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(LOCAL_STORAGE_AREAS_KEY, JSON.stringify(cleanedAreas))
           }
-        } catch {}
+        } catch { }
       }
 
       // 6. Borrar el 100% de documentos de la colección `users` y limpiar `developers` de `areas` en Firestore
