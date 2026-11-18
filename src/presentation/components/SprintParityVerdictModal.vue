@@ -5,7 +5,7 @@
  * Capa: Presentation / Components
  * Descripción:
  *   Modal ejecutivo ligero y centrado de notificación automática de paridad A/B
- *   entre Sprints gemelos recién cargados con CSV (`PARIDAD VERIFICADA · Δ 0` vs
+ *   entre Sprints gemelos recién cargados con CSV (`PARIDAD VERIFICADA` vs
  *   `SIN PARIDAD DETECTADA`).
  * ============================================================================
  */
@@ -48,12 +48,40 @@ const pairComparisonLabel = computed(() => {
 })
 
 const omittedColumnsText = computed(() => {
-  const cols = Array.isArray(props.verdictSummary?.omittedColumns)
+  const rawCols = Array.isArray(props.verdictSummary?.omittedColumns)
     ? props.verdictSummary.omittedColumns.filter(Boolean)
     : []
-  if (cols.length === 0) return ''
-  if (cols.length <= 4) return cols.join(', ')
-  return `${cols.slice(0, 4).join(', ')} +${cols.length - 4} más`
+  if (rawCols.length === 0) return ''
+
+  // Normalizar y deduplicar columnas (ej. 'Tags' y 'Tags / Etiquetas' -> 'Tags / Etiquetas')
+  const seenCanonical = new Set()
+  const normalizedCols = []
+
+  for (const rawCol of rawCols) {
+    const trimmed = String(rawCol).trim()
+    const lower = trimmed.toLowerCase()
+
+    let canonical = trimmed
+    let key = lower
+
+    if (
+      lower === 'tags' ||
+      lower === 'etiquetas' ||
+      (lower.includes('tags') && lower.includes('etiquetas'))
+    ) {
+      canonical = 'Tags / Etiquetas'
+      key = 'tags-etiquetas'
+    }
+
+    if (!seenCanonical.has(key)) {
+      seenCanonical.add(key)
+      normalizedCols.push(canonical)
+    }
+  }
+
+  if (normalizedCols.length === 0) return ''
+  if (normalizedCols.length <= 4) return normalizedCols.join(', ')
+  return `${normalizedCols.slice(0, 4).join(', ')} +${normalizedCols.length - 4} más`
 })
 
 const visibleReasons = computed(() => {
@@ -114,7 +142,7 @@ onUnmounted(() => {
         </button>
 
         <!-- ================================================================
-             VARIANTE VERDE: PARIDAD VERIFICADA · Δ 0
+             VARIANTE VERDE: PARIDAD VERIFICADA
              ================================================================ -->
         <div v-if="isParityOk" class="space-y-4">
           <div class="flex items-start gap-3.5 pr-8">
@@ -127,12 +155,12 @@ onUnmounted(() => {
             <div class="space-y-1.5 min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
                 <h2 class="text-base sm:text-lg font-extrabold tracking-tight text-emerald-400">
-                  PARIDAD VERIFICADA · Δ 0
+                  PARIDAD VERIFICADA
                 </h2>
                 <span
-                  class="inline-flex items-center rounded-full border border-emerald-400/45 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold tracking-wider text-emerald-300 uppercase"
+                  class="inline-flex items-center rounded-full border border-emerald-400/45 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold tracking-wider text-emerald-300 uppercase"
                 >
-                  Δ 0 EN INDICADORES CLAVE
+                  100% PARIDAD EN INDICADORES CLAVE
                 </span>
               </div>
 
@@ -150,7 +178,7 @@ onUnmounted(() => {
               <span class="block font-mono text-[10px] text-slate-400 uppercase">
                 {{ meta.leftFormat || 'CORTE 1' }}
               </span>
-              <span class="block truncate font-semibold text-white" :title="meta.leftName">
+              <span class="block break-words leading-snug font-semibold text-white" :title="meta.leftName">
                 {{ meta.leftName }}
               </span>
             </div>
@@ -158,7 +186,7 @@ onUnmounted(() => {
               <span class="block font-mono text-[10px] text-slate-400 uppercase">
                 {{ meta.rightFormat || 'CORTE 2' }}
               </span>
-              <span class="block truncate font-semibold text-white" :title="meta.rightName">
+              <span class="block break-words leading-snug font-semibold text-white" :title="meta.rightName">
                 {{ meta.rightName }}
               </span>
             </div>
@@ -168,8 +196,8 @@ onUnmounted(() => {
           <p class="text-xs sm:text-sm leading-relaxed text-slate-200">
             Ambos cortes (<span class="font-semibold text-emerald-300">{{ pairComparisonLabel }}</span>)
             arrojan exactamente los mismos conteos
-            (<strong class="font-mono text-white">{{ meta.rowCount }} tareas</strong>),
-            <strong class="font-mono text-emerald-400">{{ meta.progressDisplay }} de Avance Oficial</strong>
+            (<strong class="font-semibold text-white">{{ meta.rowCount }} tareas</strong>),
+            <strong class="font-semibold text-emerald-400">{{ meta.progressDisplay }} de Avance Oficial</strong>
             y cargas por desarrollador sin desviaciones.
           </p>
 

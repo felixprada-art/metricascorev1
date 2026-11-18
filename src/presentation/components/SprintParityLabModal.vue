@@ -491,7 +491,7 @@ function downloadSplitMarkdownFile() {
                       {{ sp.name }}
                     </option>
                   </select>
-                  <h3 v-else class="text-base sm:text-lg font-medium text-slate-200 truncate">
+                  <h3 v-else class="text-base sm:text-lg font-medium text-slate-200 break-words leading-snug">
                     {{ splitComparison.left.name }}
                   </h3>
                 </div>
@@ -528,7 +528,7 @@ function downloadSplitMarkdownFile() {
                       {{ sp.name }}
                     </option>
                   </select>
-                  <h3 v-else class="text-base sm:text-lg font-medium text-slate-200 truncate">
+                  <h3 v-else class="text-base sm:text-lg font-medium text-slate-200 break-words leading-snug">
                     {{ splitComparison.right.name }}
                   </h3>
                 </div>

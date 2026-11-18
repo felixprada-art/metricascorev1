@@ -671,14 +671,14 @@ async function handleSaveSprint(payload) {
           : []
 
     if (targetDataset.length > 0 && savedSprint) {
-      // En modo prueba con CSV de otro Squad, jamás contaminar ni mover desarrolladores al portafolio receptor equivocado
+      // Sincronización asíncrona no bloqueante de desarrolladores
       const safeUserSyncAreaTarget = isCrossSquadTestMode
         ? sprintPayload.detectedOriginSquadId ||
           sprintPayload.detectedOriginSquadName ||
           'area-general'
         : productId.value
 
-      await usersStore.syncDevelopersFromCsv(
+      usersStore.syncDevelopersFromCsv(
         targetDataset,
         savedSprint.name || savedSprint.id,
         safeUserSyncAreaTarget,
@@ -704,6 +704,14 @@ async function handleSaveSprint(payload) {
           }
         )
         if (twinParity?.verdictSummary) {
+          const kpiTotal =
+            twinParity.verdictSummary.alignedKpiRows?.find((k) => k.key === 'totalTasks')?.leftValue ||
+            savedSprint.metrics?.total ||
+            twinParity.verdictSummary.meta?.rowCount
+          if (twinParity.verdictSummary.meta) {
+            twinParity.verdictSummary.meta.totalTasks = kpiTotal
+            twinParity.verdictSummary.meta.rowCount = kpiTotal
+          }
           schemaStore.activateSprintDataset?.(savedSprint.id)
           parityLeftSprint.value = twinParity.leftSprint
           parityRightSprint.value = twinParity.rightSprint
@@ -712,6 +720,7 @@ async function handleSaveSprint(payload) {
             twinParity.rightSprint.id
           ]
           activeParityVerdictSummary.value = twinParity.verdictSummary
+          isSavingSprint.value = false
           isParityVerdictModalOpen.value = true
           return
         }
@@ -815,26 +824,17 @@ async function handleSaveBatchSprints(batchPayloads = []) {
             ? sprintDatasetObj.prunedRows
             : []
 
-      if (effectiveRows.length > 0) {
-        const safeUserSyncAreaTarget = isCrossSquadTestMode
-          ? itemPayload.detectedOriginSquadId ||
-            itemPayload.detectedOriginSquadName ||
-            'area-general'
-          : productId.value
-
-        await usersStore
-          .syncDevelopersFromCsv(
-            effectiveRows,
-            savedSprint.name || savedSprint.id,
-            safeUserSyncAreaTarget,
-            { sprintId: savedSprint.id, forceRegisterFromCsv: !isCrossSquadTestMode }
-          )
-          .catch((err) => console.warn('Error sincronizando desarrolladores en lote:', err))
-      }
+      const safeUserSyncAreaTarget = isCrossSquadTestMode
+        ? itemPayload.detectedOriginSquadId ||
+          itemPayload.detectedOriginSquadName ||
+          'area-general'
+        : productId.value
 
       createdMetaList.push({
         savedSprint,
         rows: effectiveRows,
+        originTarget: safeUserSyncAreaTarget,
+        isCrossSquadTestMode,
         auditSummary:
           itemPayload.ingestionAuditSummary || sprintDatasetObj?.ingestionAudit || null
       })
@@ -844,6 +844,20 @@ async function handleSaveBatchSprints(batchPayloads = []) {
 
     const lastCreated = createdMetaList[createdMetaList.length - 1]
     schemaStore.activateSprintDataset?.(lastCreated.savedSprint.id)
+
+    // Sincronización asíncrona de usuarios en segundo plano (no bloqueante)
+    Promise.allSettled(
+      createdMetaList.map(async (metaItem) => {
+        if (metaItem.rows.length > 0) {
+          await usersStore.syncDevelopersFromCsv(
+            metaItem.rows,
+            metaItem.savedSprint.name || metaItem.savedSprint.id,
+            metaItem.originTarget,
+            { sprintId: metaItem.savedSprint.id, forceRegisterFromCsv: !metaItem.isCrossSquadTestMode }
+          ).catch((e) => console.warn('Error sincronizando desarrolladores en lote (background):', e))
+        }
+      })
+    )
 
     // 1. Si solo quedó 1 archivo en el lote, verificar gemelo contra los Sprints del Portafolio
     if (createdMetaList.length === 1) {
@@ -860,6 +874,14 @@ async function handleSaveBatchSprints(batchPayloads = []) {
         }
       )
       if (twinSingle?.verdictSummary) {
+        const kpiTotal =
+          twinSingle.verdictSummary.alignedKpiRows?.find((k) => k.key === 'totalTasks')?.leftValue ||
+          onlyItem.savedSprint.metrics?.total ||
+          twinSingle.verdictSummary.meta?.rowCount
+        if (twinSingle.verdictSummary.meta) {
+          twinSingle.verdictSummary.meta.totalTasks = kpiTotal
+          twinSingle.verdictSummary.meta.rowCount = kpiTotal
+        }
         parityLeftSprint.value = twinSingle.leftSprint
         parityRightSprint.value = twinSingle.rightSprint
         selectedCompareSprintIds.value = [
@@ -867,6 +889,7 @@ async function handleSaveBatchSprints(batchPayloads = []) {
           twinSingle.rightSprint.id
         ]
         activeParityVerdictSummary.value = twinSingle.verdictSummary
+        isSavingSprint.value = false
         isParityVerdictModalOpen.value = true
         return
       }
@@ -888,6 +911,14 @@ async function handleSaveBatchSprints(batchPayloads = []) {
         }
       )
       if (twinInBatch?.verdictSummary) {
+        const kpiTotal =
+          twinInBatch.verdictSummary.alignedKpiRows?.find((k) => k.key === 'totalTasks')?.leftValue ||
+          candidateMeta.savedSprint.metrics?.total ||
+          twinInBatch.verdictSummary.meta?.rowCount
+        if (twinInBatch.verdictSummary.meta) {
+          twinInBatch.verdictSummary.meta.totalTasks = kpiTotal
+          twinInBatch.verdictSummary.meta.rowCount = kpiTotal
+        }
         parityLeftSprint.value = twinInBatch.leftSprint
         parityRightSprint.value = twinInBatch.rightSprint
         selectedCompareSprintIds.value = [
@@ -895,6 +926,7 @@ async function handleSaveBatchSprints(batchPayloads = []) {
           twinInBatch.rightSprint.id
         ]
         activeParityVerdictSummary.value = twinInBatch.verdictSummary
+        isSavingSprint.value = false
         isParityVerdictModalOpen.value = true
         return
       }

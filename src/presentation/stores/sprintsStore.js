@@ -131,7 +131,7 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
         if (utf16) {
           localStorage.setItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${sprint.id}`, utf16)
         }
-      } catch {}
+      } catch { }
     }
 
     const advanced = runAllAdvancedMetrics(freshRows, {
@@ -162,19 +162,19 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
     )
     const nextAuditSummary = resolvedAudit
       ? {
-          exportType: resolvedAudit.exportType,
-          rawColumnCount: Number(resolvedAudit.rawColumnCount || 0),
-          canonicalTotalCount: Number(resolvedAudit.canonicalTotalCount || 42),
-          canonicalMatchedCount: Number(resolvedAudit.canonicalMatchedCount || 0),
-          detectedHeaders: Array.isArray(resolvedAudit.detectedHeaders)
-            ? resolvedAudit.detectedHeaders
-            : [],
-          missingCanonicalHeaders: Array.isArray(resolvedAudit.missingCanonicalHeaders)
-            ? resolvedAudit.missingCanonicalHeaders
-            : [],
-          validRowCount: Number(resolvedAudit.validRowCount || freshRows.length),
-          rawRowCount: Number(resolvedAudit.rawRowCount || freshRows.length)
-        }
+        exportType: resolvedAudit.exportType,
+        rawColumnCount: Number(resolvedAudit.rawColumnCount || 0),
+        canonicalTotalCount: Number(resolvedAudit.canonicalTotalCount || 42),
+        canonicalMatchedCount: Number(resolvedAudit.canonicalMatchedCount || 0),
+        detectedHeaders: Array.isArray(resolvedAudit.detectedHeaders)
+          ? resolvedAudit.detectedHeaders
+          : [],
+        missingCanonicalHeaders: Array.isArray(resolvedAudit.missingCanonicalHeaders)
+          ? resolvedAudit.missingCanonicalHeaders
+          : [],
+        validRowCount: Number(resolvedAudit.validRowCount || freshRows.length),
+        rawRowCount: Number(resolvedAudit.rawRowCount || freshRows.length)
+      }
       : sprint.ingestionAuditSummary || null
 
     const changed =
@@ -330,7 +330,7 @@ export const useSprintsStore = defineStore('sprints', () => {
             // Limpiar silenciosamente en Firestore cualquier documento residual previo al flush
             if (staleRemoteIds.length > 0 && typeof repository.deleteSprint === 'function') {
               for (const staleId of staleRemoteIds) {
-                Promise.resolve(repository.deleteSprint(staleId)).catch(() => {})
+                Promise.resolve(repository.deleteSprint(staleId)).catch(() => { })
               }
             }
 
@@ -467,48 +467,51 @@ export const useSprintsStore = defineStore('sprints', () => {
       lastReconciliationSummary: rawSprint.lastReconciliationSummary || null,
       metrics: hasCsvDataset
         ? {
-            total: Number(rawSprint.metrics?.total) || 0,
-            totalSubtitle: rawSprint.metrics?.totalSubtitle || 'Tareas CSV',
-            qa: Number(rawSprint.metrics?.qa) || 0,
-            qaSubtitle: rawSprint.metrics?.qaSubtitle || 'Bugs QA',
-            gitFlow: rawSprint.metrics?.gitFlow || '0 pts',
-            gitFlowSubtitle: rawSprint.metrics?.gitFlowSubtitle || 'Puntos Limpios',
-            velocity: Number(rawSprint.metrics?.velocity) || 0
-          }
+          total: Number(rawSprint.metrics?.total) || 0,
+          totalSubtitle: rawSprint.metrics?.totalSubtitle || 'Tareas CSV',
+          qa: Number(rawSprint.metrics?.qa) || 0,
+          qaSubtitle: rawSprint.metrics?.qaSubtitle || 'Bugs QA',
+          gitFlow: rawSprint.metrics?.gitFlow || '0 pts',
+          gitFlowSubtitle: rawSprint.metrics?.gitFlowSubtitle || 'Puntos Limpios',
+          velocity: Number(rawSprint.metrics?.velocity) || 0
+        }
         : {
-            total: 0,
-            totalSubtitle: rawSprint.metrics?.totalSubtitle || 'Por definir',
-            qa: 0,
-            qaSubtitle: rawSprint.metrics?.qaSubtitle || 'Por definir',
-            gitFlow: '0 pts',
-            gitFlowSubtitle: rawSprint.metrics?.gitFlowSubtitle || 'Por definir',
-            velocity: 0
-          },
+          total: 0,
+          totalSubtitle: rawSprint.metrics?.totalSubtitle || 'Por definir',
+          qa: 0,
+          qaSubtitle: rawSprint.metrics?.qaSubtitle || 'Por definir',
+          gitFlow: '0 pts',
+          gitFlowSubtitle: rawSprint.metrics?.gitFlowSubtitle || 'Por definir',
+          velocity: 0
+        },
       createdAt: createdAtIso
     }
 
     sprints.value = [payload, ...sprints.value.filter((s) => s.id !== sprintId)]
     persistLocally()
 
-    if (Array.isArray(rawSprint.prunedRows) && rawSprint.prunedRows.length > 0) {
-      try {
-        const usersStore = useUsersStore()
-        await usersStore.syncDevelopersFromCsv(
-          rawSprint.prunedRows,
-          finalSprintName || sprintId,
-          cleanProductId,
-          { sprintId, forceRegisterFromCsv: true }
-        )
-      } catch (e) {
-        console.warn('Error sincronizando usuarios al crear sprint:', e)
+    // Persistencia asíncrona no bloqueante en Cloud Firestore y sincronización en background (Optimistic UI)
+    Promise.resolve().then(async () => {
+      if (Array.isArray(rawSprint.prunedRows) && rawSprint.prunedRows.length > 0) {
+        try {
+          const usersStore = useUsersStore()
+          await usersStore.syncDevelopersFromCsv(
+            rawSprint.prunedRows,
+            finalSprintName || sprintId,
+            cleanProductId,
+            { sprintId, forceRegisterFromCsv: true }
+          )
+        } catch (e) {
+          console.warn('Error sincronizando usuarios al crear sprint (background):', e)
+        }
       }
-    }
 
-    try {
-      await repository.createSprint(payload)
-    } catch (e) {
-      console.warn('Sprint guardado localmente (Firestore no disponible):', e)
-    }
+      try {
+        await repository.createSprint(payload)
+      } catch (e) {
+        console.warn('Sprint guardado localmente (Firestore background):', e)
+      }
+    })
 
     return payload
   }
@@ -564,28 +567,31 @@ export const useSprintsStore = defineStore('sprints', () => {
     const effectiveName = updatedSprint?.name || explicitName || detectedName || sprintId
     const effectiveProductId = updatedSprint?.productId || cleanUpdates.productId || ''
 
-    try {
-      const usersStore = useUsersStore()
-      if (previousName && effectiveName && previousName !== effectiveName && typeof usersStore.renameSprintAcrossUsers === 'function') {
-        await usersStore.renameSprintAcrossUsers(previousName, effectiveName, sprintId)
+    // Persistencia asíncrona no bloqueante en Cloud Firestore y usuarios en background (Optimistic UI)
+    Promise.resolve().then(async () => {
+      try {
+        const usersStore = useUsersStore()
+        if (previousName && effectiveName && previousName !== effectiveName && typeof usersStore.renameSprintAcrossUsers === 'function') {
+          await usersStore.renameSprintAcrossUsers(previousName, effectiveName, sprintId)
+        }
+        if (Array.isArray(incomingRows) && incomingRows.length > 0) {
+          await usersStore.syncDevelopersFromCsv(
+            incomingRows,
+            effectiveName,
+            effectiveProductId,
+            { sprintId, forceRegisterFromCsv: true }
+          )
+        }
+      } catch (e) {
+        console.warn('Error sincronizando usuarios al actualizar sprint (background):', e)
       }
-      if (Array.isArray(incomingRows) && incomingRows.length > 0) {
-        await usersStore.syncDevelopersFromCsv(
-          incomingRows,
-          effectiveName,
-          effectiveProductId,
-          { sprintId, forceRegisterFromCsv: true }
-        )
-      }
-    } catch (e) {
-      console.warn('Error sincronizando usuarios al actualizar sprint:', e)
-    }
 
-    try {
-      await repository.updateSprint(sprintId, finalUpdates)
-    } catch (e) {
-      console.warn('Error actualizando sprint en Firestore:', e)
-    }
+      try {
+        await repository.updateSprint(sprintId, finalUpdates)
+      } catch (e) {
+        console.warn('Error actualizando sprint en Firestore (background):', e)
+      }
+    })
 
     return updatedSprint
   }
@@ -617,7 +623,7 @@ export const useSprintsStore = defineStore('sprints', () => {
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${sprintId}`)
       }
-    } catch {}
+    } catch { }
 
     try {
       await repository.deleteSprint(sprintId)
@@ -636,7 +642,7 @@ export const useSprintsStore = defineStore('sprints', () => {
     if (unsubscribeSprints) {
       try {
         unsubscribeSprints()
-      } catch {}
+      } catch { }
       unsubscribeSprints = null
     }
 
@@ -658,7 +664,7 @@ export const useSprintsStore = defineStore('sprints', () => {
           }
         }
       }
-    } catch {}
+    } catch { }
 
     const ids = Array.from(knownMap.keys())
     sprints.value = []
@@ -677,7 +683,7 @@ export const useSprintsStore = defineStore('sprints', () => {
         }
         utf16Keys.forEach((key) => localStorage.removeItem(key))
       }
-    } catch {}
+    } catch { }
 
     // Desvincular sprints eliminados de los usuarios sin borrar ningún usuario ni área
     try {
@@ -729,13 +735,14 @@ export const useSprintsStore = defineStore('sprints', () => {
     sprints.value = [...updatedWithIndex, ...otherSprints]
     persistLocally()
 
-    try {
-      for (const sprint of updatedWithIndex) {
-        await repository.updateSprint(sprint.id, { sortIndex: sprint.sortIndex })
-      }
-    } catch (e) {
+    // Persistencia asíncrona no bloqueante
+    Promise.allSettled(
+      updatedWithIndex.map((sprint) =>
+        repository.updateSprint(sprint.id, { sortIndex: sprint.sortIndex })
+      )
+    ).catch((e) => {
       console.warn('Reordenamiento guardado en localStorage (Firestore diferido):', e)
-    }
+    })
   }
 
   /**
