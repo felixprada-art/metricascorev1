@@ -4,9 +4,19 @@ Plataforma corporativa de alta fidelidad para la auditoría, trazabilidad y anal
 
 ---
 
-## 1. Visión General y Reglas del Sistema
+## 1. Visión General, Entorno Activo y Reglas del Sistema
 
 EPIC centraliza la salud operativa, velocidad de entrega, cuellos de botella y trazabilidad de los equipos técnicos (**Backend Core**, **Blockchain**, **App Mobile**, **App Web** y **Dinacode**). Opera sobre una interfaz ejecutiva oscura (`#0B0F17` / `#111827`) con acentos lima (`#BEF264`) y cian (`#22D3EE`).
+
+### Entorno Activo de Firebase y Control de Versiones
+
+| Parámetro de Infraestructura | Configuración Oficial Activa | Detalle y Propósito Operativo |
+| :--- | :--- | :--- |
+| **Proyecto Cloud Firebase** | `metricasv3-d6c3a` | Proyecto unificado en Google Cloud y `.firebaserc` (`default`, `dev`, `prod`). |
+| **Hosting URL Oficial** | [`https://metricasv3-d6c3a.web.app`](https://metricasv3-d6c3a.web.app) | URL de acceso productivo y auditoría directiva en tiempo real. |
+| **Rama Git de Trabajo** | `desarrollo` | Rama activa de desarrollo continuo, validación de paridad y despliegues oficiales. |
+| **Autenticación Corporativa** | Dominio `@epicapp.io` | Firebase Auth con bypass local 100% en memoria para el backdoor administrativo `admin@epicapp.io`. |
+| **Base de Datos NoSQL** | Google Cloud Firestore | Persistencia en la nube con soporte de sincronización reactiva, auto-siembra y transacciones en lote. |
 
 ### Las 7 Reglas de Oro del Sistema
 
@@ -367,9 +377,146 @@ metricascorev1/
 
 ---
 
-## 5. Catálogo Detallado de Archivos Medulares
+## 5. Estructura y Esquema de Cloud Firestore (Base de Datos NoSQL)
 
-### 5.1. Capa de Dominio (`src/domain/`)
+La capa de persistencia en la nube se ejecuta sobre **Google Cloud Firestore** (instancia del proyecto oficial `metricasv3-d6c3a`). Opera bajo un modelo documental NoSQL fuertemente tipado en código mediante contratos de entidad en `src/domain/entities/`, con soporte de transacciones atómicas en bloque (`writeBatch` hasta 450 documentos por lote), listeners en tiempo real (`onSnapshot`) y resiliencia local con `localStorage` como fallback transparente.
+
+### 5.1. Matriz de Colecciones Activas en Firestore
+
+| Colección en Firestore | Tipo de Almacén | Propósito en el Sistema | Políticas de Mutación y Protección |
+| :--- | :--- | :--- | :--- |
+| **`areas`** | Documental | Catálogo maestro de áreas técnicas y especialidades. | 5 áreas normativas protegidas (`isDefault: true`); borrado condicionado a clave maestra. |
+| **`squads`** | Documental | Portafolio de proyectos y células de desarrollo. | **Auto-Siembra Inmortal**: si la colección queda vacía, se auto-generan de inmediato los 5 proyectos base. |
+| **`users`** / **`epic_users_registry`** | Documental | Registro oficial de colaboradores y asignaciones. | Poblado automático desde CSV; bloqueo total de persistencia para el backdoor `admin@epicapp.io`. |
+| **`user_roles`** | Documental | Asignación de privilegios de acceso y roles (`admin`, `lead`, etc.). | Mapeo de credenciales de usuario con reglas de seguridad estrictas. |
+| **`sprints`** | Documental | Registros históricos de Sprints, metadatos y KPIs consolidados. | Sincronización asíncrona no bloqueante (Optimistic UI: 0ms); purga masiva en bloques de 450 docs. |
+
+---
+
+### 5.2. Especificación Detallada de Colecciones
+
+#### 1. Colección `areas` (Áreas de Ingeniería)
+Gestiona la taxonomía de especialidades técnicas del portafolio. Permite clasificar colaboradores y organizar el flujo de trabajo corporativo.
+
+```typescript
+interface AreaDocument {
+  id: string            // Slug único canónico (ej. 'backend-core', 'blockchain')
+  name: string          // Nombre visual del área (ej. 'Backend Core', 'App Mobile')
+  description: string   // Alcance y funciones de la célula técnica
+  color: string         // Código hexadecimal distintivo (ej. '#3B82F6', '#10B981')
+  icon: string          // Nombre del glifo Lucide ('server', 'link', 'smartphone', etc.)
+  isDefault: boolean    // true para las 5 áreas protegidas del sistema
+  createdAt: string     // Marca temporal UTC en formato ISO 8601
+  updatedAt: string     // Fecha de última mutación UTC en formato ISO 8601
+}
+```
+
+* **Documentos Semilla Protegidos (`isDefault: true`):**
+  - `backend-core`: *Backend Core* (`#3B82F6`, ícono `server`).
+  - `blockchain`: *Blockchain* (`#8B5CF6`, ícono `link`).
+  - `app-mobile`: *App Mobile* (`#10B981`, ícono `smartphone`).
+  - `app-web`: *App Web* (`#F59E0B`, ícono `globe`).
+  - `dinacode`: *Dinacode* (`#EC4899`, ícono `code`).
+  - `area-general`: *Área General* (`#64748B`, ícono `folder` — comodín para asignaciones no clasificadas).
+* **Regla de Integridad de Áreas:** El repositorio `FirestorePortfolioRepository.js` bloquea cualquier intento de eliminación sobre documentos con `isDefault: true`, requiriendo explícitamente el parámetro `adminOverride = true` validado mediante el PIN maestro `123456`.
+
+---
+
+#### 2. Colección `squads` (Portafolio de Proyectos y Auto-Siembra Inmortal)
+Centraliza los 5 portafolios técnicos de EPIC. Los sprints creados por los equipos se enlazan jerárquicamente a uno de estos squads.
+
+```typescript
+interface SquadDocument {
+  id: string            // ID canónico del proyecto (ej. 'backend-core', 'dinacode')
+  name: string          // Nombre oficial del Squad (ej. 'Backend Core')
+  description: string   // Descripción de la iniciativa o producto
+  color: string         // Color temático asignado al portafolio
+  status: 'active' | 'archived' // Estado operativo del portafolio
+  sortIndex: number     // Posición relativa en pantalla (0 a 4)
+  isDefault: boolean    // true para los 5 proyectos semilla inmortales
+  createdAt: string     // Marca temporal UTC ISO 8601
+  updatedAt: string     // Marca temporal UTC ISO 8601
+}
+```
+
+* **Mecanismo de Auto-Siembra Inmortal (Self-Healing Seeding):**
+  - **Problema de origen:** En entornos limpios de Firebase (`metricasv3-d6c3a`) o inmediatamente después de ejecutar un *Flush Data*, la colección en Firestore se encontraba vacía (`snapshot.empty`), lo que provocaba que el listener devolviera `[]` y borrara visualmente los 5 proyectos.
+  - **Garantía Inmortal en `FirestorePortfolioRepository.js`:** Si al invocar `getPortfolioProjects()` o inicializar el listener reactivo `subscribeToPortfolioProjects()` la colección arroja 0 documentos, **está terminantemente prohibido retornar `[]`**. El repositorio siembra de inmediato los 5 proyectos base en Firestore mediante un `writeBatch`, los respalda en `localStorage` y los devuelve instantáneamente a la interfaz reactiva.
+  - **Protección en `systemFlush.js`:** Durante el proceso de vaciado y sanitización de datos de prueba (`Refrescar Caché DEV`), se purgan sprints y tareas, pero se re-siembran de forma atómica y obligatoria los 5 proyectos base, garantizando que el portafolio jamás quede desierto.
+
+---
+
+#### 3. Colecciones `users` / `epic_users_registry` y `user_roles`
+Almacenan el censo unificado de desarrolladores y líderes de ingeniería. Se alimentan de dos vías: autenticación corporativa y sincronización automática bidireccional desde los archivos CSV de ClickUp.
+
+```typescript
+interface UserDocument {
+  id: string            // ID de documento (email sanitizado o UID de Firebase Auth)
+  uid?: string          // UID único si proviene de Firebase Auth
+  email: string         // Correo corporativo (@epicapp.io)
+  displayName: string   // Nombre y apellido completos del colaborador
+  initials: string      // Iniciales neutras de 2 letras en alta (ej. 'FP', 'JD')
+  areaId: string        // Referencia foránea a 'areas' (ej. 'backend-core')
+  role: 'admin' | 'lead' | 'developer' | 'viewer' // Rol funcional asignado
+  status: 'active' | 'inactive' // Estado del acceso en el sistema
+  sprintsCount: number  // Total acumulado de Sprints con asignación activa
+  lastAssignedSprint?: string // Nombre del Sprint más reciente donde participó
+  createdAt: string     // Fecha de alta en el sistema
+  updatedAt: string     // Fecha de última sincronización
+}
+```
+
+* **Colección `user_roles`:** Almacena la relación de control de acceso basada en roles (RBAC) para la ejecución de acciones restringidas (eliminación de sprints, purga de datos DEV y configuración del sistema).
+* **Backdoor Puro en Código para `admin` / `admin@epicapp.io` (Bypass Total de Firebase Auth):**
+  - **Problema de origen:** Con Firebase activo, el usuario administrativo `admin` / `admin@epicapp.io` intentaba crearse o autenticarse en Firebase Authentication, lo que generaba registros residuales en Firestore y exponía una cuenta técnica en el panel público de colaboradores.
+  - **Bypass en `src/state/useAuthStore.js`:** Al iniciar sesión, si las credenciales coinciden con `admin` o `admin@epicapp.io`, el store **intercepta el flujo antes de ejecutar cualquier llamada de red a Firebase Auth** (`signInWithEmailAndPassword`, `createUserWithEmailAndPassword` o listeners de `onAuthStateChanged`). Resuelve la sesión 100% en memoria con privilegios de Administrador Supremo (`role: 'admin'`).
+  - **Invisibilidad y Bloqueo en Firestore:** Se bloquea estrictamente cualquier escritura (`setDoc`, `updateDoc`) del usuario `admin` o `admin@epicapp.io` hacia la colección de Firestore. Tanto `usersStore.js` como `RegisteredUsersView.vue` filtran de forma permanente dicha cuenta de la interfaz visual y eliminan silenciosamente cualquier documento histórico previo que coincida con dicho correo.
+
+---
+
+#### 4. Colección `sprints` (Sprints, Entregables y KPIs Consolidados)
+Almacena la cabecera y el resumen ejecutivo analítico de cada Sprint ingestador por los equipos técnicos.
+
+```typescript
+interface SprintDocument {
+  id: string            // Identificador único (ej. 'sprint-10-backend-core')
+  name: string          // Nombre homologado: 'Sprint {N} - {Área} ({Fechas})'
+  productId: string     // Slug foráneo del Squad propietario (ej. 'backend-core')
+  squadId?: string      // Alias del Squad
+  startDate: string     // Fecha de inicio de desarrollo en formato ISO (UTC)
+  endDate: string       // Fecha de fin de desarrollo en formato ISO (UTC)
+  durationDays: number  // Días calendario computados (Start Date -> Fin DES)
+  durationText: string  // Representación textual legible (ej. '12 días')
+  status: 'planned' | 'active' | 'completed' | 'archived'
+  metrics: {
+    total: number       // Conteo de entregables oficiales (HUs, Bugs, Tasks)
+    totalSubtitle: string // Texto de entregables completados
+    qa: number          // Cantidad de bugs e incidencias de QA detectadas
+    qaSubtitle: string  // 'Bugs detectados'
+    gitFlow: string     // Puntos de esfuerzo limpios consolidados (ej. '74 pts')
+    gitFlowSubtitle: string // '% efectividad'
+    velocity: number    // Velocidad de puntos aprobados
+  }
+  hasCsvDataset: boolean // true si cuenta con sábana CSV asociada
+  ingestionAuditSummary?: {
+    exportType: 'visible_only' | 'all_columns'
+    rawColumnCount: number
+    canonicalMatchedCount: number
+    validRowCount: number
+    rawRowCount: number
+    detectedHeaders: string[]
+    missingCanonicalHeaders: string[]
+  }
+  sortIndex: number     // Posición secuencial manual (Drag & Drop)
+  updatedAt: string     // Marca temporal UTC ISO 8601
+}
+```
+
+---
+
+## 6. Catálogo Detallado de Archivos Medulares
+
+### 6.1. Capa de Dominio (`src/domain/`)
 
 #### [src/domain/schema/clickupStatusVocabulary.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/domain/schema/clickupStatusVocabulary.js)
 * **Qué hace:** Define la norma universal de interpretación de estados ClickUp en el sistema. Aloja la escala oficial `OFFICIAL_STATUS_PROGRESS_SCALE` (`PR Aprobado = 70%`, `Listo para QA = 90%`, `Aprobado / Closed = 100%`) y agrupa estados en categorías canónicas (`COMPLETED`, `IN_PROGRESS`, `BLOCKED`, `BACKLOG`).
@@ -393,7 +540,7 @@ metricascorev1/
 
 ---
 
-### 5.2. Capa de Aplicación (`src/application/`)
+### 6.2. Capa de Aplicación (`src/application/`)
 
 #### [src/application/metrics/MetricsEngineOrchestrator.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/application/metrics/MetricsEngineOrchestrator.js)
 * **Qué hace:** Orquestador analítico maestro. Recibe las tareas normalizadas del Sprint y coordina secuencialmente la ejecución de `CoreAgileMetricsCalculatorPart1`, `Part2`, `bentoSprintAnalytics` y `developerWorkload`, entregando el objeto final de métricas consolidadas.
@@ -427,7 +574,7 @@ metricascorev1/
 
 ---
 
-### 5.3. Capa de Infraestructura (`src/infrastructure/`)
+### 6.3. Capa de Infraestructura (`src/infrastructure/`)
 
 #### [src/infrastructure/csv/csvIngestionValidator.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/infrastructure/csv/csvIngestionValidator.js)
 * **Qué hace:** Validador pre-ingesta que se ejecuta antes de procesar el archivo. Revisa columnas obligatorias, estructura de datos y compara la célula detectada en el CSV contra el squad activo para generar alertas de célula cruzada.
@@ -451,7 +598,7 @@ metricascorev1/
 
 ---
 
-### 5.4. Capa de Estado (`src/state/` y `src/presentation/stores/`)
+### 6.4. Capa de Estado (`src/state/` y `src/presentation/stores/`)
 
 #### [src/presentation/stores/sprintsStore.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/stores/sprintsStore.js)
 * **Qué hace:** Store reactivo principal de Sprints. Almacena sprints por portafolio utilizando `shallowRef()` para máxima eficiencia de memoria, reconcilia actualizaciones semanales por `Task ID`, sincroniza con Firestore y dispara el comparador de paridad.
@@ -470,7 +617,7 @@ metricascorev1/
 
 ---
 
-### 5.5. Capa de Presentación (`src/presentation/`)
+### 6.5. Capa de Presentación (`src/presentation/`)
 
 #### [src/presentation/views/ProductSprintsView.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/ProductSprintsView.vue)
 * **Qué hace:** Vista principal del ciclo de Sprints de cada Squad. Admite la carga y procesamiento de múltiples CSVs en lote (2, 4 o más simultáneos), mantiene la permanencia en la pantalla actual tras crear o editar (sin redirecciones forzadas), audita paridad y gestiona la selección múltiple para comparativa directa con `Comparar Sprints (N)` sin controles redundantes.
@@ -524,7 +671,7 @@ metricascorev1/
 
 ---
 
-### 5.6. Transversales (`src/utils/`, `src/presentation/utils/`, `functions/`)
+### 6.6. Transversales (`src/utils/`, `src/presentation/utils/`, `functions/`)
 
 #### [src/utils/sprintParityComparator.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/utils/sprintParityComparator.js)
 * **Qué hace:** Motor matemático de comparación y auditoría de paridad dual. Identifica automáticamente Sprints gemelos dentro del mismo squad ($\ge 50\%$ de `Task ID`s coincidentes o nombres base compatibles) y genera el diagnóstico `verdictSummary` con deltas $\Delta$ de cada métrica troncal.
@@ -538,9 +685,9 @@ metricascorev1/
 
 ---
 
-## 6. Experiencia de Usuario (UI/UX) y Tablero Interactivo
+## 7. Experiencia de Usuario (UI/UX) y Tablero Interactivo
 
-### 6.1. Botón Circular Flotante Fijo (FAB Speed Dial) con la Mascota 3D de Epic
+### 7.1. Botón Circular Flotante Fijo (FAB Speed Dial) con la Mascota 3D de Epic
 Ubicado de forma permanente en la esquina inferior derecha (`position: fixed; bottom: 24px; right: 28px; z-index: 50`), el lanzador interactivo incorpora la mascota corporativa tridimensional de Epic:
 - **Renderizado y Estilo Epic Glow:** Imagen PNG optimizada (`src/assets/epic-mascot-fab.png`, `96px x 96px`) recortada con canal alfa transparente y resplandor exterior permanente en Verde Limón Epic (`#A3E635`) y Azul Cyan Epic (`#00D4FF`).
 - **Tooltip Informativo Flotante:** Al posar el cursor, despliega un cuadro de diálogo con tipografía nítida y legible que explica su propósito (*"Controles Rápidos del Sprint"*).
@@ -550,7 +697,7 @@ Ubicado de forma permanente en la esquina inferior derecha (`position: fixed; bo
   - **Navegación Rápida:** Botón `Ir arriba ↑` para retorno suave a la cabecera.
 - **Exploración No Intrusiva y Auto-Reset:** El menú permanece abierto mientras el usuario alterna entre formatos de gráficos para permitir la evaluación visual. Al pulsar nuevamente la mascota 3D para cerrar el menú, el tablero **restablece automáticamente todas las gráficas a su formato predeterminado (`donut` / Torta)**. Al hacer clic fuera del menú, este se cierra conservando el modo seleccionado.
 
-### 6.2. Sistema Global de Drag & Drop Modular (`⠿`)
+### 7.2. Sistema Global de Drag & Drop Modular (`⠿`)
 Todas las secciones principales de la vista de métricas (`SprintMetricsView.vue`) han sido transformadas en módulos independientes con esquinas redondeadas (`12px`), bordes sutiles en `#1e293b` y sombras de alta fidelidad, permitiendo su libre reorganización:
 1. **Dashboard Ejecutivo de Rendimiento y Salud de Sprint** (`header`).
 2. **Módulos de Indicadores y Gráficas** (`KPI 01` al `KPI 09`).
@@ -562,23 +709,23 @@ Todas las secciones principales de la vista de métricas (`SprintMetricsView.vue
 
 *Gobernanza del Arrastre:* El evento de Drag & Drop se activa **exclusivamente** desde el tirador `⠿` (`cursor: grab`), evitando cualquier conflicto con botones internos, selectores, campos de búsqueda o interacción en tablas.
 
-### 6.3. Claridad de Lenguaje y Simplificación de Títulos
+### 7.3. Claridad de Lenguaje y Simplificación de Títulos
 Se sustituyó la jerga técnica o ambigua por terminología transparente y directa:
 - **"Tabla Detallada de Tareas y Entregables (ClickUp)":** Con subtítulo explicativo de búsqueda y filtros rápidos en vivo.
 - **"Control y Calidad de Datos del Tablero":** Enfocado en el estado de tareas registradas y detección de datos faltantes.
 - Subtítulos claros en todos los módulos de indicadores para facilitar la comprensión directiva.
 
-### 6.4. Modernización de KPI 06 (Estado del Trabajo en el Flujo)
+### 7.4. Modernización de KPI 06 (Estado del Trabajo en el Flujo)
 - **Eje X con Estados Reales:** Sustitución de los hitos artificiales de "% Flujo" por los nombres oficiales de ClickUp (`Aprobado`, `Listo para QA`, `PR Aprobado`, `En Revisión`, `En Progreso`, `Por Hacer`, etc.).
 - **Curva Suave (Spline Area) y Tooltip Interactivo:** Área degradada bajo la curva con puntos de referencia en cada estado y tooltip flotante con conteos y porcentajes exactos.
 - **Reescalado Dinámico por Filtros:** Al desmarcar cualquier estado en la lista lateral (por ejemplo, omitir tareas masivas en `Por Hacer`), el eje vertical (Y) se reescala automáticamente en tiempo real al valor máximo de los estados visibles.
 
-### 6.5. Optimización de KPI 08 (Ritmo por Persona)
+### 7.5. Optimización de KPI 08 (Ritmo por Persona)
 - **Fichas Compactas en Una Sola Línea:** Distribución optimizada (`72%` barra segmentada / `28%` sparkline) con los contadores de estado y promedio de días (`0d prom.`) compactados en una única línea horizontal continua sin saltos de renglón (`whitespace-nowrap`).
 - **Desacoplamiento de Arrastre y Auditoría:** Arrastrar desde `⠿` reordena la posición del integrante; hacer clic sobre la tarjeta abre inmediatamente la **Auditoría de tareas asignadas**.
 - **Integración de "Sin Responsable":** Inclusión nativa de la tarjeta `⚠️ Sin responsable` dentro de la lista de desarrolladores con barra de progreso, sparkline y clic de auditoría, indicando de forma explícita que no altera el promedio del equipo.
 
-### 6.6. Copiloto Agile EPIC: Asistente Ejecutivo con Locución Sincronizada y Ondas Stitch
+### 7.6. Copiloto Agile EPIC: Asistente Ejecutivo con Locución Sincronizada y Ondas Stitch
 El Copiloto Agile EPIC (`EpicCopilotAgent.vue`) constituye el centro multimodal de diagnóstico inteligente del sistema:
 - **Locución y Prosodia Sincronizada:** Utiliza `window.speechSynthesis` con colas de oraciones optimizadas para eliminar silencios inter-frase. El streaming palabra por palabra en pantalla se sincroniza con el motor de voz mediante ponderación fonética proporcional a la longitud de cada vocablo.
 - **Expresión Dual Numérica / Fonética:** Las cifras y porcentajes se muestran en la interfaz en formato numérico limpio (`10.7%`, `204 entregables`, `6.0 d`), mientras que el sintetizador de voz los pronuncia de manera natural y desglosada (*"diez punto siete por ciento"*, *"doscientos cuatro entregables"*).
@@ -588,14 +735,14 @@ El Copiloto Agile EPIC (`EpicCopilotAgent.vue`) constituye el centro multimodal 
 - **Interrupción Segura y Cambio de Foco:** Al seleccionar otra tarjeta mientras el asistente habla, la síntesis se cancela de forma controlada (`speechSynthesis.cancel()`) con un intervalo de estabilización de 150 ms para evitar que Web Speech se congele o pierda el foco en navegadores basados en Chromium.
 - **Chat Ejecutivo con Scroll Independiente:** La columna derecha del chat dispone de flexbox estricto (`overflow-y: auto; flex: 1; min-height: 0;`), manteniendo siempre visibles los chips rápidos de consulta y la barra de entrada de texto inferior sin desbordar el modal.
 
-### 6.7. Microinteracciones de Neón Glow en Barra Lateral (Sidebar)
+### 7.7. Microinteracciones de Neón Glow en Barra Lateral (Sidebar)
 Todos los accesos y botones de la barra lateral (`Sidebar.vue`) cuentan con efectos hover de resplandor neón:
 - Acentos reactivos con fondo cian atenuado (`hover:bg-[#22D3EE]/10`) y borde iluminado (`hover:border-[#22D3EE]/45`).
 - Sombra volumétrica de alta fidelidad (`hover:shadow-[0_0_18px_rgba(34,211,238,0.35)]`).
 - Íconos con filtro de brillo `drop-shadow-[0_0_8px_rgba(34,211,238,0.6)]`.
 - Acceso a **Usuarios Registrados** protegido por un PIN de seguridad de 4 dígitos con teclado numérico virtual.
 
-### 6.8. Comparativa Multi-Sprint y Limpieza de Barra de Selección
+### 7.8. Comparativa Multi-Sprint y Limpieza de Barra de Selección
 En `ProductSprintsView.vue`, la barra de selección flotante fue simplificada:
 - Se removió el botón redundante de apertura, concentrando la acción de comparar en el botón superior destacado `Comparar Sprints (N)`.
 - Se conservó la acción de deselección inmediata `Limpiar selección`.
@@ -603,60 +750,120 @@ En `ProductSprintsView.vue`, la barra de selección flotante fue simplificada:
 
 ---
 
-## 7. Operación Local, Despliegue y Herramientas DEV
+## 8. Optimizaciones de Rendimiento: Optimistic UI a 0ms de Latencia Percibida
 
-### 7.1. Requisitos Previos
-- **Node.js:** Versión `>= 18.0.0` (recomendado `>= 20.0.0`).
-- **NPM:** `>= 9.0.0`.
-- **Firebase CLI:** Opcional para despliegue de hosting y cloud functions (`npm i -g firebase-tools`).
+Para erradicar cualquier congelamiento, bloqueo o latencia de red al operar en la nube sobre Firebase (`https://metricasv3-d6c3a.web.app`), la plataforma incorpora una arquitectura integral de **Optimistic UI (0ms en interfaz)** en todos los flujos de creación, modificación, reordenamiento y eliminación de Sprints:
 
-### 7.2. Instalación y Ejecución Local
+### 8.1. Principios del Modelo Optimista en EPIC
 
-```bash
-# 1. Instalar dependencias del proyecto
-npm install
-
-# 2. Iniciar servidor de desarrollo con Vite (HMR)
-npm run dev
-# Servidor local disponible por defecto en http://localhost:5173
-
-# 3. Compilar para producción (validación de tipos y empaquetado)
-npm run build
-
-# 4. Previsualizar la compilación de producción localmente
-npm run preview
+```
+[ACCIÓN DEL USUARIO] ────► [MUTACIÓN EN MEMORIA + Pinia + localStorage] (0ms)
+                                       │
+                                       ├─► [Cierre de Modales & Renderizado UI] (0ms)
+                                       ├─► [Apertura Modal Paridad / Feedback] (0ms)
+                                       │
+                                       ▼ (Segundo Plano / Non-blocking)
+                     [Cloud Firestore: writeBatch / deleteDoc]
+                     [Sincronización Asíncrona de Desarrolladores]
 ```
 
-### 7.3. Procedimiento del Reset Maestro: `Refrescar Caché DEV`
+1. **Mutación Instantánea en Estado Reactivo (0ms):**
+   - En `src/presentation/stores/sprintsStore.js`, las operaciones `createNewSprint`, `updateSprint`, `reorderSprints` y `deleteSprint` actualizan **primero e inmediatamente** el array reactivo `sprints.value` y el almacenamiento local `localStorage`.
+   - La vista (`ProductSprintsView.vue`) repinta las tarjetas y cierra los modales correspondientes en 0ms, sin esperar respuestas de red.
+
+2. **Apertura Inmediata del Modal de Paridad Verificada:**
+   - La comparación matemática entre la exportación corta (`Solo Columnas Visibles`) y extendida (`Todas las Columnas`) se computa en memoria local. Al detectarse un Sprint gemelo con $\Delta = 0$, el modal `SprintParityVerdictModal.vue` (`PARIDAD VERIFICADA`) se abre al instante sin esperar el guardado remoto en Firestore.
+
+3. **Persistencia Asíncrona en Segundo Plano (Non-Blocking Sync):**
+   - Las escrituras en Firestore (`setDoc`, `updateDoc`) y la sincronización de colaboradores desde el CSV (`usersStore.syncDevelopersFromCsv`) se despachan como promesas desacopladas en segundo plano (`Promise.resolve().then(...)` o `Promise.allSettled(...)`), liberando por completo el hilo principal de JavaScript.
+
+4. **Borrado Instantáneo en Lote (`writeBatch`) y Protección Anti-Rebote:**
+   - **Cierre y Eliminación a 0ms:** En `ProductSprintsView.vue` (`handleAdminDeleteSprint`), el modal de confirmación con PIN maestro se cierra en 0ms y la tarjeta del Sprint desaparece inmediatamente de pantalla.
+   - **Lotes Atómicos:** `FirestorePortfolioRepository.js` implementa `deleteSprintsBatch` utilizando `writeBatch` en bloques de hasta 450 documentos (respetando holgadamente el límite de 500 operaciones de Firestore).
+   - **Inmunidad contra Rebotes en Tiempo Real:** `sprintsStore.js` gestiona el registro reactivo `pendingDeletedSprintIds = new Set()`. Si un evento `onSnapshot` de Firestore llega antes de que el borrado remoto se asiente en el servidor, los identificadores en proceso de eliminación son filtrados automáticamente, impidiendo que el Sprint reaparezca fugazmente en pantalla (cero parpadeo o flickering).
+
+---
+
+## 9. Operación Local, Panel PowerShell y Despliegue en Firebase
+
+### 9.1. Parámetros del Entorno Oficial Activo
+
+* **Proyecto Firebase:** `metricasv3-d6c3a`
+* **Hosting URL:** [`https://metricasv3-d6c3a.web.app`](https://metricasv3-d6c3a.web.app)
+* **Rama Git Activa:** `desarrollo`
+* **Node.js:** Versión `>= 18.0.0` (recomendado `>= 20.0.0`).
+* **NPM:** `>= 9.0.0`.
+
+### 9.2. Panel Interactivo de Control en PowerShell (Opciones 1 a 6)
+
+Para estandarizar el ciclo de desarrollo, pruebas y despliegue dentro del equipo de ingeniería, se utiliza el menú de operaciones en PowerShell:
+
+```text
+====================================================================
+           EPIC METRICAS - PANEL DE CONTROL Y DESPLIEGUE
+         Proyecto: metricasv3-d6c3a | Rama: desarrollo
+====================================================================
+ [1] Iniciar Servidor de Desarrollo Local (Vite HMR - http://localhost:5173)
+ [2] Compilar Proyecto para Producción (Vite Build)
+ [3] Previsualizar Compilación Local (Vite Preview)
+ [4] Desplegar a Firebase Hosting (metricasv3-d6c3a.web.app)
+ [5] Mantenimiento y Purga de Caché / Firestore
+ [6] Sincronizar Rama de Desarrollo con Git (git pull origin desarrollo)
+====================================================================
+```
+
+* **[Opción 1] Iniciar Servidor de Desarrollo Local:**
+  ```bash
+  npm run dev
+  # Levanta el entorno con recarga rápida en http://localhost:5173
+  ```
+* **[Opción 2] Compilar Proyecto (Build):**
+  ```bash
+  npm run build
+  # Genera el bundle optimizado y auditado en la carpeta /dist
+  ```
+* **[Opción 3] Previsualizar Compilación Local:**
+  ```bash
+  npm run preview
+  # Simula el servidor de producción sobre los archivos empaquetados en /dist
+  ```
+* **[Opción 4] Desplegar a Firebase Hosting (`metricasv3-d6c3a`):**
+  ```bash
+  npm run deploy:prod
+  # Compila para producción y despliega directamente a https://metricasv3-d6c3a.web.app
+  ```
+* **[Opción 5] Mantenimiento y Purga de Caché / Firestore:**
+  ```bash
+  npm run firestore:cleanup
+  # Ejecuta scripts/firestoreCleanup.mjs en modo auditoría (o con --execute para purga)
+  ```
+* **[Opción 6] Sincronizar Rama de Desarrollo:**
+  ```bash
+  git pull origin desarrollo
+  # Actualiza el árbol local asegurando paridad con los últimos commits del equipo
+  ```
+
+### 9.3. Procedimiento del Reset Maestro: `Refrescar Caché DEV`
 
 Para sanitizar el entorno de desarrollo y eliminar cualquier inconsistencia de datos generada durante pruebas de ingesta:
 
 1. Abrir la barra lateral izquierda (**Sidebar**) o acceder al **Panel de Usuarios**.
 2. Hacer clic en el botón con ícono de refresco: **`Refrescar Caché DEV`**.
-3. Confirmar en el modal de advertencia.
+3. Confirmar en el modal de advertencia con PIN maestro (`123456`).
 4. El sistema ejecuta:
-   - Cancelación de todos los `onSnapshot` activos de Firestore.
-   - Eliminación de documentos en las colecciones `sprints` y `users`.
+   - Cancelación de todos los listeners `onSnapshot` activos en Firestore.
+   - Purgado atómico en lote (`writeBatch`) de las colecciones `sprints` y `users`.
    - Limpieza completa de `localStorage` (`epic_v1_*`), `sessionStorage` e `IndexedDB`.
-   - Re-inicialización de los 5 Portafolios normativos (`Backend Core`, `Blockchain`, `App Mobile`, `App Web`, `Dinacode`).
-   - Registro de la marca anti-reinyección `flushed_at`.
-   - Recarga automática limpia de la aplicación.
-
-### 7.4. Despliegue en Firebase
-
-```bash
-# Iniciar sesión en Firebase (si aplica)
-firebase login
-
-# Desplegar Hosting y Cloud Functions
-firebase deploy --only hosting,functions
-```
+   - **Re-siembra automática inmediata** de los 5 Portafolios semilla inmortales (`Backend Core`, `Blockchain`, `App Mobile`, `App Web`, `Dinacode`).
+   - Registro de la marca anti-reinyección temporal `flushed_at`.
+   - Recarga limpia y transparente de la aplicación.
 
 ---
 
-## 8. Convenciones de Desarrollo y Buenas Prácticas
+## 10. Convenciones de Desarrollo y Buenas Prácticas
 
 - **Cero Morados:** La paleta ejecutiva de la aplicación prohíbe terminantemente tonalidades moradas o violetas (`indigo`, `violet`, `purple`) en componentes de métricas o fondos, reservando los acentos exclusivamente para verde lima (`#BEF264`) y cian (`#22D3EE`).
 - **Inmutabilidad del Dominio:** Los archivos en `src/domain/` jamás deben importar módulos de `src/presentation/` o `src/infrastructure/`.
 - **Protección contra Deep-Proxy:** Los arrays grandes de tareas de Sprints deben mantenerse en referencias `shallowRef()` dentro de Pinia para evitar que Vue intente hacer reactiva cada propiedad de miles de filas CSV.
 - **Sincronización Segura de Audio:** Todo módulo con síntesis de voz (`SpeechSynthesis`) debe implementar cancelación preventiva de cola antes de emitir nuevos mensajes para mitigar el recolector de basura de Chrome que silencia utterances no referenciados globalmente.
+- **Optimistic First:** Toda mutación en stores de Sprints y usuarios debe impactar el estado local de Pinia a 0ms antes de disparar persistencia en red hacia Cloud Firestore.
