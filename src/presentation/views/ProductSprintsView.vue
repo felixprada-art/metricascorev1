@@ -51,6 +51,7 @@ import MainLayout from '../layouts/MainLayout.vue'
 import NeonTransitionSpinner from '../components/NeonTransitionSpinner.vue'
 import SprintModal from '../components/SprintModal.vue'
 import MultiSprintComparisonModal from '../components/MultiSprintComparisonModal.vue'
+import EpicCopilotAgent from '../components/EpicCopilotAgent.vue'
 import SprintParityLabModal from '../components/SprintParityLabModal.vue'
 import SprintParityVerdictModal from '../components/SprintParityVerdictModal.vue'
 import AreaAlertModal from '../components/AreaAlertModal.vue'
@@ -163,14 +164,22 @@ const filteredSprints = computed(() => {
     list = list.filter((s) => s.status === activeTab.value)
   }
 
-  // Filtro por buscador
+  // Filtro por buscador: filtra directamente por nombre/número o fechas del Sprint (sin meta/goal)
   const q = sprintSearchQuery.value.trim().toLowerCase()
   if (q) {
     list = list.filter((s) => {
       const name = String(s.name || '').toLowerCase()
-      const desc = String(s.description || s.goal || '').toLowerCase()
       const id = String(s.id || '').toLowerCase()
-      return name.includes(q) || desc.includes(q) || id.includes(q)
+      const number = String(s.number ?? s.sprintNumber ?? '').toLowerCase()
+      const startDate = String(s.startDate || '').toLowerCase()
+      const endDate = String(s.endDate || '').toLowerCase()
+      return (
+        name.includes(q) ||
+        id.includes(q) ||
+        number.includes(q) ||
+        startDate.includes(q) ||
+        endDate.includes(q)
+      )
     })
   }
 
@@ -1165,7 +1174,7 @@ const breadcrumbItems = computed(() => [
                 <input
                   v-model="sprintSearchQuery"
                   type="text"
-                  placeholder="Buscar por nombre, meta..."
+                  placeholder="Buscar por Sprint..."
                   class="w-full rounded-xl border border-white/[0.07] bg-[#070A0F] py-2 pr-3 pl-8 text-xs text-white placeholder-slate-500 transition focus:border-[#22D3EE] focus:shadow-[0_0_15px_rgba(34,211,238,0.35)] focus:outline-none"
                 />
               </div>
@@ -1267,15 +1276,6 @@ const breadcrumbItems = computed(() => [
             </div>
 
             <div class="flex items-center gap-2 shrink-0">
-              <button
-                v-if="selectedSprintIdsForComparison.length >= 2"
-                type="button"
-                class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg bg-[#BEF264] px-3.5 py-1.5 text-xs font-extrabold text-[#070A0F] hover:bg-[#22D3EE] transition"
-                @click="handleOpenMultiSprintComparisonModal(false)"
-              >
-                <BarChart3 class="h-3.5 w-3.5" />
-                <span>Abrir Comparativa Multi-Sprint</span>
-              </button>
               <button
                 type="button"
                 class="cursor-pointer rounded-lg border border-white/15 bg-[#0B0F17] px-3 py-1.5 text-xs font-semibold text-slate-300 hover:text-white transition"

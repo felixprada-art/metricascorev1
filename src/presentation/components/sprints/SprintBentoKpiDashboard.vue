@@ -5422,14 +5422,14 @@ const bentoCustomMetricCards = computed(() =>
     <!-- ==================================================================== -->
     <div
       ref="fabSpeedDialRef"
-      class="fixed bottom-[24px] right-[28px] z-50 w-[96px] h-[96px]"
+      class="fixed bottom-[20px] right-[16px] z-50 w-[104px] h-[104px]"
       @click.stop
     >
       <!-- Menú desplegable hacia arriba (permanece abierto al alternar hasta clic fuera) -->
       <div
         role="menu"
         aria-label="Controles de gráfica y vistas del tablero"
-        class="epic-fab-menu absolute bottom-[104px] right-[28px] flex flex-col items-center gap-2"
+        class="epic-fab-menu absolute bottom-[110px] right-[32px] flex flex-col items-center gap-2"
         :class="
           isFabSpeedDialOpen
             ? 'opacity-100 translate-y-0 pointer-events-auto'
@@ -5628,12 +5628,12 @@ const bentoCustomMetricCards = computed(() =>
         </button>
       </div>
 
-      <!-- Botón Principal: Mascota 3D Epic (96x96) + Cuadro de diálogo tooltip al hover -->
-      <div class="group/mascot relative w-[96px] h-[96px]">
+      <!-- Botón Principal: Mascota 3D Epic (104x104) + Cuadro de diálogo tooltip al hover -->
+      <div class="group/mascot relative w-[104px] h-[104px]">
         <div
           v-show="!isFabSpeedDialOpen"
           role="tooltip"
-          class="pointer-events-none absolute right-[108px] top-1/2 -translate-y-1/2 w-[244px] rounded-xl bg-[#0B0F19]/95 border border-cyan-400/40 px-3.5 py-2.5 text-left shadow-2xl opacity-0 translate-x-1 group-hover/mascot:opacity-100 group-hover/mascot:translate-x-0 transition-all duration-200"
+          class="pointer-events-none absolute right-[114px] top-1/2 -translate-y-1/2 w-[244px] rounded-xl bg-[#0B0F19]/95 border border-cyan-400/40 px-3.5 py-2.5 text-left shadow-2xl opacity-0 translate-x-1 group-hover/mascot:opacity-100 group-hover/mascot:translate-x-0 transition-all duration-200"
         >
           <span
             class="absolute -right-[6px] top-1/2 -translate-y-1/2 w-3 h-3 rotate-45 bg-[#0B0F19] border-t border-r border-cyan-400/40"
@@ -5650,7 +5650,7 @@ const bentoCustomMetricCards = computed(() =>
         <div
           v-show="isFabSpeedDialOpen"
           role="tooltip"
-          class="pointer-events-none absolute right-[108px] top-1/2 -translate-y-1/2 w-[244px] rounded-xl bg-[#0B0F19]/95 border border-lime-400/40 px-3.5 py-2.5 text-left shadow-2xl opacity-0 translate-x-1 group-hover/mascot:opacity-100 group-hover/mascot:translate-x-0 transition-all duration-200"
+          class="pointer-events-none absolute right-[114px] top-1/2 -translate-y-1/2 w-[244px] rounded-xl bg-[#0B0F19]/95 border border-lime-400/40 px-3.5 py-2.5 text-left shadow-2xl opacity-0 translate-x-1 group-hover/mascot:opacity-100 group-hover/mascot:translate-x-0 transition-all duration-200"
         >
           <span
             class="absolute -right-[6px] top-1/2 -translate-y-1/2 w-3 h-3 rotate-45 bg-[#0B0F19] border-t border-r border-lime-400/40"
@@ -5666,7 +5666,7 @@ const bentoCustomMetricCards = computed(() =>
 
         <button
           type="button"
-          class="epic-mascot-fab-btn w-[96px] h-[96px] flex items-center justify-center cursor-pointer select-none bg-transparent border-0 p-0 focus:outline-none"
+          class="epic-mascot-fab-btn w-[104px] h-[104px] flex items-center justify-center cursor-pointer select-none bg-transparent border-0 p-0 focus:outline-none"
           :aria-expanded="isFabSpeedDialOpen ? 'true' : 'false'"
           aria-haspopup="menu"
           aria-label="Abrir controles de gráficas y vistas del tablero"

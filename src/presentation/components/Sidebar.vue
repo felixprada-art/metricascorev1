@@ -310,7 +310,7 @@ async function handleSidebarMasterFlush() {
             ? isSidebarCollapsed
               ? 'bg-[#22D3EE]/12 border-l-2 border-[#22D3EE] md:border-l-0 text-white shadow-[0_0_16px_rgba(34,211,238,0.2)] md:border md:border-[#22D3EE]/30 md:before:absolute md:before:left-0 md:before:top-2.5 md:before:bottom-2.5 md:before:w-[2.5px] md:before:rounded-r-full md:before:bg-[#22D3EE] md:before:shadow-[0_0_8px_#22D3EE]'
               : 'bg-[#22D3EE]/12 border-l-2 border-[#22D3EE] border-t-0 border-r-0 border-b-0 text-white shadow-[0_0_16px_rgba(34,211,238,0.2)]'
-            : 'border-transparent text-slate-400 hover:bg-white/5 hover:text-white'
+            : 'border border-transparent text-slate-400 hover:bg-[#22D3EE]/10 hover:border-[#22D3EE]/45 hover:text-white hover:shadow-[0_0_18px_rgba(34,211,238,0.35)]'
         ]"
         @click="handleNavClick(item)"
       >
@@ -320,14 +320,14 @@ async function handleSidebarMasterFlush() {
           :class="[
             activeMenu === item.id
               ? 'text-[#22D3EE] drop-shadow-[0_0_8px_rgba(34,211,238,0.6)]'
-              : 'text-slate-400 group-hover:text-white group-hover:scale-105'
+              : 'text-slate-400 group-hover:text-[#22D3EE] group-hover:scale-105 group-hover:drop-shadow-[0_0_8px_rgba(34,211,238,0.6)]'
           ]"
         />
 
         <span
           class="flex-1 truncate text-left whitespace-nowrap transition-colors duration-200"
           :class="[
-            activeMenu === item.id ? 'text-white font-bold' : 'text-slate-400 group-hover:text-white',
+            activeMenu === item.id ? 'text-white font-bold' : 'text-slate-400 group-hover:text-white group-hover:drop-shadow-[0_0_6px_rgba(34,211,238,0.3)]',
             isSidebarCollapsed ? 'block md:hidden' : 'block'
           ]"
         >
@@ -350,7 +350,7 @@ async function handleSidebarMasterFlush() {
         type="button"
         :disabled="isFlushingDevCache"
         :title="isSidebarCollapsed ? 'Refrescar Caché DEV (Reset a 0 Sprints)' : 'Purga al 100% Sprints, CSVs comprimidos, cachés LRU y recetas dejando los 5 proyectos en 0 Sprints (conserva Portafolio, Áreas/Usuarios y sesión activa)'"
-        class="group relative flex cursor-pointer items-center text-xs font-semibold transition-all duration-200 ease-out sm:text-[13px] border border-[#BEF264]/35 bg-[#BEF264]/10 text-[#BEF264] hover:bg-[#BEF264]/20 hover:border-[#BEF264]/60 hover:text-white shadow-[0_0_15px_rgba(190,242,100,0.14)] active:scale-95 disabled:opacity-50 disabled:cursor-wait"
+        class="group relative flex cursor-pointer items-center text-xs font-semibold transition-all duration-200 ease-out sm:text-[13px] border border-[#BEF264]/35 bg-[#BEF264]/10 text-[#BEF264] hover:bg-[#BEF264]/20 hover:border-[#BEF264]/70 hover:text-white shadow-[0_0_15px_rgba(190,242,100,0.14)] hover:shadow-[0_0_22px_rgba(190,242,100,0.45)] active:scale-95 disabled:opacity-50 disabled:cursor-wait"
         :class="[
           isSidebarCollapsed
             ? 'w-full justify-start gap-3 px-3.5 py-2.5 rounded-xl md:mx-auto md:h-11 md:w-11 md:justify-center md:items-center md:px-0 md:gap-0'
@@ -393,7 +393,7 @@ async function handleSidebarMasterFlush() {
             ? isSidebarCollapsed
               ? 'bg-[#22D3EE]/12 border-l-2 border-[#22D3EE] md:border-l-0 text-white shadow-[0_0_16px_rgba(34,211,238,0.2)] md:border md:border-[#22D3EE]/30'
               : 'bg-[#22D3EE]/12 border-l-2 border-[#22D3EE] text-white shadow-[0_0_16px_rgba(34,211,238,0.2)]'
-            : 'border-transparent text-slate-400 hover:bg-white/5 hover:text-white'
+            : 'border border-transparent text-slate-400 hover:bg-[#22D3EE]/10 hover:border-[#22D3EE]/45 hover:text-white hover:shadow-[0_0_18px_rgba(34,211,238,0.35)]'
         ]"
         @click="handleRegisteredUsersClick"
       >
@@ -404,7 +404,7 @@ async function handleSidebarMasterFlush() {
               ? 'text-[#22D3EE] drop-shadow-[0_0_8px_rgba(34,211,238,0.6)]'
               : isRegistryPinUnlocked
                 ? 'text-[#BEF264]'
-                : 'text-slate-400 group-hover:text-[#22D3EE]'
+                : 'text-slate-400 group-hover:text-[#22D3EE] group-hover:scale-105 group-hover:drop-shadow-[0_0_8px_rgba(34,211,238,0.6)]'
           "
         />
 
@@ -413,7 +413,7 @@ async function handleSidebarMasterFlush() {
           :class="[
             activeMenu === 'registered-users'
               ? 'text-white font-bold'
-              : 'text-slate-400 group-hover:text-white',
+              : 'text-slate-400 group-hover:text-white group-hover:drop-shadow-[0_0_6px_rgba(34,211,238,0.3)]',
             isSidebarCollapsed ? 'block md:hidden' : 'block'
           ]"
         >

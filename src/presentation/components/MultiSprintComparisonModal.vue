@@ -56,6 +56,7 @@ import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
 import { buildEChartOption, withAlpha } from '../charts/echartsKit.js'
 import { CHART_THEME_LIST, DEFAULT_THEME_KEY } from '../charts/chartThemes.js'
 import EpicEChart from './EpicEChart.vue'
+import EpicCopilotAgent from './EpicCopilotAgent.vue'
 
 const props = defineProps({
   open: {
@@ -111,7 +112,7 @@ const activeTheme = computed(() => CORPORATE_COMPARISON_THEME)
 // ============================================================================
 // 2. ESTADO DE GRÁFICAS INTERACTIVAS (`Barras | Área | Torta`) Y FILTROS DE SERIES
 // ============================================================================
-const activeChartType = ref('bars') // 'bars' | 'area' | 'doughnut'
+const activeChartType = ref('doughnut') // Predeterminado siempre en 'doughnut' (Torta)
 const activeDoughnutVariant = ref('status') // 'status' | 'agileWorkType'
 
 const hiddenBarDatasetIndexes = ref([])
@@ -131,6 +132,7 @@ const advisorAnalysisResult = ref(null)
 const advisorError = ref('')
 const isAdvisorPanelExpanded = ref(false)
 const recentlyPinnedIds = ref([])
+const copilotAgentRef = ref(null)
 
 const isCurrentSquadWeb = computed(() =>
   isAppWebSquad({
@@ -141,6 +143,11 @@ const isCurrentSquadWeb = computed(() =>
 )
 
 async function handleAnalyzeSelectedSprints(customPrompt = '') {
+  // Conecta el clic para abrir la ventana del narrador del copiloto
+  if (copilotAgentRef.value?.openNarrator) {
+    copilotAgentRef.value.openNarrator()
+  }
+
   if (isAnalyzingWithAdvisor.value) return
   isAnalyzingWithAdvisor.value = true
   advisorError.value = ''
@@ -196,8 +203,10 @@ watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
+      activeChartType.value = 'doughnut'
       advisorError.value = ''
     } else {
+      activeChartType.value = 'doughnut'
       isAdvisorPanelExpanded.value = false
       advisorAnalysisResult.value = null
       recentlyPinnedIds.value = []
@@ -653,7 +662,7 @@ const comparisonChartOption = computed(() => {
               </div>
 
               <h2 class="text-lg sm:text-xl font-extrabold tracking-tight text-white">
-                Evolución Ejecutiva Lado a Lado: 7 KPIs Core + Métricas Fijadas
+                Evolución Ejecutiva Lado a Lado: 7 KPIs Core
               </h2>
 
               <!-- Secuencia cronológica de los Sprints comparados -->
@@ -672,25 +681,34 @@ const comparisonChartOption = computed(() => {
               </div>
             </div>
 
-            <!-- Controles Superiores: Botón 'Analizar Sprints Seleccionados' + Cerrar -->
+            <!-- Controles Superiores: Copiloto + Recalcular + Cerrar -->
             <div class="flex items-center gap-2.5 flex-wrap justify-end shrink-0">
+              <!-- Copiloto Agile Avatar Compacto -->
+              <EpicCopilotAgent
+                ref="copilotAgentRef"
+                :portfolio-name="portfolioName"
+                :sprints-count="sprintsMeta.length"
+                :total-deliverables="summary?.totalDeliverables || 204"
+              />
 
-              <!-- BOTÓN OBLIGATORIO SUPERIOR: 'Analizar Sprints Seleccionados' (Fase 1 Motor Local) -->
+              <!-- Botón Recalcular (reubicado desde el footer) -->
               <button
                 type="button"
-                :disabled="isAnalyzingWithAdvisor || isLoading || !summary?.isValidComparison"
-                class="cursor-pointer inline-flex items-center justify-center gap-2 rounded-xl border border-transparent bg-[#BEF264] px-4 py-2.5 text-xs font-extrabold text-[#0B0F17] shadow-[0_0_20px_rgba(190,242,100,0.35)] transition-all duration-200 hover:bg-[#22D3EE] hover:shadow-[0_0_24px_rgba(34,211,238,0.6)] active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
-                @click="handleAnalyzeSelectedSprints()"
+                :disabled="isLoading"
+                class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#0B0F17] px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:border-[#22D3EE] hover:text-[#22D3EE] transition disabled:opacity-40"
+                @click="emit('refresh-comparison')"
               >
-                <Loader2 v-if="isAnalyzingWithAdvisor" class="h-4 w-4 animate-spin text-[#0B0F17]" />
-                <Sparkles v-else class="h-4 w-4 stroke-[2.4] text-[#0B0F17]" />
-                <span>
-                  {{
-                    isAnalyzingWithAdvisor
-                      ? 'Analizando Sprints...'
-                      : 'Analizar Sprints Seleccionados'
-                  }}
-                </span>
+                <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': isLoading }" />
+                <span>Recalcular</span>
+              </button>
+
+              <!-- Botón Cerrar Comparativa (reubicado desde el footer) -->
+              <button
+                type="button"
+                class="cursor-pointer rounded-xl bg-[#BEF264] px-4 py-2.5 text-xs font-extrabold text-[#0B0F17] hover:bg-[#22D3EE] transition shadow-[0_0_15px_rgba(190,242,100,0.25)]"
+                @click="emit('close')"
+              >
+                Cerrar Comparativa
               </button>
 
               <button
@@ -1213,111 +1231,6 @@ const comparisonChartOption = computed(() => {
                 </article>
               </div>
             </section>
-
-            <!-- ============================================================== -->
-            <!-- 5. MÉTRICAS PERSONALIZADAS FIJADAS GLOBALMENTE (`isPinnedGlobal`)-->
-            <!-- ============================================================== -->
-            <section class="rounded-2xl border border-white/10 bg-[#111827] p-5 space-y-4">
-              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3">
-                <div class="flex items-center gap-2.5">
-                  <Pin class="h-4 w-4 text-[#22D3EE]" />
-                  <div>
-                    <h3 class="text-sm sm:text-base font-extrabold text-white">
-                      Métricas Fijadas Globales ({{ pinnedMetricsRows.length }})
-                    </h3>
-                    <p class="text-xs text-slate-400">
-                      Cruces dinámicos anclados globalmente evaluados sobre cada uno de los Sprints comparados.
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  v-if="!isAdvisorPanelExpanded"
-                  type="button"
-                  class="cursor-pointer self-start sm:self-auto inline-flex items-center gap-1.5 rounded-xl border border-[#22D3EE]/40 bg-[#22D3EE]/10 px-3 py-1.5 text-xs font-mono font-bold text-[#22D3EE] hover:bg-[#22D3EE] hover:text-[#0B0F17] transition"
-                  @click="handleAnalyzeSelectedSprints()"
-                >
-                  <Sparkles class="h-3.5 w-3.5" />
-                  <span>Sugerir métricas para fijar</span>
-                </button>
-              </div>
-
-              <div v-if="pinnedMetricsRows.length > 0" class="space-y-3">
-                <article
-                  v-for="pinned in pinnedMetricsRows"
-                  :key="pinned.recipeId"
-                  class="rounded-xl border border-[#22D3EE]/25 bg-[#0B0F17] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                >
-                  <div class="lg:w-[280px] shrink-0 space-y-1">
-                    <div class="flex items-center gap-2">
-                      <span class="rounded-md border border-[#22D3EE]/40 bg-[#22D3EE]/12 px-2 py-0.5 text-[10px] font-mono font-bold text-[#22D3EE]">
-                        FIJADA
-                      </span>
-                      <h4 class="text-xs sm:text-sm font-bold text-white truncate" :title="pinned.name">
-                        {{ pinned.name }}
-                      </h4>
-                    </div>
-                    <p class="text-[11px] font-mono text-slate-400">
-                      Dimensión: {{ pinned.dimensionField }} · {{ pinned.aggregationType }}
-                    </p>
-                  </div>
-
-                  <div class="flex-1 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5">
-                    <div
-                      v-for="(pVal, idx) in pinned.valuesBySprint"
-                      :key="`${pinned.recipeId}-${pVal.sprintId}`"
-                      class="rounded-lg border border-white/10 bg-[#111827]/90 px-3 py-2"
-                    >
-                      <span class="block text-[10px] font-mono text-slate-400 truncate">
-                        #{{ idx + 1 }} · {{ pVal.sprintName }}
-                      </span>
-                      <strong class="font-mono text-base font-extrabold text-white">
-                        {{ formatScalarValue(pVal.value, pinned.unitType) }}
-                      </strong>
-                    </div>
-                  </div>
-
-                  <div class="flex items-center justify-between lg:justify-end gap-3 lg:w-[240px] shrink-0 border-t lg:border-t-0 border-white/10 pt-2.5 lg:pt-0">
-                    <div class="text-left lg:text-right">
-                      <span class="block text-[10px] font-mono uppercase text-slate-400">
-                        Promedio
-                      </span>
-                      <strong class="font-mono text-sm font-extrabold text-slate-100">
-                        {{ formatScalarValue(pinned.averageValue, pinned.unitType) }}
-                      </strong>
-                    </div>
-
-                    <span
-                      class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-xs font-extrabold"
-                      :class="formatVariationBadge(pinned.netVariation).classes"
-                    >
-                      {{ formatVariationBadge(pinned.netVariation).text }}
-                    </span>
-
-                    <button
-                      type="button"
-                      class="cursor-pointer rounded-lg border border-white/10 bg-white/[0.04] p-1.5 text-slate-400 hover:border-rose-500/50 hover:text-rose-300 transition"
-                      title="Desanclar métrica global"
-                      @click="handleUnpinGlobalMetric(pinned.recipeId)"
-                    >
-                      <PinOff class="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </article>
-              </div>
-
-              <div
-                v-else
-                class="rounded-xl border border-dashed border-white/15 bg-[#0B0F17] p-5 text-center space-y-1.5"
-              >
-                <p class="text-xs font-semibold text-slate-200">
-                  Aún no hay métricas personalizadas fijadas globalmente en el portafolio.
-                </p>
-                <p class="text-[11px] text-slate-400">
-                  Pulsa <strong class="text-[#BEF264]">«Analizar Sprints Seleccionados»</strong> arriba para fijar en 1 clic cruces recomendados por el motor local, o ancla cualquier receta desde el Constructor Dinámico.
-                </p>
-              </div>
-            </section>
           </template>
 
           <!-- Salvaguarda si hay menos de 2 Sprints válidos -->
@@ -1334,35 +1247,6 @@ const comparisonChartOption = computed(() => {
             </p>
           </div>
         </div>
-
-        <!-- ================================================================ -->
-        <!-- PIE DE MODAL                                                     -->
-        <!-- ================================================================ -->
-        <footer class="shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-white/10 bg-[#111827] px-5 py-3.5 text-xs">
-          <div class="flex items-center gap-2 text-slate-400 font-mono">
-            <span>Vista Ejecutiva Multi-Sprint · Solo métricas agregadas y gráficas (sin listados de tareas ClickUp)</span>
-          </div>
-
-          <div class="flex items-center justify-end gap-2.5">
-            <button
-              type="button"
-              :disabled="isLoading"
-              class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#0B0F17] px-3.5 py-2 text-xs font-semibold text-slate-200 hover:border-[#22D3EE] hover:text-[#22D3EE] transition disabled:opacity-40"
-              @click="emit('refresh-comparison')"
-            >
-              <RefreshCw class="h-3.5 w-3.5" />
-              <span>Recalcular</span>
-            </button>
-
-            <button
-              type="button"
-              class="cursor-pointer rounded-xl bg-[#BEF264] px-5 py-2 text-xs font-extrabold text-[#0B0F17] hover:bg-[#22D3EE] transition"
-              @click="emit('close')"
-            >
-              Cerrar Comparativa
-            </button>
-          </div>
-        </footer>
       </div>
     </div>
   </Teleport>

@@ -1,6 +1,6 @@
 # EPIC Gestión de Métricas y Analítica Ágil — Clean Architecture v1.0.0
 
-Plataforma corporativa de alta fidelidad para la auditoría, trazabilidad y analítica de rendimiento de Sprints de ingeniería a partir de exportaciones CSV de ClickUp. Diseñada bajo los principios rigurosos de **Clean Architecture** con **Vue.js 3**, **Vite**, **Pinia (`shallowRef` + `LRUCache(50)`)**, **Web Workers (`Comlink`)**, **Compresión LZW (~88%)**, **Apache ECharts / ApexCharts**, **Firebase Authentication (`@epicapp.io`)** y persistencia reactiva en **Google Cloud Firestore**.
+Plataforma corporativa de alta fidelidad para la auditoría, trazabilidad y analítica de rendimiento de Sprints de ingeniería a partir de exportaciones CSV de ClickUp. Diseñada bajo los principios rigurosos de **Clean Architecture** con **Vue.js 3**, **Vite**, **Pinia (`shallowRef` + `LRUCache(50)`)**, **Web Workers (`Comlink`)**, **Compresión LZW (~88%)**, **Apache ECharts / ApexCharts**, **Firebase Authentication (`@epicapp.io`)**, **Google Cloud Firestore**, y **Copiloto Agile EPIC** con narración hablada multimodal sincronizada (`Web Speech Synthesis` + `Stitch Neon Waves`).
 
 ---
 
@@ -86,13 +86,15 @@ Para facilitar la navegación visual inmediata en VS Code / Cursor, las carpetas
 ```mermaid
 flowchart TB
     subgraph PRESENTATION["PRESENTATION (Capa Verde: UI / Visualización)"]
-        PV1["ProductSprintsView.vue<br/>(Subida en Lote / Lista)"]
+        PV1["ProductSprintsView.vue<br/>(Subida en Lote / Comparador)"]
         PV2["SprintMetricsView.vue<br/>(Bento Grid / Métricas Dinámicas)"]
         PV3["UsersView.vue<br/>(Panel de Usuarios / Células)"]
         PC1["SprintModal.vue<br/>(Validador Pre-Ingesta + Alerta Squad)"]
         PC2["SprintParityVerdictModal.vue<br/>(Veredicto Inmediato Δ = 0)"]
-        PC3["SprintDeveloperCardsSection.vue<br/>(Fichas Dev + Apoyo Cruzado)"]
-        PC4["DynamicCrossMetricBuilder.vue<br/>(Constructor Multidimensional)"]
+        PC3["EpicCopilotAgent.vue<br/>(Copiloto Agile EPIC: Voz & Stitch Waves)"]
+        PC4["MultiSprintComparisonModal.vue<br/>(Comparativa Multi-Sprint Paralela)"]
+        PC5["SprintDeveloperCardsSection.vue<br/>(Fichas Dev + Apoyo Cruzado)"]
+        PC6["DynamicCrossMetricBuilder.vue<br/>(Constructor Multidimensional)"]
         PST["presentation/stores/<br/>(sprintsStore, usersStore, portfolioStore)"]
     end
 
@@ -183,7 +185,8 @@ sequenceDiagram
     par Sincronización de Usuarios
         SStore->>UStore: syncUsersFromSprintCsv(tasks, squadId, sprintId)
         Note over UStore: Registra 100% personas distintas<br/>(dueños de Épicas, hijas, co-asignados, MR).<br/>Asigna iniciales neutras sin avatares.
-    and Cómputo Analítico Off-Thread
+    end
+    par Cómputo Analítico Off-Thread
         SStore->>Worker: calculateAllSprintMetrics(tasks, sprintMetadata)
         Note over Worker: Ejecuta Part1, Part2, Bento<br/>y Workload fuera del hilo UI
         Worker-->>SStore: Métricas calculadas consolidadas
@@ -201,9 +204,172 @@ sequenceDiagram
 
 ---
 
-## 4. Catálogo Detallado de Archivos Medulares
+## 4. Estructura de Directorios del Proyecto (Markdown Tree)
 
-### 4.1. Capa de Dominio (`src/domain/`)
+La estructura del código fuente refleja con precisión la segregación de responsabilidades de **Clean Architecture**, aislando reglas de dominio, casos de uso de aplicación, infraestructura externa y componentes de presentación:
+
+```text
+metricascorev1/
+├── .env.development                  # Variables de entorno para desarrollo local
+├── .env.example                      # Plantilla de variables de entorno requeridas
+├── .env.production                   # Variables de entorno para despliegue productivo
+├── .firebaserc                       # Configuración del proyecto en Firebase CLI
+├── firebase.json                     # Reglas de enrutamiento SPA y hosting de Firebase
+├── firestore.rules                   # Reglas de seguridad y control de acceso en Firestore
+├── index.html                        # Punto de entrada HTML5 y viewport de la app
+├── package.json                      # Manifiesto de dependencias npm y scripts de build
+├── vite.config.js                    # Configuración de compilación Vite (Vue, alias, proxy)
+│
+├── functions/                        # Cloud Functions de Firebase (Backend Serverless)
+│   ├── index.js                      # Función deleteCorporateAuthUser (borrado seguro en Auth)
+│   └── package.json                  # Dependencias del entorno Node.js de Firebase Functions
+│
+├── public/                           # Recursos multimedia y estáticos públicos
+│   ├── idle.mp4                      # Video de la mascota en reposo (respiración continua)
+│   └── talking.mp4                   # Video de la mascota hablando en locución activa
+│
+├── src/                              # Código fuente principal de la aplicación
+│   ├── App.vue                       # Componente raíz y contenedor de enrutamiento
+│   ├── firebase.js                   # Configuración del SDK de Firebase
+│   ├── main.js                       # Montaje de Vue 3, Pinia, Vue Router y directivas globales
+│   ├── style.css                     # Directivas Tailwind CSS y utilidades globales
+│   │
+│   ├── assets/                       # Logotipos corporativos y assets gráficos
+│   │   ├── epic-logo.png             # Logotipo corporativo de EPIC
+│   │   └── epic-mascot-fab.png       # Mascota 3D con canal alfa transparente para el FAB
+│   │
+│   ├── constants/                    # Constantes visuales transversales
+│   │   └── accentConstants.js        # Paleta oficial de acentos neón cian/lima
+│   │
+│   ├── domain/                       # CAPA DE DOMINIO (Reglas puras, contratos y entidades)
+│   │   ├── auth/
+│   │   │   └── corporateAuthPolicy.js# Validación y restricción de dominio @epicapp.io
+│   │   ├── constants/
+│   │   │   └── sprintConstants.js    # Estados canónicos del ciclo de vida de Sprints
+│   │   ├── entities/
+│   │   │   ├── Metric.js             # Entidad de métrica analítica
+│   │   │   ├── Portfolio.js          # Entidad de Portafolio / Squad técnico
+│   │   │   ├── Sprint.js             # Entidad troncal de Sprint y metadatos
+│   │   │   └── User.js               # Entidad de Usuario / Colaborador
+│   │   ├── recipes/
+│   │   │   └── CustomMetricRecipe.js # Modelo de especificación para cruces dinámicos
+│   │   └── schema/
+│   │       ├── clickupSchemaConstants.js # Mapeo de cabeceras CSV (corta vs extendida)
+│   │       ├── clickupStatusVocabulary.js# OFFICIAL_STATUS_PROGRESS_SCALE y estados base
+│   │       ├── dateResolutionPolicy.js   # Regla temporal: Start Date y Fin DES en UTC
+│   │       ├── developerOrdering.js      # Criterios de ordenamiento y jerarquía de desarrolladores
+│   │       └── taskHierarchy.js          # Jerarquía de tareas (HU, Bug, Épica, Incongruencia)
+│   │
+│   ├── application/                  # CAPA DE APLICACIÓN (Casos de uso y motores analíticos)
+│   │   ├── dynamic-builder/
+│   │   │   ├── DynamicMetricPipeline.js  # Motor funcional O(N) para agregación multidimensional
+│   │   │   └── LocalMetricRecommendationEngine.js # Recomendaciones heurísticas de cruces
+│   │   ├── metrics/
+│   │   │   ├── bentoSprintAnalytics.js   # Generador de datos de los 9 KPIs Bento Grid
+│   │   │   ├── CoreAgileMetricsCalculatorPart1.js # Avance ponderado, listo, valor y tiempo real
+│   │   │   ├── CoreAgileMetricsCalculatorPart2.js # Merge Requests, candados de freno y cuellos
+│   │   │   ├── developerWorkload.js      # Carga individual de trabajo y apoyo cruzado
+│   │   │   └── MetricsEngineOrchestrator.js # Orquestador maestro de cálculo de métricas
+│   │   └── useCases/
+│   │       ├── getPortfolioDataUseCase.js   # Lectura y agregación de portafolios
+│   │       ├── managePortfolioUseCases.js   # Creación, mutación y gestión de squads
+│   │       └── metricUseCases.js            # Persistencia y recuperación de métricas
+│   │
+│   ├── infrastructure/               # CAPA DE INFRAESTRUCTURA (Adaptadores, persistencia y workers)
+│   │   ├── auth/
+│   │   │   └── FirebaseAuthAdapter.js       # Adaptador de sesión y login con Firebase Auth
+│   │   ├── compression/
+│   │   │   └── PayloadCompressionService.js # Compresión LZW (~88%) para payloads de sprints
+│   │   ├── csv/
+│   │   │   ├── csvAdapter.js                # Utilitarios de soporte CSV
+│   │   │   ├── CsvIngestionAdapter.js       # Parseo PapaParse tolerante y normalización
+│   │   │   ├── csvIngestionValidator.js     # Validador pre-ingesta y alerta de squad cruzado
+│   │   │   └── DynamicSchemaProfiler.js     # Perfilador dinámico de tipos y columnas
+│   │   ├── firebase/
+│   │   │   ├── config.js                    # Inicialización diferida (lazy) de Firestore y Auth
+│   │   │   ├── firestoreMaintenanceService.js # Auditoría y saneamiento de colecciones
+│   │   │   └── FirestorePortfolioRepository.js# Repositorio CRUD en Cloud Firestore
+│   │   ├── repositories/
+│   │   │   └── metricRepository.js          # Persistencia en IndexedDB / localStorage
+│   │   ├── storage/
+│   │   │   ├── cacheVersion.js              # Versionamiento y compatibilidad de esquema de caché
+│   │   │   └── clientSessionHygiene.js      # Sanitización y verificación de sesión
+│   │   └── workers/
+│   │       ├── MetricsEngine.worker.js      # Web Worker off-thread expuesto vía Comlink
+│   │       └── MetricsWorkerClient.js       # Envoltorio cliente para invocar el Web Worker
+│   │
+│   ├── state/                        # CAPA DE ESTADO (Pinia global y cachés LRU)
+│   │   ├── lruCacheHelper.js         # Estructura LRU Cache de tamaño fijo (50 slots)
+│   │   ├── useAuthStore.js           # Estado global de autenticación corporativa
+│   │   ├── useDynamicMetricsStore.js # Estado reactivo de métricas personalizadas
+│   │   └── useSchemaCatalogStore.js  # Catálogo reactivo de esquemas de columnas perfiladas
+│   │
+│   ├── presentation/                 # CAPA DE PRESENTACIÓN (UI, Vistas, Componentes y Stores)
+│   │   ├── charts/
+│   │   │   ├── chartThemes.js        # Configuración de temas oscuros para Apache ECharts
+│   │   │   └── echartsKit.js         # Registrador de módulos Tree-Shaken de Apache ECharts
+│   │   ├── composables/
+│   │   │   └── useActiveChartTheme.js# Composable reactivo de tema visual para gráficas
+│   │   ├── layouts/
+│   │   │   └── MainLayout.vue        # Layout estructural con Sidebar, Header y Contenido
+│   │   ├── router/
+│   │   │   └── index.js              # Rutas de la aplicación y guardianes de navegación
+│   │   ├── stores/
+│   │   │   ├── areasStore.js         # Store reactivo de áreas técnicas y células
+│   │   │   ├── metricsStore.js       # Store de métricas estándar de visualización
+│   │   │   ├── portfolioStore.js     # Store de selección y ciclo de vida de portafolios
+│   │   │   ├── sprintsStore.js       # Store reactivo maestro de Sprints (shallowRef)
+│   │   │   └── usersStore.js         # Store de colaboradores y sincronización desde CSV
+│   │   ├── utils/
+│   │   │   └── systemFlush.js        # Módulo maestro para refrescar caché DEV (purga total)
+│   │   ├── views/
+│   │   │   ├── CorporateAuthView.vue # Vista de inicio de sesión corporativo (@epicapp.io)
+│   │   │   ├── DashboardView.vue     # Vista general y catálogo de Portafolios / Squads
+│   │   │   ├── ProductSprintsView.vue# Vista de ciclo de Sprints, carga por lote y comparador
+│   │   │   ├── RegisteredUsersView.vue# Auditoría y administración de usuarios en Firebase
+│   │   │   ├── SprintMetricsView.vue # Vista analítica modular con Bento Grid y Drag & Drop
+│   │   │   └── UsersView.vue         # Panel de colaboradores y gestión de células
+│   │   └── components/
+│   │       ├── AppBreadcrumbBar.vue             # Barra superior de navegación por migas de pan
+│   │       ├── AreaAlertModal.vue               # Modal de alerta para operaciones en áreas
+│   │       ├── AreaModal.vue                    # Modal de creación y edición de áreas
+│   │       ├── AreaTeamModal.vue                # Modal de gestión de equipo por área
+│   │       ├── BaseProtectionConfirmModal.vue   # Modal de confirmación para acciones críticas
+│   │       ├── DynamicCrossMetricBuilder.vue    # Constructor visual multidimensional
+│   │       ├── EnvironmentSafetyBadge.vue       # Insignia de entorno activo (DEV/PROD)
+│   │       ├── EpicCopilotAgent.vue             # Copiloto Agile EPIC: Voz, ondas Stitch y chat
+│   │       ├── EpicEChart.vue                   # Wrapper reactivo para gráficos Apache ECharts
+│   │       ├── FirestoreMaintenanceModal.vue    # Modal de herramientas de mantenimiento
+│   │       ├── MetricAdvisorChatModal.vue       # Asistente virtual de recomendación analítica
+│   │       ├── MultiSprintComparisonModal.vue   # Comparativa Multi-Sprint paralela
+│   │       ├── NeonTransitionSpinner.vue        # Spinner de carga estilizado en cian y lima
+│   │       ├── PortfolioModal.vue               # Modal de creación y edición de portafolios
+│   │       ├── ProjectStatusConfirmModal.vue    # Confirmación de cambios de estado en proyectos
+│   │       ├── RegisteredUsersView.vue          # Vista modal de usuarios registrados
+│   │       ├── RestrictedActionModal.vue        # Modal de acción restringida por permisos
+│   │       ├── Sidebar.vue                      # Barra lateral con microinteracciones glow
+│   │       ├── SprintModal.vue                  # Modal de ingesta CSV y validación pre-vuelo
+│   │       ├── SprintParityLabModal.vue         # Laboratorio exhaustivo de paridad dual
+│   │       ├── SprintParityVerdictModal.vue     # Modal de veredicto rápido Δ = 0
+│   │       └── sprints/
+│   │           ├── CsvAuditMatrixView.vue             # Matriz de consistencia de columnas CSV
+│   │           ├── SprintBentoKpiDashboard.vue        # Dashboard Bento Grid con los 9 KPIs
+│   │           ├── SprintChartsDropdownSection.vue    # Selector de gráficos interactivos
+│   │           ├── SprintDeveloperCardsSection.vue    # Fichas individuales de desarrolladores
+│   │           ├── SprintDistributionsSection.vue     # Desglose de tipos de tarea y complejidad
+│   │           ├── SprintDynamicMetricsBuilderTab.vue # Pestaña para cruces dinámicos
+│   │           ├── SprintIngestionAuditSection.vue    # Diagnóstico de higiene del archivo
+│   │           └── SprintTraceabilityTableSection.vue # Tabla detallada de entregables
+│   │
+│   └── utils/
+│       └── sprintParityComparator.js # Comparador matemático de paridad dual y gemelos
+```
+
+---
+
+## 5. Catálogo Detallado de Archivos Medulares
+
+### 5.1. Capa de Dominio (`src/domain/`)
 
 #### [src/domain/schema/clickupStatusVocabulary.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/domain/schema/clickupStatusVocabulary.js)
 * **Qué hace:** Define la norma universal de interpretación de estados ClickUp en el sistema. Aloja la escala oficial `OFFICIAL_STATUS_PROGRESS_SCALE` (`PR Aprobado = 70%`, `Listo para QA = 90%`, `Aprobado / Closed = 100%`) y agrupa estados en categorías canónicas (`COMPLETED`, `IN_PROGRESS`, `BLOCKED`, `BACKLOG`).
@@ -227,7 +393,7 @@ sequenceDiagram
 
 ---
 
-### 4.2. Capa de Aplicación (`src/application/`)
+### 5.2. Capa de Aplicación (`src/application/`)
 
 #### [src/application/metrics/MetricsEngineOrchestrator.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/application/metrics/MetricsEngineOrchestrator.js)
 * **Qué hace:** Orquestador analítico maestro. Recibe las tareas normalizadas del Sprint y coordina secuencialmente la ejecución de `CoreAgileMetricsCalculatorPart1`, `Part2`, `bentoSprintAnalytics` y `developerWorkload`, entregando el objeto final de métricas consolidadas.
@@ -245,7 +411,7 @@ sequenceDiagram
 * **Salidas:** Integra métricas de gobernanza y riesgos en `MetricsEngineOrchestrator.js`.
 
 #### [src/application/metrics/bentoSprintAnalytics.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/application/metrics/bentoSprintAnalytics.js)
-* **Qué hace:** Computa las estructuras analíticas avanzadas para los 7 bloques del Bento Grid. Aplica la regla de horas invertidas (`Time Logged`) exclusiva para `App Web` y estructura los datos para las curvas de rendimiento con Glow SVG.
+* **Qué hace:** Computa las estructuras analíticas avanzadas para los bloques del Bento Grid. Aplica la regla de horas invertidas (`Time Logged`) exclusiva para `App Web` y estructura los datos para las curvas de rendimiento con Glow SVG.
 * **Entradas:** Métricas consolidadas, tareas e identificador del Squad.
 * **Salidas:** Alimenta a `SprintBentoKpiDashboard.vue` y `SprintDeveloperCardsSection.vue`.
 
@@ -261,7 +427,7 @@ sequenceDiagram
 
 ---
 
-### 4.3. Capa de Infraestructura (`src/infrastructure/`)
+### 5.3. Capa de Infraestructura (`src/infrastructure/`)
 
 #### [src/infrastructure/csv/csvIngestionValidator.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/infrastructure/csv/csvIngestionValidator.js)
 * **Qué hace:** Validador pre-ingesta que se ejecuta antes de procesar el archivo. Revisa columnas obligatorias, estructura de datos y compara la célula detectada en el CSV contra el squad activo para generar alertas de célula cruzada.
@@ -285,7 +451,7 @@ sequenceDiagram
 
 ---
 
-### 4.4. Capa de Estado (`src/state/` y `src/presentation/stores/`)
+### 5.4. Capa de Estado (`src/state/` y `src/presentation/stores/`)
 
 #### [src/presentation/stores/sprintsStore.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/stores/sprintsStore.js)
 * **Qué hace:** Store reactivo principal de Sprints. Almacena sprints por portafolio utilizando `shallowRef()` para máxima eficiencia de memoria, reconcilia actualizaciones semanales por `Task ID`, sincroniza con Firestore y dispara el comparador de paridad.
@@ -304,12 +470,32 @@ sequenceDiagram
 
 ---
 
-### 4.5. Capa de Presentación (`src/presentation/`)
+### 5.5. Capa de Presentación (`src/presentation/`)
 
 #### [src/presentation/views/ProductSprintsView.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/ProductSprintsView.vue)
-* **Qué hace:** Vista principal del ciclo de Sprints de cada Squad. Admite la carga y procesamiento de múltiples CSVs en lote (2, 4 o más simultáneos), mantiene la permanencia en la pantalla actual tras crear o editar (sin redirecciones forzadas) y permite disparar auditorías de paridad.
+* **Qué hace:** Vista principal del ciclo de Sprints de cada Squad. Admite la carga y procesamiento de múltiples CSVs en lote (2, 4 o más simultáneos), mantiene la permanencia en la pantalla actual tras crear o editar (sin redirecciones forzadas), audita paridad y gestiona la selección múltiple para comparativa directa con `Comparar Sprints (N)` sin controles redundantes.
 * **Entradas:** `sprintsStore.js`, `portfolioStore.js`.
-* **Salidas:** Lista interactiva de Sprints, modales de creación, edición y auditoría.
+* **Salidas:** Lista interactiva de Sprints, modales de creación, edición, veredicto y comparador multi-sprint.
+
+#### [src/presentation/components/EpicCopilotAgent.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/EpicCopilotAgent.vue)
+* **Qué hace:** Asistente Ejecutivo Multi-Sprint con locución y narración hablada (`Web Speech Synthesis`). Ofrece un diagnóstico estructurado en 3 puntos clave (Avance y Ritmo, Cuellos de Botella y Calidad, Plan de Mejoras) con texto dinámico progresivo sincronizado palabra por palabra con el compás de la voz, visualizador dinámico de ondas de neón Stitch (`#00F5FF` Cyan y `#A3E635` Lima), avatar 3D con intercambio suave de video (`idle.mp4` / `talking.mp4`), desplegables de narrativa persistente por tarjeta, chat ejecutivo con scroll independiente y exportación a informe PDF.
+* **Entradas:** Sprints comparados, métricas consolidadas, portafolio activo y catálogo de esquemas.
+* **Salidas:** Modal panorámico ejecutivo interactivo, locución sintetizada, chat contextual y reporte en PDF.
+
+#### [src/presentation/components/MultiSprintComparisonModal.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/MultiSprintComparisonModal.vue)
+* **Qué hace:** Modal panorámico de comparativa Multi-Sprint que permite evaluar 2 o más sprints en paralelo dentro del mismo squad. Contrasta métricas troncales, tiempos de ciclo, volumen de bugs, desgloses de rendimiento y provee botón de lanzamiento directo al Copiloto Agile EPIC para una lectura ejecutiva automatizada.
+* **Entradas:** Sprints seleccionados en `ProductSprintsView.vue`.
+* **Salidas:** Matriz visual de contraste multi-ciclo con gráficas y puente hacia el Copiloto EPIC.
+
+#### [src/presentation/components/Sidebar.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/Sidebar.vue)
+* **Qué hace:** Barra lateral principal con microinteracciones de resplandor glow de neón en `:hover` (`#22D3EE` / `#A3E635`) para todos sus ítems (`Portafolios`, `Usuarios`, `Áreas`, `Refrescar Caché DEV`, `Usuarios Registrados`), acceso protegido por PIN de 4 dígitos con keypad virtual para la administración de usuarios registrados, y disparador de purga DEV.
+* **Entradas:** `portfolioStore.js`, `useAuthStore.js`, rutas activas.
+* **Salidas:** Enrutamiento principal, modales administrativos y activación de microinteracciones visuales.
+
+#### [src/presentation/views/RegisteredUsersView.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/RegisteredUsersView.vue)
+* **Qué hace:** Vista protegida para la auditoría, inspección y gestión de credenciales y roles de los usuarios registrados en Firebase Authentication pertenecientes a la organización.
+* **Entradas:** Firebase Auth y Firestore (`users`).
+* **Salidas:** Tabla interactiva de usuarios, estados de cuenta y opciones de desvinculación segura.
 
 #### [src/presentation/components/SprintModal.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/SprintModal.vue)
 * **Qué hace:** Modal de creación y edición de Sprints. Contiene la zona drag-and-drop de archivos CSV con soporte de selección múltiple, ejecuta el validador pre-ingesta, muestra el banner rojo ante discrepancia de Squad y homologa automáticamente la nomenclatura del Sprint (`Sprint {N} - {Área} ({Fechas})`).
@@ -338,7 +524,7 @@ sequenceDiagram
 
 ---
 
-### 4.6. Transversales (`src/utils/`, `src/presentation/utils/`, `functions/`)
+### 5.6. Transversales (`src/utils/`, `src/presentation/utils/`, `functions/`)
 
 #### [src/utils/sprintParityComparator.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/utils/sprintParityComparator.js)
 * **Qué hace:** Motor matemático de comparación y auditoría de paridad dual. Identifica automáticamente Sprints gemelos dentro del mismo squad ($\ge 50\%$ de `Task ID`s coincidentes o nombres base compatibles) y genera el diagnóstico `verdictSummary` con deltas $\Delta$ de cada métrica troncal.
@@ -352,9 +538,9 @@ sequenceDiagram
 
 ---
 
-## 5. Experiencia de Usuario (UI/UX) y Tablero Interactivo
+## 6. Experiencia de Usuario (UI/UX) y Tablero Interactivo
 
-### 5.1. Botón Circular Flotante Fijo (FAB Speed Dial) con la Mascota 3D de Epic
+### 6.1. Botón Circular Flotante Fijo (FAB Speed Dial) con la Mascota 3D de Epic
 Ubicado de forma permanente en la esquina inferior derecha (`position: fixed; bottom: 24px; right: 28px; z-index: 50`), el lanzador interactivo incorpora la mascota corporativa tridimensional de Epic:
 - **Renderizado y Estilo Epic Glow:** Imagen PNG optimizada (`src/assets/epic-mascot-fab.png`, `96px x 96px`) recortada con canal alfa transparente y resplandor exterior permanente en Verde Limón Epic (`#A3E635`) y Azul Cyan Epic (`#00D4FF`).
 - **Tooltip Informativo Flotante:** Al posar el cursor, despliega un cuadro de diálogo con tipografía nítida y legible que explica su propósito (*"Controles Rápidos del Sprint"*).
@@ -364,47 +550,67 @@ Ubicado de forma permanente en la esquina inferior derecha (`position: fixed; bo
   - **Navegación Rápida:** Botón `Ir arriba ↑` para retorno suave a la cabecera.
 - **Exploración No Intrusiva y Auto-Reset:** El menú permanece abierto mientras el usuario alterna entre formatos de gráficos para permitir la evaluación visual. Al pulsar nuevamente la mascota 3D para cerrar el menú, el tablero **restablece automáticamente todas las gráficas a su formato predeterminado (`donut` / Torta)**. Al hacer clic fuera del menú, este se cierra conservando el modo seleccionado.
 
-### 5.2. Sistema Global de Drag & Drop Modular (`⠿`)
+### 6.2. Sistema Global de Drag & Drop Modular (`⠿`)
 Todas las secciones principales de la vista de métricas (`SprintMetricsView.vue`) han sido transformadas en módulos independientes con esquinas redondeadas (`12px`), bordes sutiles en `#1e293b` y sombras de alta fidelidad, permitiendo su libre reorganización:
 1. **Dashboard Ejecutivo de Rendimiento y Salud de Sprint** (`header`).
 2. **Módulos de Indicadores y Gráficas** (`KPI 01` al `KPI 09`).
-3. **Control y Calidad de Datos del Tablero** (antes *"Auditoría e higiene del tablero"*).
+3. **Control y Calidad de Datos del Tablero** (auditoría e higiene del tablero).
 4. **Detalle Operativo Individual por Desarrollador** (`developers`).
-5. **Tabla Detallada de Tareas y Entregables (ClickUp)** (antes *"Sábana auditable"*).
+5. **Tabla Detallada de Tareas y Entregables (ClickUp)** (sábana de trazabilidad).
 6. **Creación de Nuevas Métricas (Cruces Dinámicos ClickUp)** (`builder`).
 7. **Auditoría de Campos e Inconsistencias del CSV** (`csvAudit`).
 
-*Gobernanza del Arrastre:* El evento de Drag & Drop se activa **exclusivamente** desde el tirador `⠿` (`cursor: grab`), evitando cualquier conflicto con botones internos, selectores, campos de búsqueda o interacción en tablas. También se aplica dentro de cada contenedor para reordenar individualmente las tarjetas de KPIs, columnas de métricas y la lista de desarrolladores.
+*Gobernanza del Arrastre:* El evento de Drag & Drop se activa **exclusivamente** desde el tirador `⠿` (`cursor: grab`), evitando cualquier conflicto con botones internos, selectores, campos de búsqueda o interacción en tablas.
 
-### 5.3. Claridad de Lenguaje y Simplificación de Títulos
+### 6.3. Claridad de Lenguaje y Simplificación de Títulos
 Se sustituyó la jerga técnica o ambigua por terminología transparente y directa:
 - **"Tabla Detallada de Tareas y Entregables (ClickUp)":** Con subtítulo explicativo de búsqueda y filtros rápidos en vivo.
 - **"Control y Calidad de Datos del Tablero":** Enfocado en el estado de tareas registradas y detección de datos faltantes.
 - Subtítulos claros en todos los módulos de indicadores para facilitar la comprensión directiva.
 
-### 5.4. Modernización de KPI 06 (Estado del Trabajo en el Flujo)
+### 6.4. Modernización de KPI 06 (Estado del Trabajo en el Flujo)
 - **Eje X con Estados Reales:** Sustitución de los hitos artificiales de "% Flujo" por los nombres oficiales de ClickUp (`Aprobado`, `Listo para QA`, `PR Aprobado`, `En Revisión`, `En Progreso`, `Por Hacer`, etc.).
 - **Curva Suave (Spline Area) y Tooltip Interactivo:** Área degradada bajo la curva con puntos de referencia en cada estado y tooltip flotante con conteos y porcentajes exactos.
 - **Reescalado Dinámico por Filtros:** Al desmarcar cualquier estado en la lista lateral (por ejemplo, omitir tareas masivas en `Por Hacer`), el eje vertical (Y) se reescala automáticamente en tiempo real al valor máximo de los estados visibles.
 
-### 5.5. Optimización de KPI 08 (Ritmo por Persona)
+### 6.5. Optimización de KPI 08 (Ritmo por Persona)
 - **Fichas Compactas en Una Sola Línea:** Distribución optimizada (`72%` barra segmentada / `28%` sparkline) con los contadores de estado y promedio de días (`0d prom.`) compactados en una única línea horizontal continua sin saltos de renglón (`whitespace-nowrap`).
 - **Desacoplamiento de Arrastre y Auditoría:** Arrastrar desde `⠿` reordena la posición del integrante; hacer clic sobre la tarjeta abre inmediatamente la **Auditoría de tareas asignadas**.
 - **Integración de "Sin Responsable":** Inclusión nativa de la tarjeta `⚠️ Sin responsable` dentro de la lista de desarrolladores con barra de progreso, sparkline y clic de auditoría, indicando de forma explícita que no altera el promedio del equipo.
 
-### 5.6. Pie de Barra Lateral (Sidebar)
-- Ajuste del texto de versión corporativo `"Epic Technology Developers, C.A v 1.0.0"` a una sola línea fluida (`whitespace-nowrap`) sin desbordes.
+### 6.6. Copiloto Agile EPIC: Asistente Ejecutivo con Locución Sincronizada y Ondas Stitch
+El Copiloto Agile EPIC (`EpicCopilotAgent.vue`) constituye el centro multimodal de diagnóstico inteligente del sistema:
+- **Locución y Prosodia Sincronizada:** Utiliza `window.speechSynthesis` con colas de oraciones optimizadas para eliminar silencios inter-frase. El streaming palabra por palabra en pantalla se sincroniza con el motor de voz mediante ponderación fonética proporcional a la longitud de cada vocablo.
+- **Expresión Dual Numérica / Fonética:** Las cifras y porcentajes se muestran en la interfaz en formato numérico limpio (`10.7%`, `204 entregables`, `6.0 d`), mientras que el sintetizador de voz los pronuncia de manera natural y desglosada (*"diez punto siete por ciento"*, *"doscientos cuatro entregables"*).
+- **Ondas Dinámicas de Neón Stitch:** Visualizador SVG con dos cintas sinusoidales continuas de neón en Azul Cyan (`#00F5FF`) y Verde Lima (`#A3E635`), acompañadas de una armónica punteada en `#22D3EE` y nodos de amplitud pulsantes con filtro Gaussian Glow (`vectorNeonGlow`).
+- **Avatar 3D y Transición de Video:** Intercambio fluido entre el video en reposo (`public/idle.mp4`) y el video de locución (`public/talking.mp4`) con recorte esférico completo en la cúpula superior de la cabeza y badge interactivo `HABLANDO EN VIVO`.
+- **Desplegables de Narrativa Persistente:** Cada tarjeta ejecutiva (Punto 1: Avance y Ritmo, Punto 2: Cuellos de Botella, Punto 3: Plan de Mejoras) incluye un control `"Ver narrativa"` / `"Ocultar narrativa"` interactivo y persistente que no se resetea al alternar entre tarjetas o consultar el chat.
+- **Interrupción Segura y Cambio de Foco:** Al seleccionar otra tarjeta mientras el asistente habla, la síntesis se cancela de forma controlada (`speechSynthesis.cancel()`) con un intervalo de estabilización de 150 ms para evitar que Web Speech se congele o pierda el foco en navegadores basados en Chromium.
+- **Chat Ejecutivo con Scroll Independiente:** La columna derecha del chat dispone de flexbox estricto (`overflow-y: auto; flex: 1; min-height: 0;`), manteniendo siempre visibles los chips rápidos de consulta y la barra de entrada de texto inferior sin desbordar el modal.
+
+### 6.7. Microinteracciones de Neón Glow en Barra Lateral (Sidebar)
+Todos los accesos y botones de la barra lateral (`Sidebar.vue`) cuentan con efectos hover de resplandor neón:
+- Acentos reactivos con fondo cian atenuado (`hover:bg-[#22D3EE]/10`) y borde iluminado (`hover:border-[#22D3EE]/45`).
+- Sombra volumétrica de alta fidelidad (`hover:shadow-[0_0_18px_rgba(34,211,238,0.35)]`).
+- Íconos con filtro de brillo `drop-shadow-[0_0_8px_rgba(34,211,238,0.6)]`.
+- Acceso a **Usuarios Registrados** protegido por un PIN de seguridad de 4 dígitos con teclado numérico virtual.
+
+### 6.8. Comparativa Multi-Sprint y Limpieza de Barra de Selección
+En `ProductSprintsView.vue`, la barra de selección flotante fue simplificada:
+- Se removió el botón redundante de apertura, concentrando la acción de comparar en el botón superior destacado `Comparar Sprints (N)`.
+- Se conservó la acción de deselección inmediata `Limpiar selección`.
+- El modal comparativo multi-sprint permite evaluar en paralelo el progreso, los cuellos de botella y la estabilidad de entregables de múltiples sprints del squad de forma simultánea.
 
 ---
 
-## 6. Operación Local, Despliegue y Herramientas DEV
+## 7. Operación Local, Despliegue y Herramientas DEV
 
-### 6.1. Requisitos Previos
+### 7.1. Requisitos Previos
 - **Node.js:** Versión `>= 18.0.0` (recomendado `>= 20.0.0`).
 - **NPM:** `>= 9.0.0`.
 - **Firebase CLI:** Opcional para despliegue de hosting y cloud functions (`npm i -g firebase-tools`).
 
-### 6.2. Instalación y Ejecución Local
+### 7.2. Instalación y Ejecución Local
 
 ```bash
 # 1. Instalar dependencias del proyecto
@@ -421,7 +627,7 @@ npm run build
 npm run preview
 ```
 
-### 6.3. Procedimiento del Reset Maestro: `Refrescar Caché DEV`
+### 7.3. Procedimiento del Reset Maestro: `Refrescar Caché DEV`
 
 Para sanitizar el entorno de desarrollo y eliminar cualquier inconsistencia de datos generada durante pruebas de ingesta:
 
@@ -436,7 +642,7 @@ Para sanitizar el entorno de desarrollo y eliminar cualquier inconsistencia de d
    - Registro de la marca anti-reinyección `flushed_at`.
    - Recarga automática limpia de la aplicación.
 
-### 6.4. Despliegue en Firebase
+### 7.4. Despliegue en Firebase
 
 ```bash
 # Iniciar sesión en Firebase (si aplica)
@@ -448,8 +654,9 @@ firebase deploy --only hosting,functions
 
 ---
 
-## 7. Convenciones de Desarrollo y Buenas Prácticas
+## 8. Convenciones de Desarrollo y Buenas Prácticas
 
 - **Cero Morados:** La paleta ejecutiva de la aplicación prohíbe terminantemente tonalidades moradas o violetas (`indigo`, `violet`, `purple`) en componentes de métricas o fondos, reservando los acentos exclusivamente para verde lima (`#BEF264`) y cian (`#22D3EE`).
 - **Inmutabilidad del Dominio:** Los archivos en `src/domain/` jamás deben importar módulos de `src/presentation/` o `src/infrastructure/`.
 - **Protección contra Deep-Proxy:** Los arrays grandes de tareas de Sprints deben mantenerse en referencias `shallowRef()` dentro de Pinia para evitar que Vue intente hacer reactiva cada propiedad de miles de filas CSV.
+- **Sincronización Segura de Audio:** Todo módulo con síntesis de voz (`SpeechSynthesis`) debe implementar cancelación preventiva de cola antes de emitir nuevos mensajes para mitigar el recolector de basura de Chrome que silencia utterances no referenciados globalmente.
