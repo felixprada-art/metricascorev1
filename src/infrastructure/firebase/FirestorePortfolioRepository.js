@@ -537,8 +537,15 @@ export class FirestorePortfolioRepository {
       }
     }
 
+    const canonicalAreaIds = new Set(SEED_AREAS.map((a) => a.id))
+    for (const existingDoc of existingDocs) {
+      if (!canonicalAreaIds.has(existingDoc.id)) {
+        batch.delete(existingDoc.ref)
+      }
+    }
+
     await batch.commit()
-    return SEED_AREAS.map((a) => ({ ...a }))
+    return SEED_AREAS.map((a) => ({ ...a, developers: [] }))
   }
 
   // ==========================================================================
@@ -1139,36 +1146,99 @@ export class FirestorePortfolioRepository {
     return cleanIds
   }
 
-  async purgeAllUsersCollection() {
+  /**
+   * Elimina mediante writeBatch (bloques de 400 docs) todos los documentos de una colección
+   * en Cloud Firestore, incluyendo sus subcolecciones si se especifican.
+   *
+   * @param {string} collectionName
+   * @param {Array<string>} [subcollections=[]]
+   * @returns {Promise<number>}
+   */
+  async purgeCollectionWithWriteBatch(collectionName, subcollections = []) {
     const activeDb = getFirestoreInstance()
-    if (!activeDb) return 0
+    if (!activeDb || !collectionName) return 0
     try {
-      const colRef = collection(activeDb, USERS_COLLECTION)
+      const colRef = collection(activeDb, collectionName)
       const snap = await getDocs(colRef)
       if (snap.empty) return 0
+
+      const CHUNK_SIZE = 400
+
+      // 1. Si existen subcolecciones (ej. tasks / rows dentro de sprints), purgarlas primero en writeBatch
+      if (Array.isArray(subcollections) && subcollections.length > 0) {
+        for (const parentDoc of snap.docs) {
+          for (const subName of subcollections) {
+            try {
+              const subColRef = collection(activeDb, collectionName, parentDoc.id, subName)
+              const subSnap = await getDocs(subColRef)
+              if (!subSnap.empty) {
+                const subRefs = subSnap.docs.map((d) => d.ref)
+                for (let i = 0; i < subRefs.length; i += CHUNK_SIZE) {
+                  const slice = subRefs.slice(i, i + CHUNK_SIZE)
+                  const subBatch = writeBatch(activeDb)
+                  slice.forEach((r) => subBatch.delete(r))
+                  await subBatch.commit()
+                }
+              }
+            } catch {
+              // Subcolección vacía o inexistente
+            }
+          }
+        }
+      }
+
+      // 2. Eliminar todos los documentos principales mediante writeBatch
       const docIds = snap.docs
         .map((docSnap) => String(docSnap.id || '').trim())
         .filter(Boolean)
-      const CHUNK_SIZE = 400
+
       for (let i = 0; i < docIds.length; i += CHUNK_SIZE) {
         const slice = docIds.slice(i, i + CHUNK_SIZE)
         try {
           const batch = writeBatch(activeDb)
           slice.forEach((id) => {
-            batch.delete(doc(activeDb, USERS_COLLECTION, id))
+            batch.delete(doc(activeDb, collectionName, id))
           })
           await batch.commit()
         } catch {
           await Promise.allSettled(
-            slice.map((id) => deleteDoc(doc(activeDb, USERS_COLLECTION, id)))
+            slice.map((id) => deleteDoc(doc(activeDb, collectionName, id)))
           )
         }
       }
       return docIds.length
     } catch (e) {
-      console.warn('Error purgando colección users en Firestore:', e)
+      console.warn(`Error purgando colección ${collectionName} en Firestore:`, e)
       return 0
     }
+  }
+
+  async purgeAllUsersCollection() {
+    return await this.purgeCollectionWithWriteBatch(USERS_COLLECTION)
+  }
+
+  async purgeAllRolesCollection() {
+    return await this.purgeCollectionWithWriteBatch(ROLES_COLLECTION)
+  }
+
+  async purgeAllRegistryUsersCollection() {
+    return await this.purgeCollectionWithWriteBatch('epic_users_registry')
+  }
+
+  async purgeDynamicSchemasAndMetricsCollections() {
+    const dynamicCollections = [
+      'schema_catalog',
+      'dynamic_metrics',
+      'custom_metrics',
+      'metrics_recipes',
+      'sprint_metrics',
+      KPIS_COLLECTION
+    ]
+    let total = 0
+    for (const colName of dynamicCollections) {
+      total += await this.purgeCollectionWithWriteBatch(colName)
+    }
+    return total
   }
 
   async updateUsersSortOrder(usersList) {
@@ -1454,19 +1524,6 @@ export class FirestorePortfolioRepository {
   }
 
   async purgeAllSprintsCollection() {
-    const activeDb = getFirestoreInstance()
-    if (!activeDb) return 0
-    try {
-      const colRef = collection(activeDb, SPRINTS_COLLECTION)
-      const snap = await getDocs(colRef)
-      if (snap.empty) return 0
-      const docIds = snap.docs
-        .map((docSnap) => String(docSnap.id || '').trim())
-        .filter(Boolean)
-      return await this.deleteSprintsBatch(docIds)
-    } catch (e) {
-      console.warn('Error purgando colección sprints en Firestore:', e)
-      return 0
-    }
+    return await this.purgeCollectionWithWriteBatch(SPRINTS_COLLECTION, ['tasks', 'rows', 'items'])
   }
 }

@@ -931,10 +931,26 @@ export const useSprintsStore = defineStore('sprints', () => {
     persistLocally()
   }
 
+  /**
+   * Rehidrata los sprints directamente desde Cloud Firestore tras limpiar caché local
+   * sin eliminar ningún documento de la base de datos.
+   */
+  function rehydrateFromFirestore() {
+    if (unsubscribeSprints) {
+      try {
+        unsubscribeSprints()
+      } catch { }
+      unsubscribeSprints = null
+    }
+    sprints.value = []
+    initRealtimeSubscription()
+  }
+
   return {
     sprints,
     isLoading,
     initRealtimeSubscription,
+    rehydrateFromFirestore,
     getSprintsByProduct,
     getSprintById,
     loadSprintsForProduct,

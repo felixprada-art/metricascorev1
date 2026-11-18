@@ -21,6 +21,7 @@ import { useSprintsStore } from '../stores/sprintsStore.js'
 import { useUsersStore } from '../stores/usersStore.js'
 import { usePortfolioStore } from '../stores/portfolioStore.js'
 import { useAreasStore } from '../stores/areasStore.js'
+import { useAuthStore } from '../../state/useAuthStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
 import { flushDerivedCachesNow } from '../../infrastructure/storage/cacheVersion.js'
@@ -47,17 +48,17 @@ function isProtectedStorageKey(key) {
   if (!key || typeof key !== 'string') return false
   if (PROTECTED_EXACT_KEYS.has(key)) return true
 
-  // Exclusiones y listados de desarrolladores de usersStore SIEMPRE deben purgarse
+  // Exclusiones, roles, padrón y listados de desarrolladores SIEMPRE deben purgarse
   if (
-    /^epic_(?:users|deleted_user_names|sprint_exclusions|squad_display_order)/i.test(key) ||
+    /^epic_(?:users|user_roles|registered_users|deleted_user_names|sprint_exclusions|squad_display_order)/i.test(key) ||
     /excluded.*dev|sprint.*excluded|excluded.*sprint/i.test(key)
   ) {
     return false
   }
 
-  // 1. Sesión activa (`admin@epicapp.io`), cuentas de acceso corporativo y PIN
+  // 1. Sesión activa (`admin@epicapp.io` en memoria) y PIN
   if (
-    /^(?:firebase:authUser|firebase:host|epic_auth|epic_session|epic_corporate|epic_login|epic_registry_pin|epic_registered_users)/i.test(
+    /^(?:firebase:authUser|firebase:host|epic_auth|epic_session|epic_corporate|epic_login|epic_registry_pin)/i.test(
       key
     ) ||
     /\b(?:auth|session|token)\b/i.test(key)
@@ -70,8 +71,8 @@ function isProtectedStorageKey(key) {
     return true
   }
 
-  // 3. Catálogo base de Áreas y Roles técnicos (sin desarrolladores vinculados)
-  if (/^epic_(?:engineering_areas|areas|user_roles)(?!.*(?:sprint|deleted))/i.test(key)) {
+  // 3. Catálogo base de las 6 Áreas (sin desarrolladores vinculados)
+  if (/^epic_(?:engineering_areas|areas)(?!.*(?:sprint|deleted))/i.test(key)) {
     return true
   }
 
@@ -88,6 +89,8 @@ function shouldPurgeSprintOrMetricKey(key) {
   return (
     key === 'epic_sprints_v1' ||
     key === 'epic_users_v1' ||
+    key === 'epic_user_roles_v1' ||
+    key === 'epic_registered_users' ||
     key === 'epic_deleted_user_names_v1' ||
     key === 'epic_sprint_exclusions_v1' ||
     key === 'epic_squad_display_order_v1' ||
@@ -95,7 +98,7 @@ function shouldPurgeSprintOrMetricKey(key) {
     key.startsWith('epic_v1_metrics_utf16:') ||
     key === 'epic_v1_pinned_global_recipes_utf16' ||
     key === 'epic_v1_sprint_custom_recipes_utf16' ||
-    /^epic_users/i.test(key) ||
+    /^epic_(?:users|user_roles|registered_users)/i.test(key) ||
     /sprint|metric|recipe|utf16|lz|csv|parity|incongruen|workload|dev_order|excluded_dev|user_avatar|avatar_cache/i.test(
       key
     )
@@ -351,6 +354,97 @@ function ensurePreservedPortfolioSeedProjects(storage) {
   }
 }
 
+/**
+ * BOTÓN 1 — `Limpiar Caché` (no destructivo en base de datos):
+ * Limpia únicamente `localStorage`, `sessionStorage` y la caché volátil en memoria
+ * del navegador (conservando la sesión activa), y vuelve a hidratar todos los datos
+ * desde Cloud Firestore sin eliminar ningún documento de la base de datos.
+ *
+ * @returns {Promise<boolean>}
+ */
+export async function executeBrowserCacheOnlyFlush() {
+  try {
+    const sprintsStore = useSprintsStore()
+    const usersStore = useUsersStore()
+    const areasStore = useAreasStore()
+    const portfolioStore = usePortfolioStore()
+    const schemaStore = useSchemaCatalogStore()
+    const metricsStore = useDynamicMetricsStore()
+
+    // 1. Detener Web Worker activo y limpiar cachés volátiles en RAM
+    terminateMetricsWorker()
+    resetGlobalIngestionState()
+    schemaStore.resetAllIngestionCaches()
+    metricsStore.resetAllDynamicMetricsState()
+    flushDerivedCachesNow()
+
+    // 2. Limpiar claves cacheadas en localStorage y sessionStorage sin bloquear hidratación desde Firestore
+    const clearLocalVolatileStorage = (storage) => {
+      if (!storage) return
+      try {
+        const keysToDelete = []
+        for (let i = 0; i < storage.length; i += 1) {
+          const k = storage.key(i)
+          if (!k) continue
+          if (k === 'epic_sidebar_collapsed_v1') continue
+          if (
+            /^(?:firebase:authUser|firebase:host|epic_auth|epic_session|epic_corporate|epic_login|epic_registry_pin)/i.test(k) ||
+            /\b(?:auth|session|token)\b/i.test(k)
+          ) {
+            continue
+          }
+          keysToDelete.push(k)
+        }
+        keysToDelete.forEach((k) => storage.removeItem(k))
+      } catch { }
+    }
+
+    if (typeof localStorage !== 'undefined') clearLocalVolatileStorage(localStorage)
+    if (typeof sessionStorage !== 'undefined') clearLocalVolatileStorage(sessionStorage)
+
+    await purgeMetricsAndSprintsIndexedDb()
+
+    // 3. Rehidratar en vivo desde Cloud Firestore sin haber borrado nada en la BD
+    if (typeof sprintsStore.rehydrateFromFirestore === 'function') {
+      sprintsStore.rehydrateFromFirestore()
+    } else if (typeof sprintsStore.initRealtimeSubscription === 'function') {
+      sprintsStore.initRealtimeSubscription()
+    }
+
+    if (typeof usersStore.rehydrateFromFirestore === 'function') {
+      usersStore.rehydrateFromFirestore()
+    } else if (typeof usersStore.initRealtimeSubscription === 'function') {
+      usersStore.initRealtimeSubscription()
+    }
+
+    if (typeof areasStore.rehydrateFromFirestore === 'function') {
+      areasStore.rehydrateFromFirestore()
+    } else if (typeof areasStore.fetchAreas === 'function') {
+      await areasStore.fetchAreas()
+    }
+
+    if (portfolioStore && typeof portfolioStore.initRealtimeSubscription === 'function') {
+      portfolioStore.initRealtimeSubscription()
+    }
+
+    return true
+  } catch (err) {
+    console.error('Error durante executeBrowserCacheOnlyFlush (Limpiar Caché):', err)
+    throw err
+  }
+}
+
+/**
+ * BOTÓN 2 — Botón Rojo `Purgar Data` (acción destructiva profunda):
+ *   1. Borra mediante `writeBatch` todos los documentos en Cloud Firestore de `sprints`
+ *      (incluyendo subcolecciones de tareas), `epic_users_registry`, `user_roles`,
+ *      `users` y colecciones de esquemas/métricas dinámicas.
+ *   2. Resetea en Firestore y en `areasStore` las 6 `areas` dejando `developers: []` vacío.
+ *   3. Vacía `localStorage`, `sessionStorage` y reinicia en memoria `sprintsStore`,
+ *      `usersStore`, `areasStore`, `authStore.registeredUsers` y stores de métricas.
+ *   4. Conserva intactos los 5 proyectos semilla en `squads`, las 6 `areas` base vacías
+ *      y el backdoor `admin` / `admin@epicapp.io` en memoria.
+ */
 export async function executeMasterSystemFlush(options = { showConfirmation: false }) {
   if (
     options?.showConfirmation &&
@@ -358,11 +452,11 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
     typeof window.confirm === 'function'
   ) {
     const confirmed = window.confirm(
-      '⚡ REFRESCAR CACHÉ DEV — RESET TOTAL DE SPRINTS, USUARIOS Y MÉTRICAS\n\n' +
-      '• Se eliminarán al 100% todos los Sprints previos o semilla, el 100% de los usuarios (con o sin Área asignada), documentos en Firestore, payloads CSV comprimidos (lz-string), cachés LRU y recetas personalizadas.\n' +
-      '• Las 5 Áreas / Portafolios base quedarán completamente vacíos (0 Sprints y 0 miembros).\n' +
-      '• SE CONSERVARÁN INTACTOS ÚNICAMENTE: las 5 Áreas / Portafolios base y tu sesión activa (admin@epicapp.io).\n\n' +
-      '¿Deseas ejecutar el reset total ahora?'
+      '⚠️ PURGAR DATA — ELIMINACIÓN TOTAL EN FIRESTORE Y MEMORIA LOCAL\n\n' +
+      '• Se borrarán permanentemente en Cloud Firestore y memoria local todos los Sprints (y sus tareas), usuarios registrados (epic_users_registry y users), roles (user_roles) y desarrolladores asignados a las áreas.\n' +
+      '• Las 6 Áreas base quedarán con developers: [] completamente vacío.\n' +
+      '• SE CONSERVARÁN INTACTOS ÚNICAMENTE: los 5 proyectos semilla en squads, las 6 áreas base vacías y la sesión admin en memoria.\n\n' +
+      '¿Confirmas que deseas PURGAR TODA LA DATA ahora?'
     )
     if (!confirmed) return false
   }
@@ -374,7 +468,7 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
     const schemaStore = useSchemaCatalogStore()
     const metricsStore = useDynamicMetricsStore()
 
-    // 1. Detener Web Worker activo y limpiar inmediatamente datasets en RAM para impedir re-sincronización reactiva
+    // 1. Detener Web Worker activo y limpiar inmediatamente datasets en RAM
     terminateMetricsWorker()
     resetGlobalIngestionState()
 
@@ -385,12 +479,21 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
     }
     metricsStore.resetAllDynamicMetricsState()
 
-    // 2. Purgar al 100% todos los Sprints y el 100% de Usuarios (memoria + localStorage + sessionStorage + Firestore)
+    try {
+      const authStore = useAuthStore()
+      if (authStore && authStore.registeredUsers) {
+        authStore.registeredUsers = []
+      }
+    } catch { }
+
+    // 2. Purgar al 100% todos los Sprints, Usuarios, Roles y Registro en memoria + localStorage + sessionStorage + Firestore
     await sprintsStore.flushAllSprints()
     await usersStore.flushAllUsers({ skipResubscribe: true })
 
-    // 2.1 Limpiar explícitamente `developers: []` dentro de las áreas (`areas`) en memoria y localStorage
-    if (Array.isArray(areasStore?.areas)) {
+    // 2.1 Reiniciar en memoria y localStorage las 6 áreas base con `developers: []` completamente vacío
+    if (typeof areasStore.resetToEmptyDefaultAreas === 'function') {
+      areasStore.resetToEmptyDefaultAreas()
+    } else if (Array.isArray(areasStore?.areas)) {
       const cleanedAreas = areasStore.areas.map((area) => ({
         ...area,
         developers: [],
@@ -405,14 +508,19 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
       } catch { }
     }
 
-    // 3. Limpiar `developers: []` de todas las áreas en Firestore y restaurar los 5 proyectos semilla en `squads`
+    // 3. Purga profunda mediante writeBatch en Cloud Firestore y restauración de las 6 áreas vacías y los 5 proyectos semilla
     try {
       const portfolioRepo = new FirestorePortfolioRepository()
+      await portfolioRepo.purgeAllSprintsCollection()
+      await portfolioRepo.purgeAllUsersCollection()
+      await portfolioRepo.purgeAllRolesCollection()
+      await portfolioRepo.purgeAllRegistryUsersCollection()
+      await portfolioRepo.purgeDynamicSchemasAndMetricsCollections()
       await portfolioRepo.clearAllAreasDevelopers()
       await portfolioRepo.restoreDefaultAreas()
       await portfolioRepo.restoreDefaultPortfolio()
     } catch (e) {
-      console.warn('Error al limpiar áreas y restaurar proyectos semilla en Firestore durante flush:', e)
+      console.warn('Error ejecutando writeBatch de purga profunda en Firestore:', e)
     }
 
     try {
@@ -421,14 +529,16 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
         await portfolioStore.restoreDefaultPortfolio()
       }
     } catch (e) {
-      console.warn('Error sincronizando portfolioStore durante flush:', e)
+      console.warn('Error sincronizando portfolioStore durante purga:', e)
     }
 
-    // 4. Barrido selectivo de cachés derivadas y residuales en localStorage / sessionStorage
+    // 4. Barrido completo de cachés derivadas y residuales en localStorage / sessionStorage
     flushDerivedCachesNow()
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem('epic_deleted_default_projects_v1')
       localStorage.removeItem('epic_deleted_default_areas_v1')
+      localStorage.removeItem('epic_user_roles_v1')
+      localStorage.removeItem('epic_registered_users')
       purgeSprintAndMetricsStorageKeys(localStorage)
       ensurePreservedPortfolioSeedProjects(localStorage)
       normalizePreservedPortfolioSprintCounters(localStorage)
@@ -437,13 +547,15 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem('epic_deleted_default_projects_v1')
       sessionStorage.removeItem('epic_deleted_default_areas_v1')
+      sessionStorage.removeItem('epic_user_roles_v1')
+      sessionStorage.removeItem('epic_registered_users')
       purgeSprintAndMetricsStorageKeys(sessionStorage)
       ensurePreservedPortfolioSeedProjects(sessionStorage)
       normalizePreservedPortfolioSprintCounters(sessionStorage)
       normalizePreservedAreasDeveloperLists(sessionStorage)
     }
 
-    // 5. Purgar IndexedDB mientras las suscripciones onSnapshot están cerradas (evita bloqueo de BD)
+    // 5. Purgar IndexedDB mientras las suscripciones onSnapshot están cerradas
     await purgeMetricsAndSprintsIndexedDb()
 
     // 6. Reabrir suscripciones limpias tras el vaciado completo
@@ -452,6 +564,9 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
     }
     if (typeof usersStore.initRealtimeSubscription === 'function') {
       usersStore.initRealtimeSubscription()
+    }
+    if (typeof areasStore.rehydrateFromFirestore === 'function') {
+      areasStore.rehydrateFromFirestore()
     }
     try {
       const portfolioStore = usePortfolioStore()
@@ -462,7 +577,7 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
 
     return true
   } catch (err) {
-    console.error('Error durante executeMasterSystemFlush (Reset Total DEV):', err)
+    console.error('Error durante executeMasterSystemFlush (Purgar Data):', err)
     throw err
   }
 }

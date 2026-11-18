@@ -528,36 +528,23 @@ const processedData = computed(() => {
   }
 
   const targetSprintName = effectiveSprintKey.value
-  const registeredUsers = Array.isArray(usersStore.users) ? usersStore.users : []
-
-  const registeredUserMap = new Map()
-  for (const u of registeredUsers) {
-    if (u?.name) {
-      registeredUserMap.set(normalizePersonName(u.name), u)
-    }
-  }
-
   const devBuckets = new Map()
 
-  function getOrCreateDevBucket(name, userEntity = null) {
+  function getOrCreateDevBucket(name) {
     if (!devBuckets.has(name)) {
       devBuckets.set(name, {
         name,
-        userEntity: userEntity || registeredUserMap.get(normalizePersonName(name)) || null,
+        userEntity: null,
         deliverableRows: [],
         epicRows: []
       })
     }
-    const b = devBuckets.get(name)
-    if (!b.userEntity && userEntity) {
-      b.userEntity = userEntity
-    }
-    return b
+    return devBuckets.get(name)
   }
 
-  // Renderiza al 100% de los desarrolladores presentes en las tareas del CSV (excluyendo usuarios manuales con 0 tareas en el CSV)
+  // Strict CSV-Only: construye los desarrolladores 100% desde la columna Assignee de las filas del CSV
+  // sin leer, fusionar ni inyectar registros de usersStore, areasStore, epic_users_registry o useAuthStore
   distributeRowsToDevelopers(sourceRows, {
-    registeredUserMap,
     isDeveloperExcluded: (name) =>
       usersStore.isDeveloperExcludedFromSprint(name, targetSprintName, props.sprintId),
     getOrCreateBucket: getOrCreateDevBucket

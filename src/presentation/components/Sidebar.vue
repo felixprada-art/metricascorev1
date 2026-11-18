@@ -42,6 +42,7 @@ import { nextTick } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import {
+  AlertTriangle,
   Eye,
   EyeOff,
   KeyRound,
@@ -49,7 +50,9 @@ import {
   Layers,
   Lock,
   LogOut,
+  RefreshCw,
   ShieldCheck,
+  Trash2,
   UserPlus,
   PanelLeftClose,
   PanelLeftOpen,
@@ -58,7 +61,10 @@ import {
 } from 'lucide-vue-next'
 import epicLogo from '@/assets/epic-logo.png'
 import { useAuthStore } from '../../state/useAuthStore.js'
-import { executeMasterSystemFlush } from '../utils/systemFlush.js'
+import {
+  executeBrowserCacheOnlyFlush,
+  executeMasterSystemFlush,
+} from '../utils/systemFlush.js'
 
 const props = defineProps({
   activeMenu: {
@@ -171,29 +177,65 @@ async function handleCorporateLogout() {
   router.push('/')
 }
 
+const isCleaningBrowserCache = ref(false)
 const isFlushingDevCache = ref(false)
+const isPurgeConfirmModalOpen = ref(false)
 
 /**
- * Reset Total de Caché y Sprints a Cero (`Refrescar Caché DEV`):
- * Purga al 100% Sprints, CSVs comprimidos, cachés LRU y recetas dejando los
- * 5 proyectos del Portafolio en 0 Sprints, conservando Portafolio, Áreas/Usuarios
- * y la sesión activa (`admin@epicapp.io`).
+ * BOTÓN 1 — `Limpiar Caché` (no destructivo):
+ * Limpia solo `localStorage`, `sessionStorage` y caché volátil en memoria del navegador,
+ * y vuelve a hidratar los datos desde Cloud Firestore sin eliminar nada de la base de datos.
  */
-async function handleSidebarMasterFlush() {
+async function handleSidebarCleanCache() {
+  if (isCleaningBrowserCache.value || isFlushingDevCache.value) return
+  isCleaningBrowserCache.value = true
+  try {
+    await executeBrowserCacheOnlyFlush()
+    emit('update:isMobileOpen', false)
+  } catch (err) {
+    console.error('Error al ejecutar Limpiar Caché desde el Sidebar:', err)
+  } finally {
+    isCleaningBrowserCache.value = false
+  }
+}
+
+function openPurgeDataConfirmModal() {
+  if (isFlushingDevCache.value) return
+  isPurgeConfirmModalOpen.value = true
+}
+
+function closePurgeDataConfirmModal() {
+  if (isFlushingDevCache.value) return
+  isPurgeConfirmModalOpen.value = false
+}
+
+/**
+ * BOTÓN 2 — Botón Rojo `Purgar Data` (acción destructiva confirmada en modal):
+ * Borra en Cloud Firestore y memoria local todos los Sprints, usuarios registrados,
+ * roles y desarrolladores de áreas, conservando los 5 proyectos semilla en `squads`,
+ * las 6 `areas` base vacías y la sesión `admin` en memoria.
+ */
+async function confirmSidebarMasterPurge() {
   if (isFlushingDevCache.value) return
   isFlushingDevCache.value = true
   try {
-    const executed = await executeMasterSystemFlush({ showConfirmation: true })
+    const executed = await executeMasterSystemFlush({ showConfirmation: false })
     if (executed) {
+      isPurgeConfirmModalOpen.value = false
       emit('update:isMobileOpen', false)
       const currentPath = router.currentRoute.value?.path || ''
-      if (currentPath && currentPath !== '/dashboard' && currentPath !== '/users' && currentPath !== '/registered-users') {
+      if (
+        currentPath &&
+        currentPath !== '/dashboard' &&
+        currentPath !== '/users' &&
+        currentPath !== '/registered-users'
+      ) {
         await router.replace('/dashboard')
       }
       window.location.reload()
     }
   } catch (err) {
-    console.error('Error al ejecutar Refrescar Caché DEV desde el Sidebar:', err)
+    console.error('Error al ejecutar Purgar Data desde el Sidebar:', err)
   } finally {
     isFlushingDevCache.value = false
   }
@@ -342,36 +384,69 @@ async function handleSidebarMasterFlush() {
         </span>
       </button>
 
-      <!-- Divisor sutil antes de la acción de refresco -->
+      <!-- Divisor sutil antes de las acciones de Caché y Purga -->
       <div class="my-2 border-t border-white/[0.08]" />
 
-      <!-- Botón Maestro: Refrescar Caché DEV (Reset Total de Sprints y Cachés a 0) -->
+      <!-- Botón 1 — Limpiar Caché (estilo neutro / cyan, rehidrata desde Firestore sin borrar BD) -->
       <button
         type="button"
-        :disabled="isFlushingDevCache"
-        :title="isSidebarCollapsed ? 'Refrescar Caché DEV (Reset a 0 Sprints)' : 'Purga al 100% Sprints, CSVs comprimidos, cachés LRU y recetas dejando los 5 proyectos en 0 Sprints (conserva Portafolio, Áreas/Usuarios y sesión activa)'"
-        class="group relative flex cursor-pointer items-center text-xs font-semibold transition-all duration-200 ease-out sm:text-[13px] border border-[#BEF264]/35 bg-[#BEF264]/10 text-[#BEF264] hover:bg-[#BEF264]/20 hover:border-[#BEF264]/70 hover:text-white shadow-[0_0_15px_rgba(190,242,100,0.14)] hover:shadow-[0_0_22px_rgba(190,242,100,0.45)] active:scale-95 disabled:opacity-50 disabled:cursor-wait"
+        :disabled="isCleaningBrowserCache || isFlushingDevCache"
+        :title="isSidebarCollapsed ? 'Limpiar Caché (Rehidratar desde Firestore)' : 'Limpia solo localStorage, sessionStorage y caché en memoria, rehidratando desde Cloud Firestore sin borrar datos en la BD'"
+        class="group relative flex cursor-pointer items-center text-xs font-semibold transition-all duration-200 ease-out sm:text-[13px] border border-[#22D3EE]/35 bg-[#22D3EE]/10 text-[#22D3EE] hover:bg-[#22D3EE]/20 hover:border-[#22D3EE]/70 hover:text-white shadow-[0_0_15px_rgba(34,211,238,0.12)] hover:shadow-[0_0_20px_rgba(34,211,238,0.35)] active:scale-95 disabled:opacity-50 disabled:cursor-wait"
         :class="[
           isSidebarCollapsed
             ? 'w-full justify-start gap-3 px-3.5 py-2.5 rounded-xl md:mx-auto md:h-11 md:w-11 md:justify-center md:items-center md:px-0 md:gap-0'
             : 'w-full justify-start gap-3 px-3.5 py-2.5 rounded-xl'
         ]"
-        @click="handleSidebarMasterFlush"
+        @click="handleSidebarCleanCache"
       >
-        <Zap class="h-4.5 w-4.5 shrink-0 text-[#BEF264] group-hover:text-white animate-pulse drop-shadow-[0_0_8px_rgba(190,242,100,0.5)]" />
+        <RefreshCw
+          class="h-4.5 w-4.5 shrink-0 text-[#22D3EE] group-hover:text-white transition-transform duration-300"
+          :class="{ 'animate-spin': isCleaningBrowserCache }"
+        />
 
         <span
-          class="flex-1 truncate text-left whitespace-nowrap font-bold text-[#BEF264] group-hover:text-white transition-colors duration-200"
+          class="flex-1 truncate text-left whitespace-nowrap font-bold text-[#22D3EE] group-hover:text-white transition-colors duration-200"
           :class="isSidebarCollapsed ? 'block md:hidden' : 'block'"
         >
-          {{ isFlushingDevCache ? 'Purgando Caché...' : 'Refrescar Caché DEV' }}
+          {{ isCleaningBrowserCache ? 'Limpiando Caché...' : 'Limpiar Caché' }}
         </span>
 
         <span
           v-if="isSidebarCollapsed"
-          class="pointer-events-none absolute left-full z-50 ml-3.5 hidden md:block rounded-lg border border-[#BEF264]/40 bg-[#0B0F17]/95 backdrop-blur-md px-3 py-1.5 text-xs font-medium whitespace-nowrap text-[#BEF264] opacity-0 shadow-[0_4px_20px_rgba(0,0,0,0.6)] transition-opacity duration-150 group-hover:opacity-100"
+          class="pointer-events-none absolute left-full z-50 ml-3.5 hidden md:block rounded-lg border border-[#22D3EE]/40 bg-[#0B0F17]/95 backdrop-blur-md px-3 py-1.5 text-xs font-medium whitespace-nowrap text-[#22D3EE] opacity-0 shadow-[0_4px_20px_rgba(0,0,0,0.6)] transition-opacity duration-150 group-hover:opacity-100"
         >
-          ⚡ Refrescar Caché DEV (Reset a 0 Sprints)
+          Limpiar Caché (Rehidratar desde Firestore)
+        </span>
+      </button>
+
+      <!-- Botón 2 — Botón Rojo Purgar Data (acción destructiva en Cloud Firestore y memoria local) -->
+      <button
+        type="button"
+        :disabled="isFlushingDevCache || isCleaningBrowserCache"
+        :title="isSidebarCollapsed ? 'Purgar Data (Eliminar Sprints, Usuarios y Desarrolladores en Firestore)' : 'Acción destructiva: borra en Cloud Firestore y memoria local todos los Sprints, usuarios registrados, roles y desarrolladores de áreas'"
+        class="group relative flex cursor-pointer items-center text-xs font-semibold transition-all duration-200 ease-out sm:text-[13px] bg-red-600/20 border border-red-500/60 text-red-400 hover:bg-red-600 hover:text-white shadow-[0_0_15px_rgba(239,68,68,0.16)] hover:shadow-[0_0_24px_rgba(239,68,68,0.45)] active:scale-95 disabled:opacity-50 disabled:cursor-wait"
+        :class="[
+          isSidebarCollapsed
+            ? 'w-full justify-start gap-3 px-3.5 py-2.5 rounded-xl md:mx-auto md:h-11 md:w-11 md:justify-center md:items-center md:px-0 md:gap-0'
+            : 'w-full justify-start gap-3 px-3.5 py-2.5 rounded-xl'
+        ]"
+        @click="openPurgeDataConfirmModal"
+      >
+        <Trash2 class="h-4.5 w-4.5 shrink-0 text-red-400 group-hover:text-white transition-colors duration-200" />
+
+        <span
+          class="flex-1 truncate text-left whitespace-nowrap font-bold text-red-400 group-hover:text-white transition-colors duration-200"
+          :class="isSidebarCollapsed ? 'block md:hidden' : 'block'"
+        >
+          {{ isFlushingDevCache ? 'Purgando Data...' : 'Purgar Data' }}
+        </span>
+
+        <span
+          v-if="isSidebarCollapsed"
+          class="pointer-events-none absolute left-full z-50 ml-3.5 hidden md:block rounded-lg border border-red-500/50 bg-[#0B0F17]/95 backdrop-blur-md px-3 py-1.5 text-xs font-medium whitespace-nowrap text-red-400 opacity-0 shadow-[0_4px_20px_rgba(0,0,0,0.6)] transition-opacity duration-150 group-hover:opacity-100"
+        >
+          ⚠️ Purgar Data (Firestore + Local)
         </span>
       </button>
     </nav>
@@ -581,6 +656,94 @@ async function handleSidebarMasterFlush() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
+    <!-- Modal Obligatorio de Confirmación para el Botón Rojo "Purgar Data" -->
+    <Teleport to="body">
+      <Transition
+        enter-active-class="transition duration-200 ease-out"
+        enter-from-class="opacity-0"
+        enter-to-class="opacity-100"
+        leave-active-class="transition duration-150 ease-in"
+        leave-from-class="opacity-100"
+        leave-to-class="opacity-0"
+      >
+        <div
+          v-if="isPurgeConfirmModalOpen"
+          class="fixed inset-0 z-[150] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+          @mousedown.self="closePurgeDataConfirmModal"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sidebar-purge-modal-title"
+            class="relative w-full max-w-md rounded-2xl border border-red-500/50 bg-[#0B0F17]/95 p-6 text-left shadow-[0_24px_56px_-10px_rgba(0,0,0,0.9),0_0_36px_rgba(239,68,68,0.22)] backdrop-blur-xl"
+          >
+            <button
+              type="button"
+              aria-label="Cerrar ventana"
+              :disabled="isFlushingDevCache"
+              class="absolute top-4 right-4 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/10 hover:text-white disabled:opacity-50"
+              @click="closePurgeDataConfirmModal"
+            >
+              <X class="h-4 w-4" />
+            </button>
+
+            <div class="flex items-center gap-3.5 mb-4">
+              <div
+                class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-red-500/50 bg-red-600/20 text-red-400 shadow-[0_0_24px_rgba(239,68,68,0.3)]"
+              >
+                <AlertTriangle class="h-6 w-6 stroke-[2.2]" />
+              </div>
+              <div>
+                <h2
+                  id="sidebar-purge-modal-title"
+                  class="text-base sm:text-lg font-bold tracking-tight text-white"
+                >
+                  Confirmar Purga Total de Data
+                </h2>
+                <p class="text-xs text-red-400 font-semibold">
+                  Acción destructiva en Cloud Firestore y memoria local
+                </p>
+              </div>
+            </div>
+
+            <div class="space-y-2.5 rounded-xl border border-red-500/25 bg-red-950/20 p-3.5 text-xs leading-relaxed text-slate-300">
+              <p>
+                Se eliminarán permanentemente en <strong class="text-white">Cloud Firestore</strong> y en la <strong class="text-white">memoria local</strong>:
+              </p>
+              <ul class="list-disc pl-4 space-y-1 text-slate-300">
+                <li>Todos los <strong class="text-red-300">Sprints</strong> y sus tareas/subcolecciones CSV.</li>
+                <li>Todos los <strong class="text-red-300">Usuarios registrados</strong> (<code class="text-red-300">epic_users_registry</code> y <code class="text-red-300">users</code>) y <strong class="text-red-300">Roles</strong> (<code class="text-red-300">user_roles</code>).</li>
+                <li>Todos los <strong class="text-red-300">Desarrolladores de las áreas</strong> (reseteando las 6 áreas a <code class="text-red-300">developers: []</code>).</li>
+              </ul>
+              <p class="pt-1 text-[11px] text-slate-400 border-t border-white/[0.06]">
+                <strong class="text-emerald-400">Protegido:</strong> Se conservarán intactos los 5 proyectos semilla en <code class="text-slate-300">squads</code>, las 6 <code class="text-slate-300">areas</code> base vacías y la sesión <code class="text-slate-300">admin</code> en memoria.
+              </p>
+            </div>
+
+            <div class="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                :disabled="isFlushingDevCache"
+                class="cursor-pointer rounded-xl border border-white/[0.1] px-4 py-2 text-xs font-medium text-slate-300 transition hover:bg-white/5 disabled:opacity-50"
+                @click="closePurgeDataConfirmModal"
+              >
+                Cancelar
+              </button>
+
+              <button
+                type="button"
+                :disabled="isFlushingDevCache"
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-red-600 border border-red-500 px-4 py-2 text-xs font-bold text-white shadow-[0_0_20px_rgba(239,68,68,0.4)] transition hover:bg-red-500 disabled:opacity-50 disabled:cursor-wait"
+                @click="confirmSidebarMasterPurge"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+                <span>{{ isFlushingDevCache ? 'Purgando Data...' : 'Sí, Purgar Data' }}</span>
+              </button>
+            </div>
           </div>
         </div>
       </Transition>

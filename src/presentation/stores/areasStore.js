@@ -743,6 +743,40 @@ export const useAreasStore = defineStore('areas', () => {
     }
   }
 
+  /**
+   * Reinicia en memoria y localStorage las 6 áreas base dejando `developers: []` completamente vacío.
+   */
+  function resetToEmptyDefaultAreas() {
+    clearDeletedDefaultAreaIds()
+    const emptyBaseAreas = DEFAULT_AREAS.map((defArea) =>
+      createEngineeringArea({
+        ...defArea,
+        developers: [],
+        techLead: 'Sin asignar',
+        techLeadRole: '',
+        active: true,
+        isDefault: true
+      })
+    )
+    areas.value = sortEngineeringAreas(emptyBaseAreas)
+    persistLocally()
+    return areas.value
+  }
+
+  /**
+   * Rehidrata las áreas directamente desde Cloud Firestore tras limpiar caché local
+   * sin eliminar ningún documento de la base de datos.
+   */
+  function rehydrateFromFirestore() {
+    if (unsubscribeAreas) {
+      try {
+        unsubscribeAreas()
+      } catch { }
+      unsubscribeAreas = null
+    }
+    initRealtimeSubscription()
+  }
+
   function unsubscribeRealtimeAreas(force = false) {
     if (force && unsubscribeAreas) {
       unsubscribeAreas()
@@ -756,6 +790,9 @@ export const useAreasStore = defineStore('areas', () => {
     loading,
     error,
     fetchAreas,
+    initRealtimeSubscription,
+    rehydrateFromFirestore,
+    resetToEmptyDefaultAreas,
     unsubscribeRealtimeAreas,
     createArea,
     createQuickArea,

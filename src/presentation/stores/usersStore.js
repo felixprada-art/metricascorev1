@@ -337,8 +337,15 @@ export const useUsersStore = defineStore('users', () => {
     let hasChanges = false
     const changedAreasForFirestore = []
     const updatedAreas = areasStore.areas.map((area) => {
+      // Sincronizar hacia areas[].developers únicamente desarrolladores detectados desde CSV con sprints activos
       const areaUsers = users.value
-        .filter((u) => doesUserBelongToArea(u, area))
+        .filter(
+          (u) =>
+            doesUserBelongToArea(u, area) &&
+            u.manuallyEdited === false &&
+            Array.isArray(u.assignedSprints) &&
+            u.assignedSprints.length > 0
+        )
         .sort((a, b) => (a.sortIndex ?? 0) - (b.sortIndex ?? 0))
 
       const currentDevs = area.developers || []
@@ -1391,7 +1398,7 @@ export const useUsersStore = defineStore('users', () => {
     for (const row of rows) {
       if (!row || typeof row !== 'object') continue
 
-      // a) Todas las variantes de asignados del parser y columnas ClickUp
+      // Extraer única y exclusivamente desde las variantes de Assignee de las filas del CSV
       const assigneeCandidates = [
         row['Assignee'],
         row['Assignees'],
@@ -1425,8 +1432,11 @@ export const useUsersStore = defineStore('users', () => {
           }
         }
       }
+    }
 
-      // b) Aprobador MR de cualquier fila
+    // Marcar isApprover solo para quienes ya están como Assignee en el CSV
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue
       const rawApproverCell =
         row['Aprobador MR (users)'] ??
         row['Aprobador MR'] ??
@@ -1434,8 +1444,9 @@ export const useUsersStore = defineStore('users', () => {
         row.approver ??
         ''
       for (const approver of splitAssignees(rawApproverCell)) {
-        if (approver && approver !== 'Sin asignar' && approver !== 'Sin responsable') {
-          registerDiscoveredPerson(approver, true)
+        const normAp = normalizePersonName(formatCleanPersonDisplayName(approver))
+        if (normAp && discoveredPeopleByNorm.has(normAp)) {
+          discoveredPeopleByNorm.get(normAp).appearedInApprover = true
         }
       }
     }
@@ -1446,6 +1457,30 @@ export const useUsersStore = defineStore('users', () => {
     const allSprintKeys = getAllKeysForSprint(sprintIdentifier, altSprintId)
     const minValidTimestamp = readLastUsersFlushTimestampMs() + 1
     const nowIso = new Date(Math.max(Date.now(), minValidTimestamp)).toISOString()
+
+    // Purgar de este área/sprint cualquier usuario ajeno al CSV (ej. usuarios manuales o fantasmas no presentes en el CSV)
+    const staleGhostIds = []
+    users.value = users.value.filter((u) => {
+      if (!u) return false
+      const uNorm = normalizePersonName(u.name)
+      if (discoveredPeopleByNorm.has(uNorm)) return true
+      const belongsToTargetArea = targetAreaId && targetAreaId !== 'area-general' && u.areaId === targetAreaId
+      const wasAssignedToThisSprint =
+        Array.isArray(u.assignedSprints) &&
+        u.assignedSprints.some((sp) => {
+          const spNorm = normalizeSprintKey(sp)
+          const spLower = String(sp).trim().toLowerCase()
+          return allSprintKeys.some((k) => k === sp || k === spLower || (spNorm && k === spNorm))
+        })
+      if (belongsToTargetArea || wasAssignedToThisSprint) {
+        if (u.id) staleGhostIds.push(u.id)
+        return false
+      }
+      return true
+    })
+    if (staleGhostIds.length > 0 && typeof repository.deleteMultipleUsers === 'function') {
+      repository.deleteMultipleUsers(staleGhostIds).catch(() => { })
+    }
 
     const newUsersToCreate = []
     let hasLocalUpdates = false
@@ -1488,9 +1523,14 @@ export const useUsersStore = defineStore('users', () => {
           }
         }
 
+        // Forzar que el usuario detectado en CSV quede marcado como sincronizado desde CSV (manuallyEdited: false)
+        if (existingUser.manuallyEdited) {
+          existingUser.manuallyEdited = false
+          userUpdates.manuallyEdited = false
+          userWasUpdated = true
+        }
         if (
-          !existingUser.manuallyEdited &&
-          (!existingUser.areaId || existingUser.areaId === 'area-general') &&
+          (!existingUser.areaId || existingUser.areaId === 'area-general' || existingUser.areaId !== targetAreaId) &&
           targetAreaId &&
           targetAreaId !== 'area-general'
         ) {
@@ -1920,20 +1960,22 @@ export const useUsersStore = defineStore('users', () => {
       const idsToDelete = Array.from(knownIds)
       const flushTimestamp = Math.max(Date.now() + 10, readLastUsersFlushTimestampMs() + 10)
 
-      // 3. Vaciar a cero absoluto el estado reactivo en memoria
+      // 3. Vaciar a cero absoluto el estado reactivo en memoria (usuarios y roles)
       users.value = []
+      roles.value = []
       deletedUserNames.value = []
       sprintExclusions.value = {}
       customSquadOrder.value = ['area-general']
       selectedAreaFilter.value = 'all'
       searchQuery.value = ''
 
-      // 4. Registrar sello anti-reinyección `epic_v1_users_flushed_at` y purgar claves de usuarios
+      // 4. Registrar sello anti-reinyección `epic_v1_users_flushed_at` y purgar claves de usuarios y roles
       const clearStorageUserKeys = (storage) => {
         if (!storage) return
         try {
           storage.setItem(LOCAL_STORAGE_USERS_FLUSHED_AT_KEY, String(flushTimestamp))
           storage.removeItem(LOCAL_STORAGE_USERS_KEY)
+          storage.removeItem(LOCAL_STORAGE_ROLES_KEY)
           storage.removeItem(LOCAL_STORAGE_DELETED_USERS_KEY)
           storage.removeItem(LOCAL_STORAGE_SPRINT_EXCLUSIONS_KEY)
           storage.removeItem(LOCAL_STORAGE_SQUAD_ORDER_KEY)
@@ -1944,9 +1986,7 @@ export const useUsersStore = defineStore('users', () => {
             if (
               k &&
               k !== LOCAL_STORAGE_USERS_FLUSHED_AT_KEY &&
-              k !== LOCAL_STORAGE_ROLES_KEY &&
-              !/^epic_registered_users/i.test(k) &&
-              (/^epic_users/i.test(k) || /user_avatar|avatar_cache/i.test(k))
+              (/^epic_users/i.test(k) || /^epic_user_roles/i.test(k) || /^epic_registered_users/i.test(k) || /user_avatar|avatar_cache/i.test(k))
             ) {
               extraKeys.push(k)
             }
@@ -1974,7 +2014,7 @@ export const useUsersStore = defineStore('users', () => {
         } catch { }
       }
 
-      // 6. Borrar el 100% de documentos de la colección `users` y limpiar `developers` de `areas` en Firestore
+      // 6. Borrar el 100% de documentos de `users`, `user_roles`, `epic_users_registry` y limpiar `developers` de `areas` en Firestore
       let purgedRemoteCount = 0
       try {
         if (typeof repository.purgeAllUsersCollection === 'function') {
@@ -1982,6 +2022,12 @@ export const useUsersStore = defineStore('users', () => {
         }
         if (idsToDelete.length > 0 && typeof repository.deleteMultipleUsers === 'function') {
           await repository.deleteMultipleUsers(idsToDelete)
+        }
+        if (typeof repository.purgeAllRolesCollection === 'function') {
+          await repository.purgeAllRolesCollection()
+        }
+        if (typeof repository.purgeAllRegistryUsersCollection === 'function') {
+          await repository.purgeAllRegistryUsersCollection()
         }
         if (typeof repository.clearAllAreasDevelopers === 'function') {
           await repository.clearAllAreasDevelopers()
@@ -1998,6 +2044,30 @@ export const useUsersStore = defineStore('users', () => {
     } finally {
       isFlushingUsers = false
     }
+  }
+
+  /**
+   * Rehidrata usuarios y roles directamente desde Cloud Firestore tras limpiar caché local
+   * sin eliminar ningún documento de la base de datos.
+   */
+  function rehydrateFromFirestore() {
+    if (unsubscribeUsers) {
+      try {
+        unsubscribeUsers()
+      } catch { }
+      unsubscribeUsers = null
+    }
+    if (unsubscribeRoles) {
+      try {
+        unsubscribeRoles()
+      } catch { }
+      unsubscribeRoles = null
+    }
+    users.value = []
+    roles.value = []
+    deletedUserNames.value = []
+    sprintExclusions.value = {}
+    initRealtimeSubscription()
   }
 
   const flushDemoUsers = flushAllUsers
@@ -2048,7 +2118,8 @@ export const useUsersStore = defineStore('users', () => {
     getExcludedDevelopersForSprint,
     getAllKeysForSprint,
     reorderGroupedAreas,
-    devFlushLocalUsers
+    devFlushLocalUsers,
+    rehydrateFromFirestore
   }
 })
 
