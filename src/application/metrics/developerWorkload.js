@@ -52,6 +52,7 @@ function pushUniqueRow(list, row) {
  * @returns {void}
  */
 export function distributeRowsToDevelopers(rows, ctx) {
+  const registeredUserMap = ctx?.registeredUserMap instanceof Map ? ctx.registeredUserMap : new Map()
   const isDeveloperExcluded =
     typeof ctx?.isDeveloperExcluded === 'function' ? ctx.isDeveloperExcluded : () => false
   const getOrCreateBucket = ctx?.getOrCreateBucket
@@ -65,7 +66,25 @@ export function distributeRowsToDevelopers(rows, ctx) {
 
     const isEpic = isEpicMilestoneTask(row)
     const isContainerEpic = isEpic && isContainerEpicTask(row)
-    const assignees = splitAssignees(row['Assignee'] || row.assignee || row['Personas asignadas'])
+
+    // Soportar todas las variantes del parser (string o array): task.assignee, task.assignees, task.developer, task.assignedTo, allAssignees, Assignee
+    const rawAssigneeSource =
+      row['Assignee'] ??
+      row['Assignees'] ??
+      row.assignee ??
+      row.assignees ??
+      row.developer ??
+      row.developers ??
+      row.assignedTo ??
+      (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
+      row.primaryAssignee ??
+      row['Personas asignadas'] ??
+      row['Persona asignada'] ??
+      row['Asignado a'] ??
+      row['Asignado'] ??
+      row['Responsable'] ??
+      ''
+    const assignees = splitAssignees(rawAssigneeSource)
 
     // Aprobador MR oficial de la fila: no es ejecutor en tareas co-asignadas
     const rawApproverCell =
@@ -76,7 +95,7 @@ export function distributeRowsToDevelopers(rows, ctx) {
 
     for (const devName of assignees) {
       // 1. Manejo de 'Sin asignar'
-      if (!devName || devName === 'Sin asignar') {
+      if (!devName || devName === 'Sin asignar' || devName === 'Sin responsable') {
         if (isDeveloperExcluded('Sin asignar')) continue
         const bucket = getOrCreateBucket('Sin asignar', null)
         pushUniqueRow(bucket.deliverableRows, row)
@@ -94,12 +113,25 @@ export function distributeRowsToDevelopers(rows, ctx) {
       // 3. Integrantes desvinculados de este sprint
       if (isDeveloperExcluded(devName)) continue
 
-      // 4. Deduplicación estrictamente sobre la columna Assignee del CSV (PROHIBIDO cruzar con usersStore / areas)
-      if (!canonicalNameByNorm.has(normDev)) {
-        canonicalNameByNorm.set(normDev, devName)
+      // 4. Unificación de nombre y enriquecimiento de metadatos si ya está en usersStore
+      let matchedUser = registeredUserMap.get(normDev) || null
+      if (!matchedUser) {
+        for (const [rNorm, rObj] of registeredUserMap.entries()) {
+          if (rNorm.length > 5 && (rNorm.includes(normDev) || normDev.includes(rNorm))) {
+            matchedUser = rObj
+            break
+          }
+        }
       }
+
+      if (!canonicalNameByNorm.has(normDev)) {
+        canonicalNameByNorm.set(normDev, matchedUser ? matchedUser.name : devName)
+      } else if (matchedUser?.name) {
+        canonicalNameByNorm.set(normDev, matchedUser.name)
+      }
+
       const bucketName = canonicalNameByNorm.get(normDev)
-      const bucket = getOrCreateBucket(bucketName, null)
+      const bucket = getOrCreateBucket(bucketName, matchedUser)
       pushUniqueRow(bucket.deliverableRows, row)
       if (isContainerEpic) {
         pushUniqueRow(bucket.epicRows, row)

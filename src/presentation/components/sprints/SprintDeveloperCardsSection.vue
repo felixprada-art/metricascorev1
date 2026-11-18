@@ -527,23 +527,39 @@ const processedData = computed(() => {
     }
   }
 
+  const targetSprintName = effectiveSprintKey.value
+  const registeredUsers = Array.isArray(usersStore.users) ? usersStore.users : []
+
+  const registeredUserMap = new Map()
+  for (const u of registeredUsers) {
+    if (u?.name) {
+      registeredUserMap.set(normalizePersonName(u.name), u)
+    }
+  }
+
   const devBuckets = new Map()
 
-  function getOrCreateDevBucket(name) {
+  function getOrCreateDevBucket(name, userEntity = null) {
     if (!devBuckets.has(name)) {
       devBuckets.set(name, {
         name,
-        userEntity: null,
+        userEntity: userEntity || registeredUserMap.get(normalizePersonName(name)) || null,
         deliverableRows: [],
         epicRows: []
       })
     }
-    return devBuckets.get(name)
+    const b = devBuckets.get(name)
+    if (!b.userEntity && userEntity) {
+      b.userEntity = userEntity
+    }
+    return b
   }
 
-  // Aislamiento estricto: los desarrolladores se extraen única y exclusivamente de la columna Assignee del CSV
+  // Renderiza al 100% de los desarrolladores presentes en las tareas del CSV (excluyendo usuarios manuales con 0 tareas en el CSV)
   distributeRowsToDevelopers(sourceRows, {
-    isDeveloperExcluded: () => false,
+    registeredUserMap,
+    isDeveloperExcluded: (name) =>
+      usersStore.isDeveloperExcludedFromSprint(name, targetSprintName, props.sprintId),
     getOrCreateBucket: getOrCreateDevBucket
   })
 

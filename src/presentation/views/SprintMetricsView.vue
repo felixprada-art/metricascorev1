@@ -48,6 +48,7 @@ import { resetGlobalIngestionState } from '../../infrastructure/csv/CsvIngestion
 import { usePortfolioStore } from '../stores/portfolioStore.js'
 import { useAreasStore } from '../stores/areasStore.js'
 import { useSprintsStore, extractSprintDevelopersFromCsvRows } from '../stores/sprintsStore.js'
+import { useUsersStore } from '../stores/usersStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
 import { splitAssignees } from '../../domain/entities/User.js'
@@ -78,6 +79,7 @@ const areasStore = useAreasStore()
 const sprintsStore = useSprintsStore()
 const schemaStore = useSchemaCatalogStore()
 const metricsStore = useDynamicMetricsStore()
+const usersStore = useUsersStore()
 
 const isMobileMenuOpen = ref(false)
 const csvFileInput = ref(null)
@@ -254,11 +256,34 @@ const allSprintCsvRows = computed(() => {
   return []
 })
 
-// Filas activas del Sprint extraídas 100% del CSV sin cruzar con usersStore ni areas[].developers
+// Filas activas del Sprint leyendo todas las variantes de asignados del CSV y respetando desvinculaciones
 const activeSprintRows = computed(() => {
   if (!hasRealSprintCsv.value) return []
   const allRows = schemaStore.prunedRows || []
-  return allRows.filter((row) => Boolean(row && typeof row === 'object'))
+  const sName = currentSprintName.value
+
+  return allRows.filter((row) => {
+    if (!row || typeof row !== 'object') return false
+    const rawAssignees =
+      row['Assignee'] ??
+      row['Assignees'] ??
+      row.assignee ??
+      row.assignees ??
+      row.developer ??
+      row.assignedTo ??
+      (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
+      row.primaryAssignee ??
+      row['Personas asignadas']
+    const assignees = splitAssignees(rawAssignees)
+
+    if (assignees.length === 1 && assignees[0] === 'Sin asignar') {
+      return !usersStore.isDeveloperExcludedFromSprint('Sin asignar', sName, sprintId.value)
+    }
+
+    return assignees.some(
+      (dev) => !usersStore.isDeveloperExcludedFromSprint(dev, sName, sprintId.value)
+    )
+  })
 })
 
 // Desarrolladores del Sprint extraídos única y exclusivamente de la columna Assignee del CSV (totalTasks > 0)
@@ -595,6 +620,18 @@ async function hydrateActiveSprintIfNeeded() {
     productId: productId.value
   })
   if (activatedFromCache) {
+    if (schemaStore.prunedRows && schemaStore.prunedRows.length > 0) {
+      usersStore
+        .syncDevelopersFromCsv(
+          schemaStore.prunedRows,
+          currentSprintName.value,
+          productId.value,
+          { sprintId: targetHydrateSprintId, forceRegisterFromCsv: true }
+        )
+        .catch((err) =>
+          console.warn('Error sincronizando usuarios en hidratación desde caché:', err)
+        )
+    }
     const res = await metricsStore.recalculateMetricsFromRows(
       activeSprintRows.value,
       buildMetricsRecalcConfig(targetHydrateSprintId)
@@ -623,6 +660,18 @@ async function hydrateActiveSprintIfNeeded() {
           productId: productId.value
         }
       )
+      if (schemaStore.prunedRows && schemaStore.prunedRows.length > 0) {
+        usersStore
+          .syncDevelopersFromCsv(
+            schemaStore.prunedRows,
+            currentSprintName.value,
+            productId.value,
+            { sprintId: targetHydrateSprintId, forceRegisterFromCsv: true }
+          )
+          .catch((err) =>
+            console.warn('Error sincronizando usuarios en hidratación desde Firestore:', err)
+          )
+      }
       const res = await metricsStore.recalculateMetricsFromRows(
         activeSprintRows.value,
         buildMetricsRecalcConfig(targetHydrateSprintId)
@@ -728,6 +777,17 @@ async function onCsvFileSelected(event) {
       newColumnsNames: newlyAddedColumns,
       updatedTasksCount: Number(audit.updatedTasksCount || 0),
       totalMergedRows: Number(reconciled?.rowCount || 0)
+    }
+
+    if (reconciled?.rows && reconciled.rows.length > 0) {
+      usersStore
+        .syncDevelopersFromCsv(
+          reconciled.rows,
+          currentSprintName.value,
+          productId.value,
+          { sprintId: sprintId.value, forceRegisterFromCsv: true }
+        )
+        .catch((err) => console.warn('Error sincronizando usuarios en corte CSV:', err))
     }
 
     const execSummary = reconciled?.executiveSummary || {}

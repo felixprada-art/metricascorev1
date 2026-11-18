@@ -101,7 +101,6 @@ function isLegitimateRegisteredUser(u, flushedAtMs = 0) {
     u.isSeed ||
     u.isMock ||
     u.isDemo ||
-    u.manuallyEdited === false ||
     strId.startsWith('seed-') ||
     strId.startsWith('mock-') ||
     strId.startsWith('demo-')
@@ -336,6 +335,7 @@ export const useUsersStore = defineStore('users', () => {
     if (!areasStore.areas || areasStore.areas.length === 0) return
 
     let hasChanges = false
+    const changedAreasForFirestore = []
     const updatedAreas = areasStore.areas.map((area) => {
       const areaUsers = users.value
         .filter((u) => doesUserBelongToArea(u, area))
@@ -368,10 +368,12 @@ export const useUsersStore = defineStore('users', () => {
 
       if (isDiff) {
         hasChanges = true
-        return {
+        const updatedArea = {
           ...area,
           developers: newDevs
         }
+        changedAreasForFirestore.push(updatedArea)
+        return updatedArea
       }
       return area
     })
@@ -383,6 +385,16 @@ export const useUsersStore = defineStore('users', () => {
           localStorage.setItem(LOCAL_STORAGE_AREAS_KEY, JSON.stringify(updatedAreas))
         }
       } catch { }
+
+      if (!isFlushingUsers && changedAreasForFirestore.length > 0) {
+        for (const changedArea of changedAreasForFirestore) {
+          if (changedArea?.id && typeof repository.updateArea === 'function') {
+            Promise.resolve(
+              repository.updateArea(changedArea.id, { developers: changedArea.developers })
+            ).catch(() => { })
+          }
+        }
+      }
     }
   }
 
@@ -1312,12 +1324,245 @@ export const useUsersStore = defineStore('users', () => {
   }
 
   /**
-   * Aislamiento estricto v3: Los desarrolladores del CSV de un Sprint viven única y
-   * exclusivamente en las métricas del Sprint y jamás se autoinyectan como usuarios
-   * ni correos `@epicapp.io` en `usersStore` ni en `areasStore`.
+   * Sincronización Automática `CSV → Panel Usuarios + Áreas + Firestore`:
+   *   1. Extrae al 100% de los desarrolladores reales presentes en las tareas del CSV cargado
+   *      (leyendo todas las variantes del parser: `task.assignee`, `task.assignees`,
+   *      `task.developer`, `task.assignedTo`, `allAssignees`, `primaryAssignee`,
+   *      columna `Assignee` y `Aprobador MR`), excluyendo únicamente celdas vacías o `"Sin asignar"`.
+   *   2. Vincula automáticamente cada desarrollador con el Área correspondiente (`areas[].developers`)
+   *      y el Sprint cargado, y lo persiste en segundo plano (Optimistic UI) en `usersStore` y Cloud Firestore.
+   *   3. Conserva intacta cualquier edición manual previa realizada en el Panel Usuarios.
+   *
+   * @param {Array<Object>} rows - Filas de tareas del CSV
+   * @param {string} sprintIdentifier - Nombre o identificador del sprint cargado
+   * @param {string} [areaId=''] - ID del área o portafolio (`squad-*` / `area-*`)
+   * @param {Object} [options={}] - `{ sprintId, forceRegisterFromCsv }`
    */
-  async function syncDevelopersFromCsv() {
-    return []
+  async function syncDevelopersFromCsv(rows, sprintIdentifier, areaId = '', options = {}) {
+    if (isFlushingUsers) return []
+    if (!Array.isArray(rows) || rows.length === 0 || !sprintIdentifier) return []
+
+    const forceRegisterFromCsv = Boolean(options?.forceRegisterFromCsv)
+    const altSprintId = String(options?.sprintId || '').trim()
+
+    const discoveredPeopleByNorm = new Map()
+
+    const registerDiscoveredPerson = (rawCandidate, isApproverSource = false) => {
+      if (Array.isArray(rawCandidate)) {
+        for (const item of rawCandidate) {
+          registerDiscoveredPerson(item, isApproverSource)
+        }
+        return
+      }
+      const candidateStr =
+        rawCandidate && typeof rawCandidate === 'object'
+          ? rawCandidate.name || rawCandidate.displayName || rawCandidate.username || rawCandidate.email || ''
+          : rawCandidate
+      const cleanDisplay = formatCleanPersonDisplayName(candidateStr)
+      if (!cleanDisplay) return
+      const norm = normalizePersonName(cleanDisplay)
+      if (
+        !norm ||
+        norm === 'admin' ||
+        norm === 'admin@epicapp.io' ||
+        norm === 'sin asignar' ||
+        norm === 'sin responsable' ||
+        norm === 'unassigned' ||
+        norm === 'none' ||
+        norm === 'null' ||
+        norm === 'n/a'
+      ) {
+        return
+      }
+
+      if (!discoveredPeopleByNorm.has(norm)) {
+        discoveredPeopleByNorm.set(norm, {
+          displayName: cleanDisplay,
+          appearedInAssignee: !isApproverSource,
+          appearedInApprover: Boolean(isApproverSource)
+        })
+      } else {
+        const entry = discoveredPeopleByNorm.get(norm)
+        if (isApproverSource) entry.appearedInApprover = true
+        else entry.appearedInAssignee = true
+      }
+    }
+
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue
+
+      // a) Todas las variantes de asignados del parser y columnas ClickUp
+      const assigneeCandidates = [
+        row['Assignee'],
+        row['Assignees'],
+        row['Personas asignadas'],
+        row['assignee'],
+        row.assignees,
+        row.developer,
+        row.developers,
+        row.assignedTo,
+        row.primaryAssignee,
+        row['Persona asignada'],
+        row['Asignado a'],
+        row['Asignado'],
+        row['Asignados'],
+        row['Responsable']
+      ]
+
+      for (const candidate of assigneeCandidates) {
+        if (!candidate) continue
+        for (const person of splitAssignees(candidate)) {
+          if (person && person !== 'Sin asignar' && person !== 'Sin responsable') {
+            registerDiscoveredPerson(person, false)
+          }
+        }
+      }
+
+      if (Array.isArray(row.allAssignees)) {
+        for (const person of row.allAssignees) {
+          if (person && person !== 'Sin asignar' && person !== 'Sin responsable') {
+            registerDiscoveredPerson(person, false)
+          }
+        }
+      }
+
+      // b) Aprobador MR de cualquier fila
+      const rawApproverCell =
+        row['Aprobador MR (users)'] ??
+        row['Aprobador MR'] ??
+        row['Aprobador'] ??
+        row.approver ??
+        ''
+      for (const approver of splitAssignees(rawApproverCell)) {
+        if (approver && approver !== 'Sin asignar' && approver !== 'Sin responsable') {
+          registerDiscoveredPerson(approver, true)
+        }
+      }
+    }
+
+    if (discoveredPeopleByNorm.size === 0) return []
+
+    const { areaId: targetAreaId, areaName: targetAreaName } = resolvePortfolioAreaTarget(areaId)
+    const allSprintKeys = getAllKeysForSprint(sprintIdentifier, altSprintId)
+    const minValidTimestamp = readLastUsersFlushTimestampMs() + 1
+    const nowIso = new Date(Math.max(Date.now(), minValidTimestamp)).toISOString()
+
+    const newUsersToCreate = []
+    let hasLocalUpdates = false
+
+    for (const [normPerson, info] of discoveredPeopleByNorm.entries()) {
+      if (deletedUserNames.value.includes(normPerson)) {
+        if (!forceRegisterFromCsv) {
+          continue
+        }
+        deletedUserNames.value = deletedUserNames.value.filter((n) => n !== normPerson)
+        persistDeletedNamesLocally()
+      }
+
+      const excludedFromThisSprint = allSprintKeys.some(
+        (k) => Array.isArray(sprintExclusions.value[k]) && sprintExclusions.value[k].includes(normPerson)
+      )
+
+      const existingUser = users.value.find(
+        (u) => normalizePersonName(u.name) === normPerson
+      )
+
+      if (existingUser) {
+        let userWasUpdated = false
+        const userUpdates = {}
+
+        if (!excludedFromThisSprint) {
+          const currentSprints = Array.isArray(existingUser.assignedSprints)
+            ? existingUser.assignedSprints
+            : []
+          const hasSprint = currentSprints.some((sp) => {
+            const spNorm = normalizeSprintKey(sp)
+            const spLower = String(sp).trim().toLowerCase()
+            return allSprintKeys.some((k) => k === sp || k === spLower || (spNorm && k === spNorm))
+          })
+          if (!hasSprint) {
+            const updatedSprints = [...currentSprints, sprintIdentifier]
+            existingUser.assignedSprints = updatedSprints
+            userUpdates.assignedSprints = updatedSprints
+            userWasUpdated = true
+          }
+        }
+
+        if (
+          !existingUser.manuallyEdited &&
+          (!existingUser.areaId || existingUser.areaId === 'area-general') &&
+          targetAreaId &&
+          targetAreaId !== 'area-general'
+        ) {
+          existingUser.areaId = targetAreaId
+          existingUser.areaName = targetAreaName
+          userUpdates.areaId = targetAreaId
+          userUpdates.areaName = targetAreaName
+          userWasUpdated = true
+        }
+
+        if (!existingUser.manuallyEdited && info.appearedInApprover && !existingUser.isApprover) {
+          existingUser.isApprover = true
+          userUpdates.isApprover = true
+          userWasUpdated = true
+        }
+
+        if (userWasUpdated) {
+          existingUser.updatedAt = nowIso
+          userUpdates.updatedAt = nowIso
+          hasLocalUpdates = true
+          try {
+            repository.updateUser(existingUser.id, userUpdates).catch(() => { })
+          } catch { }
+        }
+      } else {
+        if (newUsersToCreate.some((nu) => normalizePersonName(nu.name) === normPerson)) {
+          continue
+        }
+
+        const emailSlug = normPerson.replace(/[^a-z0-9]/g, '.')
+        const newUserObj = createUserEntity({
+          id: `user-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          name: info.displayName,
+          email: `${emailSlug}@epicapp.io`,
+          areaId: targetAreaId,
+          areaName: targetAreaName,
+          role: 'Desarrollador',
+          assignedSprints: excludedFromThisSprint ? [] : [sprintIdentifier],
+          avatar: '',
+          avatarUrl: '',
+          avatarStyle: '',
+          manuallyEdited: false,
+          sortIndex: users.value.length + newUsersToCreate.length,
+          isApprover: Boolean(info.appearedInApprover),
+          isQaCertifier: false,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        })
+        newUsersToCreate.push(newUserObj)
+      }
+    }
+
+    if (newUsersToCreate.length > 0) {
+      users.value = [...users.value, ...newUsersToCreate]
+      hasLocalUpdates = true
+      try {
+        if (typeof repository.batchSeedUsers === 'function') {
+          repository.batchSeedUsers(newUsersToCreate).catch(() => { })
+        } else {
+          for (const u of newUsersToCreate) {
+            repository.createUser(u).catch(() => { })
+          }
+        }
+      } catch { }
+    }
+
+    if (hasLocalUpdates) {
+      persistLocally()
+      syncUsersToAreasStore()
+    }
+
+    return newUsersToCreate
   }
 
   /**
@@ -1424,10 +1669,65 @@ export const useUsersStore = defineStore('users', () => {
   }
 
   /**
-   * Aislamiento estricto v3: deshabilitada la sincronización retrospectiva de CSVs hacia `usersStore`.
+   * Sincroniza retrospectivamente todos los sprints registrados que posean un dataset CSV
+   * hacia la lista general de usuarios y áreas respetando ediciones y eliminaciones manuales.
    */
   async function syncAllSprintsWithDatasets() {
-    return []
+    if (isFlushingUsers) return
+    try {
+      const { useSprintsStore } = await import('./sprintsStore.js')
+      const schemaMod = await import('../../state/useSchemaCatalogStore.js')
+      const resolveSchemaStore = schemaMod.useSchemaCatalogStore || schemaMod.default
+      if (typeof resolveSchemaStore !== 'function') return
+
+      const sprintsStore = useSprintsStore()
+      const allSprints = Array.isArray(sprintsStore.sprints) ? sprintsStore.sprints : []
+      if (allSprints.length === 0 || isFlushingUsers) return
+
+      const schemaStore = resolveSchemaStore()
+
+      if (Array.isArray(schemaStore.prunedRows) && schemaStore.prunedRows.length > 0 && schemaStore.activeSprintId) {
+        const activeSprint = allSprints.find((s) => s.id === schemaStore.activeSprintId)
+        if (activeSprint && !isFlushingUsers) {
+          const activeSprintName = activeSprint.name || schemaStore.detectedSprintName || activeSprint.id
+          await syncDevelopersFromCsv(schemaStore.prunedRows, activeSprintName, activeSprint.productId || '', {
+            sprintId: activeSprint.id,
+            forceRegisterFromCsv: false
+          })
+        }
+      }
+
+      for (const s of allSprints) {
+        if (isFlushingUsers) return
+        if (!s || !s.id) continue
+        let datasetObj = schemaStore.getSprintDatasetById(s.id)
+        if (
+          (!datasetObj || !Array.isArray(datasetObj.prunedRows) || datasetObj.prunedRows.length === 0) &&
+          s.compressedDatasetBase64
+        ) {
+          try {
+            datasetObj = await schemaStore.hydrateSprintFromFirestorePayload(
+              s.id,
+              s.compressedDatasetBase64,
+              { sprintName: s.name, squadId: s.productId, productId: s.productId }
+            )
+          } catch (err) {
+            console.warn(`Error al hidratar sprint ${s.id} para sincronizar usuarios:`, err)
+          }
+        }
+        if (isFlushingUsers) return
+        const rows = datasetObj?.prunedRows
+        if (Array.isArray(rows) && rows.length > 0) {
+          const canonicalSprintName = s.name || s.detectedSprintName || s.id
+          await syncDevelopersFromCsv(rows, canonicalSprintName, s.productId || '', {
+            sprintId: s.id,
+            forceRegisterFromCsv: false
+          })
+        }
+      }
+    } catch (e) {
+      console.warn('Error en syncAllSprintsWithDatasets:', e)
+    }
   }
 
   /**

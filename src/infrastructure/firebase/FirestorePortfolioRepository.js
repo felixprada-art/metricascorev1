@@ -145,7 +145,12 @@ function serializeDevelopersForFirestore(rawDevelopers) {
   return normalizePortfolioDevelopers(rawDevelopers).map((dev) => ({
     id: String(dev.id),
     name: String(dev.name),
-    initials: String(dev.initials)
+    initials: String(dev.initials),
+    ...(dev.role ? { role: String(dev.role) } : {}),
+    ...(dev.avatar ? { avatar: String(dev.avatar) } : {}),
+    ...(dev.avatarUrl ? { avatarUrl: String(dev.avatarUrl) } : {}),
+    ...(typeof dev.isApprover === 'boolean' ? { isApprover: dev.isApprover } : {}),
+    ...(typeof dev.isQaCertifier === 'boolean' ? { isQaCertifier: dev.isQaCertifier } : {})
   }))
 }
 
@@ -1181,9 +1186,48 @@ export class FirestorePortfolioRepository {
     await batch.commit()
   }
 
-  async batchSeedUsers() {
-    // PROHIBIDO en v3 sembrar usuarios o desarrolladores pre-cargados
-    return []
+  async batchSeedUsers(usersList) {
+    if (!Array.isArray(usersList) || usersList.length === 0) return []
+    const validUsers = usersList.filter((user) => {
+      if (!user) return false
+      const rawEmail = String(user.email || '').trim().toLowerCase()
+      const rawName = String(user.name || '').trim().toLowerCase()
+      const cleanId = String(user.id || '').trim().toLowerCase()
+      return (
+        Boolean(cleanId && rawName) &&
+        rawEmail !== 'admin' &&
+        rawEmail !== 'admin@epicapp.io' &&
+        rawName !== 'admin' &&
+        rawName !== 'admin@epicapp.io' &&
+        cleanId !== 'stealth-super-admin'
+      )
+    })
+    if (validUsers.length === 0) return []
+
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return validUsers
+
+    const CHUNK_SIZE = 400
+    for (let i = 0; i < validUsers.length; i += CHUNK_SIZE) {
+      const slice = validUsers.slice(i, i + CHUNK_SIZE)
+      const batch = writeBatch(activeDb)
+      slice.forEach((user) => {
+        const cleanId = String(user?.id ?? '').trim()
+        if (!cleanId) return
+        const docRef = doc(activeDb, USERS_COLLECTION, cleanId)
+        batch.set(
+          docRef,
+          {
+            ...user,
+            id: cleanId,
+            updatedAt: new Date().toISOString()
+          },
+          { merge: true }
+        )
+      })
+      await batch.commit()
+    }
+    return validUsers
   }
 
   /**
