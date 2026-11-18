@@ -68,6 +68,88 @@ import {
  * y ciclo de vida de los usuarios corporativos registrados.
  */
 export const EPIC_USERS_REGISTRY_COLLECTION = 'epic_users_registry'
+export const EPIC_USER_ROLES_COLLECTION = 'user_roles'
+
+function isReservedAdminAccount(emailOrId) {
+  const clean = String(emailOrId ?? '').trim().toLowerCase()
+  return (
+    clean === 'admin' ||
+    clean === 'admin@epicapp.io' ||
+    clean === 'stealth-super-admin' ||
+    isStealthSuperAdminEmail(clean)
+  )
+}
+
+function purgeOrphanEmailFromLocalStorage(cleanEmail) {
+  if (!cleanEmail || typeof localStorage === 'undefined') return
+  for (const storageKey of ['epic_users_v1', 'epic_registered_users']) {
+    try {
+      const raw = localStorage.getItem(storageKey)
+      if (!raw) continue
+      const parsed = JSON.parse(raw)
+      if (!Array.isArray(parsed)) continue
+      const filtered = parsed.filter(
+        (item) => String(item?.email || '').trim().toLowerCase() !== cleanEmail
+      )
+      if (filtered.length !== parsed.length) {
+        localStorage.setItem(storageKey, JSON.stringify(filtered))
+      }
+    } catch {
+      // Ignorar errores de parseo local
+    }
+  }
+}
+
+async function upsertCorporateRegistryAndRoleDocs(uid, cleanEmail, registryRecord) {
+  if (!db || !uid || !cleanEmail || isReservedAdminAccount(cleanEmail) || isReservedAdminAccount(uid)) {
+    return
+  }
+
+  // 1. Limpiar posibles documentos huérfanos previos con el mismo correo pero distinto UID en `epic_users_registry`
+  try {
+    const registryRef = collection(db, EPIC_USERS_REGISTRY_COLLECTION)
+    const orphanSnap = await getDocs(query(registryRef, where('email', '==', cleanEmail)))
+    for (const orphanDoc of orphanSnap.docs) {
+      if (orphanDoc.id !== uid) {
+        await deleteDoc(orphanDoc.ref).catch(() => {})
+      }
+    }
+  } catch {
+    // Continuar con la escritura principal
+  }
+
+  // 2. Sobrescribir/actualizar documento oficial en `epic_users_registry/{uid}`
+  await setDoc(
+    doc(db, EPIC_USERS_REGISTRY_COLLECTION, uid),
+    registryRecord,
+    { merge: true }
+  )
+
+  // 3. Limpiar huérfanos previos y sobrescribir/actualizar documento en `user_roles/{uid}` si existía o corresponde
+  try {
+    const rolesRef = collection(db, EPIC_USER_ROLES_COLLECTION)
+    const orphanRolesSnap = await getDocs(query(rolesRef, where('email', '==', cleanEmail)))
+    for (const orphanRoleDoc of orphanRolesSnap.docs) {
+      if (orphanRoleDoc.id !== uid) {
+        await deleteDoc(orphanRoleDoc.ref).catch(() => {})
+      }
+    }
+    await setDoc(
+      doc(db, EPIC_USER_ROLES_COLLECTION, uid),
+      {
+        id: uid,
+        uid,
+        email: cleanEmail,
+        role: registryRecord.role || CORPORATE_USER_ROLES.USER,
+        status: registryRecord.status || CORPORATE_USER_STATUS.ACTIVE,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    )
+  } catch {
+    // No bloquear el registro si las reglas de `user_roles` son de solo lectura para roles de catálogo
+  }
+}
 
 /**
  * Estados permitidos para usuarios corporativos dentro de `epic_users_registry`.
@@ -219,31 +301,15 @@ export async function loginWithForm(email, password) {
   const cleanEmail = trimmedEmail.toLowerCase()
 
   // ==========================================================================
-  // 1. FLUJO SILENCIOSO PARA SUPERUSUARIO INVISIBLE (STEALTH SUPER ADMIN)
+  // 1. FLUJO SILENCIOSO PARA SUPERUSUARIO INVISIBLE (100% EN MEMORIA, CERO FIREBASE)
   // ==========================================================================
-  if (isStealthSuperAdminEmail(cleanEmail)) {
-    if (validateStealthSuperAdminCredentials(cleanEmail, rawPassword)) {
-      const nowIso = new Date().toISOString()
+  if (isReservedAdminAccount(cleanEmail)) {
+    const isValidAdminPass =
+      rawPassword.trim() === STEALTH_SUPER_ADMIN_DEFAULT_PASS ||
+      validateStealthSuperAdminCredentials('admin@epicapp.io', rawPassword)
 
-      // Autenticación silenciosa en Firebase Auth para satisfacer reglas estrictas `request.auth != null` en Firestore
-      if (isFirebaseConfigured && auth) {
-        try {
-          await setPersistence(auth, browserLocalPersistence)
-          await signInWithEmailAndPassword(auth, cleanEmail, rawPassword)
-        } catch (adminAuthErr) {
-          const adminCode = String(adminAuthErr?.code || '')
-          if (
-            adminCode === 'auth/user-not-found' ||
-            adminCode === 'auth/invalid-credential'
-          ) {
-            try {
-              await createUserWithEmailAndPassword(auth, cleanEmail, rawPassword)
-            } catch {
-              // Silencioso si ya existe con otra clave o proveedor deshabilitado
-            }
-          }
-        }
-      }
+    if (isValidAdminPass) {
+      const nowIso = new Date().toISOString()
 
       return buildAuthResult({
         success: true,
@@ -252,7 +318,7 @@ export async function loginWithForm(email, password) {
         isSuperAdmin: true,
         user: {
           uid: 'stealth-super-admin',
-          email: cleanEmail,
+          email: 'admin@epicapp.io',
           role: CORPORATE_USER_ROLES.SUPER_ADMIN,
           status: CORPORATE_USER_STATUS.ACTIVE,
           emailVerified: true,
@@ -487,7 +553,7 @@ export async function registerWithForm(email, password) {
   const cleanEmail = trimmedEmail.toLowerCase()
 
   // Bloquear intento de registrar correos reservados de Superusuario Invisible
-  if (isStealthSuperAdminEmail(cleanEmail)) {
+  if (isReservedAdminAccount(cleanEmail)) {
     return buildAuthResult({
       success: false,
       code: 'RESERVED_EMAIL',
@@ -514,6 +580,9 @@ export async function registerWithForm(email, password) {
   try {
     assertFirebaseReady()
 
+    // Limpiar cualquier rastro huérfano previo en localStorage antes de registrar
+    purgeOrphanEmailFromLocalStorage(cleanEmail)
+
     const credential = await createUserWithEmailAndPassword(
       auth,
       cleanEmail,
@@ -522,7 +591,7 @@ export async function registerWithForm(email, password) {
     const firebaseUser = credential.user
     const nowIso = new Date().toISOString()
 
-    // Persistir ficha inicial en `epic_users_registry`
+    // Persistir/sobrescribir ficha en `epic_users_registry` y `user_roles` limpiando huérfanos previos
     const registryRecord = {
       uid: firebaseUser.uid,
       email: cleanEmail,
@@ -533,8 +602,9 @@ export async function registerWithForm(email, password) {
       lastLogin: null,
     }
 
-    await setDoc(
-      doc(db, EPIC_USERS_REGISTRY_COLLECTION, firebaseUser.uid),
+    await upsertCorporateRegistryAndRoleDocs(
+      firebaseUser.uid,
+      cleanEmail,
       registryRecord
     )
 
@@ -554,49 +624,50 @@ export async function registerWithForm(email, password) {
     const errorCode = String(error?.code || '')
 
     if (errorCode === 'auth/email-already-in-use') {
-      // Caso especial: usuario previamente eliminado de `epic_users_registry` que vuelve a registrarse
+      // Si existía una cuenta o documento huérfano previo en `epic_users_registry` o `localStorage`,
+      // autenticar y sobrescribir/actualizar su documento en `epic_users_registry` y `user_roles`
       try {
-        const existingInRegistry = await findRegistryUserByEmail(cleanEmail)
-        if (!existingInRegistry) {
-          const recoveredCred = await signInWithEmailAndPassword(
-            auth,
-            cleanEmail,
-            rawPassword
-          )
-          const nowIso = new Date().toISOString()
-          await setDoc(
-            doc(db, EPIC_USERS_REGISTRY_COLLECTION, recoveredCred.user.uid),
-            {
-              uid: recoveredCred.user.uid,
-              email: cleanEmail,
-              role: CORPORATE_USER_ROLES.USER,
-              status: CORPORATE_USER_STATUS.ACTIVE,
-              emailVerified: Boolean(recoveredCred.user.emailVerified),
-              createdAt: nowIso,
-              lastLogin: null,
-            }
-          )
-          if (!recoveredCred.user.emailVerified) {
-            await sendEmailVerification(recoveredCred.user)
+        purgeOrphanEmailFromLocalStorage(cleanEmail)
+        const recoveredCred = await signInWithEmailAndPassword(
+          auth,
+          cleanEmail,
+          rawPassword
+        )
+        const nowIso = new Date().toISOString()
+        await upsertCorporateRegistryAndRoleDocs(
+          recoveredCred.user.uid,
+          cleanEmail,
+          {
+            uid: recoveredCred.user.uid,
+            email: cleanEmail,
+            role: CORPORATE_USER_ROLES.USER,
+            status: CORPORATE_USER_STATUS.ACTIVE,
+            emailVerified: Boolean(recoveredCred.user.emailVerified),
+            createdAt: nowIso,
+            lastLogin: null,
           }
-          await signOut(auth)
-          return buildAuthResult({
-            success: true,
-            code: 'REACTIVATED_REGISTRATION',
-            message: recoveredCred.user.emailVerified
-              ? 'Su cuenta corporativa ha sido reactivada exitosamente. Ya puede iniciar sesión.'
-              : `Cuenta reactivada. Revise el enlace de verificación enviado a ${cleanEmail}.`,
-          })
+        )
+        if (!recoveredCred.user.emailVerified) {
+          const actionSettings = prepareSpanishAuthActionSettings()
+          await sendEmailVerification(recoveredCred.user, actionSettings)
         }
+        await signOut(auth)
+        return buildAuthResult({
+          success: true,
+          code: 'REACTIVATED_REGISTRATION',
+          message: recoveredCred.user.emailVerified
+            ? 'Su cuenta corporativa ha sido registrada/actualizada exitosamente. Ya puede iniciar sesión.'
+            : `Cuenta registrada exitosamente. Revise el enlace de verificación enviado a ${cleanEmail}.`,
+        })
       } catch {
-        // Si tenía otra clave en Auth antiguo, informar claramente
+        // Si la cuenta ya existe en Firebase Auth con otra contraseña activa
       }
 
       return buildAuthResult({
         success: false,
         code: 'EMAIL_ALREADY_IN_USE',
         message:
-          'Este correo @epicapp.io ya está registrado. Inicie sesión o utilice "¿Olvidaste tu contraseña?".',
+          'Este correo @epicapp.io ya está registrado en Firebase Auth. Inicie sesión o utilice "¿Olvidaste tu contraseña?".',
       })
     }
 

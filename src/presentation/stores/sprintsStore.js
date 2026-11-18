@@ -21,7 +21,41 @@ import {
 } from '../../infrastructure/compression/PayloadCompressionService.js'
 import { reprocessStoredSprintRows } from '../../infrastructure/csv/CsvIngestionAdapter.js'
 import { runAllAdvancedMetrics } from '../../application/metrics/MetricsEngineOrchestrator.js'
-import { useUsersStore } from './usersStore.js'
+import { normalizePersonName, splitAssignees } from '../../domain/entities/User.js'
+
+/**
+ * Extrae los desarrolladores de un Sprint única y exclusivamente desde la columna
+ * `Assignee` de las filas del CSV de ese Sprint, garantizando `totalTasks > 0` y
+ * cero cruce con `usersStore`, `epic_users_registry` o `areas[].developers`.
+ *
+ * @param {Array<Object>} rows - Filas del CSV del Sprint
+ * @returns {Array<{ name: string, totalTasks: number }>}
+ */
+export function extractSprintDevelopersFromCsvRows(rows = []) {
+  if (!Array.isArray(rows) || rows.length === 0) return []
+  const counterByNorm = new Map()
+
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue
+    const rawAssignee = row['Assignee'] ?? row.assignee ?? row['Personas asignadas'] ?? ''
+    const assignees = splitAssignees(rawAssignee)
+
+    for (const devName of assignees) {
+      const clean = String(devName || '').trim()
+      if (!clean || clean === 'Sin asignar' || clean === 'Sin responsable') continue
+      const norm = normalizePersonName(clean)
+      if (!norm || norm === 'sin asignar' || norm === 'sin responsable') continue
+
+      if (!counterByNorm.has(norm)) {
+        counterByNorm.set(norm, { name: clean, totalTasks: 1 })
+      } else {
+        counterByNorm.get(norm).totalTasks += 1
+      }
+    }
+  }
+
+  return Array.from(counterByNorm.values()).filter((dev) => dev.totalTasks > 0)
+}
 
 const LOCAL_STORAGE_SPRINTS_KEY = 'epic_sprints_v1'
 const LOCAL_CACHE_SPRINT_KEY_PREFIX = 'epic_v1_sprint_utf16:'
@@ -494,22 +528,8 @@ export const useSprintsStore = defineStore('sprints', () => {
     sprints.value = [payload, ...sprints.value.filter((s) => s.id !== sprintId)]
     persistLocally()
 
-    // Persistencia asíncrona no bloqueante en Cloud Firestore y sincronización en background (Optimistic UI)
+    // Persistencia asíncrona no bloqueante en Cloud Firestore (Optimistic UI, aislamiento estricto de usersStore)
     Promise.resolve().then(async () => {
-      if (Array.isArray(rawSprint.prunedRows) && rawSprint.prunedRows.length > 0) {
-        try {
-          const usersStore = useUsersStore()
-          await usersStore.syncDevelopersFromCsv(
-            rawSprint.prunedRows,
-            finalSprintName || sprintId,
-            cleanProductId,
-            { sprintId, forceRegisterFromCsv: true }
-          )
-        } catch (e) {
-          console.warn('Error sincronizando usuarios al crear sprint (background):', e)
-        }
-      }
-
       try {
         await repository.createSprint(payload)
       } catch (e) {
@@ -568,28 +588,9 @@ export const useSprintsStore = defineStore('sprints', () => {
     }
 
     const updatedSprint = idx !== -1 ? sprints.value[idx] : null
-    const effectiveName = updatedSprint?.name || explicitName || detectedName || sprintId
-    const effectiveProductId = updatedSprint?.productId || cleanUpdates.productId || ''
 
-    // Persistencia asíncrona no bloqueante en Cloud Firestore y usuarios en background (Optimistic UI)
+    // Persistencia asíncrona no bloqueante en Cloud Firestore (Optimistic UI, aislamiento estricto de usersStore)
     Promise.resolve().then(async () => {
-      try {
-        const usersStore = useUsersStore()
-        if (previousName && effectiveName && previousName !== effectiveName && typeof usersStore.renameSprintAcrossUsers === 'function') {
-          await usersStore.renameSprintAcrossUsers(previousName, effectiveName, sprintId)
-        }
-        if (Array.isArray(incomingRows) && incomingRows.length > 0) {
-          await usersStore.syncDevelopersFromCsv(
-            incomingRows,
-            effectiveName,
-            effectiveProductId,
-            { sprintId, forceRegisterFromCsv: true }
-          )
-        }
-      } catch (e) {
-        console.warn('Error sincronizando usuarios al actualizar sprint (background):', e)
-      }
-
       try {
         await repository.updateSprint(sprintId, finalUpdates)
       } catch (e) {
@@ -636,20 +637,8 @@ export const useSprintsStore = defineStore('sprints', () => {
       }
     } catch { }
 
-    // 3. Desvinculación de usuarios y borrado en Firestore en segundo plano (writeBatch)
+    // 3. Borrado en Firestore en segundo plano (writeBatch)
     Promise.resolve().then(async () => {
-      try {
-        const usersStore = useUsersStore()
-        if (typeof usersStore.unassignSprintFromAllUsers === 'function') {
-          for (const target of targets) {
-            const altNames = [target.name, target.detectedSprintName].filter(Boolean)
-            await usersStore.unassignSprintFromAllUsers(target.id, altNames).catch(() => { })
-          }
-        }
-      } catch (e) {
-        console.warn('Error desvinculando usuarios de sprints eliminados (background):', e)
-      }
-
       try {
         if (idsToDelete.length === 1) {
           await repository.deleteSprint(idsToDelete[0])
@@ -722,19 +711,8 @@ export const useSprintsStore = defineStore('sprints', () => {
       }
     } catch { }
 
-    // Desvincular usuarios y purgar colección remota en Cloud Firestore en segundo plano (writeBatch)
+    // Purgar colección remota en Cloud Firestore en segundo plano (writeBatch)
     Promise.resolve().then(async () => {
-      try {
-        const usersStore = useUsersStore()
-        if (typeof usersStore.unassignSprintFromAllUsers === 'function') {
-          for (const [id, name] of knownMap.entries()) {
-            await usersStore.unassignSprintFromAllUsers(id, name).catch(() => { })
-          }
-        }
-      } catch (e) {
-        console.warn('Error limpiando vínculos de sprints en usuarios durante flush (background):', e)
-      }
-
       try {
         if (typeof repository.purgeAllSprintsCollection === 'function') {
           await repository.purgeAllSprintsCollection()

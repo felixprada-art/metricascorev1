@@ -527,59 +527,23 @@ const processedData = computed(() => {
     }
   }
 
-  const targetSprintName = effectiveSprintKey.value
-  const registeredUsers = Array.isArray(usersStore.users) ? usersStore.users : []
-
-  const registeredUserMap = new Map()
-  for (const u of registeredUsers) {
-    if (u?.name) {
-      registeredUserMap.set(normalizePersonName(u.name), u)
-    }
-  }
-
   const devBuckets = new Map()
 
-  function getOrCreateDevBucket(name, userEntity = null) {
+  function getOrCreateDevBucket(name) {
     if (!devBuckets.has(name)) {
       devBuckets.set(name, {
         name,
-        userEntity: userEntity || registeredUserMap.get(normalizePersonName(name)) || null,
+        userEntity: null,
         deliverableRows: [],
         epicRows: []
       })
     }
-    const b = devBuckets.get(name)
-    if (!b.userEntity && userEntity) {
-      b.userEntity = userEntity
-    }
-    return b
+    return devBuckets.get(name)
   }
 
-  if (targetSprintName) {
-    for (const u of registeredUsers) {
-      if (props.squadLabel && !isUserInSquad(u, props.squadLabel)) {
-        continue
-      }
-      if (sourceRows.length > 0 && approverNamesSet.has(normalizePersonName(u.name))) {
-        continue
-      }
-      const isAssigned =
-        isUserAssignedToSprint(u, targetSprintName) ||
-        (props.sprintName && isUserAssignedToSprint(u, props.sprintName))
-
-      if (
-        isAssigned &&
-        !usersStore.isDeveloperExcludedFromSprint(u.name, targetSprintName, props.sprintId)
-      ) {
-        getOrCreateDevBucket(u.name, u)
-      }
-    }
-  }
-
+  // Aislamiento estricto: los desarrolladores se extraen única y exclusivamente de la columna Assignee del CSV
   distributeRowsToDevelopers(sourceRows, {
-    registeredUserMap,
-    isDeveloperExcluded: (name) =>
-      usersStore.isDeveloperExcludedFromSprint(name, targetSprintName, props.sprintId),
+    isDeveloperExcluded: () => false,
     getOrCreateBucket: getOrCreateDevBucket
   })
 
@@ -930,7 +894,9 @@ const processedData = computed(() => {
     }
   })
 
-  const sortedList = [...developersBuilt].sort((a, b) =>
+  const sortedList = [...developersBuilt]
+    .filter((d) => d.totalDeliverables > 0)
+    .sort((a, b) =>
     compareDevelopersByWorkload(
       {
         name: a.isUnassigned ? 'Sin asignar' : a.name,

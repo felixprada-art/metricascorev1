@@ -47,8 +47,7 @@ import {
 import { resetGlobalIngestionState } from '../../infrastructure/csv/CsvIngestionAdapter.js'
 import { usePortfolioStore } from '../stores/portfolioStore.js'
 import { useAreasStore } from '../stores/areasStore.js'
-import { useSprintsStore } from '../stores/sprintsStore.js'
-import { useUsersStore } from '../stores/usersStore.js'
+import { useSprintsStore, extractSprintDevelopersFromCsvRows } from '../stores/sprintsStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
 import { splitAssignees } from '../../domain/entities/User.js'
@@ -79,7 +78,6 @@ const areasStore = useAreasStore()
 const sprintsStore = useSprintsStore()
 const schemaStore = useSchemaCatalogStore()
 const metricsStore = useDynamicMetricsStore()
-const usersStore = useUsersStore()
 
 const isMobileMenuOpen = ref(false)
 const csvFileInput = ref(null)
@@ -181,50 +179,7 @@ function toggleTasksDropdown() {
 }
 
 const isDemoDataActive = ref(false)
-
-function makeMockTask(
-  id,
-  name,
-  status,
-  taskType,
-  complexity = '',
-  assignee = '',
-  priority = 'Normal',
-  startDate = '09/11/2026',
-  desEndDate = '13/11/2026',
-  approver = '',
-  parentId = ''
-) {
-  return {
-    'Task ID': id,
-    task_id: id,
-    'Task Name': name,
-    task_name: name,
-    Status: status,
-    status,
-    'Task Type': taskType,
-    'Complejidad (drop down)': complexity,
-    Complejidad: complexity,
-    complexity,
-    Assignee: assignee,
-    assignee,
-    Priority: priority,
-    'Start Date': startDate,
-    'Fecha de Fin (DES) (date)': desEndDate,
-    'Aprobador MR (users)': approver,
-    'Parent ID': parentId,
-    clickupUrl: `https://app.clickup.com/t/${id}`
-  }
-}
-
-const DEMO_TASKS_POOL = [
-  makeMockTask('86akem7eb', 'Gateway - Implementar Kong Auth Endpoint', 'en revision', 'Historia de usua', 'Alta', 'Santiago Recuero', 'High', '09/11/2026', '12/11/2026', ''),
-  makeMockTask('86akem7ny', 'Pagos - Dockerización del Servicio de Pagos', 'pr aprobado', 'Historia de usua', 'Media', 'Mariannys Calzadilla', 'Normal', '09/11/2026', '11/11/2026', 'Darwin Castillo'),
-  makeMockTask('86akem81h', 'Infraestructura - Pipeline CI/CD Microservicios', 'listo para qa', 'Task', 'Baja', 'Rafael Rivero', 'Normal', '10/11/2026', '12/11/2026', 'Darwin Castillo'),
-  makeMockTask('86akem8hk', 'Blockchain - Integración Webhooks Transfer', 'aprobado', 'Milestone', 'Alta', 'Darwin Castillo', 'High', '09/11/2026', '13/11/2026', 'Santiago Recuero'),
-  makeMockTask('86akehfpq', 'Pagos - Timeout en Callback de Liquidación', 'rechazado', 'Error', 'Media', 'Rafael Rivero', 'Urgent', '11/11/2026', '13/11/2026', 'Darwin Castillo', '86akem7ny'),
-  makeMockTask('86akem8kw', 'Registro - Validación Biométrica Inicial', 'por hacer', 'Historia de usua', 'Baja', '[]', 'Normal', '', '', '')
-]
+const DEMO_TASKS_POOL = []
 
 const isTransitioning = ref(false)
 
@@ -296,32 +251,20 @@ const activeSprintIngestionAudit = computed(() => {
 
 const allSprintCsvRows = computed(() => {
   if (hasRealSprintCsv.value) return schemaStore.prunedRows || []
-  return isDemoDataActive.value ? DEMO_TASKS_POOL : []
+  return []
 })
 
-// Filas activas del Sprint considerando inclusiones y exclusiones reactivas del equipo
+// Filas activas del Sprint extraídas 100% del CSV sin cruzar con usersStore ni areas[].developers
 const activeSprintRows = computed(() => {
-  if (!hasRealSprintCsv.value) {
-    return isDemoDataActive.value ? DEMO_TASKS_POOL : []
-  }
+  if (!hasRealSprintCsv.value) return []
   const allRows = schemaStore.prunedRows || []
-  const sName = currentSprintName.value
-
-  return allRows.filter((row) => {
-    if (!row || typeof row !== 'object') return false
-    const rawAssignees = row['Assignee'] || row.assignee || row['Personas asignadas']
-    const assignees = splitAssignees(rawAssignees)
-
-    if (assignees.length === 1 && assignees[0] === 'Sin asignar') {
-      return !usersStore.isDeveloperExcludedFromSprint('Sin asignar', sName, sprintId.value)
-    }
-
-    const hasActiveAssignee = assignees.some(
-      (dev) => !usersStore.isDeveloperExcludedFromSprint(dev, sName, sprintId.value)
-    )
-    return hasActiveAssignee
-  })
+  return allRows.filter((row) => Boolean(row && typeof row === 'object'))
 })
+
+// Desarrolladores del Sprint extraídos única y exclusivamente de la columna Assignee del CSV (totalTasks > 0)
+const sprintCsvDevelopers = computed(() =>
+  extractSprintDevelopersFromCsvRows(activeSprintRows.value)
+)
 
 const isAppWebTimeLogged = computed(() =>
   isTimeLoggedActiveForContext({
@@ -427,18 +370,7 @@ const incongruentItems = computed(() => {
   if (candidateRows.length === 0) return []
 
   return candidateRows
-    .filter((r) => {
-      if (!r || typeof r !== 'object') return false
-      if (!hasRealSprintCsv.value) return true
-      const rawAssignees = r['Assignee'] || r.assignee || r['Personas asignadas']
-      const list = splitAssignees(rawAssignees)
-      if (list.length === 1 && list[0] === 'Sin asignar') {
-        return !usersStore.isDeveloperExcludedFromSprint('Sin asignar', sName, sprintId.value)
-      }
-      return list.some(
-        (dev) => !usersStore.isDeveloperExcludedFromSprint(dev, sName, sprintId.value)
-      )
-    })
+    .filter((r) => Boolean(r && typeof r === 'object'))
     .map((r, idx) => {
       const taskId = String(r.taskId || r['Task ID'] || r.task_id || r.id || '')
         .replace(/^#+/, '')
@@ -663,13 +595,6 @@ async function hydrateActiveSprintIfNeeded() {
     productId: productId.value
   })
   if (activatedFromCache) {
-    if (schemaStore.prunedRows && schemaStore.prunedRows.length > 0) {
-      usersStore
-        .syncDevelopersFromCsv(schemaStore.prunedRows, currentSprintName.value, productId.value)
-        .catch((err) =>
-          console.warn('Error sincronizando usuarios en hidratación desde caché:', err)
-        )
-    }
     const res = await metricsStore.recalculateMetricsFromRows(
       activeSprintRows.value,
       buildMetricsRecalcConfig(targetHydrateSprintId)
@@ -698,13 +623,6 @@ async function hydrateActiveSprintIfNeeded() {
           productId: productId.value
         }
       )
-      if (schemaStore.prunedRows && schemaStore.prunedRows.length > 0) {
-        usersStore
-          .syncDevelopersFromCsv(schemaStore.prunedRows, currentSprintName.value, productId.value)
-          .catch((err) =>
-            console.warn('Error sincronizando usuarios en hidratación desde Firestore:', err)
-          )
-      }
       const res = await metricsStore.recalculateMetricsFromRows(
         activeSprintRows.value,
         buildMetricsRecalcConfig(targetHydrateSprintId)
@@ -810,12 +728,6 @@ async function onCsvFileSelected(event) {
       newColumnsNames: newlyAddedColumns,
       updatedTasksCount: Number(audit.updatedTasksCount || 0),
       totalMergedRows: Number(reconciled?.rowCount || 0)
-    }
-
-    if (reconciled?.rows && reconciled.rows.length > 0) {
-      usersStore
-        .syncDevelopersFromCsv(reconciled.rows, currentSprintName.value, productId.value)
-        .catch((err) => console.warn('Error sincronizando usuarios en corte CSV:', err))
     }
 
     const execSummary = reconciled?.executiveSummary || {}

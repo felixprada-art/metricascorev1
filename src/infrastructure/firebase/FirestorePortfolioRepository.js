@@ -154,7 +154,8 @@ const FALLBACK_AREA_NAMES_BY_SLUG = {
   'area-blockchain': 'Blockchain',
   'area-mobile-app': 'Mobile App',
   'area-app-web': 'Web App',
-  'area-qa': 'QA'
+  'area-qa': 'QA',
+  'area-infra-devops': 'Infraestructura & DevOps'
 }
 
 function mapAreaDocToItem(id, data = {}) {
@@ -495,7 +496,10 @@ export class FirestorePortfolioRepository {
           docRef,
           {
             active: true,
-            isDefault: true
+            isDefault: true,
+            developers: [],
+            techLead: 'Sin asignar',
+            techLeadRole: ''
           },
           { merge: true }
         )
@@ -508,7 +512,7 @@ export class FirestorePortfolioRepository {
             tag: area.tag,
             description: area.tag,
             code: area.tag,
-            techLead: '',
+            techLead: 'Sin asignar',
             techLeadRole: '',
             developers: [],
             icon: area.icon,
@@ -1177,31 +1181,9 @@ export class FirestorePortfolioRepository {
     await batch.commit()
   }
 
-  async batchSeedUsers(usersList) {
-    if (!Array.isArray(usersList) || usersList.length === 0) return
-    const activeDb = getFirestoreInstance()
-    if (!activeDb) return
-
-    const CHUNK_SIZE = 400
-    for (let i = 0; i < usersList.length; i += CHUNK_SIZE) {
-      const slice = usersList.slice(i, i + CHUNK_SIZE)
-      const batch = writeBatch(activeDb)
-      slice.forEach((user) => {
-        const cleanId = String(user?.id ?? '').trim()
-        if (!cleanId) return
-        const docRef = doc(activeDb, USERS_COLLECTION, cleanId)
-        batch.set(
-          docRef,
-          {
-            ...user,
-            id: cleanId,
-            updatedAt: new Date().toISOString()
-          },
-          { merge: true }
-        )
-      })
-      await batch.commit()
-    }
+  async batchSeedUsers() {
+    // PROHIBIDO en v3 sembrar usuarios o desarrolladores pre-cargados
+    return []
   }
 
   /**
@@ -1217,10 +1199,29 @@ export class FirestorePortfolioRepository {
     return onSnapshot(
       colRef,
       (snapshot) => {
-        const roles = snapshot.docs.map((docSnap) => ({
-          id: docSnap.id,
-          ...docSnap.data()
-        }))
+        if (snapshot.empty) {
+          onUpdate([])
+          return
+        }
+        const roles = []
+        for (const docSnap of snapshot.docs) {
+          const data = docSnap.data()
+          const email = String(data?.email || '').trim().toLowerCase()
+          const name = String(data?.name || '').trim().toLowerCase()
+          if (
+            email === 'admin' ||
+            email === 'admin@epicapp.io' ||
+            name === 'admin' ||
+            name === 'admin@epicapp.io' ||
+            docSnap.id === 'stealth-super-admin'
+          ) {
+            continue
+          }
+          roles.push({
+            id: docSnap.id,
+            ...data
+          })
+        }
         onUpdate(roles)
       },
       (err) => {
@@ -1230,6 +1231,17 @@ export class FirestorePortfolioRepository {
   }
 
   async createRole(roleData) {
+    const rawEmail = String(roleData?.email || '').trim().toLowerCase()
+    const rawName = String(roleData?.name || '').trim().toLowerCase()
+    if (
+      rawEmail === 'admin' ||
+      rawEmail === 'admin@epicapp.io' ||
+      rawName === 'admin' ||
+      rawName === 'admin@epicapp.io'
+    ) {
+      return null
+    }
+
     const roleId = String(
       roleData?.id || `role-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
     ).trim()
@@ -1248,6 +1260,18 @@ export class FirestorePortfolioRepository {
 
   async updateRole(roleId, updates) {
     const cleanId = String(roleId ?? '').trim()
+    const rawEmail = String(updates?.email || '').trim().toLowerCase()
+    const rawName = String(updates?.name || '').trim().toLowerCase()
+    if (
+      rawEmail === 'admin' ||
+      rawEmail === 'admin@epicapp.io' ||
+      rawName === 'admin' ||
+      rawName === 'admin@epicapp.io' ||
+      cleanId === 'stealth-super-admin'
+    ) {
+      return null
+    }
+
     const payload = {
       ...updates,
       updatedAt: new Date().toISOString()
@@ -1271,27 +1295,9 @@ export class FirestorePortfolioRepository {
     return cleanId
   }
 
-  async batchSeedRoles(rolesList) {
-    if (!Array.isArray(rolesList) || rolesList.length === 0) return
-    const activeDb = getFirestoreInstance()
-    if (!activeDb) return
-
-    const batch = writeBatch(activeDb)
-    rolesList.forEach((role) => {
-      const cleanId = String(role?.id ?? '').trim()
-      if (!cleanId) return
-      const docRef = doc(activeDb, ROLES_COLLECTION, cleanId)
-      batch.set(
-        docRef,
-        {
-          ...role,
-          id: cleanId,
-          updatedAt: new Date().toISOString()
-        },
-        { merge: true }
-      )
-    })
-    await batch.commit()
+  async batchSeedRoles() {
+    // PROHIBIDO en v3 sembrar roles pre-cargados en user_roles (si está vacío, debe quedarse vacío [])
+    return []
   }
 
   // ==========================================================================

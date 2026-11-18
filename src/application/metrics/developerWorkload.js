@@ -52,12 +52,13 @@ function pushUniqueRow(list, row) {
  * @returns {void}
  */
 export function distributeRowsToDevelopers(rows, ctx) {
-  const registeredUserMap = ctx?.registeredUserMap instanceof Map ? ctx.registeredUserMap : new Map()
   const isDeveloperExcluded =
     typeof ctx?.isDeveloperExcluded === 'function' ? ctx.isDeveloperExcluded : () => false
   const getOrCreateBucket = ctx?.getOrCreateBucket
 
   if (typeof getOrCreateBucket !== 'function') return
+
+  const canonicalNameByNorm = new Map()
 
   for (const row of Array.isArray(rows) ? rows : []) {
     if (!row || typeof row !== 'object') continue
@@ -77,7 +78,7 @@ export function distributeRowsToDevelopers(rows, ctx) {
       // 1. Manejo de 'Sin asignar'
       if (!devName || devName === 'Sin asignar') {
         if (isDeveloperExcluded('Sin asignar')) continue
-        const bucket = getOrCreateBucket('Sin asignar')
+        const bucket = getOrCreateBucket('Sin asignar', null)
         pushUniqueRow(bucket.deliverableRows, row)
         if (isContainerEpic) {
           pushUniqueRow(bucket.epicRows, row)
@@ -87,24 +88,18 @@ export function distributeRowsToDevelopers(rows, ctx) {
 
       // 2. El aprobador de una tarea co-asignada no es ejecutor
       const normDev = normalizePersonName(devName)
+      if (!normDev) continue
       if (assignees.length > 1 && rowApprovers.includes(normDev)) continue
 
       // 3. Integrantes desvinculados de este sprint
       if (isDeveloperExcluded(devName)) continue
 
-      // 4. Unificación de nombre contra el padrón de usuarios registrados
-      let matchedUser = registeredUserMap.get(normDev) || null
-      if (!matchedUser) {
-        for (const [rNorm, rObj] of registeredUserMap.entries()) {
-          if (rNorm.length > 5 && (rNorm.includes(normDev) || normDev.includes(rNorm))) {
-            matchedUser = rObj
-            break
-          }
-        }
+      // 4. Deduplicación estrictamente sobre la columna Assignee del CSV (PROHIBIDO cruzar con usersStore / areas)
+      if (!canonicalNameByNorm.has(normDev)) {
+        canonicalNameByNorm.set(normDev, devName)
       }
-
-      const bucketName = matchedUser ? matchedUser.name : devName
-      const bucket = getOrCreateBucket(bucketName, matchedUser)
+      const bucketName = canonicalNameByNorm.get(normDev)
+      const bucket = getOrCreateBucket(bucketName, null)
       pushUniqueRow(bucket.deliverableRows, row)
       if (isContainerEpic) {
         pushUniqueRow(bucket.epicRows, row)

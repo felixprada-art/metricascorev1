@@ -20,14 +20,13 @@
 import { useSprintsStore } from '../stores/sprintsStore.js'
 import { useUsersStore } from '../stores/usersStore.js'
 import { usePortfolioStore } from '../stores/portfolioStore.js'
+import { useAreasStore } from '../stores/areasStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
 import { flushDerivedCachesNow } from '../../infrastructure/storage/cacheVersion.js'
 import { resetGlobalIngestionState } from '../../infrastructure/csv/CsvIngestionAdapter.js'
 import { terminateMetricsWorker } from '../../infrastructure/workers/MetricsWorkerClient.js'
 import { FirestorePortfolioRepository } from '../../infrastructure/firebase/FirestorePortfolioRepository.js'
-import { db, resolveFirestoreDb } from '../../infrastructure/firebase/config.js'
-import { collection, query, where, getDocs, deleteDoc } from 'firebase/firestore'
 import {
   DEFAULT_PORTFOLIO_PROJECTS,
   normalizeProjectSemanticKey
@@ -371,6 +370,7 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
   try {
     const sprintsStore = useSprintsStore()
     const usersStore = useUsersStore()
+    const areasStore = useAreasStore()
     const schemaStore = useSchemaCatalogStore()
     const metricsStore = useDynamicMetricsStore()
 
@@ -389,12 +389,30 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
     await sprintsStore.flushAllSprints()
     await usersStore.flushAllUsers({ skipResubscribe: true })
 
-    // 3. Restaurar y persistir incondicionalmente los 5 proyectos semilla en Firestore y en portfolioStore
+    // 2.1 Limpiar explícitamente `developers: []` dentro de las áreas (`areas`) en memoria y localStorage
+    if (Array.isArray(areasStore?.areas)) {
+      const cleanedAreas = areasStore.areas.map((area) => ({
+        ...area,
+        developers: [],
+        techLead: 'Sin asignar',
+        techLeadRole: ''
+      }))
+      areasStore.areas = cleanedAreas
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('epic_engineering_areas_v1', JSON.stringify(cleanedAreas))
+        }
+      } catch { }
+    }
+
+    // 3. Limpiar `developers: []` de todas las áreas en Firestore y restaurar los 5 proyectos semilla en `squads`
     try {
       const portfolioRepo = new FirestorePortfolioRepository()
+      await portfolioRepo.clearAllAreasDevelopers()
+      await portfolioRepo.restoreDefaultAreas()
       await portfolioRepo.restoreDefaultPortfolio()
     } catch (e) {
-      console.warn('Error al restaurar proyectos semilla en Firestore durante flush:', e)
+      console.warn('Error al limpiar áreas y restaurar proyectos semilla en Firestore durante flush:', e)
     }
 
     try {
@@ -405,18 +423,6 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
     } catch (e) {
       console.warn('Error sincronizando portfolioStore durante flush:', e)
     }
-
-    // 3.1 Limpieza silenciosa de cuentas residuales admin en Firestore si existieran
-    try {
-      const activeDb = resolveFirestoreDb() || db
-      if (activeDb) {
-        const qUsers = query(collection(activeDb, 'users'), where('email', 'in', ['admin@epicapp.io', 'admin']))
-        const snapUsers = await getDocs(qUsers)
-        for (const d of snapUsers.docs) {
-          deleteDoc(d.ref).catch(() => {})
-        }
-      }
-    } catch {}
 
     // 4. Barrido selectivo de cachés derivadas y residuales en localStorage / sessionStorage
     flushDerivedCachesNow()

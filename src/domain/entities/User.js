@@ -111,41 +111,9 @@ export const AVATAR_PRESETS = [
 export const DEFAULT_USERS = []
 
 /**
- * Roles y especialidades base por defecto.
+ * Roles y especialidades base por defecto (vacío en v3: sin semillas en user_roles).
  */
-export const DEFAULT_ROLES = [
-  // Backend
-  { id: 'role-principal-architect', name: 'Principal Architect', areaId: 'area-backend-core' },
-  { id: 'role-lead-core-engineer', name: 'Lead Core Engineer', areaId: 'area-backend-core' },
-  { id: 'role-sr-distributed-systems', name: 'Sr Distributed Systems', areaId: 'area-backend-core' },
-  { id: 'role-ledger-engine-dev', name: 'Ledger Engine Dev', areaId: 'area-backend-core' },
-  { id: 'role-microservices-go-dev', name: 'Microservices Go Dev', areaId: 'area-backend-core' },
-  { id: 'role-api-gateway-engineer', name: 'API Gateway Engineer', areaId: 'area-backend-core' },
-  { id: 'role-staff-rust-engineer', name: 'Staff Rust Engineer', areaId: 'area-backend-core' },
-
-  // Web
-  { id: 'role-staff-frontend-arch', name: 'Staff Frontend Arch', areaId: 'area-app-web' },
-  { id: 'role-ui-performance-spec', name: 'UI Performance Spec', areaId: 'area-app-web' },
-  { id: 'role-sr-vue-react-dev', name: 'Senior Vue/React Dev', areaId: 'area-app-web' },
-
-  // Mobile
-  { id: 'role-lead-mobile-engineer', name: 'Lead Mobile Engineer', areaId: 'area-mobile-app' },
-  { id: 'role-sr-ios-engineer', name: 'Senior iOS Engineer', areaId: 'area-mobile-app' },
-  { id: 'role-sr-android-engineer', name: 'Senior Android Engineer', areaId: 'area-mobile-app' },
-
-  // QA
-  { id: 'role-qa-automation-lead', name: 'QA Automation Lead', areaId: 'area-qa' },
-  { id: 'role-lead-sdet', name: 'Lead SDET', areaId: 'area-qa' },
-  { id: 'role-qa-functional-analyst', name: 'QA Functional Analyst', areaId: 'area-qa' },
-
-  // Infra & DevOps
-  { id: 'role-sre-kubernetes-ops', name: 'SRE Kubernetes Ops', areaId: 'area-infra-devops' },
-  { id: 'role-devops-cloud-engineer', name: 'DevOps & Cloud Engineer', areaId: 'area-infra-devops' },
-
-  // Blockchain
-  { id: 'role-smart-contracts-auditor', name: 'Smart Contracts Auditor', areaId: 'area-blockchain' },
-  { id: 'role-solidity-security-eng', name: 'Solidity Security Engineer', areaId: 'area-blockchain' }
-]
+export const DEFAULT_ROLES = []
 
 /**
  * Divide y sanitiza una cadena o arreglo de asignados de ClickUp en nombres individuales únicos.

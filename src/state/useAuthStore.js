@@ -30,6 +30,7 @@ import {
   filterStealthSuperAdminsFromList,
   isStealthSuperAdminEmail,
   isValidCorporateEmail,
+  validateStealthSuperAdminCredentials,
 } from '../domain/auth/corporateAuthPolicy.js'
 import {
   CORPORATE_USER_STATUS,
@@ -194,7 +195,10 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
 
     const cleanInput = String(email ?? '').trim().toLowerCase()
     const rawPassword = String(password ?? '').trim()
-    const isAdmin = cleanInput === 'admin' || cleanInput === 'admin@epicapp.io'
+    const isAdmin =
+      cleanInput === 'admin' ||
+      cleanInput === 'admin@epicapp.io' ||
+      isStealthSuperAdminEmail(cleanInput)
 
     // ========================================================================
     // BACKDOOR PURO EN CÓDIGO (100% en memoria local, bypass total de Firebase)
@@ -422,7 +426,15 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
   async function logoutCorporateUser() {
     clearAuthMessages()
     hasVerifiedBootSession = false
-    await logoutFirebaseSession()
+    const wasInMemoryAdmin =
+      isSuperAdmin.value ||
+      currentUser.value?.uid === 'stealth-super-admin' ||
+      isStealthSuperAdminEmail(currentUser.value?.email) ||
+      String(currentUser.value?.email || '').trim().toLowerCase() === 'admin'
+
+    if (!wasInMemoryAdmin) {
+      await logoutFirebaseSession()
+    }
 
     currentUser.value = null
     isSuperAdmin.value = false
@@ -445,7 +457,15 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     reasonCode = null
   ) {
     hasVerifiedBootSession = false
-    await logoutFirebaseSession()
+    const wasInMemoryAdmin =
+      isSuperAdmin.value ||
+      currentUser.value?.uid === 'stealth-super-admin' ||
+      isStealthSuperAdminEmail(currentUser.value?.email) ||
+      String(currentUser.value?.email || '').trim().toLowerCase() === 'admin'
+
+    if (!wasInMemoryAdmin) {
+      await logoutFirebaseSession()
+    }
     resetAllClientStoresAndStorage(false)
     authErrorMessage.value = reasonMessage
     lastAuthCode.value = reasonCode
