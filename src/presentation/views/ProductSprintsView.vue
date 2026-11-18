@@ -970,31 +970,41 @@ function handleRequestDeleteSprint(sprint) {
   isRestrictedModalOpen.value = true
 }
 
-async function handleAdminDeleteSprint(sprint) {
-  if (!sprint?.id) return
-  try {
-    await usersStore.unassignSprintFromAllUsers(
-      sprint.id,
-      [sprint.name, sprint.detectedSprintName].filter(Boolean)
-    )
-    await sprintsStore.deleteSprint(sprint.id)
-    schemaStore.clearSchemaContext(sprint.id)
-    metricsStore.invalidateSprintCaches(sprint.id)
-    if (selectedSprintIdsForComparison.value.includes(sprint.id)) {
+function handleAdminDeleteSprint(target) {
+  if (!target) return
+
+  const items = Array.isArray(target) ? target : [target]
+  const validItems = items.filter((s) => s && (typeof s === 'object' ? s.id : s))
+  if (validItems.length === 0) return
+
+  // 1. Cerrar inmediatamente el modal de confirmación / PIN (0ms de espera en UI)
+  isRestrictedModalOpen.value = false
+  restrictedSprint.value = null
+
+  const ids = validItems.map((s) => (typeof s === 'object' ? s.id : s))
+  const firstName = (typeof validItems[0] === 'object' ? validItems[0].name : '') || 'Sprint'
+  const displayName = ids.length === 1 ? `«${firstName}»` : `${ids.length} sprints`
+
+  // 2. Limpieza inmediata de estados locales de selección y caché
+  for (const id of ids) {
+    if (selectedSprintIdsForComparison.value.includes(id)) {
       selectedSprintIdsForComparison.value = selectedSprintIdsForComparison.value.filter(
-        (id) => id !== sprint.id
+        (selId) => selId !== id
       )
     }
-    isRestrictedModalOpen.value = false
-    restrictedSprint.value = null
-    triggerAlert(
-      'Sprint Eliminado',
-      `El sprint «${sprint.name || 'Sprint'}» fue eliminado del sistema y desvinculado de todos los usuarios.`,
-      'success'
-    )
-  } catch (err) {
-    triggerAlert('Error al eliminar', err?.message || 'No se pudo eliminar el sprint.', 'error')
+    schemaStore.clearSchemaContext(id)
+    metricsStore.invalidateSprintCaches(id)
   }
+
+  // 3. Eliminación visual inmediata (Optimistic UI: 0ms) sin bloquear la interfaz
+  sprintsStore.deleteSprint(ids.length === 1 ? ids[0] : ids)
+
+  // 4. Feedback instantáneo al usuario
+  triggerAlert(
+    ids.length === 1 ? 'Sprint Eliminado' : 'Sprints Eliminados',
+    `El sprint ${displayName} fue eliminado del sistema y desvinculado de todos los usuarios.`,
+    'success'
+  )
 }
 
 /**

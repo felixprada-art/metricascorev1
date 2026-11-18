@@ -279,6 +279,7 @@ export const useSprintsStore = defineStore('sprints', () => {
   const repository = new FirestorePortfolioRepository()
   const sprints = ref(readLocalSprints())
   const isLoading = ref(false)
+  const pendingDeletedSprintIds = new Set()
   let unsubscribeSprints = null
 
   function persistLocally() {
@@ -301,6 +302,9 @@ export const useSprintsStore = defineStore('sprints', () => {
 
             const cleanRemote = remoteSprints
               .filter((s) => {
+                if (s?.id && pendingDeletedSprintIds.has(String(s.id))) {
+                  return false
+                }
                 const ok = isLegitimateUserSprint(s, flushedAtMs)
                 if (!ok && s?.id) {
                   staleRemoteIds.push(String(s.id))
@@ -597,39 +601,72 @@ export const useSprintsStore = defineStore('sprints', () => {
   }
 
   /**
-   * Elimina un sprint por ID y desvincula inmediatamente a todos los usuarios.
+   * Elimina uno o varios sprints de forma instantánea en memoria (Optimistic UI: 0ms)
+   * y despacha la desvinculación de usuarios y borrado en Firestore (writeBatch) en segundo plano.
    *
-   * @param {string} sprintId
-   * @returns {Promise<boolean>}
+   * @param {string|Array<string>|Object|Array<Object>} sprintId
+   * @returns {boolean}
    */
-  async function deleteSprint(sprintId) {
+  function deleteSprint(sprintId) {
     if (!sprintId) return false
-    const sprintToDelete = sprints.value.find((s) => s.id === sprintId)
-    const sprintName = sprintToDelete?.name || ''
-    const detectedName = sprintToDelete?.detectedSprintName || ''
-    const altNames = [sprintName, detectedName].filter(Boolean)
 
-    try {
-      const usersStore = useUsersStore()
-      await usersStore.unassignSprintFromAllUsers(sprintId, altNames)
-    } catch (e) {
-      console.warn('Error desvinculando usuarios del sprint eliminado:', e)
-    }
+    const rawList = Array.isArray(sprintId) ? sprintId : [sprintId]
+    const idsToDelete = rawList
+      .map((item) => (typeof item === 'object' && item !== null ? item.id : item))
+      .map((id) => String(id || '').trim())
+      .filter(Boolean)
 
-    sprints.value = sprints.value.filter((s) => s.id !== sprintId)
+    if (idsToDelete.length === 0) return false
+
+    const idSet = new Set(idsToDelete)
+    idsToDelete.forEach((id) => pendingDeletedSprintIds.add(id))
+
+    const targets = sprints.value.filter((s) => idSet.has(s.id))
+
+    // 1. Remoción visual INMEDIATA en memoria (Optimistic UI: 0ms de retraso)
+    sprints.value = sprints.value.filter((s) => !idSet.has(s.id))
     persistLocally()
 
+    // 2. Limpieza de LocalStorage sin bloquear
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.removeItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${sprintId}`)
+        for (const id of idsToDelete) {
+          localStorage.removeItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${id}`)
+        }
       }
     } catch { }
 
-    try {
-      await repository.deleteSprint(sprintId)
-    } catch (e) {
-      console.warn('Error eliminando sprint en Firestore:', e)
-    }
+    // 3. Desvinculación de usuarios y borrado en Firestore en segundo plano (writeBatch)
+    Promise.resolve().then(async () => {
+      try {
+        const usersStore = useUsersStore()
+        if (typeof usersStore.unassignSprintFromAllUsers === 'function') {
+          for (const target of targets) {
+            const altNames = [target.name, target.detectedSprintName].filter(Boolean)
+            await usersStore.unassignSprintFromAllUsers(target.id, altNames).catch(() => { })
+          }
+        }
+      } catch (e) {
+        console.warn('Error desvinculando usuarios de sprints eliminados (background):', e)
+      }
+
+      try {
+        if (idsToDelete.length === 1) {
+          await repository.deleteSprint(idsToDelete[0])
+        } else if (typeof repository.deleteSprintsBatch === 'function') {
+          await repository.deleteSprintsBatch(idsToDelete)
+        } else {
+          await Promise.allSettled(idsToDelete.map((id) => repository.deleteSprint(id)))
+        }
+      } catch (e) {
+        console.warn('Error eliminando sprint(s) en Firestore (background):', e)
+      } finally {
+        setTimeout(() => {
+          idsToDelete.forEach((id) => pendingDeletedSprintIds.delete(id))
+        }, 5000)
+      }
+    })
+
     return true
   }
 
@@ -685,29 +722,31 @@ export const useSprintsStore = defineStore('sprints', () => {
       }
     } catch { }
 
-    // Desvincular sprints eliminados de los usuarios sin borrar ningún usuario ni área
-    try {
-      const usersStore = useUsersStore()
-      if (typeof usersStore.unassignSprintFromAllUsers === 'function') {
-        for (const [id, name] of knownMap.entries()) {
-          await usersStore.unassignSprintFromAllUsers(id, name)
+    // Desvincular usuarios y purgar colección remota en Cloud Firestore en segundo plano (writeBatch)
+    Promise.resolve().then(async () => {
+      try {
+        const usersStore = useUsersStore()
+        if (typeof usersStore.unassignSprintFromAllUsers === 'function') {
+          for (const [id, name] of knownMap.entries()) {
+            await usersStore.unassignSprintFromAllUsers(id, name).catch(() => { })
+          }
         }
+      } catch (e) {
+        console.warn('Error limpiando vínculos de sprints en usuarios durante flush (background):', e)
       }
-    } catch (e) {
-      console.warn('Error limpiando vínculos de sprints en usuarios durante flush:', e)
-    }
 
-    // Purgar colección remota en Cloud Firestore
-    try {
-      if (typeof repository.purgeAllSprintsCollection === 'function') {
-        await repository.purgeAllSprintsCollection()
+      try {
+        if (typeof repository.purgeAllSprintsCollection === 'function') {
+          await repository.purgeAllSprintsCollection()
+        } else if (ids.length > 0 && typeof repository.deleteSprintsBatch === 'function') {
+          await repository.deleteSprintsBatch(ids)
+        } else if (ids.length > 0 && typeof repository.deleteSprint === 'function') {
+          await Promise.allSettled(ids.map((id) => repository.deleteSprint(id)))
+        }
+      } catch (e) {
+        console.warn('Error purgando sprints en Firestore durante flush (background):', e)
       }
-      if (ids.length > 0 && typeof repository.deleteSprint === 'function') {
-        await Promise.allSettled(ids.map((id) => repository.deleteSprint(id)))
-      }
-    } catch (e) {
-      console.warn('Error purgando sprints en Firestore durante flush:', e)
-    }
+    })
 
     return ids.length
   }

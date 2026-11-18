@@ -1356,9 +1356,51 @@ export class FirestorePortfolioRepository {
     const activeDb = getFirestoreInstance()
     if (!activeDb) return cleanId
 
-    const docRef = doc(activeDb, SPRINTS_COLLECTION, cleanId)
-    await deleteDoc(docRef)
+    try {
+      const docRef = doc(activeDb, SPRINTS_COLLECTION, cleanId)
+      await deleteDoc(docRef)
+    } catch (err) {
+      console.warn(`Error eliminando sprint ${cleanId} en Firestore:`, err)
+    }
     return cleanId
+  }
+
+  /**
+   * Elimina un conjunto de sprints en lote (writeBatch) en bloques de hasta 450 docs
+   * para cumplir con la cuota de Cloud Firestore sin bloquear el cliente.
+   *
+   * @param {Array<string>} sprintIds
+   * @returns {Promise<number>} Cantidad de documentos eliminados
+   */
+  async deleteSprintsBatch(sprintIds = []) {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return 0
+    const validIds = (Array.isArray(sprintIds) ? sprintIds : [sprintIds])
+      .map((id) => String(id ?? '').trim())
+      .filter(Boolean)
+    if (validIds.length === 0) return 0
+
+    const CHUNK_SIZE = 450 // Límite de seguridad Cloud Firestore writeBatch (máx 500)
+    let totalDeleted = 0
+
+    for (let i = 0; i < validIds.length; i += CHUNK_SIZE) {
+      const chunk = validIds.slice(i, i + CHUNK_SIZE)
+      try {
+        const batch = writeBatch(activeDb)
+        chunk.forEach((id) => {
+          batch.delete(doc(activeDb, SPRINTS_COLLECTION, id))
+        })
+        await batch.commit()
+        totalDeleted += chunk.length
+      } catch (err) {
+        console.warn('Error en writeBatch deleteSprintsBatch, usando fallback individual:', err)
+        await Promise.allSettled(
+          chunk.map((id) => deleteDoc(doc(activeDb, SPRINTS_COLLECTION, id)))
+        )
+        totalDeleted += chunk.length
+      }
+    }
+    return totalDeleted
   }
 
   async purgeAllSprintsCollection() {
@@ -1371,22 +1413,7 @@ export class FirestorePortfolioRepository {
       const docIds = snap.docs
         .map((docSnap) => String(docSnap.id || '').trim())
         .filter(Boolean)
-      const CHUNK_SIZE = 400
-      for (let i = 0; i < docIds.length; i += CHUNK_SIZE) {
-        const slice = docIds.slice(i, i + CHUNK_SIZE)
-        try {
-          const batch = writeBatch(activeDb)
-          slice.forEach((id) => {
-            batch.delete(doc(activeDb, SPRINTS_COLLECTION, id))
-          })
-          await batch.commit()
-        } catch {
-          await Promise.allSettled(
-            slice.map((id) => deleteDoc(doc(activeDb, SPRINTS_COLLECTION, id)))
-          )
-        }
-      }
-      return docIds.length
+      return await this.deleteSprintsBatch(docIds)
     } catch (e) {
       console.warn('Error purgando colección sprints en Firestore:', e)
       return 0
