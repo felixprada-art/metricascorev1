@@ -87,14 +87,21 @@ export const firebaseConfig = Object.freeze({
   ),
 })
 
+const isLocalhost =
+  typeof window !== 'undefined' &&
+  ['localhost', '127.0.0.1'].includes(window.location.hostname)
+
 /**
  * Indica si las credenciales mínimas de Firebase están configuradas con valores reales.
+ * Se fuerza a false en localhost (127.0.0.1) para garantizar que en desarrollo local
+ * se use exclusivamente localStorage y jamás se interactúe con Firebase.
  */
 export const isFirebaseConfigured = Boolean(
+  !isLocalhost &&
   !isPlaceholderEnvValue(firebaseConfig.apiKey) &&
-    !isPlaceholderEnvValue(firebaseConfig.authDomain) &&
-    !isPlaceholderEnvValue(firebaseConfig.projectId) &&
-    !isPlaceholderEnvValue(firebaseConfig.appId)
+  !isPlaceholderEnvValue(firebaseConfig.authDomain) &&
+  !isPlaceholderEnvValue(firebaseConfig.projectId) &&
+  !isPlaceholderEnvValue(firebaseConfig.appId)
 )
 
 const app = isFirebaseConfigured
