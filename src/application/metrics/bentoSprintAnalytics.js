@@ -144,11 +144,13 @@ export function capitalizePersonName(rawName) {
  */
 export function parseHomologatedAssignees(row) {
   const raw =
-    row?.['Assignee'] ??
-    row?.['Assignees'] ??
-    row?.['Personas asignadas'] ??
-    row?.assignee ??
-    ''
+    row?.assigneeInherited === true
+      ? ''
+      : row?.['Assignee'] ??
+        row?.['Assignees'] ??
+        row?.['Personas asignadas'] ??
+        row?.assignee ??
+        ''
 
   const rawTokens = Array.isArray(raw)
     ? raw
@@ -172,7 +174,45 @@ export function parseHomologatedAssignees(row) {
     }
   }
 
-  if (uniqueNames.length === 0) {
+  let effectiveNames = uniqueNames
+  if (uniqueNames.length > 1) {
+    const rawApprovers =
+      row?.['Aprobador MR (users)'] ??
+      row?.['Aprobador MR'] ??
+      row?.['Aprobador'] ??
+      row?.approver ??
+      ''
+    const approverTokens = Array.isArray(rawApprovers)
+      ? rawApprovers
+      : String(rawApprovers ?? '')
+          .replace(/[\[\]{}]/g, '')
+          .split(',')
+    const approverNorms = new Set()
+    for (const ap of approverTokens) {
+      const capAp = capitalizePersonName(ap)
+      if (!capAp) continue
+      approverNorms.add(
+        capAp
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+      )
+    }
+    if (approverNorms.size > 0) {
+      const filtered = uniqueNames.filter((name) => {
+        const nk = name
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+        return !approverNorms.has(nk)
+      })
+      if (filtered.length > 0) {
+        effectiveNames = filtered
+      }
+    }
+  }
+
+  if (effectiveNames.length === 0) {
     return {
       isUnassigned: true,
       primary: 'Sin responsable',
@@ -182,14 +222,14 @@ export function parseHomologatedAssignees(row) {
     }
   }
 
-  const primary = uniqueNames[0]
-  const extraCount = Math.max(0, uniqueNames.length - 1)
+  const primary = effectiveNames[0]
+  const extraCount = Math.max(0, effectiveNames.length - 1)
   return {
     isUnassigned: false,
     primary,
     extraCount,
-    all: uniqueNames,
-    fullLabel: uniqueNames.join(', '),
+    all: effectiveNames,
+    fullLabel: effectiveNames.join(', '),
   }
 }
 

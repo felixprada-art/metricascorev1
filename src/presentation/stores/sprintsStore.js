@@ -33,28 +33,107 @@ import { useUsersStore } from './usersStore.js'
  */
 export function extractSprintDevelopersFromCsvRows(rows = []) {
   if (!Array.isArray(rows) || rows.length === 0) return []
+  const validRows = rows.filter((r) => r && typeof r === 'object')
+  const officialRows = validRows.filter(
+    (r) => r.isOfficialSprintTask !== false && r.incongruenceType !== 'TAREA_ARCHIVADA'
+  )
+  const effectiveRows = officialRows.length > 0 ? officialRows : validRows
+
+  const datasetApproverNorms = new Set()
+  const soloAssignedNorms = new Set()
+
+  for (const row of effectiveRows) {
+    const rawApproverCell =
+      row['Aprobador MR (users)'] ??
+      row['Aprobador MR'] ??
+      row['Aprobador'] ??
+      row.approver ??
+      ''
+    for (const ap of splitAssignees(rawApproverCell)) {
+      const normAp = normalizePersonName(ap)
+      if (normAp && normAp !== 'sin asignar' && normAp !== 'sin responsable') {
+        datasetApproverNorms.add(normAp)
+      }
+    }
+
+    const isContainerEpic =
+      Boolean(row.hasSubtasksInCsv) &&
+      (row.isEpic === true || row.agileTaskType === 'Épica / Hito')
+    if (isContainerEpic) continue
+
+    const rawAssignee =
+      row.assigneeInherited === true
+        ? ''
+        : row['Assignee'] ??
+        row['Assignees'] ??
+        row.assignee ??
+        row.assignees ??
+        row.developer ??
+        row.assignedTo ??
+        (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
+        row.primaryAssignee ??
+        row['Personas asignadas'] ??
+        ''
+    const named = splitAssignees(rawAssignee).filter(
+      (a) => a && a !== 'Sin asignar' && a !== 'Sin responsable'
+    )
+    if (named.length === 1) {
+      const normSolo = normalizePersonName(named[0])
+      if (normSolo) soloAssignedNorms.add(normSolo)
+    }
+  }
+
   const counterByNorm = new Map()
 
-  for (const row of rows) {
-    if (!row || typeof row !== 'object') continue
+  for (const row of effectiveRows) {
+    const isContainerEpic =
+      Boolean(row.hasSubtasksInCsv) &&
+      (row.isEpic === true || row.agileTaskType === 'Épica / Hito')
+    const hasOwnMinutes =
+      Number(row.effectiveTimeLoggedMinutes ?? row.timeLoggedMinutes ?? 0) > 0
+    if (isContainerEpic && !hasOwnMinutes) continue
+
     const rawAssignee =
-      row['Assignee'] ??
-      row['Assignees'] ??
-      row.assignee ??
-      row.assignees ??
-      row.developer ??
-      row.assignedTo ??
-      (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
-      row.primaryAssignee ??
-      row['Personas asignadas'] ??
+      row.assigneeInherited === true
+        ? ''
+        : row['Assignee'] ??
+        row['Assignees'] ??
+        row.assignee ??
+        row.assignees ??
+        row.developer ??
+        row.assignedTo ??
+        (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
+        row.primaryAssignee ??
+        row['Personas asignadas'] ??
+        ''
+    const assignees = splitAssignees(rawAssignee).filter(
+      (a) => a && a !== 'Sin asignar' && a !== 'Sin responsable'
+    )
+
+    const rawApproverCell =
+      row['Aprobador MR (users)'] ??
+      row['Aprobador MR'] ??
+      row['Aprobador'] ??
+      row.approver ??
       ''
-    const assignees = splitAssignees(rawAssignee)
+    const rowApprovers = splitAssignees(rawApproverCell)
+      .map((a) => normalizePersonName(a))
+      .filter((a) => a && a !== 'sin asignar' && a !== 'sin responsable')
 
     for (const devName of assignees) {
       const clean = String(devName || '').trim()
       if (!clean || clean === 'Sin asignar' || clean === 'Sin responsable') continue
       const norm = normalizePersonName(clean)
       if (!norm || norm === 'sin asignar' || norm === 'sin responsable') continue
+      if (assignees.length > 1 && rowApprovers.includes(norm)) continue
+      if (
+        assignees.length > 1 &&
+        rowApprovers.length === 0 &&
+        datasetApproverNorms.has(norm) &&
+        !soloAssignedNorms.has(norm)
+      ) {
+        continue
+      }
 
       if (!counterByNorm.has(norm)) {
         counterByNorm.set(norm, { name: clean, totalTasks: 1 })

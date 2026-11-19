@@ -265,10 +265,14 @@ const prevDevCardOrderStorageKey = computed(() => {
 })
 
 const customDevCardOrder = ref([])
-const draggedIndex = ref(null)
-const draggedDevKey = ref(null)
-const dragOverIndex = ref(null)
+const draggingDevId = ref(null)
 let suppressCardClickUntil = 0
+let lastPointerSwapAt = 0
+let activeGhostEl = null
+let activeDragOffset = { x: 0, y: 0 }
+let pendingPointerCoords = { x: 0, y: 0 }
+let ghostRafId = 0
+let landingTimeoutId = 0
 
 function loadCustomDevCardOrder() {
   if (typeof localStorage === 'undefined') return
@@ -312,67 +316,220 @@ watch(
   { immediate: true }
 )
 
-function onDevDragStart(index, devKey, event) {
-  if (event?.target?.closest?.('[data-no-drag]')) {
-    event.preventDefault()
+function removeFloatingGhostImmediate() {
+  if (ghostRafId && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(ghostRafId)
+    ghostRafId = 0
+  }
+  if (landingTimeoutId) {
+    clearTimeout(landingTimeoutId)
+    landingTimeoutId = 0
+  }
+  if (activeGhostEl && activeGhostEl.parentNode) {
+    activeGhostEl.parentNode.removeChild(activeGhostEl)
+  }
+  activeGhostEl = null
+}
+
+function restoreBodyDragStyles() {
+  if (typeof document === 'undefined') return
+  document.body.style.userSelect = ''
+  document.body.style.cursor = ''
+}
+
+function cleanupDevPointerListeners() {
+  if (typeof window === 'undefined') return
+  window.removeEventListener('pointermove', onDevPointerMove)
+  window.removeEventListener('pointerup', finishDevPointerDrag)
+  window.removeEventListener('pointercancel', finishDevPointerDrag)
+  window.removeEventListener('blur', finishDevPointerDrag)
+}
+
+function updateFloatingGhostFrame() {
+  ghostRafId = 0
+  if (!activeGhostEl) return
+  const tx = Math.round((pendingPointerCoords.x - activeDragOffset.x) * 10) / 10
+  const ty = Math.round((pendingPointerCoords.y - activeDragOffset.y) * 10) / 10
+  activeGhostEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(1.02) rotate(0.6deg)`
+}
+
+function hasCrossedNeighborCenter(pointerX, pointerY, placeholderRect, targetRect) {
+  const pCx = placeholderRect.left + placeholderRect.width / 2
+  const pCy = placeholderRect.top + placeholderRect.height / 2
+  const tCx = targetRect.left + targetRect.width / 2
+  const tCy = targetRect.top + targetRect.height / 2
+  const dx = tCx - pCx
+  const dy = tCy - pCy
+
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx >= 0 ? pointerX >= tCx : pointerX <= tCx
+  }
+  return dy >= 0 ? pointerY >= tCy : pointerY <= tCy
+}
+
+function finishDevPointerDrag() {
+  cleanupDevPointerListeners()
+  restoreBodyDragStyles()
+
+  const activeId = draggingDevId.value
+  if (!activeId) {
+    removeFloatingGhostImmediate()
     return
   }
-  draggedIndex.value = index
-  draggedDevKey.value = devKey || null
-  dragOverIndex.value = null
-  if (event?.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move'
-    try {
-      event.dataTransfer.setData('text/plain', String(devKey || index))
-    } catch {}
+
+  suppressCardClickUntil = Date.now() + 260
+  const currentIds = developers.value.map((d) => d.id).filter(Boolean)
+  if (customDevCardOrder.value.length > 0 && currentIds.length > 0) {
+    saveCustomDevCardOrder(currentIds)
+  }
+
+  if (ghostRafId && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(ghostRafId)
+    ghostRafId = 0
+  }
+
+  const placeholderEl =
+    typeof document !== 'undefined'
+      ? document.querySelector(`[data-dev-dnd-scope="cards"] [data-dnd-id="${activeId}"]`)
+      : null
+
+  if (activeGhostEl && placeholderEl) {
+    const ghostRef = activeGhostEl
+    activeGhostEl = null
+    const finalRect = placeholderEl.getBoundingClientRect()
+    ghostRef.style.transition =
+      'transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms ease, border-color 160ms ease'
+    ghostRef.style.transform = `translate3d(${finalRect.left}px, ${finalRect.top}px, 0) scale(1) rotate(0deg)`
+    ghostRef.style.boxShadow = '0 10px 24px rgba(0, 0, 0, 0.45)'
+    ghostRef.style.borderColor = 'rgba(255, 255, 255, 0.12)'
+
+    landingTimeoutId = window.setTimeout(() => {
+      if (ghostRef.parentNode) ghostRef.parentNode.removeChild(ghostRef)
+      draggingDevId.value = null
+      landingTimeoutId = 0
+    }, 165)
+  } else {
+    removeFloatingGhostImmediate()
+    draggingDevId.value = null
   }
 }
 
-function onDevDragOver(index, event) {
-  if (event?.dataTransfer) {
-    event.dataTransfer.dropEffect = 'move'
-  }
-  if (draggedIndex.value === null || draggedIndex.value === index) return
-  dragOverIndex.value = index
-}
+function onDevPointerMove(event) {
+  const activeId = draggingDevId.value
+  if (!activeId || typeof document === 'undefined') return
+  suppressCardClickUntil = Date.now() + 260
 
-function onDevDrop(targetIndex) {
-  let fromIdx = draggedIndex.value
-  const sourceKey = draggedDevKey.value
-  draggedIndex.value = null
-  draggedDevKey.value = null
-  dragOverIndex.value = null
-  suppressCardClickUntil = Date.now() + 220
+  pendingPointerCoords.x = event.clientX
+  pendingPointerCoords.y = event.clientY
+  if (!ghostRafId && typeof requestAnimationFrame === 'function') {
+    ghostRafId = requestAnimationFrame(updateFloatingGhostFrame)
+  }
+
+  const now = Date.now()
+  if (now - lastPointerSwapAt < 140) return
+
+  const targetCard = document
+    .elementFromPoint(event.clientX, event.clientY)
+    ?.closest?.('[data-dev-dnd-card="true"][data-dnd-id]')
+  if (!targetCard) return
+
+  const targetId = targetCard.getAttribute('data-dnd-id')
+  if (!targetId || targetId === activeId) return
+  const targetDev = developers.value.find((d) => d.id === targetId)
+  if (targetDev?.isUnassigned) return
+
+  const placeholderEl = document.querySelector(
+    `[data-dev-dnd-scope="cards"] [data-dnd-id="${activeId}"]`
+  )
+  const targetRect = targetCard.getBoundingClientRect()
+  if (placeholderEl) {
+    const placeholderRect = placeholderEl.getBoundingClientRect()
+    if (!hasCrossedNeighborCenter(event.clientX, event.clientY, placeholderRect, targetRect)) {
+      return
+    }
+  }
 
   const currentIds = developers.value.map((d) => d.id).filter(Boolean)
-  if ((fromIdx === null || fromIdx < 0) && sourceKey) {
-    fromIdx = currentIds.indexOf(sourceKey)
-  }
-  if (
-    fromIdx === null ||
-    fromIdx < 0 ||
-    targetIndex < 0 ||
-    targetIndex >= currentIds.length ||
-    fromIdx === targetIndex
-  ) {
-    return
-  }
+  const fromIndex = currentIds.indexOf(activeId)
+  const targetIndex = currentIds.indexOf(targetId)
+  if (fromIndex < 0 || targetIndex < 0 || fromIndex === targetIndex) return
 
+  lastPointerSwapAt = now
   const reordered = [...currentIds]
-  const [moved] = reordered.splice(fromIdx, 1)
+  const [moved] = reordered.splice(fromIndex, 1)
   reordered.splice(targetIndex, 0, moved)
   saveCustomDevCardOrder(reordered)
 }
 
-function onDevDragEnd() {
-  draggedIndex.value = null
-  draggedDevKey.value = null
-  dragOverIndex.value = null
-  suppressCardClickUntil = Date.now() + 180
+function onDevHandlePointerDown(_index, devId, event) {
+  if (event?.button !== undefined && event.button !== 0) return
+  if (event?.target?.closest?.('[data-no-drag]')) return
+  if (!devId || developers.value.length <= 1 || typeof document === 'undefined') return
+  const sourceDev = developers.value.find((d) => d.id === devId)
+  if (sourceDev?.isUnassigned) return
+
+  removeFloatingGhostImmediate()
+  cleanupDevPointerListeners()
+
+  const cardEl = event.currentTarget?.closest?.('[data-dnd-id]')
+  if (!cardEl) return
+
+  const rect = cardEl.getBoundingClientRect()
+  activeDragOffset = {
+    x: event.clientX - rect.left,
+    y: event.clientY - rect.top
+  }
+  pendingPointerCoords = {
+    x: event.clientX,
+    y: event.clientY
+  }
+
+  const ghost = cardEl.cloneNode(true)
+  ghost.removeAttribute('data-dnd-id')
+  ghost.removeAttribute('data-dev-dnd-card')
+  ghost.querySelectorAll?.('[data-dnd-id], [id]').forEach((el) => {
+    el.removeAttribute('data-dnd-id')
+    el.removeAttribute('id')
+  })
+  Object.assign(ghost.style, {
+    position: 'fixed',
+    left: '0px',
+    top: '0px',
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+    margin: '0',
+    zIndex: '9999',
+    pointerEvents: 'none',
+    opacity: '1',
+    boxSizing: 'border-box',
+    borderRadius: getComputedStyle(cardEl).borderRadius || '16px',
+    border: '1px solid rgba(34, 211, 238, 0.75)',
+    boxShadow: '0 20px 45px rgba(0, 0, 0, 0.65), 0 0 22px rgba(34, 211, 238, 0.2)',
+    backgroundColor: '#111827',
+    willChange: 'transform',
+    transition: 'none',
+    transformOrigin: 'center center',
+    transform: `translate3d(${event.clientX - activeDragOffset.x}px, ${event.clientY - activeDragOffset.y}px, 0) scale(1.02) rotate(0.6deg)`
+  })
+  document.body.appendChild(ghost)
+  activeGhostEl = ghost
+
+  document.body.style.userSelect = 'none'
+  document.body.style.cursor = 'grabbing'
+
+  draggingDevId.value = devId
+  suppressCardClickUntil = Date.now() + 260
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointermove', onDevPointerMove)
+    window.addEventListener('pointerup', finishDevPointerDrag)
+    window.addEventListener('pointercancel', finishDevPointerDrag)
+    window.addEventListener('blur', finishDevPointerDrag)
+  }
 }
 
 function handleDevCardClick(dev) {
-  if (Date.now() < suppressCardClickUntil) return
+  if (draggingDevId.value !== null || Date.now() < suppressCardClickUntil) return
   openDevModal(dev)
 }
 
@@ -389,6 +546,13 @@ function purgeLegacyOrderKeys() {
 
 function handleEscapeKey(event) {
   if (event.key !== 'Escape') return
+  if (draggingDevId.value !== null) {
+    removeFloatingGhostImmediate()
+    cleanupDevPointerListeners()
+    restoreBodyDragStyles()
+    draggingDevId.value = null
+    return
+  }
   if (isUnlinkModalOpen.value) {
     cancelUnlinkDev()
   } else if (isManageExcludedModalOpen.value) {
@@ -403,19 +567,15 @@ onMounted(() => {
   if (typeof document !== 'undefined') {
     document.addEventListener('keydown', handleEscapeKey)
   }
-  if (typeof window !== 'undefined') {
-    window.addEventListener('dragend', onDevDragEnd)
-    window.addEventListener('drop', onDevDragEnd)
-  }
 })
 
 onBeforeUnmount(() => {
+  removeFloatingGhostImmediate()
+  cleanupDevPointerListeners()
+  restoreBodyDragStyles()
+  draggingDevId.value = null
   if (typeof document !== 'undefined') {
     document.removeEventListener('keydown', handleEscapeKey)
-  }
-  if (typeof window !== 'undefined') {
-    window.removeEventListener('dragend', onDevDragEnd)
-    window.removeEventListener('drop', onDevDragEnd)
   }
 })
 
@@ -749,12 +909,15 @@ const processedData = computed(() => {
   let maxDeliverables = 1
   let totalSprintDeliverables = 0
   const totalSprintEpics = epicRows.length
+  const hasOfficialRowsInDataset = sourceRows.some(
+    (r) => r && r.isOfficialSprintTask !== false && r.incongruenceType !== 'TAREA_ARCHIVADA'
+  )
 
   const developersBuilt = Array.from(devBuckets.values()).map((bucket) => {
     const rawBucketName = bucket.name
     const isUnassigned = rawBucketName === 'Sin asignar' || rawBucketName === 'Sin responsable'
     const displayName = isUnassigned
-      ? 'Sin responsable'
+      ? 'Sin asignar'
       : capitalizePersonName(rawBucketName) || rawBucketName
 
     let huCount = 0
@@ -782,7 +945,9 @@ const processedData = computed(() => {
       }
     }
 
-    const effectiveDeliverables = resolveEffectiveDeliverables(bucket)
+    const effectiveDeliverables = resolveEffectiveDeliverables(bucket, {
+      allowIncongruentFallback: !hasOfficialRowsInDataset
+    })
 
     const enrichedDeliverables = effectiveDeliverables.map((r) => {
       const flowState = resolveTaskFlowState(r['Status'] || r.status)
@@ -805,11 +970,6 @@ const processedData = computed(() => {
       } else {
         taskCount += 1
       }
-
-      stateCounter.set(flowState.key, {
-        ...flowState,
-        count: (stateCounter.get(flowState.key)?.count || 0) + 1
-      })
 
       const taskId = String(r['Task ID'] || r.taskId || r.id || '')
         .replace(/^#+/, '')
@@ -863,6 +1023,7 @@ const processedData = computed(() => {
 
       // Consolidación universal de horas netas deduplicadas en App Web (sin Rollup ni doble conteo)
       let taskMinutes = 0
+      let devShareMsForState = 0
       let hoursBrokenDownInChildren = false
       let taskHoursFormatted = null
       if (isTimeLoggedMode.value) {
@@ -870,6 +1031,15 @@ const processedData = computed(() => {
         const netTaskEntry = normTid ? appWebSprintHours.value.byTaskIdMap.get(normTid) : null
         taskMinutes = netTaskEntry ? netTaskEntry.netMinutes : 0
         taskHoursFormatted = netTaskEntry ? netTaskEntry.formattedNetHours : '0h 0m'
+        if (netTaskEntry && Number(netTaskEntry.netMs || 0) > 0) {
+          const execCount = Math.max(
+            1,
+            Array.isArray(netTaskEntry.executors) && netTaskEntry.executors.length > 0
+              ? netTaskEntry.executors.length
+              : 1
+          )
+          devShareMsForState = Number(netTaskEntry.netMs || 0) / execCount
+        }
         if (taskMinutes === 0 && childCountInCsv > 0 && (!netTaskEntry || netTaskEntry.carryOverMs === 0)) {
           const ownDirectMinutes = parseClickUpTimeLoggedMinutes(r['Time Logged'])
           if (ownDirectMinutes > 0) {
@@ -877,6 +1047,13 @@ const processedData = computed(() => {
           }
         }
       }
+
+      const prevStateEntry = stateCounter.get(flowState.key)
+      stateCounter.set(flowState.key, {
+        ...flowState,
+        count: (prevStateEntry?.count || 0) + 1,
+        stateNetMs: (prevStateEntry?.stateNetMs || 0) + devShareMsForState
+      })
 
       const complexityRaw = String(
         r['Complejidad (drop down)'] || r['Complejidad'] || r.complexity || ''
@@ -996,11 +1173,18 @@ const processedData = computed(() => {
     const activeStates = canonicalOrder
       .map((key) => stateCounter.get(key))
       .filter((st) => st && st.count > 0)
-      .map((st) => ({
-        ...st,
-        points: st.count * st.progressPct,
-        pct: totalDeliverables > 0 ? Math.round((st.count / totalDeliverables) * 100) : 0
-      }))
+      .map((st) => {
+        const stateMins = Math.round(Math.max(0, Number(st.stateNetMs || 0)) / 60_000)
+        return {
+          ...st,
+          points: st.count * st.progressPct,
+          pct: totalDeliverables > 0 ? Math.round((st.count / totalDeliverables) * 100) : 0,
+          stateMinutes: stateMins,
+          stateHoursFormatted: isTimeLoggedMode.value
+            ? formatMinutesAsHoursMinutes(stateMins)
+            : null
+        }
+      })
 
     const prApprovedCount = stateCounter.get('pr_aprobado')?.count || 0
 
@@ -1148,9 +1332,19 @@ const processedData = computed(() => {
 const developers = computed(() => {
   const base = processedData.value.developers || []
   const order = customDevCardOrder.value
-  if (!order.length || base.length <= 1) return base
+  if (!order.length || base.length <= 1) {
+    return [...base].sort((a, b) => {
+      if (Boolean(a.isUnassigned) !== Boolean(b.isUnassigned)) {
+        return a.isUnassigned ? 1 : -1
+      }
+      return 0
+    })
+  }
   const rankMap = new Map(order.map((id, idx) => [id, idx]))
   return [...base].sort((a, b) => {
+    if (Boolean(a.isUnassigned) !== Boolean(b.isUnassigned)) {
+      return a.isUnassigned ? 1 : -1
+    }
     const hasA = rankMap.has(a.id)
     const hasB = rankMap.has(b.id)
     if (hasA && hasB) return rankMap.get(a.id) - rankMap.get(b.id)
@@ -1167,11 +1361,7 @@ function isAlertDev(dev) {
 }
 
 function barHeightPct(dev) {
-  if (isTimeLoggedMode.value && workloadChartMode.value === 'hours' && !isAlertDev(dev)) {
-    const mins = Math.max(0, Number(dev?.totalMinutes || 0))
-    if (mins <= 0) return 14
-    return Math.min(100, Math.max(22, Math.round((mins / maxDeveloperMinutes.value) * 100)))
-  }
+  if (!isAlertDev(dev)) return 100
   return resolveBarHeightPct(
     { isUnassigned: dev?.isUnassigned, total: dev?.totalDeliverables },
     maxDeveloperTasks.value
@@ -1185,14 +1375,151 @@ function barFillPct(dev) {
   return dev?.workloadBarFillPct || 0
 }
 
-function shortFirstName(name) {
-  const clean = String(name || '').trim()
-  if (!clean || clean === 'Sin responsable') return 'Sin resp.'
-  const parts = clean.split(/\s+/)
-  return parts.length > 1 ? `${parts[0]} ${parts[1][0]}.` : parts[0]
+const chartDevelopers = computed(() => developers.value)
+const totalBars = computed(() => (chartDevelopers.value || []).length)
+const workloadChartColSpan = computed(() => {
+  if (totalBars.value <= 3) return 2
+  if (totalBars.value <= 5) return 3
+  return 4
+})
+const isCompactWorkloadBars = computed(
+  () => totalBars.value > 0 && totalBars.value <= 4
+)
+const activeChartDevs = computed(() =>
+  (chartDevelopers.value || []).filter((d) => !d?.isUnassigned && !isAlertDev(d))
+)
+const unassignedChartDev = computed(
+  () => (chartDevelopers.value || []).find((d) => d?.isUnassigned || isAlertDev(d)) || null
+)
+const isHoursChartMode = computed(() =>
+  Boolean(isTimeLoggedMode.value && workloadChartMode.value === 'hours')
+)
+const idealSharePct = computed(() =>
+  activeChartDevs.value.length > 0 ? Math.round(100 / activeChartDevs.value.length) : 0
+)
+const idealLineHeightPct = computed(() => {
+  const count = activeChartDevs.value.length
+  if (count <= 0) return 0
+  if (isHoursChartMode.value) {
+    const totalMins = Number(processedData.value.totalTeamMinutes || 0)
+    const maxMins = Number(maxDeveloperMinutes.value || 1)
+    if (totalMins > 0 && maxMins > 0) {
+      const idealMins = totalMins / count
+      return Math.min(92, Math.max(16, Math.round((idealMins / maxMins) * 100)))
+    }
+  } else {
+    const totalTasks = Number(processedData.value.totalTeamAssignedTasks || 0)
+    const maxTasks = Number(maxDeveloperTasks.value || 1)
+    if (totalTasks > 0 && maxTasks > 0) {
+      const idealTasks = totalTasks / count
+      return Math.min(92, Math.max(16, Math.round((idealTasks / maxTasks) * 100)))
+    }
+  }
+  return Math.min(92, Math.max(16, idealSharePct.value))
+})
+
+const workloadBalanceDiagnosis = computed(() => {
+  const devs = activeChartDevs.value
+  const count = devs.length
+  const ideal = idealSharePct.value
+  const hoursMode = isHoursChartMode.value
+
+  let topDev = null
+  let topShareNum = 0
+  for (const d of devs) {
+    const share = hoursMode ? Number(d.hoursSharePct || 0) : Number(d.workloadSharePct || 0)
+    const tieVal = hoursMode ? Number(d.totalMinutes || 0) : Number(d.totalDeliverables || 0)
+    const curTieVal = topDev
+      ? hoursMode
+        ? Number(topDev.totalMinutes || 0)
+        : Number(topDev.totalDeliverables || 0)
+      : -1
+    if (!topDev || share > topShareNum || (share === topShareNum && tieVal > curTieVal)) {
+      topDev = d
+      topShareNum = share
+    }
+  }
+
+  const topDevInitials = topDev?.initials || '—'
+  const topDevName = topDev?.name || 'Sin datos'
+  const topDevSharePct = String(Math.round(topShareNum * 10) / 10).replace('.', ',')
+  const isHighDependency = count >= 2 && topShareNum >= ideal * 1.5
+
+  const totalTeamMins = Number(processedData.value.totalTeamMinutes || 0)
+  const avgMins = count > 0 ? Math.round(totalTeamMins / count) : 0
+  const avgHoursFormatted = formatMinutesAsHoursMinutes(avgMins)
+  const totalTeamHoursFormatted =
+    appWebSprintHours.value?.formattedNetHours || formatMinutesAsHoursMinutes(totalTeamMins)
+
+  const totalAssignedTasks = Number(processedData.value.totalTeamAssignedTasks || 0)
+  const rawAvgTasks = count > 0 ? Math.round((totalAssignedTasks / count) * 10) / 10 : 0
+  const avgTasksPerDev = Number.isInteger(rawAvgTasks)
+    ? String(rawAvgTasks)
+    : rawAvgTasks.toFixed(1).replace('.', ',')
+
+  const unassignedCount = Number(unassignedChartDev.value?.totalDeliverables || 0)
+  const totalSprintTasks = Math.max(
+    totalAssignedTasks + unassignedCount,
+    Number(processedData.value.totalSprintDeliverables || 0)
+  )
+  const unassignedPctSobreSprint =
+    totalSprintTasks > 0
+      ? ((unassignedCount / totalSprintTasks) * 100).toFixed(1).replace('.', ',')
+      : '0'
+
+  return {
+    idealSharePct: ideal,
+    topDevInitials,
+    topDevName,
+    topDevSharePct,
+    isHighDependency,
+    avgHoursFormatted,
+    totalTeamHoursFormatted,
+    avgTasksPerDev,
+    totalAssignedTasks,
+    unassignedCount,
+    totalSprintTasks,
+    unassignedPctSobreSprint
+  }
+})
+
+function getShortFirstName(dev) {
+  if (!dev) return ''
+  if (dev.isUnassigned || isAlertDev(dev)) return 'Sin asignar'
+  const clean = String(dev.name || '').trim()
+  if (!clean) return ''
+  return clean.split(/\s+/)[0] || clean
 }
 
-const chartDevelopers = computed(() => developers.value)
+function getDevActiveCountsParts(dev) {
+  if (!dev) return [{ text: '0 entregables', isBug: false }]
+  const parts = []
+  if ((dev.huCount || 0) > 0) {
+    parts.push({ text: `${dev.huCount} Hist.`, isBug: false })
+  }
+  if ((dev.epicMilestoneCount || 0) > 0) {
+    parts.push({ text: `${dev.epicMilestoneCount} Ép.`, isBug: false })
+  }
+  if ((dev.taskCount || 0) > 0) {
+    parts.push({ text: `${dev.taskCount} Tar.`, isBug: false })
+  }
+  if ((dev.bugCount || 0) > 0) {
+    parts.push({
+      text: `${dev.bugCount} ${dev.bugCount === 1 ? 'Bug' : 'Bugs'}`,
+      isBug: true
+    })
+  }
+  if (parts.length === 0) {
+    parts.push({ text: '0 entregables', isBug: false })
+  }
+  return parts
+}
+
+function getDevActiveCountsTitle(dev) {
+  return getDevActiveCountsParts(dev)
+    .map((p) => p.text)
+    .join(' · ')
+}
 
 function openDevModal(dev, preFilter = null) {
   selectedDev.value = dev
@@ -1376,27 +1703,53 @@ const modalFilteredDeliverables = computed(() => {
       Sin desarrolladores vinculados a este Sprint. Asigna usuarios desde el módulo de Usuarios o sube el CSV del Sprint para calcular la Carga de Trabajo por Desarrollador.
     </div>
 
-    <!-- LAYOUT EN 2 BLOQUES DE ANCHO COMPLETO: 1) GRÁFICO ARRIBA (100%) + 2) TARJETAS ABAJO -->
-    <div v-else class="space-y-4 w-full">
-      <!-- BLOQUE 1 (100% ANCHO): GRÁFICO "Distribución de Carga Operativa por Desarrollador" -->
+    <!-- GRILLA BASE ÚNICA DE 5 COLUMNAS CON SPAN PROPORCIONAL EN EL GRÁFICO (2, 3 O 4 COLS) -->
+    <TransitionGroup
+      v-else
+      name="epic-dnd"
+      tag="div"
+      data-dev-dnd-scope="cards"
+      class="bento-five-col-grid grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 items-stretch"
+      style="align-items: stretch;"
+    >
+      <!-- TARJETA 1 (TOP-LEFT): GRÁFICO VERTICAL "Distribución de Carga Operativa" -->
       <article
-        class="relative hover:z-30 w-full bg-[#111827] border border-white/[0.08] rounded-2xl p-5 sm:p-6 shadow-xl flex flex-col justify-between gap-3 transition hover:bg-[#151e30] select-none"
+        key="__bento_workload_chart__"
+        class="relative hover:z-30 bg-[#111827] border border-white/[0.08] rounded-2xl p-5 shadow-xl flex flex-col justify-between transition hover:bg-[#151e30] select-none h-full"
+        :class="
+          workloadChartColSpan === 2
+            ? 'col-span-1 sm:col-span-2 md:col-span-2 lg:col-span-2 xl:col-span-2'
+            : workloadChartColSpan === 3
+              ? 'col-span-1 sm:col-span-2 md:col-span-3 lg:col-span-3 xl:col-span-3'
+              : 'col-span-1 sm:col-span-2 md:col-span-3 lg:col-span-3 xl:col-span-4'
+        "
       >
-        <div>
-          <div class="flex flex-wrap items-center justify-between gap-2.5">
-            <h4 class="text-base sm:text-lg font-bold text-white tracking-tight">
-              Distribución de Carga Operativa por Desarrollador
+        <div class="shrink-0">
+          <div class="flex items-center justify-between gap-2 flex-nowrap">
+            <h4
+              class="text-base sm:text-lg font-bold text-white tracking-tight truncate min-w-0"
+              :title="
+                workloadChartColSpan === 2
+                  ? 'Distribución de Carga Operativa'
+                  : 'Distribución de Carga Operativa por Desarrollador'
+              "
+            >
+              {{
+                workloadChartColSpan === 2
+                  ? 'Distribución de Carga Operativa'
+                  : 'Distribución de Carga Operativa por Desarrollador'
+              }}
             </h4>
 
-            <!-- Selector exclusivo App Web: [ Horas | % Tareas | Cant. ] con Horas predeterminado -->
+            <!-- Toggle exclusivo App Web: [Horas | %] iniciando en Horas -->
             <div
               v-if="isTimeLoggedMode"
-              class="inline-flex items-center rounded-xl border border-white/[0.08] bg-[#182235] p-0.5 text-xs font-semibold shrink-0"
+              class="inline-flex items-center rounded-xl border border-white/[0.06] bg-[#182235] p-[3px] text-xs font-semibold shrink-0"
               @click.stop
             >
               <button
                 type="button"
-                class="cursor-pointer rounded-lg px-3 py-1 transition"
+                class="cursor-pointer rounded-lg px-2.5 py-1 text-xs whitespace-nowrap transition"
                 :class="
                   workloadChartMode === 'hours'
                     ? 'bg-cyan-400 text-slate-950 font-bold'
@@ -1408,7 +1761,7 @@ const modalFilteredDeliverables = computed(() => {
               </button>
               <button
                 type="button"
-                class="cursor-pointer rounded-lg px-3 py-1 transition"
+                class="cursor-pointer rounded-lg px-2.5 py-1 text-xs whitespace-nowrap transition"
                 :class="
                   workloadChartMode === 'pct'
                     ? 'bg-cyan-400 text-slate-950 font-bold'
@@ -1416,29 +1769,20 @@ const modalFilteredDeliverables = computed(() => {
                 "
                 @click.stop="workloadChartMode = 'pct'"
               >
-                % Tareas
-              </button>
-              <button
-                type="button"
-                class="cursor-pointer rounded-lg px-3 py-1 transition"
-                :class="
-                  workloadChartMode === 'count'
-                    ? 'bg-cyan-400 text-slate-950 font-bold'
-                    : 'text-slate-300 hover:text-white'
-                "
-                @click.stop="workloadChartMode = 'count'"
-              >
-                Cant.
+                {{ workloadChartColSpan === 2 ? '%' : '% Participación' }}
               </button>
             </div>
             <span
               v-else
-              class="text-xs font-semibold px-3 py-1 rounded-xl border border-white/[0.06] bg-[#182235] text-emerald-300"
+              class="text-xs font-semibold px-2.5 py-1 rounded-xl border border-white/[0.06] bg-[#182235] text-emerald-300 whitespace-nowrap shrink-0"
             >
-              % Participación sobre Equipo
+              {{ workloadChartColSpan === 2 ? '% Equipo' : '% Participación sobre Equipo' }}
             </span>
           </div>
-          <p class="text-xs text-slate-400 leading-relaxed mt-1">
+          <p
+            class="text-xs text-slate-400 mt-1"
+            style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+          >
             <template v-if="isTimeLoggedMode && workloadChartMode === 'hours'">
               Horas propias invertidas (<code class="font-mono text-cyan-300">Time Logged</code> sin Rollup) y peso porcentual de cada integrante en el equipo.
             </template>
@@ -1448,498 +1792,728 @@ const modalFilteredDeliverables = computed(() => {
           </p>
         </div>
 
-        <div class="flex items-stretch justify-around gap-3 sm:gap-5 h-44 sm:h-48 pt-2 pb-1 px-2 sm:px-6">
+        <!-- CUERPO DEL PANEL: 2 ZONAS (TUBOS + DIAGNÓSTICO DE BALANCE) CUANDO SPAN >= 3, O TUBOS + TIRA COMPACTA CUANDO SPAN === 2 -->
+        <div
+          class="flex-1 my-1.5"
+          :class="workloadChartColSpan >= 3 ? 'workload-split-body' : 'flex flex-col justify-between gap-2.5'"
+        >
+          <!-- ZONA IZQUIERDA: CÁPSULAS / TUBOS VERTICALES (ALTURA GARANTIZADA 175PX + LÍNEA EQUILIBRIO IDEAL) -->
           <div
-            v-for="dev in (chartDevelopers || [])"
-            :key="`bar-${dev?.id || Math.random()}`"
-            role="button"
-            tabindex="0"
-            @click="openDevModal(dev)"
-            @keydown.enter="openDevModal(dev)"
-            class="flex flex-col items-center h-full gap-1.5 cursor-pointer group/bar relative hover:z-30 flex-1"
-            :class="isAlertDev(dev) ? 'max-w-[104px] ml-1 border-l border-dashed border-white/[0.15] pl-4' : 'max-w-[96px]'"
+            class="flex items-start justify-center"
+            :class="
+              workloadChartColSpan === 2
+                ? 'w-full max-w-[360px] mx-auto justify-evenly gap-5 px-1'
+                : 'w-full justify-between gap-2 sm:gap-3 px-1'
+            "
           >
-            <div class="relative flex-1 w-full min-h-0 mt-9">
+            <!-- Sub-contenedor de Desarrolladores Activos (la línea de Equilibrio ideal solo cruza esta zona) -->
+            <div
+              class="relative flex-1 flex items-start pt-[42px] pb-1"
+              :class="
+                workloadChartColSpan === 2
+                  ? 'justify-evenly gap-5'
+                  : totalBars <= 5
+                    ? 'justify-around gap-3'
+                    : 'justify-between gap-1.5 sm:gap-2.5'
+              "
+            >
+              <!-- Línea Horizontal Punteada de Equilibrio Ideal (ajustada a la escala de 175px de las barras) -->
               <div
-                v-if="isAlertDev(dev)"
-                class="absolute left-1/2 -translate-x-1/2 flex flex-col items-center leading-none whitespace-nowrap select-none"
-                :style="{ bottom: `calc(${barHeightPct(dev)}% + 6px)` }"
+                v-if="activeChartDevs.length > 0 && idealSharePct > 0"
+                class="pointer-events-none absolute inset-x-0 z-20"
+                style="top: 42px; height: 175px;"
               >
-                <span
-                  class="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#182235] px-2 py-1 text-xs font-bold font-kpi text-amber-300"
+                <div
+                  class="absolute inset-x-0 flex items-center justify-end"
+                  :style="{
+                    bottom: `${idealLineHeightPct}%`,
+                    borderTop: '1.5px dashed rgba(34, 211, 238, 0.38)'
+                  }"
                 >
-                  <AlertTriangle class="h-3.5 w-3.5" />
-                  <template v-if="isTimeLoggedMode && workloadChartMode === 'hours'">
-                    {{ dev.hoursFormattedPadded || '0h 00m' }}
-                  </template>
-                  <template v-else>
-                    {{ dev.totalDeliverables }}
-                  </template>
+                  <span
+                    class="font-kpi select-none -translate-y-1/2"
+                    style="font-size: 10.5px; color: #38bdf8; background: rgba(7, 11, 20, 0.88); padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.22); white-space: nowrap;"
+                  >
+                    Equilibrio ideal · {{ idealSharePct }}%
+                  </span>
+                </div>
+              </div>
+
+              <!-- Tubos de Desarrolladores Activos -->
+              <div
+                v-for="dev in activeChartDevs"
+                :key="`bar-${dev?.id || Math.random()}`"
+                role="button"
+                tabindex="0"
+                @click="openDevModal(dev)"
+                @keydown.enter="openDevModal(dev)"
+                class="flex flex-col items-center cursor-pointer group/bar relative hover:z-30 flex-1 min-w-0"
+                :class="workloadChartColSpan === 2 ? 'max-w-[82px]' : 'max-w-[70px]'"
+              >
+                <!-- Pista vertical de 175px con valores superiores en 2 niveles -->
+                <div class="tube-stage relative w-full shrink-0" style="height: 175px; min-height: 165px;">
+                  <div
+                    class="absolute left-1/2 -translate-x-1/2 flex flex-col items-center leading-tight whitespace-nowrap select-none z-10"
+                    style="bottom: calc(100% + 6px);"
+                  >
+                    <template v-if="isHoursChartMode">
+                      <span
+                        class="font-kpi font-bold transition-colors tabular-nums"
+                        style="font-size: 13px; font-weight: 700;"
+                        :class="(dev?.totalMinutes || 0) > 0 ? 'text-cyan-300 group-hover/bar:text-cyan-200' : 'text-slate-400'"
+                      >
+                        {{ dev.totalHoursFormatted || '0h 0m' }}
+                      </span>
+                      <span class="font-kpi tabular-nums" style="font-size: 11px; color: #94a3b8;">
+                        {{ String(dev.hoursSharePct || 0).replace('.', ',') }}%
+                      </span>
+                    </template>
+                    <template v-else>
+                      <span
+                        class="font-kpi font-bold transition-colors tabular-nums"
+                        style="font-size: 13px; font-weight: 700;"
+                        :class="(dev?.workloadSharePct || 0) > 0 ? 'text-cyan-300 group-hover/bar:text-cyan-200' : 'text-slate-400'"
+                      >
+                        {{ String(dev?.workloadSharePct || 0).replace('.', ',') }}%
+                      </span>
+                      <span class="font-kpi tabular-nums" style="font-size: 11px; color: #94a3b8;">
+                        {{ dev?.totalTasks ?? dev?.totalDeliverables ?? 0 }} tar.
+                      </span>
+                    </template>
+                  </div>
+
+                  <div
+                    class="tube-track absolute bottom-0 left-1/2 -translate-x-1/2 bg-[#182235] overflow-hidden flex flex-col justify-end transition-all duration-500 group-hover/bar:ring-2 group-hover/bar:ring-cyan-400/50"
+                    :style="{
+                      height: '175px',
+                      minHeight: '165px',
+                      width: workloadChartColSpan === 2 ? '20px' : '18px',
+                      borderRadius: '999px',
+                      flexShrink: 0
+                    }"
+                  >
+                    <div
+                      class="w-full bg-gradient-to-t from-cyan-500 to-emerald-400 rounded-full transition-all duration-500"
+                      :style="{ height: `${barFillPct(dev)}%` }"
+                    />
+                  </div>
+                </div>
+
+                <!-- Avatar Circular + Primer Nombre + Mini-Pill % Avance Individual -->
+                <div class="mt-2 flex flex-col items-center gap-1">
+                  <div
+                    class="h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold font-kpi border shrink-0 transition-transform duration-200 group-hover/bar:scale-110 relative overflow-hidden"
+                    :class="dev.avatarColor"
+                  >
+                    <img
+                      v-if="dev.avatarUrl"
+                      :src="dev.avatarUrl"
+                      :alt="dev.name"
+                      draggable="false"
+                      class="absolute inset-0 h-full w-full object-cover pointer-events-none"
+                      @error="$event.target.style.display = 'none'"
+                    />
+                    <span v-else>{{ dev.initials }}</span>
+                  </div>
+
+                  <span
+                    class="select-none truncate max-w-[72px]"
+                    style="font-size: 11.5px; color: #e2e8f0; font-weight: 500; white-space: nowrap;"
+                    :title="dev.name"
+                  >
+                    {{ getShortFirstName(dev) }}
+                  </span>
+
+                  <span
+                    class="font-kpi tabular-nums select-none"
+                    style="font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: rgba(16, 185, 129, 0.14); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.28); white-space: nowrap;"
+                    :title="`Avance ponderado individual: ${dev.percentage || 0}%`"
+                  >
+                    {{ String(dev.percentage || 0).replace('.', ',') }}%
+                  </span>
+                </div>
+
+                <!-- Tooltip al hover del tubo -->
+                <div
+                  class="pointer-events-none absolute bottom-full mb-2 hidden group-hover/bar:flex flex-col z-50 w-56 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left"
+                >
+                  <div class="flex items-center gap-2 border-b border-white/[0.08] pb-1.5 mb-1.5">
+                    <div class="h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold border" :class="dev.avatarColor">
+                      <span>{{ dev.initials }}</span>
+                    </div>
+                    <span class="text-xs font-bold text-white truncate">{{ dev.name }}</span>
+                  </div>
+                  <div class="flex justify-between text-xs py-0.5">
+                    <span class="text-slate-400">Total asignadas:</span>
+                    <span class="text-white font-bold font-kpi">{{ dev.totalDeliverables }}</span>
+                  </div>
+                  <div class="flex justify-between text-xs py-0.5">
+                    <span class="text-cyan-300">% Carga equipo:</span>
+                    <span class="text-cyan-300 font-bold font-kpi">{{ dev.workloadSharePct }}%</span>
+                  </div>
+                  <div class="flex justify-between text-xs py-0.5">
+                    <span class="text-emerald-300">Aprobadas (100%):</span>
+                    <span class="text-emerald-300 font-bold font-kpi">{{ dev.terminadoCount }}</span>
+                  </div>
+                  <div class="flex justify-between text-xs py-0.5">
+                    <span class="text-slate-400">En curso / Pend.:</span>
+                    <span class="text-slate-200 font-bold font-kpi">{{ dev.sinTerminarCount }}</span>
+                  </div>
+                  <div v-if="isTimeLoggedMode" class="flex justify-between text-xs py-0.5">
+                    <span class="text-cyan-300">⏱ Horas invertidas:</span>
+                    <span class="text-cyan-300 font-bold font-kpi">{{ dev.totalHoursFormatted }} ({{ String(dev.hoursSharePct || 0).replace('.', ',') }}%)</span>
+                  </div>
+                  <div class="flex justify-between text-xs py-0.5 border-t border-white/[0.08] mt-1 pt-1">
+                    <span class="text-lime-300 font-semibold">Avance Ponderado:</span>
+                    <span class="text-lime-300 font-bold font-kpi">{{ dev.percentage }}%</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Columna separada ámbar: Sin asignar (cuando unassignedCount > 0) -->
+            <div
+              v-if="unassignedChartDev"
+              role="button"
+              tabindex="0"
+              @click="openDevModal(unassignedChartDev)"
+              @keydown.enter="openDevModal(unassignedChartDev)"
+              class="flex flex-col items-center cursor-pointer group/bar relative hover:z-30 shrink-0 pt-[42px] pb-1 ml-1 pl-3 border-l border-dashed border-white/[0.15] max-w-[82px]"
+            >
+              <div class="tube-stage relative w-full shrink-0" style="height: 175px; min-height: 165px;">
+                <div
+                  class="absolute left-1/2 -translate-x-1/2 flex flex-col items-center leading-none whitespace-nowrap select-none z-10"
+                  style="bottom: calc(100% + 6px);"
+                >
+                  <span
+                    class="inline-flex items-center gap-1 rounded-lg border border-amber-400/35 bg-[#182235] px-2 py-1 text-xs font-bold font-kpi text-amber-300"
+                  >
+                    <span>⚠ {{ unassignedChartDev.totalDeliverables }}</span>
+                  </span>
+                </div>
+
+                <div
+                  class="tube-track absolute bottom-0 left-1/2 -translate-x-1/2 bg-amber-500/15 border border-dashed border-amber-400/60 overflow-hidden flex flex-col justify-end transition-all duration-500 group-hover/bar:ring-2 group-hover/bar:ring-amber-400/50"
+                  :style="{
+                    height: '175px',
+                    minHeight: '165px',
+                    width: '18px',
+                    borderRadius: '999px',
+                    flexShrink: 0
+                  }"
+                >
+                  <div
+                    class="w-full bg-amber-400/45 rounded-full transition-all duration-500"
+                    :style="{ height: `${barHeightPct(unassignedChartDev)}%` }"
+                  />
+                </div>
+              </div>
+
+              <div class="mt-2 flex flex-col items-center gap-1">
+                <div
+                  class="h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold font-kpi border border-amber-400/60 bg-[#182235] text-amber-300 shrink-0 transition-transform duration-200 group-hover/bar:scale-110"
+                >
+                  <AlertTriangle class="h-4 w-4" />
+                </div>
+
+                <span
+                  class="select-none"
+                  style="font-size: 11.5px; color: #fcd34d; font-weight: 500; white-space: nowrap;"
+                >
+                  Sin asignar
+                </span>
+
+                <span
+                  class="font-kpi tabular-nums select-none"
+                  style="font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.32); white-space: nowrap;"
+                >
+                  {{ String(unassignedChartDev.percentage || 0).replace('.', ',') }}%
                 </span>
               </div>
 
               <div
-                v-else
-                class="absolute left-1/2 -translate-x-1/2 flex flex-col items-center leading-tight whitespace-nowrap select-none"
-                :style="{ bottom: `calc(${barHeightPct(dev)}% + 5px)` }"
+                class="pointer-events-none absolute bottom-full right-0 mb-2 hidden group-hover/bar:flex flex-col z-50 w-56 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left"
               >
-                <template v-if="isTimeLoggedMode && workloadChartMode === 'hours'">
-                  <span class="text-[11px] sm:text-xs font-kpi font-bold text-cyan-300 group-hover/bar:text-cyan-200 tabular-nums">
-                    {{ dev.hoursFormattedPadded || dev.totalHoursFormatted || '0h 00m' }}
-                  </span>
-                  <span class="text-[10px] font-kpi text-slate-300 tabular-nums">
-                    {{ String(dev.hoursSharePct || 0).replace('.', ',') }}%
-                  </span>
-                </template>
-                <template v-else-if="isTimeLoggedMode && workloadChartMode === 'count'">
-                  <span class="text-xs font-kpi font-bold text-cyan-300 tabular-nums">
-                    {{ dev.totalDeliverables }} {{ dev.totalDeliverables === 1 ? 'tarea' : 'tareas' }}
-                  </span>
-                </template>
-                <template v-else>
-                  <span
-                    class="text-xs font-kpi font-bold transition-colors tabular-nums"
-                    :class="(dev?.workloadSharePct || 0) > 0 ? 'text-cyan-300 group-hover/bar:text-cyan-200' : 'text-slate-500'"
-                  >
-                    {{ dev?.workloadSharePct || 0 }}%
-                  </span>
-                </template>
-              </div>
-
-              <div
-                class="absolute bottom-0 left-1/2 -translate-x-1/2 w-4 sm:w-5 rounded-full overflow-hidden flex flex-col justify-end transition-all duration-500 group-hover/bar:ring-2"
-                :class="
-                  isAlertDev(dev)
-                    ? 'bg-amber-500/20 border border-dashed border-amber-400/60 group-hover/bar:ring-amber-400/50'
-                    : 'bg-[#182235] group-hover/bar:ring-cyan-400/50'
-                "
-                :style="{ height: `${barHeightPct(dev)}%` }"
-              >
-                <div
-                  v-if="!isAlertDev(dev)"
-                  class="w-full bg-gradient-to-t from-cyan-500 to-emerald-400 rounded-full transition-all duration-500"
-                  :style="{ height: `${barFillPct(dev)}%` }"
-                />
-              </div>
-            </div>
-
-            <div class="flex flex-col items-center gap-1 shrink-0">
-              <div
-                class="h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold font-kpi border shrink-0 transition-transform duration-200 group-hover/bar:scale-110 relative overflow-hidden"
-                :class="
-                  isAlertDev(dev)
-                    ? 'bg-[#182235] border-amber-400/60 text-amber-300'
-                    : dev.avatarColor
-                "
-              >
-                <AlertTriangle v-if="isAlertDev(dev)" class="h-4 w-4" />
-                <img
-                  v-else-if="dev.avatarUrl"
-                  :src="dev.avatarUrl"
-                  :alt="dev.name"
-                  draggable="false"
-                  class="absolute inset-0 h-full w-full object-cover pointer-events-none"
-                  @error="$event.target.style.display = 'none'"
-                />
-                <Users v-else-if="dev.isUnassigned" class="h-3.5 w-3.5 text-slate-300" />
-                <span v-else>{{ dev.initials }}</span>
-              </div>
-              <span class="text-[11px] font-medium text-slate-300 truncate max-w-[92px]">
-                {{ shortFirstName(dev.name) }}
-              </span>
-            </div>
-
-            <div
-              class="pointer-events-none absolute bottom-full mb-2 hidden group-hover/bar:flex flex-col z-50 w-56 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left"
-            >
-              <div class="flex items-center gap-2 border-b border-white/[0.08] pb-1.5 mb-1.5">
-                <div class="h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold border" :class="dev.avatarColor">
-                  <Users v-if="dev.isUnassigned" class="h-3 w-3" />
-                  <span v-else>{{ dev.initials }}</span>
+                <div class="flex items-center gap-2 border-b border-white/[0.08] pb-1.5 mb-1.5">
+                  <div class="h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold border border-amber-400/50 bg-[#182235] text-amber-300">
+                    <AlertTriangle class="h-3 w-3" />
+                  </div>
+                  <span class="text-xs font-bold text-amber-300 truncate">Sin asignar</span>
                 </div>
-                <span class="text-xs font-bold text-white truncate">{{ dev.name }}</span>
+                <div class="flex justify-between text-xs py-0.5">
+                  <span class="text-slate-400">Tareas sin asignar:</span>
+                  <span class="text-white font-bold font-kpi">{{ unassignedChartDev.totalDeliverables }}</span>
+                </div>
+                <div class="flex justify-between text-xs py-0.5">
+                  <span class="text-emerald-300">Aprobadas (100%):</span>
+                  <span class="text-emerald-300 font-bold font-kpi">{{ unassignedChartDev.terminadoCount }}</span>
+                </div>
+                <div class="flex justify-between text-xs py-0.5">
+                  <span class="text-slate-400">En curso / Pend.:</span>
+                  <span class="text-slate-200 font-bold font-kpi">{{ unassignedChartDev.sinTerminarCount }}</span>
+                </div>
               </div>
-              <div class="flex justify-between text-xs py-0.5">
-                <span class="text-slate-400">Total asignadas:</span>
-                <span class="text-white font-bold font-kpi">{{ dev.totalDeliverables }}</span>
+            </div>
+          </div>
+
+          <!-- ZONA DERECHA (SOLO CUANDO SPAN >= 3): SUB-PANEL EJECUTIVO "DIAGNÓSTICO DE BALANCE" -->
+          <div
+            v-if="workloadChartColSpan >= 3"
+            class="workload-diagnosis-panel flex flex-col justify-center"
+          >
+            <div
+              class="font-kpi"
+              style="font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; color: #94a3b8; font-weight: 700; margin-bottom: 8px;"
+            >
+              DIAGNÓSTICO DE BALANCE
+            </div>
+
+            <div class="flex flex-col gap-2">
+              <!-- Caja 1 · Pico de Concentración -->
+              <div class="workload-diagnosis-box">
+                <span class="text-[11px] font-medium text-slate-400 leading-tight">
+                  Pico de Concentración
+                </span>
+                <div
+                  class="font-kpi leading-snug"
+                  style="font-size: 15px; font-weight: 800; color: #f8fafc;"
+                  :title="workloadBalanceDiagnosis.topDevName"
+                >
+                  <span>{{ workloadBalanceDiagnosis.topDevInitials }}</span>
+                  <span class="text-slate-500 mx-1">·</span>
+                  <span style="color: #22d3ee;">{{ workloadBalanceDiagnosis.topDevSharePct }}%</span>
+                </div>
+                <div>
+                  <span
+                    v-if="workloadBalanceDiagnosis.isHighDependency"
+                    class="inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30"
+                  >
+                    Alta dependencia (Ideal {{ workloadBalanceDiagnosis.idealSharePct }}%)
+                  </span>
+                  <span
+                    v-else
+                    class="inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30"
+                  >
+                    Carga equilibrada (Ideal {{ workloadBalanceDiagnosis.idealSharePct }}%)
+                  </span>
+                </div>
               </div>
-              <div v-if="!dev.isUnassigned" class="flex justify-between text-xs py-0.5">
-                <span class="text-cyan-300">% Carga equipo:</span>
-                <span class="text-cyan-300 font-bold font-kpi">{{ dev.workloadSharePct }}%</span>
+
+              <!-- Caja 2 · Promedio Asignado -->
+              <div class="workload-diagnosis-box">
+                <span class="text-[11px] font-medium text-slate-400 leading-tight">
+                  Promedio Asignado
+                </span>
+                <div class="font-kpi text-[14.5px] font-extrabold text-white leading-snug">
+                  <template v-if="isHoursChartMode">
+                    {{ workloadBalanceDiagnosis.avgHoursFormatted }} <span class="text-xs font-semibold text-cyan-300">/ dev</span>
+                  </template>
+                  <template v-else>
+                    {{ workloadBalanceDiagnosis.avgTasksPerDev }} tareas <span class="text-xs font-semibold text-cyan-300">/ dev</span>
+                  </template>
+                </div>
+                <span class="text-[11px] font-kpi text-slate-400 leading-tight">
+                  <template v-if="isHoursChartMode">
+                    {{ workloadBalanceDiagnosis.totalTeamHoursFormatted }} netas en equipo
+                  </template>
+                  <template v-else>
+                    {{ workloadBalanceDiagnosis.totalAssignedTasks }} activas en equipo
+                  </template>
+                </span>
               </div>
-              <div class="flex justify-between text-xs py-0.5">
-                <span class="text-emerald-300">Aprobadas (100%):</span>
-                <span class="text-emerald-300 font-bold font-kpi">{{ dev.terminadoCount }}</span>
-              </div>
-              <div class="flex justify-between text-xs py-0.5">
-                <span class="text-slate-400">En curso / Pend.:</span>
-                <span class="text-slate-200 font-bold font-kpi">{{ dev.sinTerminarCount }}</span>
-              </div>
-              <div v-if="isTimeLoggedMode" class="flex justify-between text-xs py-0.5">
-                <span class="text-cyan-300">⏱ Horas invertidas:</span>
-                <span class="text-cyan-300 font-bold font-kpi">{{ dev.totalHoursFormatted }} ({{ String(dev.hoursSharePct || 0).replace('.', ',') }}%)</span>
-              </div>
-              <div class="flex justify-between text-xs py-0.5 border-t border-white/[0.08] mt-1 pt-1">
-                <span class="text-lime-300 font-semibold">Avance Ponderado:</span>
-                <span class="text-lime-300 font-bold font-kpi">{{ dev.percentage }}%</span>
+
+              <!-- Caja 3 · Bolsa Sin Asignar -->
+              <div class="workload-diagnosis-box">
+                <span class="text-[11px] font-medium text-slate-400 leading-tight">
+                  Bolsa Sin Asignar
+                </span>
+                <div
+                  v-if="workloadBalanceDiagnosis.unassignedCount > 0"
+                  class="font-kpi text-[14px] font-extrabold leading-snug"
+                  style="color: #fbbf24;"
+                >
+                  {{ workloadBalanceDiagnosis.unassignedCount }}
+                  {{ workloadBalanceDiagnosis.unassignedCount === 1 ? 'tarea' : 'tareas' }} · {{ workloadBalanceDiagnosis.unassignedPctSobreSprint }}%
+                </div>
+                <div
+                  v-else
+                  class="font-kpi text-[14px] font-extrabold leading-snug"
+                  style="color: #34d399;"
+                >
+                  0 tareas · 100% asignado
+                </div>
+                <span class="text-[11px] font-kpi text-slate-400 leading-tight">
+                  <template v-if="workloadBalanceDiagnosis.unassignedCount > 0">
+                    Sobre {{ workloadBalanceDiagnosis.totalSprintTasks }} totales del Sprint
+                  </template>
+                  <template v-else>
+                    Backlog con dueño completo
+                  </template>
+                </span>
               </div>
             </div>
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center justify-between text-xs text-slate-400 border-t border-white/[0.08] pt-3 mt-auto gap-2">
-          <div class="flex items-center gap-4 flex-wrap">
-            <span class="flex items-center gap-2 text-cyan-300 font-semibold">
-              <span class="h-2.5 w-2.5 rounded-full bg-gradient-to-t from-cyan-500 to-emerald-400" />
-              {{
-                isTimeLoggedMode && workloadChartMode === 'hours'
-                  ? 'Horas Propias y % sobre el Equipo'
-                  : '% de Carga sobre el Equipo'
-              }}
+        <div
+          class="text-xs text-slate-400 border-t border-white/[0.08] pt-2.5 mt-auto shrink-0 overflow-hidden"
+          style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: nowrap;"
+        >
+          <div class="flex items-center gap-3 min-w-0 overflow-hidden whitespace-nowrap">
+            <span class="inline-flex items-center gap-1.5 text-cyan-300 font-semibold truncate">
+              <span class="h-2.5 w-2.5 rounded-full bg-gradient-to-t from-cyan-500 to-emerald-400 shrink-0" />
+              <span class="truncate">
+                {{
+                  isTimeLoggedMode && workloadChartMode === 'hours'
+                    ? workloadChartColSpan === 2
+                      ? 'Horas y % Equipo'
+                      : 'Horas Propias y % sobre el Equipo'
+                    : workloadChartColSpan === 2
+                      ? '% Carga Equipo'
+                      : '% de Carga sobre el Equipo'
+                }}
+              </span>
             </span>
-            <span class="flex items-center gap-2 text-slate-300">
-              <span class="h-2.5 w-2.5 rounded-full bg-[#182235] border border-white/10" /> Capacidad Máxima de Referencia
+            <span class="inline-flex items-center gap-1.5 text-slate-300 shrink-0">
+              <span class="h-2.5 w-2.5 rounded-full bg-[#182235] border border-white/10 shrink-0" />
+              <span>{{ workloadChartColSpan === 2 ? 'Capacidad Ref.' : 'Capacidad Máxima de Referencia' }}</span>
             </span>
           </div>
-          <span class="text-xs text-slate-400 hidden sm:inline">
-            Clic en cualquier columna para auditar sus tareas · Arrastra las tarjetas de abajo para reordenar
+          <span class="text-xs text-slate-400 shrink-0 whitespace-nowrap hidden sm:inline">
+            Clic para auditar
           </span>
         </div>
       </article>
 
-      <!-- BLOQUE 2 (GRILLA DEDICADA DE ANCHO COMPLETO): TARJETAS POR DESARROLLADOR CON DRAG & DROP -->
-      <div
-        class="w-full"
-        style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; width: 100%;"
+      <!-- TARJETAS INDIVIDUALES POR DESARROLLADOR (1ra TARJETA ARRIBA A LA DERECHA + ALTURA 100% UNIFORME) -->
+      <article
+        v-for="(dev, index) in (developers || [])"
+        :key="dev?.id"
+        data-dev-dnd-card="true"
+        :data-dnd-id="dev?.id"
+        role="button"
+        tabindex="0"
+        @click="handleDevCardClick(dev)"
+        @keydown.enter="openDevModal(dev)"
+        class="group relative hover:z-30 bg-[#111827] border rounded-2xl px-4 py-5 shadow-xl flex flex-col justify-between h-full transition-colors duration-200 hover:bg-[#151e30] cursor-pointer select-none"
+        :class="[
+          isAlertDev(dev) ? 'border-l-4 border-l-amber-400' : '',
+          draggingDevId === dev?.id ? 'epic-dnd-placeholder' : 'border-white/[0.08]'
+        ]"
+        style="display: flex; flex-direction: column; height: 100%; opacity: 1;"
       >
-        <article
-          v-for="(dev, index) in (developers || [])"
-          :key="dev?.id"
-          role="button"
-          tabindex="0"
-          draggable="true"
-          @dragstart="onDevDragStart(index, dev?.id, $event)"
-          @dragover.prevent="onDevDragOver(index, $event)"
-          @dragenter.prevent="onDevDragOver(index, $event)"
-          @drop.prevent="onDevDrop(index)"
-          @dragend="onDevDragEnd"
-          @click="handleDevCardClick(dev)"
-          @keydown.enter="openDevModal(dev)"
-          class="group relative hover:z-30 bg-[#111827] border rounded-2xl p-5 shadow-xl flex flex-col justify-between transition-all duration-200 hover:bg-[#151e30] cursor-pointer select-none"
-          :class="[
-            isAlertDev(dev) ? 'border-l-4 border-l-amber-400' : '',
-            draggedIndex === index
-              ? 'opacity-50 scale-[0.985] border-cyan-400/60'
-              : dragOverIndex === index && draggedIndex !== null && draggedIndex !== index
-                ? 'border-[#00D4FF] ring-2 ring-[#A3E635]/60 bg-[#162238] shadow-[0_0_24px_rgba(0,212,255,0.28)]'
-                : 'border-white/[0.08]'
-          ]"
-        >
-          <div>
-            <!-- Encabezado con nombre completo sin cortes + subtítulo de tipos envolvente -->
-            <div class="flex items-start justify-between gap-2.5 mb-3">
-              <div class="flex items-start gap-2.5 flex-1 min-w-0">
+        <div>
+          <div
+            class="dev-card-header flex items-center justify-between gap-2.5 mb-3"
+            :class="isTimeLoggedMode ? 'min-h-[64px]' : 'min-h-[44px]'"
+          >
+            <!-- Izquierda: [⋮⋮ sutil (oculto en Sin asignar)] + [Avatar con ★ Aprobador superpuesto] + [Nombre completo y conteos > 0] -->
+            <div class="flex items-center gap-2.5 flex-1 min-w-0">
+              <div class="inline-flex items-center shrink-0">
                 <span
-                  class="mt-1 inline-flex items-center justify-center rounded-md px-1 py-0.5 font-mono text-xs leading-none tracking-tighter text-slate-500 hover:text-cyan-300 hover:bg-white/[0.06] cursor-grab active:cursor-grabbing transition-colors shrink-0"
-                  title="Arrastrar para reordenar tarjeta"
-                  aria-label="Arrastrar para reordenar tarjeta"
+                  v-if="!dev?.isUnassigned"
+                  data-dev-drag-handle="true"
+                  class="dev-card-drag-grip"
+                  title="Arrastra desde aquí para mover la tarjeta"
+                  aria-label="Arrastra desde aquí para mover la tarjeta"
+                  @pointerdown.stop.prevent="onDevHandlePointerDown(index, dev?.id, $event)"
+                  @click.stop.prevent
                 >
-                  ⋮⋮
+                  <svg viewBox="0 0 10 16" class="w-[10px] h-[15px]" fill="currentColor" aria-hidden="true">
+                    <circle cx="2.5" cy="3" r="1.35" />
+                    <circle cx="7.5" cy="3" r="1.35" />
+                    <circle cx="2.5" cy="8" r="1.35" />
+                    <circle cx="7.5" cy="8" r="1.35" />
+                    <circle cx="2.5" cy="13" r="1.35" />
+                    <circle cx="7.5" cy="13" r="1.35" />
+                  </svg>
                 </span>
-                <div
-                  class="h-9 w-9 rounded-full flex items-center justify-center text-xs font-bold font-kpi border shrink-0 relative overflow-hidden mt-0.5"
-                  :class="isAlertDev(dev) ? 'text-amber-300 bg-[#182235] border-white/[0.08]' : dev?.avatarColor"
-                >
-                  <AlertTriangle v-if="isAlertDev(dev)" class="h-4 w-4" />
-                  <img
-                    v-else-if="dev?.avatarUrl"
-                    :src="dev.avatarUrl"
-                    :alt="dev?.name"
-                    draggable="false"
-                    class="absolute inset-0 h-full w-full object-cover pointer-events-none"
-                    @error="$event.target.style.display = 'none'"
-                  />
-                  <Users v-else-if="dev?.isUnassigned" class="h-4 w-4 text-slate-300" />
-                  <span v-else>{{ dev?.initials }}</span>
-                </div>
-                <div class="flex-1 min-w-0">
-                  <div class="flex items-center gap-1.5 flex-wrap">
-                    <h4 class="text-[0.98rem] sm:text-[1.03rem] font-bold leading-[1.25] text-white tracking-tight break-words group-hover:text-cyan-300 transition-colors">
-                      {{ dev?.name }}
-                    </h4>
-                    <span
-                      v-if="isAlertDev(dev)"
-                      class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border border-white/[0.06] bg-[#182235] text-amber-300 shrink-0"
-                    >
-                      <AlertTriangle class="h-3 w-3" />
-                      Sin asignar
-                    </span>
-                    <span
-                      v-if="dev?.isApprover"
-                      class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border border-white/[0.06] bg-[#182235] text-amber-300 shrink-0"
-                    >
-                      ★ Aprobador
-                    </span>
-                  </div>
-                  <p class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[0.76rem] leading-snug font-kpi text-slate-300 mt-1">
-                    <span>{{ dev?.huCount || 0 }} Hist.</span>
-                    <span class="text-slate-500">·</span>
-                    <span>{{ dev?.epicMilestoneCount || 0 }} Ép.</span>
-                    <span class="text-slate-500">·</span>
-                    <span>{{ dev?.taskCount || 0 }} Téc.</span>
-                    <span class="text-slate-500">·</span>
-                    <span>{{ dev?.bugCount || 0 }} Bugs</span>
-                  </p>
-                  <!-- Regla exclusiva de horas en App Web -->
-                  <p
-                    v-if="isTimeLoggedMode && dev?.totalHoursFormatted"
-                    class="text-xs font-kpi font-bold text-[#00D4FF] mt-1 inline-flex items-center gap-1"
+
+                <div class="relative h-8 w-8 shrink-0">
+                  <div
+                    class="h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold font-kpi border relative overflow-hidden"
+                    :class="isAlertDev(dev) ? 'text-amber-300 bg-[#182235] border-amber-400/40' : dev?.avatarColor"
                   >
-                    <Clock class="h-3.5 w-3.5 shrink-0" />
-                    <span>{{ dev.totalHoursFormatted }}</span>
-                  </p>
+                    <AlertTriangle v-if="isAlertDev(dev)" class="h-4 w-4" />
+                    <img
+                      v-else-if="dev?.avatarUrl"
+                      :src="dev.avatarUrl"
+                      :alt="dev?.name"
+                      draggable="false"
+                      class="absolute inset-0 h-full w-full object-cover pointer-events-none"
+                      @error="$event.target.style.display = 'none'"
+                    />
+                    <Users v-else-if="dev?.isUnassigned" class="h-4 w-4 text-slate-300" />
+                    <span v-else>{{ dev?.initials }}</span>
+                  </div>
+                  <!-- Badge circular ★ dorado superpuesto en esquina inferior derecha del avatar -->
+                  <span
+                    v-if="dev?.isApprover && !dev?.isUnassigned"
+                    title="Aprobador MR"
+                    class="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full bg-amber-400 text-slate-950 border border-[#111827] flex items-center justify-center text-[8.5px] font-bold leading-none shadow-sm select-none"
+                  >
+                    ★
+                  </span>
                 </div>
               </div>
 
-              <div class="flex items-center shrink-0 opacity-75 group-hover:opacity-100 transition-opacity">
-                <button
-                  type="button"
-                  data-no-drag="true"
-                  class="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition cursor-pointer"
-                  :title="dev?.isUnassigned ? 'Desvincular tareas sin responsable del Sprint' : 'Desvincular del Sprint'"
-                  @click.stop="promptUnlinkDev(dev)"
+              <div class="flex-1 min-w-0">
+                <h4
+                  class="text-[14.5px] font-bold tracking-tight leading-[1.25] truncate group-hover:text-cyan-300 transition-colors"
+                  :class="isAlertDev(dev) ? 'text-amber-300' : 'text-white'"
+                  :title="dev?.isUnassigned ? 'Sin asignar' : dev?.name"
                 >
-                  <Trash2 class="h-3.5 w-3.5" />
-                </button>
+                  {{ dev?.isUnassigned ? 'Sin asignar' : dev?.name }}
+                </h4>
+                <p
+                  class="dev-card-counts-line font-kpi mt-0.5"
+                  :title="getDevActiveCountsTitle(dev)"
+                >
+                  <template v-for="(part, pIdx) in getDevActiveCountsParts(dev)" :key="`cnt-${pIdx}`">
+                    <span v-if="pIdx > 0" class="text-slate-500"> · </span>
+                    <span :class="part.isBug ? 'text-rose-300 font-semibold' : 'text-[#94a3b8]'">{{ part.text }}</span>
+                  </template>
+                </p>
+                <!-- Regla exclusiva de horas en App Web -->
+                <p
+                  v-if="isTimeLoggedMode"
+                  class="text-xs font-kpi font-bold text-cyan-300 mt-1 inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Clock class="h-3.5 w-3.5 shrink-0" />
+                  <span>{{ dev?.totalHoursFormatted || '0h 00m' }}</span>
+                </p>
               </div>
             </div>
 
-            <!-- Contadores alineados y respirables en una fila limpia + Anillo % -->
-            <div class="relative flex items-center justify-between gap-3 py-3 border-y border-white/[0.06] my-3">
-              <div class="flex items-center gap-4 min-w-0 flex-1">
-                <div class="text-left shrink-0">
-                  <div class="text-2xl font-bold font-kpi text-white leading-none tabular-nums">
-                    {{ dev?.sinTerminarCount || 0 }}
-                  </div>
-                  <div class="mt-1 text-[11px] font-medium text-slate-400 whitespace-nowrap">
-                    En curso / Pend.
-                  </div>
-                </div>
+            <!-- Papelera separada con holgura a la derecha -->
+            <button
+              type="button"
+              data-no-drag="true"
+              class="ml-auto shrink-0 self-start p-1 -mr-1 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition cursor-pointer"
+              :title="dev?.isUnassigned ? 'Desvincular tareas sin asignar del Sprint' : 'Desvincular del Sprint'"
+              @click.stop="promptUnlinkDev(dev)"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+            </button>
+          </div>
 
-                <div class="text-left border-l border-white/[0.08] pl-4 shrink-0">
-                  <div class="text-2xl font-bold font-kpi text-lime-400 leading-none tabular-nums">
-                    {{ dev?.terminadoCount || 0 }}
-                  </div>
-                  <div class="mt-1 text-[11px] font-medium text-slate-400 whitespace-nowrap">
-                    Aprobadas
-                  </div>
-                </div>
+          <div class="relative flex items-center justify-between gap-3 py-3 border-y border-white/[0.06] my-3">
+            <div class="text-left min-w-0">
+              <div class="text-2xl font-bold font-kpi text-white leading-tight tabular-nums">
+                {{ dev?.sinTerminarCount || 0 }}
+              </div>
+              <div class="text-[11px] text-slate-400 leading-snug whitespace-nowrap">
+                En curso / Pend.
+              </div>
+            </div>
+
+            <div class="text-left min-w-0">
+              <div class="text-2xl font-bold font-kpi text-lime-400 leading-tight tabular-nums">
+                {{ dev?.terminadoCount || 0 }}
+              </div>
+              <div class="text-[11px] text-slate-400 leading-snug whitespace-nowrap">
+                Aprobadas
+              </div>
+            </div>
+
+            <div class="flex items-center justify-center h-14 w-14 shrink-0 group/donut cursor-pointer">
+              <div class="relative flex items-center justify-center h-14 w-14">
+                <svg class="h-14 w-14 -rotate-90" viewBox="0 0 54 54">
+                  <circle cx="27" cy="27" r="21" stroke="#182235" stroke-width="4.5" fill="none" />
+                  <circle
+                    cx="27"
+                    cy="27"
+                    r="21"
+                    stroke="#22d3ee"
+                    stroke-width="4.5"
+                    fill="none"
+                    stroke-linecap="round"
+                    stroke-dasharray="131.95"
+                    :stroke-dashoffset="131.95 - ((dev?.percentage || 0) / 100) * 131.95"
+                    class="transition-all duration-700"
+                  />
+                </svg>
+                <span class="absolute text-xs font-kpi font-bold text-white group-hover/donut:text-cyan-300 transition-colors">
+                  {{ dev?.percentage || 0 }}%
+                </span>
               </div>
 
-              <div class="flex items-center justify-center h-14 w-14 shrink-0 group/donut cursor-pointer">
-                <div class="relative flex items-center justify-center h-14 w-14">
-                  <svg class="h-14 w-14 -rotate-90" viewBox="0 0 54 54">
-                    <circle cx="27" cy="27" r="21" stroke="#182235" stroke-width="4.5" fill="none" />
-                    <circle
-                      cx="27"
-                      cy="27"
-                      r="21"
-                      stroke="#22d3ee"
-                      stroke-width="4.5"
-                      fill="none"
-                      stroke-linecap="round"
-                      stroke-dasharray="131.95"
-                      :stroke-dashoffset="131.95 - ((dev?.percentage || 0) / 100) * 131.95"
-                      class="transition-all duration-700"
-                    />
-                  </svg>
-                  <span class="absolute text-xs font-kpi font-bold text-white group-hover/donut:text-cyan-300 transition-colors">
+              <div
+                class="pointer-events-none absolute bottom-full right-0 mb-2 hidden group-hover/donut:flex flex-col z-50 w-64 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left"
+              >
+                <div class="flex items-center justify-between border-b border-white/[0.08] pb-1.5 mb-2">
+                  <span class="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                    <span class="h-2 w-2 rounded-full bg-cyan-400" />
+                    Escala Oficial Ponderada
+                  </span>
+                  <span class="text-xs font-kpi text-cyan-300 font-bold px-2 py-0.5 rounded bg-[#182235]">
                     {{ dev?.percentage || 0 }}%
                   </span>
                 </div>
 
-                <div
-                  class="pointer-events-none absolute bottom-full right-0 mb-2 hidden group-hover/donut:flex flex-col z-50 w-64 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left"
-                >
-                  <div class="flex items-center justify-between border-b border-white/[0.08] pb-1.5 mb-2">
-                    <span class="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
-                      <span class="h-2 w-2 rounded-full bg-cyan-400" />
-                      Escala Oficial Ponderada
-                    </span>
-                    <span class="text-xs font-kpi text-cyan-300 font-bold px-2 py-0.5 rounded bg-[#182235]">
-                      {{ dev?.percentage || 0 }}%
-                    </span>
-                  </div>
-
-                  <div v-if="dev?.activeStates && dev.activeStates.length > 0" class="space-y-1 text-[11px] font-kpi">
-                    <div
-                      v-for="st in dev.activeStates"
-                      :key="`tip-${st.key}`"
-                      class="flex items-center justify-between gap-2 text-slate-200"
-                    >
-                      <span class="flex items-center gap-1.5 truncate">
-                        <span class="h-1.5 w-1.5 rounded-full shrink-0" :style="{ backgroundColor: st.color }" />
-                        <span class="truncate">{{ st.count }} {{ st.label }} × {{ st.progressPct }}%</span>
-                      </span>
-                      <span class="font-bold text-white shrink-0">= {{ st.points }}%</span>
-                    </div>
-
-                    <div class="pt-1.5 mt-1.5 border-t border-white/[0.08] flex items-center justify-between gap-1 text-[11px] whitespace-nowrap">
-                      <strong class="text-slate-300">Total:</strong>
-                      <strong class="text-cyan-300">
-                        {{ dev.totalPoints }}% acum. / {{ dev.totalDeliverables }} {{ dev.totalDeliverables === 1 ? 'tarea' : 'tareas' }} = {{ dev.percentage }}%
-                      </strong>
-                    </div>
-                  </div>
-                  <p v-else class="text-[11px] font-kpi text-slate-400">
-                    Total: 0% acum. / 0 tareas = 0%
-                  </p>
-
-                  <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] text-slate-400 leading-snug">
-                    Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Bloq./Rech.
-                  </p>
-                  <p class="mt-1 text-[10px] text-amber-300/90 leading-snug">
-                    ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div class="h-2 w-full rounded-full bg-[#182235] overflow-hidden flex my-3">
-              <div
-                v-for="st in (dev?.activeStates || [])"
-                :key="st?.key"
-                class="h-full transition-all duration-300"
-                :style="{ width: `${st?.pct || 0}%`, backgroundColor: st?.color }"
-                :title="st?.governanceTip ? `${st.label}: ${st.count} (${st.pct}%) — ${st.governanceTip}` : `${st?.label}: ${st?.count} (${st?.pct}%)`"
-              />
-            </div>
-
-            <!-- Filas de estado clicables para abrir el modal pre-filtrado en ese estado -->
-            <div class="space-y-1 pt-1 text-xs">
-              <button
-                v-for="st in (dev?.activeStates || [])"
-                :key="`list-${st?.key}`"
-                type="button"
-                class="w-full flex items-center justify-between rounded-lg px-2 py-1 -mx-1 text-slate-200 hover:text-white hover:bg-[#182235] transition-colors cursor-pointer text-left"
-                :title="st?.governanceTip ? `${st.governanceTip} (Clic para filtrar)` : `Filtrar ${st?.label} (${st?.count}) en el modal`"
-                @click.stop="openDevModal(dev, { status: st?.label })"
-              >
-                <div class="flex items-center gap-2 min-w-0">
-                  <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: st?.color }" />
-                  <span class="truncate font-medium">
-                    {{ st?.label }} {{ st?.hasCheck ? '✓' : '' }}
-                  </span>
-                  <span
-                    v-if="st?.key === 'pr_aprobado'"
-                    class="text-[10px] font-mono text-amber-300 shrink-0"
-                    :title="PR_APPROVED_GOVERNANCE_NOTE"
+                <div v-if="dev?.activeStates && dev.activeStates.length > 0" class="space-y-1 text-[11px] font-kpi">
+                  <div
+                    v-for="st in dev.activeStates"
+                    :key="`tip-${st.key}`"
+                    class="flex items-center justify-between gap-2 text-slate-200"
                   >
-                    ⓘ
+                    <span class="flex items-center gap-1.5 truncate">
+                      <span class="h-1.5 w-1.5 rounded-full shrink-0" :style="{ backgroundColor: st.color }" />
+                      <span class="truncate">{{ st.count }} {{ st.label }} × {{ st.progressPct }}%</span>
+                    </span>
+                    <span class="font-bold text-white shrink-0">= {{ st.points }}%</span>
+                  </div>
+
+                  <div class="pt-1.5 mt-1.5 border-t border-white/[0.08] flex items-center justify-between gap-1 text-[11px] whitespace-nowrap">
+                    <strong class="text-slate-300">Total:</strong>
+                    <strong class="text-cyan-300">
+                      {{ dev.totalPoints }}% acum. / {{ dev.totalDeliverables }} {{ dev.totalDeliverables === 1 ? 'tarea' : 'tareas' }} = {{ dev.percentage }}%
+                    </strong>
+                  </div>
+                </div>
+                <p v-else class="text-[11px] font-kpi text-slate-400">
+                  Total: 0% acum. / 0 tareas = 0%
+                </p>
+
+                <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] text-slate-400 leading-snug">
+                  Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Bloq./Rech.
+                </p>
+                <p class="mt-1 text-[10px] text-amber-300/90 leading-snug">
+                  ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div class="h-2 w-full rounded-full bg-[#182235] overflow-hidden flex my-3">
+            <div
+              v-for="st in (dev?.activeStates || [])"
+              :key="st?.key"
+              class="h-full transition-all duration-300"
+              :style="{ width: `${st?.pct || 0}%`, backgroundColor: st?.color }"
+              :title="st?.governanceTip ? `${st.label}: ${st.count} (${st.pct}%) — ${st.governanceTip}` : `${st?.label}: ${st?.count} (${st?.pct}%)`"
+            />
+          </div>
+
+          <!-- Filas de estado clicables (con horas netas por estado SOLO en App Web) -->
+          <div class="space-y-1 pt-1 text-xs">
+            <button
+              v-for="st in (dev?.activeStates || [])"
+              :key="`list-${st?.key}`"
+              type="button"
+              class="w-full flex items-center justify-between gap-1.5 rounded-lg px-2 py-1 -mx-1 text-slate-200 hover:text-white hover:bg-[#182235] transition-colors cursor-pointer text-left"
+              :title="st?.governanceTip ? `${st.governanceTip} (Clic para filtrar)` : `Filtrar ${st?.label} (${st?.count}) en el modal`"
+              @click.stop="openDevModal(dev, { status: st?.label })"
+            >
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: st?.color }" />
+                <span class="truncate font-medium">
+                  {{ st?.label }} {{ st?.hasCheck ? '✓' : '' }}
+                </span>
+                <span
+                  v-if="st?.key === 'pr_aprobado'"
+                  class="text-[10px] font-mono text-amber-300 shrink-0"
+                  :title="PR_APPROVED_GOVERNANCE_NOTE"
+                >
+                  ⓘ
+                </span>
+              </div>
+              <span class="inline-flex items-center gap-1 shrink-0 font-kpi tabular-nums">
+                <span
+                  v-if="isTimeLoggedMode && st?.stateHoursFormatted"
+                  class="text-[11px] font-semibold text-cyan-300/90"
+                >
+                  {{ st.stateHoursFormatted }} ·
+                </span>
+                <span class="font-bold text-white">{{ st?.count || 0 }}</span>
+              </span>
+            </button>
+
+            <button
+              v-if="(dev?.bugCount || 0) > 0"
+              type="button"
+              class="w-full flex items-center justify-between rounded-lg px-2 py-1 -mx-1 text-rose-300 hover:text-rose-200 hover:bg-[#182235] transition-colors cursor-pointer text-left"
+              title="Filtrar Bug / Error en el modal"
+              @click.stop="openDevModal(dev, { type: 'Bug / Error' })"
+            >
+              <div class="flex items-center gap-2 truncate">
+                <span class="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                <span class="truncate font-medium">Bug / Error</span>
+              </div>
+              <span class="font-bold font-kpi text-rose-300 shrink-0">
+                {{ dev?.bugCount || 0 }}
+              </span>
+            </button>
+
+            <div
+              v-if="(dev?.epicCount || 0) > 0"
+              class="pt-2 mt-1.5 border-t border-white/[0.06] flex items-center justify-between text-xs text-amber-300 font-medium"
+            >
+              <span class="flex items-center gap-1.5 truncate">Épicas con subtareas:</span>
+              <span class="font-bold font-kpi shrink-0">{{ dev.epicCount }}</span>
+            </div>
+          </div>
+
+          <div v-if="(dev?.incongruentCount || 0) > 0" class="mt-3 pt-2.5 border-t border-white/[0.06]">
+            <button
+              type="button"
+              @click.stop="toggleDevIncongruences(dev.name)"
+              class="w-full flex items-center justify-between px-3 py-2 rounded-xl border border-white/[0.06] bg-[#182235] hover:bg-[#1f2b42] text-amber-300 text-xs font-semibold transition-all cursor-pointer"
+            >
+              <div class="flex items-center gap-1.5 truncate">
+                <AlertTriangle class="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                <span class="truncate">{{ dev.incongruentCount }} fuera de ciclo</span>
+              </div>
+              <ChevronDown
+                class="h-4 w-4 shrink-0 transition-transform duration-200 text-amber-400"
+                :class="{ 'rotate-180': openDevIncongruences[dev.name] }"
+              />
+            </button>
+
+            <div v-show="openDevIncongruences[dev.name]" class="mt-2 space-y-1.5 max-h-48 overflow-y-auto pr-1">
+              <div
+                v-for="incTask in (dev?.incongruentTasks || [])"
+                :key="incTask['Task ID'] || incTask.taskId || incTask.id"
+                class="p-2.5 rounded-xl bg-[#182235]/90 border border-white/[0.05] text-xs hover:bg-[#1f2b42] transition-colors"
+                @click.stop
+              >
+                <div class="flex items-center justify-between gap-1 flex-wrap">
+                  <a
+                    :href="buildDirectClickUpUrl(incTask['Task ID'] || incTask.taskId)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    draggable="false"
+                    class="font-kpi text-xs text-cyan-300 hover:underline flex items-center gap-1"
+                    @click.stop
+                  >
+                    #{{ incTask['Task ID'] || incTask.taskId || 'ID' }}
+                    <ExternalLink class="h-3 w-3" />
+                  </a>
+                  <span class="px-2 py-0.5 rounded-md text-xs font-semibold border border-white/[0.06] bg-[#111827] text-amber-300">
+                    {{ incTask.incongruenceLabel || 'Inconclusa' }}
                   </span>
                 </div>
-                <span class="font-bold font-kpi text-white shrink-0">
-                  {{ st?.count || 0 }}
-                </span>
-              </button>
-
-              <!-- Alerta ámbar interna legible completa (sin truncarse en '(pen...') -->
-              <button
-                v-if="(dev?.prApprovedCount || 0) > 0"
-                type="button"
-                class="mt-1.5 w-full flex items-start justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1.5 text-[11px] leading-snug font-semibold text-amber-200 transition cursor-pointer text-left"
-                :title="PR_APPROVED_GOVERNANCE_NOTE"
-                @click.stop="openDevModal(dev, { status: 'PR Aprobado' })"
-              >
-                <span class="whitespace-normal break-words flex-1">
-                  ⚠️ {{ dev.prApprovedCount }} {{ dev.prApprovedCount === 1 ? 'tarea' : 'tareas' }} en PR Aprobado (pend. pasar a QA)
-                </span>
-                <span class="font-kpi text-amber-300 shrink-0 mt-0.5">↗</span>
-              </button>
-
-              <button
-                v-if="(dev?.bugCount || 0) > 0"
-                type="button"
-                class="w-full flex items-center justify-between rounded-lg px-2 py-1 -mx-1 text-rose-300 hover:text-rose-200 hover:bg-[#182235] transition-colors cursor-pointer text-left"
-                title="Filtrar Bug / Error en el modal"
-                @click.stop="openDevModal(dev, { type: 'Bug / Error' })"
-              >
-                <div class="flex items-center gap-2 truncate">
-                  <span class="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
-                  <span class="truncate font-medium">Bug / Error</span>
+                <div class="font-medium text-slate-200 truncate mt-1" :title="incTask['Task Name'] || incTask.name">
+                  {{ incTask['Task Name'] || incTask.name || 'Sin título' }}
                 </div>
-                <span class="font-bold font-kpi text-rose-300 shrink-0">
-                  {{ dev?.bugCount || 0 }}
-                </span>
-              </button>
-
-              <div
-                v-if="(dev?.epicCount || 0) > 0"
-                class="pt-2 mt-1.5 border-t border-white/[0.06] flex items-center justify-between text-xs text-amber-300 font-medium"
-              >
-                <span class="flex items-center gap-1.5 truncate">Épicas con subtareas:</span>
-                <span class="font-bold font-kpi shrink-0">{{ dev.epicCount }}</span>
-              </div>
-            </div>
-
-            <div v-if="(dev?.incongruentCount || 0) > 0" class="mt-3 pt-2.5 border-t border-white/[0.06]">
-              <button
-                type="button"
-                @click.stop="toggleDevIncongruences(dev.name)"
-                class="w-full flex items-center justify-between px-3 py-2 rounded-xl border border-white/[0.06] bg-[#182235] hover:bg-[#1f2b42] text-amber-300 text-xs font-semibold transition-all cursor-pointer"
-              >
-                <div class="flex items-center gap-1.5 truncate">
-                  <AlertTriangle class="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                  <span class="truncate">{{ dev.incongruentCount }} fuera de ciclo</span>
-                </div>
-                <ChevronDown
-                  class="h-4 w-4 shrink-0 transition-transform duration-200 text-amber-400"
-                  :class="{ 'rotate-180': openDevIncongruences[dev.name] }"
-                />
-              </button>
-
-              <div v-show="openDevIncongruences[dev.name]" class="mt-2 space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                <div
-                  v-for="incTask in (dev?.incongruentTasks || [])"
-                  :key="incTask['Task ID'] || incTask.taskId || incTask.id"
-                  class="p-2.5 rounded-xl bg-[#182235]/90 border border-white/[0.05] text-xs hover:bg-[#1f2b42] transition-colors"
-                  @click.stop
-                >
-                  <div class="flex items-center justify-between gap-1 flex-wrap">
-                    <a
-                      :href="buildDirectClickUpUrl(incTask['Task ID'] || incTask.taskId)"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      draggable="false"
-                      class="font-kpi text-xs text-cyan-300 hover:underline flex items-center gap-1"
-                      @click.stop
-                    >
-                      #{{ incTask['Task ID'] || incTask.taskId || 'ID' }}
-                      <ExternalLink class="h-3 w-3" />
-                    </a>
-                    <span class="px-2 py-0.5 rounded-md text-xs font-semibold border border-white/[0.06] bg-[#111827] text-amber-300">
-                      {{ incTask.incongruenceLabel || 'Inconclusa' }}
-                    </span>
-                  </div>
-                  <div class="font-medium text-slate-200 truncate mt-1" :title="incTask['Task Name'] || incTask.name">
-                    {{ incTask['Task Name'] || incTask.name || 'Sin título' }}
-                  </div>
-                  <div class="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1" :title="incTask.clickupPath">
-                    <Folder class="h-3 w-3 shrink-0 text-slate-500" />
-                    <span class="truncate">{{ incTask.clickupPath || 'ClickUp' }}</span>
-                  </div>
+                <div class="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1" :title="incTask.clickupPath">
+                  <Folder class="h-3 w-3 shrink-0 text-slate-500" />
+                  <span class="truncate">{{ incTask.clickupPath || 'ClickUp' }}</span>
                 </div>
               </div>
             </div>
           </div>
+        </div>
 
-          <div class="mt-3 pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Auditar <strong class="font-kpi text-slate-200">{{ dev?.totalDeliverables || 0 }}</strong> tareas</span>
-            <span class="text-cyan-300 group-hover:translate-x-0.5 transition-transform">↗</span>
-          </div>
-        </article>
-      </div>
-    </div>
+        <div
+          class="mt-auto pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-xs font-medium text-slate-400"
+          style="margin-top: auto;"
+        >
+          <span>Auditar <strong class="font-kpi text-slate-200">{{ dev?.totalDeliverables || 0 }}</strong> tareas</span>
+          <span class="text-cyan-300 group-hover:translate-x-0.5 transition-transform">↗</span>
+        </div>
+      </article>
+    </TransitionGroup>
 
     <!-- ====================================================================== -->
     <!-- MODAL DE AUDITORÍA DETALLADA DEL DESARROLLADOR (`z-[9999]`, `max-w-7xl`)-->
@@ -2561,6 +3135,99 @@ select option {
   background-color: #111827 !important;
   color: #ffffff !important;
 }
+
+.dev-card-drag-grip {
+  width: 10px;
+  padding: 2px 0;
+  margin-right: 5px;
+  margin-left: -4px;
+  border: none;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #94a3b8;
+  opacity: 0.35;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transition: opacity 150ms ease, color 150ms ease;
+}
+
+.dev-card-drag-grip:hover {
+  opacity: 1;
+  color: #67e8f9;
+}
+
+.dev-card-drag-grip:active {
+  cursor: grabbing;
+}
+
+.dev-card-counts-line {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workload-split-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.workload-diagnosis-panel {
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  padding-top: 14px;
+}
+
+@media (min-width: 1200px) {
+  .workload-split-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 255px;
+    gap: 20px;
+    align-items: stretch;
+  }
+
+  .workload-diagnosis-panel {
+    border-top: none;
+    padding-top: 0;
+    border-left: 1px solid rgba(148, 163, 184, 0.12);
+    padding-left: 20px;
+  }
+}
+
+.workload-diagnosis-box {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+}
+
+.epic-dnd-move {
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.epic-dnd-placeholder {
+  border: 1.5px dashed rgba(34, 211, 238, 0.45) !important;
+  background: rgba(15, 23, 42, 0.35) !important;
+  border-radius: inherit;
+  box-shadow: inset 0 0 24px rgba(34, 211, 238, 0.06) !important;
+}
+
+.epic-dnd-placeholder > * {
+  opacity: 0.08 !important;
+  filter: blur(1px);
+  pointer-events: none !important;
+  transition: opacity 140ms ease;
+}
+
 .custom-scrollbar::-webkit-scrollbar {
   width: 5px;
   height: 5px;

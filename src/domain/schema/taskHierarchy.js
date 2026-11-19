@@ -165,10 +165,10 @@ export function diagnoseSprintRowScope(row, targetSprintName, taskIndex = null) 
   const rawSprints = String(row['Sprints'] ?? row.sprints ?? '').trim()
   const tokens = rawSprints
     ? rawSprints
-        .replace(/[\[\]{}]/g, '')
-        .split(/[,;|]/)
-        .map((t) => t.trim().replace(/^["']+|["']+$/g, '').trim())
-        .filter((t) => Boolean(t) && t.replace(/[-—–_.\s]/g, '') !== '')
+      .replace(/[\[\]{}]/g, '')
+      .split(/[,;|]/)
+      .map((t) => t.trim().replace(/^["']+|["']+$/g, '').trim())
+      .filter((t) => Boolean(t) && t.replace(/[-—–_.\s]/g, '') !== '')
     : []
 
   const matchesTarget = tokens.some((t) => normalizeSprintIdentifier(t) === targetKey)
@@ -284,11 +284,10 @@ export function enrichRowsWithHierarchy(rows, options = {}) {
     const clone = { ...r }
     if (clone.assigneeInherited) {
       clone['Assignee'] = ''
+      clone.primaryAssignee = 'Sin responsable'
+      clone.coAssigneesCount = 0
+      clone.allAssignees = []
       delete clone.assigneeInherited
-    }
-    if (clone.sprintInherited) {
-      clone['Sprints'] = ''
-      delete clone.sprintInherited
     }
     delete clone.isEpic
     delete clone.descendantIds
@@ -391,16 +390,9 @@ export function enrichRowsWithHierarchy(rows, options = {}) {
       }
     }
 
-    // 2. Herencia de Assignee (desde el primer ancestro entregable con responsable)
-    if (!hasMeaningfulValue(row['Assignee'])) {
-      const deliverableWithAssignee = ancestorChain.find(
-        (a) => !a.isEpic && hasMeaningfulValue(a['Assignee'])
-      )
-      if (deliverableWithAssignee) {
-        row['Assignee'] = deliverableWithAssignee['Assignee']
-        row.assigneeInherited = true
-      }
-    }
+    // 2. Respetar estrictamente la columna Assignee real del CSV:
+    // Si una tarea o subtarea viene vacía ('[]') en ClickUp, permanece como 'Sin responsable'
+    // para evitar asignar tareas falsas desde padres/épicas y mantener paridad 1:1.
 
     // 3. Herencia de Sprints (desde el primer ancestro con valor)
     if (!hasMeaningfulValue(row['Sprints'])) {

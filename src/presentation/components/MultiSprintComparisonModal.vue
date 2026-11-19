@@ -107,6 +107,71 @@ const schemaStore = useSchemaCatalogStore()
 const usersStore = useUsersStore()
 
 // ============================================================================
+// 0. ESTADO GLOBAL DE TOOLTIPS Y CONTROLES UI (DECLARADOS ANTES DE COMPUTED/WATCH — CERO TDZ)
+// ============================================================================
+const PR_APPROVED_EXEC_TOOLTIP =
+  'Trabajo ya terminado por los programadores y revisado técnicamente, pero en espera de pasar al equipo de Calidad (QA) para pruebas finales. Se destaca en naranja porque el desarrollo ya se hizo, aunque aún falta certificarlo para darlo por entregado.'
+
+// Tooltip flotante global (Teleport to body) inmune a overflow-x-auto y bordes del modal
+const execHoverTip = ref({
+  visible: false,
+  title: '',
+  body: '',
+  subNote: '',
+  x: 0,
+  y: 0,
+  placement: 'top'
+})
+
+function showExecHoverTip(event, payload = {}) {
+  const el = event?.currentTarget
+  if (!el || !payload.body) return
+  const rect = el.getBoundingClientRect()
+  const tipWidth = 340
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const centeredLeft = rect.left + rect.width / 2 - tipWidth / 2
+  const clampedX = Math.max(12, Math.min(vw - tipWidth - 12, centeredLeft))
+  const placeBelow = rect.top < 175
+  execHoverTip.value = {
+    visible: true,
+    title: payload.title || 'Nota Ejecutiva',
+    body: payload.body,
+    subNote: payload.subNote || '',
+    x: clampedX,
+    y: placeBelow ? rect.bottom + 10 : rect.top - 10,
+    placement: placeBelow ? 'bottom' : 'top'
+  }
+}
+
+function hideExecHoverTip() {
+  if (execHoverTip.value.visible) {
+    execHoverTip.value.visible = false
+  }
+}
+
+const activeChartType = ref('doughnut') // Predeterminado siempre en 'doughnut' (Torta)
+const activeDoughnutVariant = ref(
+  isAppWebContext({
+    squadId: props.productId,
+    squadName: props.portfolioName,
+    productId: props.productId,
+  })
+    ? 'timeLogged'
+    : 'status'
+) // 'status' | 'agileWorkType' | 'timeLogged'
+const timeLoggedSliceMode = ref('sprint') // 'sprint' | 'developer'
+const barViewVariant = ref('kpis') // 'kpis' | 'webHours'
+const isWebDevHoursTableOpen = ref(true)
+const hiddenBarDatasetIndexes = ref([])
+
+const isAnalyzingWithAdvisor = ref(false)
+const advisorAnalysisResult = ref(null)
+const advisorError = ref('')
+const isAdvisorPanelExpanded = ref(false)
+const recentlyPinnedIds = ref([])
+const copilotAgentRef = ref(null)
+
+// ============================================================================
 // 1. ESTÉTICA CORPORATIVA CONSOLIDADA (AZUL MARINO / TURQUESA)
 // ============================================================================
 const CORPORATE_COMPARISON_THEME = (() => {
@@ -137,16 +202,6 @@ const isCurrentSquadWeb = computed(() =>
   })
 )
 
-const activeChartType = ref('doughnut') // Predeterminado siempre en 'doughnut' (Torta)
-const activeDoughnutVariant = ref(
-  isCurrentSquadWeb.value ? 'timeLogged' : 'status'
-) // 'status' | 'agileWorkType' | 'timeLogged'
-const timeLoggedSliceMode = ref('sprint') // 'sprint' | 'developer'
-const barViewVariant = ref('kpis') // 'kpis' | 'webHours'
-const isWebDevHoursTableOpen = ref(true)
-
-const hiddenBarDatasetIndexes = ref([])
-
 function toggleBarDatasetIndex(idx) {
   const exists = hiddenBarDatasetIndexes.value.includes(idx)
   hiddenBarDatasetIndexes.value = exists
@@ -157,12 +212,6 @@ function toggleBarDatasetIndex(idx) {
 // ============================================================================
 // 3. MOTOR RECOMENDADOR LOCAL FASE 1 ('Analizar Sprints Seleccionados')
 // ============================================================================
-const isAnalyzingWithAdvisor = ref(false)
-const advisorAnalysisResult = ref(null)
-const advisorError = ref('')
-const isAdvisorPanelExpanded = ref(false)
-const recentlyPinnedIds = ref([])
-const copilotAgentRef = ref(null)
 
 watch(isCurrentSquadWeb, (isWeb) => {
   if (!isWeb) {
@@ -420,12 +469,6 @@ function formatPctComma1(val) {
   return n.toFixed(1).replace('.', ',')
 }
 
-// ============================================================================
-// TOOLTIPS EJECUTIVOS EN LENGUAJE LLANO (CERO JERGA TÉCNICA)
-// ============================================================================
-const PR_APPROVED_EXEC_TOOLTIP =
-  'Trabajo ya terminado por los programadores y revisado técnicamente, pero en espera de pasar al equipo de Calidad (QA) para pruebas finales. Se destaca en naranja porque el desarrollo ya se hizo, aunque aún falta certificarlo para darlo por entregado.'
-
 const SPANISH_MONTH_INDEX = Object.freeze({
   ene: 0,
   enero: 0,
@@ -636,43 +679,6 @@ function getDevRowDeltaExecText(devRow) {
     toHoursLabel: lastHrs,
     deltaMinutes: devRow?.deltaMinutes || 0
   })
-}
-
-// Tooltip flotante global (Teleport to body) inmune a overflow-x-auto y bordes del modal
-const execHoverTip = ref({
-  visible: false,
-  title: '',
-  body: '',
-  subNote: '',
-  x: 0,
-  y: 0,
-  placement: 'top'
-})
-
-function showExecHoverTip(event, payload = {}) {
-  const el = event?.currentTarget
-  if (!el || !payload.body) return
-  const rect = el.getBoundingClientRect()
-  const tipWidth = 340
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
-  const centeredLeft = rect.left + rect.width / 2 - tipWidth / 2
-  const clampedX = Math.max(12, Math.min(vw - tipWidth - 12, centeredLeft))
-  const placeBelow = rect.top < 175
-  execHoverTip.value = {
-    visible: true,
-    title: payload.title || 'Nota Ejecutiva',
-    body: payload.body,
-    subNote: payload.subNote || '',
-    x: clampedX,
-    y: placeBelow ? rect.bottom + 10 : rect.top - 10,
-    placement: placeBelow ? 'bottom' : 'top'
-  }
-}
-
-function hideExecHoverTip() {
-  if (execHoverTip.value.visible) {
-    execHoverTip.value.visible = false
-  }
 }
 
 // Períodos únicos deduplicados en App Web para evitar doble conteo en Torta y Tooltip ⓘ
@@ -1220,8 +1226,8 @@ const reactiveDoughnutChartData = computed(() => {
             backgroundColor: devs.map((d, idx) =>
               d.isUnassigned ? '#F59E0B' : sprintPalette[idx % sprintPalette.length]
             ),
-            borderColor: '#0B0F17',
-            borderWidth: 3,
+            borderColor: 'transparent',
+            borderWidth: 0,
             hoverOffset: 8,
           },
         ],
@@ -1249,8 +1255,8 @@ const reactiveDoughnutChartData = computed(() => {
           backgroundColor: sprintSlices.map(
             (_, idx) => sprintPalette[idx % sprintPalette.length]
           ),
-          borderColor: '#0B0F17',
-          borderWidth: 3,
+          borderColor: 'transparent',
+          borderWidth: 0,
           hoverOffset: 8,
         },
       ],
@@ -1279,8 +1285,8 @@ const reactiveDoughnutChartData = computed(() => {
           data: wt.data || [],
           formattedValues: [],
           backgroundColor: colors,
-          borderColor: '#0B0F17',
-          borderWidth: 3,
+          borderColor: 'transparent',
+          borderWidth: 0,
           hoverOffset: 8,
         },
       ],
@@ -1300,13 +1306,42 @@ const reactiveDoughnutChartData = computed(() => {
         data: slices.map((s) => s.count),
         formattedValues: slices.map((s) => s.formattedHours || ''),
         backgroundColor: slices.map((s) => s.color),
-        borderColor: '#0B0F17',
-        borderWidth: 3,
+        borderColor: 'transparent',
+        borderWidth: 0,
         hoverOffset: 8,
       },
     ],
   }
 })
+
+function splitLongParentheticalLabel(rawLabel) {
+  const clean = String(rawLabel || '').trim()
+  if (/^pr aprobado/i.test(clean)) {
+    const parenMatch = clean.match(/^(pr aprobado)\s*(\([^)]+\))$/i)
+    if (parenMatch) {
+      return {
+        primaryTitle: parenMatch[1].trim(),
+        parentheticalNote: parenMatch[2].trim(),
+        isPrApproved: true
+      }
+    }
+  }
+  if (clean.length > 22) {
+    const genericMatch = clean.match(/^(.+?)\s*(\([^)]+\))$/)
+    if (genericMatch) {
+      return {
+        primaryTitle: genericMatch[1].trim(),
+        parentheticalNote: genericMatch[2].trim(),
+        isPrApproved: false
+      }
+    }
+  }
+  return {
+    primaryTitle: clean,
+    parentheticalNote: '',
+    isPrApproved: /pr aprobado/i.test(clean)
+  }
+}
 
 const doughnutBreakdownItems = computed(() => {
   const chart = reactiveDoughnutChartData.value
@@ -1320,13 +1355,16 @@ const doughnutBreakdownItems = computed(() => {
   return labels.map((lbl, idx) => {
     const count = Number(values[idx] || 0)
     const pct = total > 0 ? ((count / total) * 100).toFixed(1) : '0.0'
+    const splitMeta = splitLongParentheticalLabel(lbl)
     return {
       label: lbl,
+      primaryTitle: splitMeta.primaryTitle,
+      parentheticalNote: splitMeta.parentheticalNote,
       subLabel: subLabels[idx] || '',
       count,
       isTimeLogged: Boolean(chart.isTimeLogged),
       isStatusWithWebHours: Boolean(chart.isStatusWithWebHours),
-      isPrApprovedSlice: /pr aprobado/i.test(String(lbl || '')),
+      isPrApprovedSlice: splitMeta.isPrApproved,
       formattedHours: formattedValues[idx] || '',
       pct,
       pctComma: pct.replace('.', ','),
@@ -1342,8 +1380,8 @@ function polishComparisonDonutOption(
   if (!opt || typeof opt !== 'object') return opt
   const next = { ...opt }
 
-  // Ajusta el título central nativo de ECharts (de 28px → 19px) para dejar amplio aire interior y transicionar limpio a Barras/Área
-  const valFontSize = String(centerValue || '').length >= 7 ? 19 : 22
+  const valLen = String(centerValue || '').length
+  const valFontSize = valLen >= 9 ? 16 : valLen >= 7 ? 18 : valLen >= 5 ? 20 : 22
   next.title = {
     ...(next.title || {}),
     text: String(centerValue || ''),
@@ -1356,61 +1394,136 @@ function polishComparisonDonutOption(
       color: '#FFFFFF',
       fontSize: valFontSize,
       fontWeight: 800,
-      fontFamily: "'Space Grotesk', ui-monospace, sans-serif"
+      fontFamily: "'Space Grotesk', ui-monospace, sans-serif",
+      textBorderColor: 'transparent',
+      textBorderWidth: 0
     },
     subtextStyle: {
       ...(next.title?.subtextStyle || {}),
       color: '#94A3B8',
-      fontSize: 11,
+      fontSize: 10.5,
       fontWeight: 600,
-      fontFamily: "'Plus Jakarta Sans', Inter, sans-serif"
+      fontFamily: "'Plus Jakarta Sans', Inter, sans-serif",
+      textBorderColor: 'transparent',
+      textBorderWidth: 0
     }
   }
 
   if (Array.isArray(next.series) && next.series.length > 0) {
     next.series = next.series.map((s, sIdx) => {
       if (sIdx !== 0 || s?.type !== 'pie') return s
+      const sanitizedData = Array.isArray(s.data)
+        ? s.data.map((d) =>
+            d && typeof d === 'object'
+              ? {
+                  ...d,
+                  itemStyle: {
+                    ...(d.itemStyle || {}),
+                    borderColor: 'transparent',
+                    borderWidth: 0
+                  },
+                  emphasis: {
+                    ...(d.emphasis || {}),
+                    itemStyle: {
+                      ...(d.emphasis?.itemStyle || {}),
+                      borderColor: 'transparent',
+                      borderWidth: 0
+                    }
+                  }
+                }
+              : d
+          )
+        : s.data
+
       return {
         ...s,
-        // Cutout interior ~70% (47 / 67 = 70.1%) + margen exterior amplio para etiquetas radiales
-        radius: ['47%', '67%'],
+        data: sanitizedData,
+        // Cutout interior ~69% sin bordes negros entre tajadas (separación por padAngle) y etiquetas fuera del aro
+        radius: ['42%', '60%'],
         center: ['50%', '50%'],
+        padAngle: 2,
         avoidLabelOverlap: true,
         minShowLabelAngle: 2,
+        labelLayout: {
+          hideOverlap: false
+        },
         itemStyle: {
           ...(s.itemStyle || {}),
-          borderColor: '#0B0F17',
-          borderWidth: 3,
-          borderRadius: 5
+          borderColor: 'transparent',
+          borderWidth: 0,
+          borderRadius: 4
+        },
+        emphasis: {
+          ...(s.emphasis || {}),
+          scale: true,
+          scaleSize: 5,
+          itemStyle: {
+            ...(s.emphasis?.itemStyle || {}),
+            borderColor: 'transparent',
+            borderWidth: 0
+          }
         },
         labelLine: {
           show: true,
-          length: 18,
-          length2: 16,
-          smooth: 0.2,
-          minTurnAngle: 90,
+          length: 14,
+          length2: 12,
+          smooth: 0.15,
           lineStyle: {
             width: 1.35,
-            opacity: 0.88
+            opacity: 0.9
           }
         },
         label: {
           show: true,
           position: 'outside',
-          distanceToLabelLine: 6,
+          alignTo: 'none',
+          bleedMargin: 6,
+          distanceToLabelLine: 5,
           overflow: 'none',
+          textBorderColor: 'transparent',
+          textBorderWidth: 0,
           formatter: (params) => {
             const sliceMeta = richSlices[params.dataIndex]
-            if (!sliceMeta) return String(params.name || '')
-            return `{title|${sliceMeta.cleanTitle}}\n{meta|${sliceMeta.secondLine}}`
+            const rawTitle = sliceMeta ? sliceMeta.cleanTitle : String(params.name || '')
+            const splitMeta = splitLongParentheticalLabel(rawTitle)
+            if (!sliceMeta) {
+              return splitMeta.parentheticalNote
+                ? `{title|${splitMeta.primaryTitle}}\n{sub|${splitMeta.parentheticalNote}}`
+                : `{title|${splitMeta.primaryTitle}}`
+            }
+            if (splitMeta.parentheticalNote) {
+              const subTag = splitMeta.isPrApproved ? 'subPr' : 'sub'
+              return `{title|${splitMeta.primaryTitle}}\n{${subTag}|${splitMeta.parentheticalNote}}\n{meta|${sliceMeta.secondLine}}`
+            }
+            return `{title|${splitMeta.primaryTitle}}\n{meta|${sliceMeta.secondLine}}`
           },
           rich: {
             title: {
               fontSize: 11.5,
               fontWeight: 700,
               color: '#F1F5F9',
-              lineHeight: 16,
-              padding: [0, 0, 2, 0]
+              lineHeight: 15,
+              padding: [0, 0, 1, 0],
+              textBorderColor: 'transparent',
+              textBorderWidth: 0
+            },
+            sub: {
+              fontSize: 10.5,
+              fontWeight: 600,
+              color: '#CBD5E1',
+              lineHeight: 14,
+              padding: [0, 0, 2, 0],
+              textBorderColor: 'transparent',
+              textBorderWidth: 0
+            },
+            subPr: {
+              fontSize: 10.5,
+              fontWeight: 700,
+              color: '#FCD34D',
+              lineHeight: 14,
+              padding: [0, 0, 2, 0],
+              textBorderColor: 'transparent',
+              textBorderWidth: 0
             },
             meta: {
               fontSize: 11,
@@ -1418,7 +1531,9 @@ function polishComparisonDonutOption(
               fontFamily:
                 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
               color: isHoursMode ? '#22D3EE' : '#CBD5E1',
-              lineHeight: 15
+              lineHeight: 15,
+              textBorderColor: 'transparent',
+              textBorderWidth: 0
             }
           }
         }
@@ -2329,15 +2444,19 @@ const comparisonChartOption = computed(() => {
 
               <!-- Lienzo Apache ECharts (instancia única con transición universal) -->
               <div
-                class="grid grid-cols-1 gap-5 items-center rounded-xl border border-white/5 bg-[#0B0F17] p-3.5"
+                class="grid grid-cols-1 gap-5 items-center rounded-xl border border-white/5 bg-[#0B0F17] p-3.5 overflow-visible"
                 :class="activeChartType === 'doughnut' ? 'lg:grid-cols-12 p-4' : ''"
               >
                 <div
-                  :class="activeChartType === 'doughnut' ? 'lg:col-span-6' : ''"
+                  :class="
+                    activeChartType === 'doughnut'
+                      ? 'lg:col-span-6 donut-chart-shell overflow-visible relative z-10'
+                      : ''
+                  "
                   class="w-full"
                 >
                   <EpicEChart
-                    :height="activeChartType === 'doughnut' ? 300 : 310"
+                    :height="activeChartType === 'doughnut' ? 320 : 310"
                     :option="comparisonChartOption"
                   />
                 </div>
@@ -2370,11 +2489,23 @@ const comparisonChartOption = computed(() => {
                         :style="{ backgroundColor: slice.color }"
                       />
                       <div class="min-w-0">
-                        <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200 max-w-full" :title="slice.label">
-                          <span class="truncate">{{ slice.label }}</span>
+                        <span
+                          class="inline-flex items-start gap-1.5 text-xs font-semibold text-slate-200 leading-snug max-w-full"
+                          :title="slice.label"
+                        >
+                          <span class="break-words">
+                            <span>{{ slice.primaryTitle || slice.label }}</span>
+                            <span
+                              v-if="slice.parentheticalNote"
+                              class="block text-[10.5px] font-medium leading-tight mt-0.5"
+                              :class="slice.isPrApprovedSlice ? 'text-amber-300/95' : 'text-slate-400'"
+                            >
+                              {{ slice.parentheticalNote }}
+                            </span>
+                          </span>
                           <Info
                             v-if="slice.isPrApprovedSlice"
-                            class="h-3.5 w-3.5 text-amber-300 shrink-0"
+                            class="h-3.5 w-3.5 text-amber-300 shrink-0 mt-0.5"
                           />
                         </span>
                         <span
@@ -2861,3 +2992,12 @@ const comparisonChartOption = computed(() => {
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+.donut-chart-shell,
+.donut-chart-shell :deep(div),
+.donut-chart-shell :deep(svg),
+.donut-chart-shell :deep(canvas) {
+  overflow: visible !important;
+}
+</style>

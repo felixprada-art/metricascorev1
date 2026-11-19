@@ -721,6 +721,47 @@ export function calculateKpi06DeveloperRhythmAndLoad(
   const unassignedTaskItems = []
   let unassignedTotalMinutes = 0
 
+  const datasetApproverKeys = new Set()
+  const soloAssignedDevKeys = new Set()
+
+  for (const row of allRows) {
+    const rawApproverCell =
+      row['Aprobador MR (users)'] ?? row['Aprobador MR'] ?? row['Aprobador'] ?? row.approver ?? ''
+    for (const apName of extractIndividualActors(rawApproverCell, null)) {
+      const normAp = apName
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim()
+      if (normAp && normAp !== 'sin asignar' && normAp !== 'sin responsable') {
+        datasetApproverKeys.add(normAp)
+      }
+    }
+
+    const rawTaskId = String(row['Task ID'] ?? row.taskId ?? row.id ?? '')
+      .replace(/^#+/, '')
+      .trim()
+    const normTaskId = normalizeTaskIdKey(rawTaskId)
+    const agileTaskType =
+      row.agileTaskType || resolveAgileTaskType(row['Task Type'] ?? row['Type'])
+    const hasSubtasksInCsv =
+      row.hasSubtasksInCsv === true ||
+      (Boolean(normTaskId) && parentIdsWithChildrenInCsv.has(normTaskId))
+    const isContainerEpicWithSubtasks =
+      agileTaskType === 'Épica / Hito' && hasSubtasksInCsv
+    if (isContainerEpicWithSubtasks) continue
+
+    const assigneeInfo = resolveCapitalizedAssignees(row)
+    if (!assigneeInfo.isUnassigned && assigneeInfo.allAssignees.length === 1) {
+      const normSolo = assigneeInfo.allAssignees[0]
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim()
+      if (normSolo) soloAssignedDevKeys.add(normSolo)
+    }
+  }
+
   /**
    * Obtiene o inicializa el acumulador de un desarrollador activo.
    *
@@ -868,18 +909,29 @@ export function calculateKpi06DeveloperRhythmAndLoad(
       )
     )
     const filteredExecutors =
-      assigneeInfo.allAssignees.length > 1 && rowApproverKeys.size > 0
+      assigneeInfo.allAssignees.length > 1
         ? assigneeInfo.allAssignees.filter((devName) => {
             const normDev = devName
               .normalize('NFD')
               .replace(/[\u0300-\u036f]/g, '')
               .toLowerCase()
               .trim()
-            return !rowApproverKeys.has(normDev)
+            if (rowApproverKeys.size > 0) {
+              return !rowApproverKeys.has(normDev)
+            }
+            if (datasetApproverKeys.has(normDev) && !soloAssignedDevKeys.has(normDev)) {
+              return false
+            }
+            return true
           })
         : assigneeInfo.allAssignees
     const effectiveExecutors =
       filteredExecutors.length > 0 ? filteredExecutors : assigneeInfo.allAssignees
+
+    itemRecord.allAssignees = effectiveExecutors
+    itemRecord.primaryAssignee = effectiveExecutors[0] || assigneeInfo.primaryAssignee
+    itemRecord.coAssigneesCount = Math.max(0, effectiveExecutors.length - 1)
+    itemRecord.isCoAssigned = itemRecord.coAssigneesCount > 0
 
     const shareDivisor = Math.max(1, effectiveExecutors.length)
     for (const devName of effectiveExecutors) {
@@ -961,6 +1013,14 @@ export function calculateKpi06DeveloperRhythmAndLoad(
   }
 
   const developers = Array.from(devAccumulators.values())
+    .filter((bucket) => {
+      if (!Array.isArray(bucket.assignedItems) || bucket.assignedItems.length === 0) return false
+      const hasNonContainerDeliverable = bucket.assignedItems.some(
+        (item) => !item.isContainerEpicWithSubtasks
+      )
+      const hasOwnWebHours = webHoursAllowed && Number(bucket.totalMinutes || 0) > 0
+      return hasNonContainerDeliverable || hasOwnWebHours
+    })
     .map((bucket) => ({
       key: bucket.key,
       developer: bucket.developer,

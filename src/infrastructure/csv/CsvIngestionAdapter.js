@@ -1447,6 +1447,9 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
     const clone = { ...raw }
     if (clone.assigneeInherited) {
       clone['Assignee'] = ''
+      delete clone.primaryAssignee
+      delete clone.coAssigneesCount
+      delete clone.allAssignees
       delete clone.assigneeInherited
     }
     if (clone.sprintInherited) {

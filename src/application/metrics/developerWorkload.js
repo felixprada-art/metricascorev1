@@ -60,9 +60,56 @@ export function distributeRowsToDevelopers(rows, ctx) {
 
   if (typeof getOrCreateBucket !== 'function') return
 
+  const safeRows = Array.isArray(rows) ? rows : []
+  const datasetApproverNorms = new Set()
+  const soloAssignedDevNorms = new Set()
+
+  for (const row of safeRows) {
+    if (!row || typeof row !== 'object') continue
+    if (row.isOfficialSprintTask === false || row.incongruenceType === 'TAREA_ARCHIVADA') continue
+
+    const rawApproverCell =
+      row['Aprobador MR (users)'] || row['Aprobador MR'] || row['Aprobador'] || row.approver || ''
+    for (const ap of splitAssignees(rawApproverCell)) {
+      const normAp = normalizePersonName(ap)
+      if (normAp && normAp !== 'sin asignar' && normAp !== 'sin responsable') {
+        datasetApproverNorms.add(normAp)
+      }
+    }
+
+    const isContainerEpic = isEpicMilestoneTask(row) && isContainerEpicTask(row)
+    if (isContainerEpic) continue
+
+    const rawAssigneeSource =
+      row.assigneeInherited === true
+        ? ''
+        : row['Assignee'] ??
+          row['Assignees'] ??
+          row.assignee ??
+          row.assignees ??
+          row.developer ??
+          row.developers ??
+          row.assignedTo ??
+          (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
+          row.primaryAssignee ??
+          row['Personas asignadas'] ??
+          row['Persona asignada'] ??
+          row['Asignado a'] ??
+          row['Asignado'] ??
+          row['Responsable'] ??
+          ''
+    const assignees = splitAssignees(rawAssigneeSource).filter(
+      (a) => a && a !== 'Sin asignar' && a !== 'Sin responsable'
+    )
+    if (assignees.length === 1) {
+      const normSolo = normalizePersonName(assignees[0])
+      if (normSolo) soloAssignedDevNorms.add(normSolo)
+    }
+  }
+
   const canonicalNameByNorm = new Map()
 
-  for (const row of Array.isArray(rows) ? rows : []) {
+  for (const row of safeRows) {
     if (!row || typeof row !== 'object') continue
 
     const isEpic = isEpicMilestoneTask(row)
@@ -70,21 +117,23 @@ export function distributeRowsToDevelopers(rows, ctx) {
 
     // Extraer 100% desde la columna Assignee de la fila real del CSV
     const rawAssigneeSource =
-      row['Assignee'] ??
-      row['Assignees'] ??
-      row.assignee ??
-      row.assignees ??
-      row.developer ??
-      row.developers ??
-      row.assignedTo ??
-      (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
-      row.primaryAssignee ??
-      row['Personas asignadas'] ??
-      row['Persona asignada'] ??
-      row['Asignado a'] ??
-      row['Asignado'] ??
-      row['Responsable'] ??
-      ''
+      row.assigneeInherited === true
+        ? ''
+        : row['Assignee'] ??
+          row['Assignees'] ??
+          row.assignee ??
+          row.assignees ??
+          row.developer ??
+          row.developers ??
+          row.assignedTo ??
+          (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
+          row.primaryAssignee ??
+          row['Personas asignadas'] ??
+          row['Persona asignada'] ??
+          row['Asignado a'] ??
+          row['Asignado'] ??
+          row['Responsable'] ??
+          ''
     const assignees = splitAssignees(rawAssigneeSource)
 
     // Aprobador MR oficial de la fila: no es ejecutor en tareas co-asignadas
@@ -93,6 +142,20 @@ export function distributeRowsToDevelopers(rows, ctx) {
     const rowApprovers = splitAssignees(rawApproverCell)
       .map((a) => normalizePersonName(a))
       .filter((a) => a && a !== 'sin asignar')
+
+    const namedAssignees = assignees.filter(
+      (a) => a && a !== 'Sin asignar' && a !== 'Sin responsable'
+    )
+    const hasNonApproverExecutorOnRow =
+      namedAssignees.length > 1 &&
+      namedAssignees.some((candidate) => {
+        const normCand = normalizePersonName(candidate)
+        return (
+          normCand &&
+          !rowApprovers.includes(normCand) &&
+          !(datasetApproverNorms.has(normCand) && !soloAssignedDevNorms.has(normCand))
+        )
+      })
 
     for (const devName of assignees) {
       // 1. Manejo de 'Sin asignar'
@@ -110,6 +173,15 @@ export function distributeRowsToDevelopers(rows, ctx) {
       const normDev = normalizePersonName(devName)
       if (!normDev || normDev === 'admin' || normDev === 'admin@epicapp.io') continue
       if (assignees.length > 1 && rowApprovers.includes(normDev)) continue
+      if (
+        assignees.length > 1 &&
+        rowApprovers.length === 0 &&
+        hasNonApproverExecutorOnRow &&
+        datasetApproverNorms.has(normDev) &&
+        !soloAssignedDevNorms.has(normDev)
+      ) {
+        continue
+      }
 
       // 3. Integrantes desvinculados de este sprint
       if (isDeveloperExcluded(devName)) continue
@@ -131,19 +203,40 @@ export function distributeRowsToDevelopers(rows, ctx) {
 
 /**
  * Entregables efectivos de un integrante: devuelve todos los ítems asignados
- * activos en el CSV (subtareas, tareas directas y Épicas / Hitos) excluyendo
- * únicamente filas explícitamente archivadas si existen otras activas, para que
- * jamás se oculten estados reales (`PR Aprobado`, `En Progreso`, etc.).
+ * activos y oficiales del Sprint en el CSV (subtareas, tareas directas y Épicas / Hitos).
+ * Si un integrante tiene 0 tareas oficiales en este Sprint (solo aparece en filas
+ * fuera de sprint `isOfficialSprintTask === false` o archivadas, o únicamente como
+ * dueño de una Épica Contenedora cuyas subtareas pertenecen a otros desarrolladores),
+ * devuelve `[]` para no fabricar tarjetas de desarrolladores sin tareas en el Sprint.
  *
  * @param {{ deliverableRows: Array<Object> }} bucket
+ * @param {{ allowIncongruentFallback?: boolean }} [options={}]
  * @returns {Array<Object>}
  */
-export function resolveEffectiveDeliverables(bucket) {
+export function resolveEffectiveDeliverables(bucket, options = {}) {
   const rows = Array.isArray(bucket?.deliverableRows) ? bucket.deliverableRows : []
   const officialActive = rows.filter(
     (r) => r.isOfficialSprintTask !== false && r.incongruenceType !== 'TAREA_ARCHIVADA'
   )
-  if (officialActive.length > 0) return officialActive
-  const nonArchived = rows.filter((r) => r.incongruenceType !== 'TAREA_ARCHIVADA')
-  return nonArchived.length > 0 ? nonArchived : rows
+  const candidateRows =
+    officialActive.length > 0
+      ? officialActive
+      : options?.allowIncongruentFallback === true
+        ? rows.filter((r) => r.incongruenceType !== 'TAREA_ARCHIVADA')
+        : []
+
+  if (candidateRows.length === 0) return []
+
+  const hasNonContainerDeliverable = candidateRows.some(
+    (r) => !(isEpicMilestoneTask(r) && isContainerEpicTask(r))
+  )
+  const hasOwnLoggedMinutes = candidateRows.some(
+    (r) => Number(r?.effectiveTimeLoggedMinutes ?? r?.timeLoggedMinutes ?? 0) > 0
+  )
+
+  if (!hasNonContainerDeliverable && !hasOwnLoggedMinutes) {
+    return []
+  }
+
+  return candidateRows
 }

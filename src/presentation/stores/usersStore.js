@@ -1395,48 +1395,137 @@ export const useUsersStore = defineStore('users', () => {
       }
     }
 
-    for (const row of rows) {
-      if (!row || typeof row !== 'object') continue
+    const validRows = rows.filter((r) => r && typeof r === 'object')
+    const officialRows = validRows.filter(
+      (r) => r.isOfficialSprintTask !== false && r.incongruenceType !== 'TAREA_ARCHIVADA'
+    )
+    const effectiveRows = officialRows.length > 0 ? officialRows : validRows
 
-      // Extraer única y exclusivamente desde las variantes de Assignee de las filas del CSV
-      const assigneeCandidates = [
-        row['Assignee'],
-        row['Assignees'],
-        row['Personas asignadas'],
-        row['assignee'],
-        row.assignees,
-        row.developer,
-        row.developers,
-        row.assignedTo,
-        row.primaryAssignee,
-        row['Persona asignada'],
-        row['Asignado a'],
-        row['Asignado'],
-        row['Asignados'],
-        row['Responsable']
-      ]
+    const datasetApproverNorms = new Set()
+    const soloAssignedNorms = new Set()
 
-      for (const candidate of assigneeCandidates) {
-        if (!candidate) continue
-        for (const person of splitAssignees(candidate)) {
-          if (person && person !== 'Sin asignar' && person !== 'Sin responsable') {
-            registerDiscoveredPerson(person, false)
-          }
+    for (const row of effectiveRows) {
+      const rawApproverCell =
+        row['Aprobador MR (users)'] ??
+        row['Aprobador MR'] ??
+        row['Aprobador'] ??
+        row.approver ??
+        ''
+      for (const approver of splitAssignees(rawApproverCell)) {
+        const normAp = normalizePersonName(formatCleanPersonDisplayName(approver))
+        if (normAp && normAp !== 'sin asignar' && normAp !== 'sin responsable') {
+          datasetApproverNorms.add(normAp)
         }
       }
 
-      if (Array.isArray(row.allAssignees)) {
-        for (const person of row.allAssignees) {
-          if (person && person !== 'Sin asignar' && person !== 'Sin responsable') {
-            registerDiscoveredPerson(person, false)
-          }
-        }
+      const isContainerEpic =
+        Boolean(row.hasSubtasksInCsv) &&
+        (row.isEpic === true || row.agileTaskType === 'Épica / Hito')
+      if (isContainerEpic) continue
+
+      const rawAssigneeSource =
+        row.assigneeInherited === true
+          ? ''
+          : row['Assignee'] ??
+          row['Assignees'] ??
+          row['Personas asignadas'] ??
+          row['assignee'] ??
+          row.assignees ??
+          row.developer ??
+          row.developers ??
+          row.assignedTo ??
+          (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
+          row.primaryAssignee ??
+          row['Persona asignada'] ??
+          row['Asignado a'] ??
+          row['Asignado'] ??
+          row['Asignados'] ??
+          row['Responsable'] ??
+          ''
+      const named = splitAssignees(rawAssigneeSource).filter(
+        (p) => p && p !== 'Sin asignar' && p !== 'Sin responsable'
+      )
+      if (named.length === 1) {
+        const normSolo = normalizePersonName(formatCleanPersonDisplayName(named[0]))
+        if (normSolo) soloAssignedNorms.add(normSolo)
       }
     }
 
-    // Marcar isApprover solo para quienes ya están como Assignee en el CSV
-    for (const row of rows) {
-      if (!row || typeof row !== 'object') continue
+    for (const row of effectiveRows) {
+      const isContainerEpic =
+        Boolean(row.hasSubtasksInCsv) &&
+        (row.isEpic === true || row.agileTaskType === 'Épica / Hito')
+      const hasOwnMinutes =
+        Number(row.effectiveTimeLoggedMinutes ?? row.timeLoggedMinutes ?? 0) > 0
+      if (isContainerEpic && !hasOwnMinutes) continue
+
+      // Extraer única y exclusivamente desde la columna Assignee real de la fila (ignorando herencias artificiales)
+      const rawAssigneeSource =
+        row.assigneeInherited === true
+          ? ''
+          : row['Assignee'] ??
+          row['Assignees'] ??
+          row['Personas asignadas'] ??
+          row['assignee'] ??
+          row.assignees ??
+          row.developer ??
+          row.developers ??
+          row.assignedTo ??
+          (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
+          row.primaryAssignee ??
+          row['Persona asignada'] ??
+          row['Asignado a'] ??
+          row['Asignado'] ??
+          row['Asignados'] ??
+          row['Responsable'] ??
+          ''
+
+      const rowAssignees = splitAssignees(rawAssigneeSource).filter(
+        (p) => p && p !== 'Sin asignar' && p !== 'Sin responsable'
+      )
+      if (rowAssignees.length === 0) continue
+
+      const rawApproverCell =
+        row['Aprobador MR (users)'] ??
+        row['Aprobador MR'] ??
+        row['Aprobador'] ??
+        row.approver ??
+        ''
+      const rowApprovers = splitAssignees(rawApproverCell)
+        .map((a) => normalizePersonName(formatCleanPersonDisplayName(a)))
+        .filter((a) => a && a !== 'sin asignar' && a !== 'sin responsable')
+
+      const hasNonApproverExecutorOnRow =
+        rowAssignees.length > 1 &&
+        rowAssignees.some((candidate) => {
+          const normCand = normalizePersonName(formatCleanPersonDisplayName(candidate))
+          return (
+            normCand &&
+            !rowApprovers.includes(normCand) &&
+            !(datasetApproverNorms.has(normCand) && !soloAssignedNorms.has(normCand))
+          )
+        })
+
+      for (const person of rowAssignees) {
+        const normP = normalizePersonName(formatCleanPersonDisplayName(person))
+        if (!normP) continue
+        // En tareas co-asignadas (>1 persona), el Aprobador MR no cuenta como desarrollador ejecutor
+        if (rowAssignees.length > 1 && rowApprovers.includes(normP)) continue
+        if (
+          rowAssignees.length > 1 &&
+          rowApprovers.length === 0 &&
+          hasNonApproverExecutorOnRow &&
+          datasetApproverNorms.has(normP) &&
+          !soloAssignedNorms.has(normP)
+        ) {
+          continue
+        }
+        registerDiscoveredPerson(person, false)
+      }
+    }
+
+    // Marcar isApprover solo para quienes ya están como Assignee ejecutor en el CSV
+    for (const row of effectiveRows) {
       const rawApproverCell =
         row['Aprobador MR (users)'] ??
         row['Aprobador MR'] ??
