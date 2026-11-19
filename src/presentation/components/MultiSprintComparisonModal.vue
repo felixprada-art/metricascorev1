@@ -38,7 +38,9 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
+  Info,
   Layers,
   Loader2,
   Minus,
@@ -51,7 +53,20 @@ import {
   TrendingUp,
   X,
 } from 'lucide-vue-next'
-import { isAppWebSquad } from '../../domain/schema/clickupSchemaConstants.js'
+import {
+  isAppWebContext,
+  consolidateAppWebMultiSprintComparison,
+  consolidateAppWebSprintHours,
+  resolveSprintRows,
+  resolveSprintPeriodSignature,
+  deduplicateRowsByTaskIdForWebCutoff,
+  formatMsAsHoursMinutes
+} from '../../application/metrics/appWebHoursConsolidator.js'
+import { evaluateHomologatedStatus } from '../../application/metrics/bentoSprintAnalytics.js'
+import { normalizeTaskId } from '../../domain/schema/taskHierarchy.js'
+import { formatCleanSprintTitle } from '../../application/utils/sprintTitleFormatter.js'
+import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
+import { useUsersStore } from '../stores/usersStore.js'
 import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
 import { buildEChartOption, withAlpha } from '../charts/echartsKit.js'
 import { CHART_THEME_LIST, DEFAULT_THEME_KEY } from '../charts/chartThemes.js'
@@ -88,6 +103,8 @@ const props = defineProps({
 const emit = defineEmits(['close', 'refresh-comparison'])
 
 const metricsStore = useDynamicMetricsStore()
+const schemaStore = useSchemaCatalogStore()
+const usersStore = useUsersStore()
 
 // ============================================================================
 // 1. ESTÉTICA CORPORATIVA CONSOLIDADA (AZUL MARINO / TURQUESA)
@@ -112,8 +129,21 @@ const activeTheme = computed(() => CORPORATE_COMPARISON_THEME)
 // ============================================================================
 // 2. ESTADO DE GRÁFICAS INTERACTIVAS (`Barras | Área | Torta`) Y FILTROS DE SERIES
 // ============================================================================
+const isCurrentSquadWeb = computed(() =>
+  isAppWebContext({
+    squadId: props.productId,
+    squadName: props.portfolioName,
+    productId: props.productId,
+  })
+)
+
 const activeChartType = ref('doughnut') // Predeterminado siempre en 'doughnut' (Torta)
-const activeDoughnutVariant = ref('status') // 'status' | 'agileWorkType'
+const activeDoughnutVariant = ref(
+  isCurrentSquadWeb.value ? 'timeLogged' : 'status'
+) // 'status' | 'agileWorkType' | 'timeLogged'
+const timeLoggedSliceMode = ref('sprint') // 'sprint' | 'developer'
+const barViewVariant = ref('kpis') // 'kpis' | 'webHours'
+const isWebDevHoursTableOpen = ref(true)
 
 const hiddenBarDatasetIndexes = ref([])
 
@@ -134,13 +164,23 @@ const isAdvisorPanelExpanded = ref(false)
 const recentlyPinnedIds = ref([])
 const copilotAgentRef = ref(null)
 
-const isCurrentSquadWeb = computed(() =>
-  isAppWebSquad({
-    squadId: props.productId,
-    squadName: props.portfolioName,
-    productId: props.productId,
-  })
-)
+watch(isCurrentSquadWeb, (isWeb) => {
+  if (!isWeb) {
+    if (activeDoughnutVariant.value === 'timeLogged') {
+      activeDoughnutVariant.value = 'status'
+    }
+    barViewVariant.value = 'kpis'
+  } else if (props.open && activeChartType.value === 'doughnut') {
+    activeDoughnutVariant.value = 'timeLogged'
+  }
+})
+
+function selectComparisonGrouping(variant) {
+  activeDoughnutVariant.value = variant
+  if (activeChartType.value !== 'doughnut') {
+    activeChartType.value = 'doughnut'
+  }
+}
 
 async function handleAnalyzeSelectedSprints(customPrompt = '') {
   // Conecta el clic para abrir la ventana del narrador del copiloto
@@ -203,16 +243,26 @@ watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
+      // Fuerza siempre apertura inicial en Torta; en App Web inicia enseñando horas (Time Logged)
       activeChartType.value = 'doughnut'
+      activeDoughnutVariant.value = isCurrentSquadWeb.value ? 'timeLogged' : 'status'
+      timeLoggedSliceMode.value = 'sprint'
+      barViewVariant.value = 'kpis'
+      hiddenBarDatasetIndexes.value = []
       advisorError.value = ''
     } else {
       activeChartType.value = 'doughnut'
+      activeDoughnutVariant.value = isCurrentSquadWeb.value ? 'timeLogged' : 'status'
+      timeLoggedSliceMode.value = 'sprint'
+      barViewVariant.value = 'kpis'
       isAdvisorPanelExpanded.value = false
       advisorAnalysisResult.value = null
       recentlyPinnedIds.value = []
       hiddenBarDatasetIndexes.value = []
+      hideExecHoverTip()
     }
-  }
+  },
+  { immediate: true }
 )
 
 function handleKeyDown(event) {
@@ -237,6 +287,42 @@ const sprintsMeta = computed(() =>
     ? props.summary.sprintsMetadata
     : []
 )
+
+// Motor único deduplicado de horas netas y desarrolladores lado a lado (exclusivo App Web ID 004)
+const webMultiSprintHours = computed(() => {
+  if (!isCurrentSquadWeb.value || sprintsMeta.value.length === 0) {
+    return {
+      isAppWeb: false,
+      sprints: [],
+      bySprintId: new Map(),
+      developers: [],
+      totalConsolidatedNetMinutes: 0,
+      totalConsolidatedNetMs: 0,
+      formattedTotalNetHours: '0h 0m',
+      averageCycleMinutes: 0,
+      formattedAverageNetHours: '0h 0m',
+      deltaMinutes: 0,
+      formattedDeltaHours: '0h 0m',
+      deltaPct: 0,
+      formattedDeltaPctComma: '0%',
+      hasCarryOver: false,
+      totalCarryOverMinutes: 0,
+      formattedTotalCarryOver: '0h 0m'
+    }
+  }
+  void schemaStore.sprintsDatasetMap
+  return consolidateAppWebMultiSprintComparison({
+    selectedSprintsMeta: sprintsMeta.value,
+    allProductSprints: props.sprintRecords,
+    schemaStore,
+    productId: props.productId,
+    squadName: props.portfolioName,
+    isDeveloperExcluded: (devName, spRec) =>
+      spRec
+        ? usersStore.isDeveloperExcludedFromSprint(devName, spRec.name || spRec.sprintName, spRec.id || spRec.sprintId)
+        : false
+  })
+})
 
 const hasAnyWebHoursInComparison = computed(
   () =>
@@ -281,8 +367,8 @@ const CORE_7_KPI_UI_ORDER = Object.freeze([
   {
     key: 'kpi02ReadyToDeliver',
     code: 'KPI 02',
-    shortTitle: 'Listo para Entregar (Recta Final)',
-    subtitle: 'Proporción de entregables en PR Aprobado, Listo para QA y Aprobado',
+    shortTitle: 'En QA / Aprobado (Certificación)',
+    subtitle: 'Proporción de entregables en Listo para QA, En QA y Aprobado (PR Aprobado se reporta aparte pend. pasar a QA)',
   },
   {
     key: 'kpi03PostDevWaitDays',
@@ -316,6 +402,592 @@ const CORE_7_KPI_UI_ORDER = Object.freeze([
   },
 ])
 
+function formatZeroPaddedHoursFromMs(ms) {
+  const safeMin = Math.max(0, Math.round(Number(ms || 0) / 60_000))
+  const hh = Math.floor(safeMin / 60)
+  const mm = String(safeMin % 60).padStart(2, '0')
+  return `${hh}h ${mm}m`
+}
+
+function formatCompactSprintTooltipName(rawName) {
+  const clean = formatCleanSprintTitle(String(rawName || 'Sprint'))
+  return clean.replace(/\s*[-–—]\s*app\s*web$/i, '').trim() || clean
+}
+
+function formatPctComma1(val) {
+  const n = Number(val)
+  if (!Number.isFinite(n)) return '0,0'
+  return n.toFixed(1).replace('.', ',')
+}
+
+// ============================================================================
+// TOOLTIPS EJECUTIVOS EN LENGUAJE LLANO (CERO JERGA TÉCNICA)
+// ============================================================================
+const PR_APPROVED_EXEC_TOOLTIP =
+  'Trabajo ya terminado por los programadores y revisado técnicamente, pero en espera de pasar al equipo de Calidad (QA) para pruebas finales. Se destaca en naranja porque el desarrollo ya se hizo, aunque aún falta certificarlo para darlo por entregado.'
+
+const SPANISH_MONTH_INDEX = Object.freeze({
+  ene: 0,
+  enero: 0,
+  feb: 1,
+  febrero: 1,
+  mar: 2,
+  marzo: 2,
+  abr: 3,
+  abril: 3,
+  may: 4,
+  mayo: 4,
+  jun: 5,
+  junio: 5,
+  jul: 6,
+  julio: 6,
+  ago: 7,
+  agosto: 7,
+  sep: 8,
+  sept: 8,
+  septiembre: 8,
+  oct: 9,
+  octubre: 9,
+  nov: 10,
+  noviembre: 10,
+  dic: 11,
+  diciembre: 11
+})
+
+function parseSimpleDateMs(rawStr, fallbackYear = 2026) {
+  const s = String(rawStr || '').trim()
+  if (!s) return null
+  const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)
+  if (isoMatch) {
+    return Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]))
+  }
+  const dmyMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/)
+  if (dmyMatch) {
+    return Date.UTC(Number(dmyMatch[3]), Number(dmyMatch[2]) - 1, Number(dmyMatch[1]))
+  }
+  const esMatch = s
+    .toLowerCase()
+    .replace(/\./g, '')
+    .match(/(\d{1,2})\s*(?:de\s+)?([a-záéíóú]+)(?:\s*(?:de\s+)?(\d{4}))?/)
+  if (esMatch) {
+    const day = Number(esMatch[1])
+    const mKey = esMatch[2].normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    const mIdx = SPANISH_MONTH_INDEX[mKey] ?? SPANISH_MONTH_INDEX[mKey.slice(0, 3)]
+    const yr = esMatch[3] ? Number(esMatch[3]) : fallbackYear
+    if (mIdx !== undefined && day >= 1 && day <= 31) {
+      return Date.UTC(yr, mIdx, day)
+    }
+  }
+  const parsed = Date.parse(s)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+const sprintDurationByIdMap = computed(() => {
+  void schemaStore.sprintsDatasetMap
+  const map = new Map()
+  const recordsById = new Map(
+    (Array.isArray(props.sprintRecords) ? props.sprintRecords : [])
+      .filter((r) => r && r.id)
+      .map((r) => [r.id, r])
+  )
+
+  const webSprints = webMultiSprintHours.value?.sprints || []
+  for (let i = 0; i < webSprints.length; i += 1) {
+    const sp = webSprints[i] || {}
+    const sid = sp.sprintId || `idx:${i}`
+    const rec = (sp.sprintId && recordsById.get(sp.sprintId)) || null
+    const rawRows = rec ? resolveSprintRows(rec, { schemaStore }) : []
+    const sig = resolveSprintPeriodSignature(rec || sp, rawRows)
+
+    const boundsStartMs =
+      sig?.bounds?.startDate instanceof Date && Number.isFinite(sig.bounds.startDate.getTime())
+        ? sig.bounds.startDate.getTime()
+        : parseSimpleDateMs(sig?.bounds?.startKey)
+    const boundsEndMs =
+      sig?.bounds?.endDate instanceof Date && Number.isFinite(sig.bounds.endDate.getTime())
+        ? sig.bounds.endDate.getTime()
+        : parseSimpleDateMs(sig?.bounds?.endKey)
+
+    let startMs =
+      boundsStartMs ||
+      (Number(sp.startMs || sig?.startMs || 0) > 0
+        ? Number(sp.startMs || sig?.startMs)
+        : parseSimpleDateMs(rec?.startDate || sp.startDate))
+    let endMs =
+      boundsEndMs ||
+      (Number(sp.endMs || sig?.endMs || 0) > 0
+        ? Number(sp.endMs || sig?.endMs)
+        : parseSimpleDateMs(rec?.endDate || sp.endDate))
+
+    if ((!startMs || !endMs) && (sp.periodLabel || sig?.periodLabel)) {
+      const lbl = String(sp.periodLabel || sig?.periodLabel || '')
+      const parts = lbl.split(/\s*[-–—]\s*/)
+      if (parts.length >= 2) {
+        const pStart = parseSimpleDateMs(parts[0])
+        const pEnd = parseSimpleDateMs(parts[1])
+        if (pStart && pEnd) {
+          startMs = pStart
+          endMs = pEnd
+        }
+      }
+    }
+
+    let days = Number(sp.durationDays || sig?.durationDays || 0)
+    if ((!days || days <= 0) && startMs && endMs && endMs >= startMs) {
+      days = Math.max(1, Math.round((endMs - startMs) / 86_400_000) + 1)
+    }
+    const weeks =
+      Number(sp.durationWeeks || sig?.durationWeeks || 0) > 0
+        ? Number(sp.durationWeeks || sig?.durationWeeks)
+        : days > 0
+          ? Math.max(1, Math.round(days / 7))
+          : 0
+
+    map.set(sid, {
+      days,
+      weeks,
+      weeksLabel: weeks === 1 ? '1 semana' : weeks > 1 ? `${weeks} semanas` : '',
+      daysLabel: days === 1 ? '1 día' : days > 1 ? `${days} días` : ''
+    })
+  }
+  return map
+})
+
+function buildExecutiveHoursDeltaExplanation({
+  fromSprint,
+  toSprint,
+  fromHoursLabel,
+  toHoursLabel,
+  deltaMinutes,
+  isHeaderSummary = false
+}) {
+  const fromName = formatCleanSprintTitle(fromSprint?.sprintName || 'Sprint inicial')
+  const toName = formatCleanSprintTitle(toSprint?.sprintName || 'Sprint comparado')
+  const dFrom =
+    sprintDurationByIdMap.value.get(fromSprint?.sprintId || 'idx:0') || { days: 0, weeks: 0 }
+  const dTo =
+    sprintDurationByIdMap.value.get(toSprint?.sprintId || 'idx:1') || { days: 0, weeks: 0 }
+
+  const hasBoth = dFrom.days > 0 && dTo.days > 0
+  const diffWeeks = hasBoth && dFrom.weeks !== dTo.weeks
+  const diffDays = hasBoth && !diffWeeks && Math.abs(dFrom.days - dTo.days) >= 4
+  const isDifferentDuration = diffWeeks || diffDays
+
+  const durFromLabel = diffWeeks ? dFrom.weeksLabel : dFrom.daysLabel
+  const durToLabel = diffWeeks ? dTo.weeksLabel : dTo.daysLabel
+
+  if (isHeaderSummary) {
+    if (isDifferentDuration) {
+      return `¿Por qué aparece en negativo? Estás comparando cortes de distinta duración (${fromName}: ${durFromLabel} vs. ${toName}: ${durToLabel}). Registrar menos horas totales en un sprint más corto es normal y NO significa menor rendimiento del equipo ni de la persona.`
+    }
+    return `Diferencia de horas registradas respecto al sprint anterior (${fromHoursLabel} vs. ${toHoursLabel}). Indica variación en el tiempo invertido sobre tareas del corte, no caída de calidad.`
+  }
+
+  if (Number(deltaMinutes || 0) < 0 && isDifferentDuration) {
+    return `¿Por qué aparece en negativo? Estás comparando cortes de distinta duración (${fromName}: ${durFromLabel} vs. ${toName}: ${durToLabel}). Registrar menos horas totales en un sprint más corto es normal y NO significa menor rendimiento del equipo ni de la persona.`
+  }
+
+  return `Diferencia de horas registradas respecto al sprint anterior (${fromHoursLabel} vs. ${toHoursLabel}). Indica variación en el tiempo invertido sobre tareas del corte, no caída de calidad.`
+}
+
+const overallHoursDeltaExecText = computed(() => {
+  const list = webMultiSprintHours.value?.sprints || []
+  if (list.length < 2) return ''
+  const firstSp = list[0]
+  const lastSp = list[list.length - 1]
+  return buildExecutiveHoursDeltaExplanation({
+    fromSprint: firstSp,
+    toSprint: lastSp,
+    fromHoursLabel: firstSp?.formattedNetHours || '0h 0m',
+    toHoursLabel: lastSp?.formattedNetHours || '0h 0m',
+    deltaMinutes: webMultiSprintHours.value.deltaMinutes,
+    isHeaderSummary: webMultiSprintHours.value.deltaMinutes >= 0
+  })
+})
+
+function getStepSprintDeltaExecText(spIdx) {
+  const list = webMultiSprintHours.value?.sprints || []
+  if (spIdx <= 0 || spIdx >= list.length) return ''
+  const prevSp = list[spIdx - 1]
+  const currSp = list[spIdx]
+  return buildExecutiveHoursDeltaExplanation({
+    fromSprint: prevSp,
+    toSprint: currSp,
+    fromHoursLabel: prevSp?.formattedNetHours || '0h 0m',
+    toHoursLabel: currSp?.formattedNetHours || '0h 0m',
+    deltaMinutes: currSp?.stepDeltaMinutes || 0
+  })
+}
+
+function getDevRowDeltaExecText(devRow) {
+  const list = webMultiSprintHours.value?.sprints || []
+  const cells = devRow?.valuesBySprint || []
+  if (list.length < 2 || cells.length < 2) {
+    return 'Diferencia de horas registradas entre los sprints seleccionados. Indica variación en el tiempo invertido sobre tareas del corte, no caída de calidad.'
+  }
+  const firstSp = list[0]
+  const lastSp = list[list.length - 1]
+  const firstHrs = cells[0]?.formattedHours || '0h 0m'
+  const lastHrs = cells[cells.length - 1]?.formattedHours || '0h 0m'
+  return buildExecutiveHoursDeltaExplanation({
+    fromSprint: firstSp,
+    toSprint: lastSp,
+    fromHoursLabel: firstHrs,
+    toHoursLabel: lastHrs,
+    deltaMinutes: devRow?.deltaMinutes || 0
+  })
+}
+
+// Tooltip flotante global (Teleport to body) inmune a overflow-x-auto y bordes del modal
+const execHoverTip = ref({
+  visible: false,
+  title: '',
+  body: '',
+  subNote: '',
+  x: 0,
+  y: 0,
+  placement: 'top'
+})
+
+function showExecHoverTip(event, payload = {}) {
+  const el = event?.currentTarget
+  if (!el || !payload.body) return
+  const rect = el.getBoundingClientRect()
+  const tipWidth = 340
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const centeredLeft = rect.left + rect.width / 2 - tipWidth / 2
+  const clampedX = Math.max(12, Math.min(vw - tipWidth - 12, centeredLeft))
+  const placeBelow = rect.top < 175
+  execHoverTip.value = {
+    visible: true,
+    title: payload.title || 'Nota Ejecutiva',
+    body: payload.body,
+    subNote: payload.subNote || '',
+    x: clampedX,
+    y: placeBelow ? rect.bottom + 10 : rect.top - 10,
+    placement: placeBelow ? 'bottom' : 'top'
+  }
+}
+
+function hideExecHoverTip() {
+  if (execHoverTip.value.visible) {
+    execHoverTip.value.visible = false
+  }
+}
+
+// Períodos únicos deduplicados en App Web para evitar doble conteo en Torta y Tooltip ⓘ
+const uniquePeriodWebSprints = computed(() => {
+  const sprints = webMultiSprintHours.value.sprints || []
+  if (sprints.length === 0) return []
+  const byPeriod = new Map()
+  for (const sp of sprints) {
+    const key = sp.periodKey || sp.sprintId || sp.sprintName
+    const prev = byPeriod.get(key)
+    if (!prev || sp.netMinutes >= prev.netMinutes) {
+      byPeriod.set(key, sp)
+    }
+  }
+  return Array.from(byPeriod.values())
+})
+
+const webSprintsContributionTooltipLine = computed(() => {
+  if (!isCurrentSquadWeb.value || uniquePeriodWebSprints.value.length === 0) return ''
+  return uniquePeriodWebSprints.value
+    .map((sp) => `${formatCompactSprintTooltipName(sp.sprintName)}: ${sp.formattedNetHours}`)
+    .join(' · ')
+})
+
+/**
+ * Gobernanza en vivo para TODOS los Squads dentro de la Comparativa Multi-Sprint:
+ * - `PR Aprobado` se mantiene separado de `Control QA / En QA` y de `En Revisión`.
+ * - `Listas para Entrega (QA)` cuenta únicamente `Listo para QA`, `En QA` y `Aprobado`
+ *   (en Sprint 6 = `0%`, jamás `30%`), mientras `PR Aprobado (Pend. QA)` va en su
+ *   propia serie ámbar (`30%` en Sprint 6).
+ * - Las horas por estado se calculan y exponen EXCLUSIVAMENTE cuando `isCurrentSquadWeb === true`.
+ */
+const liveComparisonGovernance = computed(() => {
+  void schemaStore.sprintsDatasetMap
+  const allSprintsPool = Array.isArray(props.sprintRecords)
+    ? props.sprintRecords.filter(Boolean)
+    : []
+  const sprintById = new Map(allSprintsPool.filter((s) => s.id).map((s) => [s.id, s]))
+
+  const perSprint = []
+  const bySprintId = new Map()
+  const uniquePeriodsForConsolidation = new Map()
+
+  for (let idx = 0; idx < sprintsMeta.value.length; idx += 1) {
+    const spMeta = sprintsMeta.value[idx] || {}
+    const sprintId = spMeta.sprintId || spMeta.id || ''
+    const matchedRecord = sprintId ? sprintById.get(sprintId) : null
+    const sprintRecord = matchedRecord || {
+      id: sprintId,
+      name: spMeta.sprintName || `Sprint ${idx + 1}`,
+      detectedSprintName: spMeta.sprintName || ''
+    }
+
+    const rawRows = resolveSprintRows(sprintRecord, { schemaStore })
+    const uniqueRows = deduplicateRowsByTaskIdForWebCutoff(rawRows)
+    const sig = resolveSprintPeriodSignature(sprintRecord, uniqueRows)
+    const periodKey = sig.periodKey || sprintId || `idx:${idx}`
+
+    const counts = {
+      approved: 0,
+      controlQa: 0,
+      prApproved: 0,
+      inReview: 0,
+      inProgress: 0,
+      stopped: 0,
+      todo: 0
+    }
+
+    const rowTaskIds = new Set()
+    for (const r of uniqueRows) {
+      const tid = normalizeTaskId(
+        r['Task ID'] ?? r.task_id ?? r.taskId ?? r.id ?? r['ID'] ?? ''
+      )
+      if (tid) rowTaskIds.add(tid)
+
+      const st = evaluateHomologatedStatus(r['Status'] ?? r.status)
+      if (st.canonical === 'aprobado') counts.approved += 1
+      else if (st.canonical === 'listo para qa' || st.canonical === 'en qa') counts.controlQa += 1
+      else if (st.canonical === 'pr aprobado') counts.prApproved += 1
+      else if (st.canonical === 'en revision') counts.inReview += 1
+      else if (st.canonical === 'en progreso') counts.inProgress += 1
+      else if (
+        st.canonical === 'bloqueado' ||
+        st.canonical === 'pausado' ||
+        st.canonical === 'rechazado'
+      ) {
+        counts.stopped += 1
+      } else {
+        counts.todo += 1
+      }
+    }
+
+    const totalLive = uniqueRows.length
+    const hasLiveRows = totalLive > 0
+    const qaAndApprovedCount = counts.approved + counts.controlQa
+
+    const fallbackTotal = Math.max(0, Number(spMeta.totalTasksCount || 0))
+    const fallbackPrCount = Number(spMeta.prApprovedCount || spMeta.prApprovedTasksCount || 0)
+    const fallbackPrPct =
+      spMeta.prApprovedPercent !== undefined
+        ? Number(spMeta.prApprovedPercent || 0)
+        : fallbackTotal > 0 && fallbackPrCount > 0
+          ? Math.round((fallbackPrCount / fallbackTotal) * 1000) / 10
+          : 0
+    const fallbackQaPct = Number(
+      spMeta.qaAndApprovedPercent ?? spMeta.readyToDeliverPercent ?? 0
+    )
+
+    const readyToDeliverQaPct = hasLiveRows
+      ? Math.round((qaAndApprovedCount / totalLive) * 1000) / 10
+      : fallbackQaPct
+    const prApprovedPct = hasLiveRows
+      ? Math.round((counts.prApproved / totalLive) * 1000) / 10
+      : fallbackPrPct
+
+    // Horas por estado estrictamente aisladas bajo candado App Web (ID 004)
+    const netMsByBucket = {
+      approved: 0,
+      controlQa: 0,
+      prApproved: 0,
+      inReview: 0,
+      inProgress: 0,
+      stopped: 0,
+      todo: 0
+    }
+
+    if (isCurrentSquadWeb.value && hasLiveRows) {
+      const spWebHours = consolidateAppWebSprintHours({
+        rows: rawRows,
+        sprintId,
+        sprintName: spMeta.sprintName || sprintRecord.name || '',
+        productId: props.productId,
+        squadName: props.portfolioName,
+        allProductSprints: allSprintsPool.length > 0 ? allSprintsPool : [sprintRecord],
+        schemaStore,
+        isDeveloperExcluded: (devName) =>
+          usersStore.isDeveloperExcludedFromSprint(
+            devName,
+            sprintRecord.name || spMeta.sprintName,
+            sprintId
+          )
+      })
+      for (const t of spWebHours.evaluatedTasks || []) {
+        const canon = t.statusKey
+        const ms = Number(t.netMs || 0)
+        if (canon === 'aprobado') netMsByBucket.approved += ms
+        else if (canon === 'listo para qa' || canon === 'en qa') netMsByBucket.controlQa += ms
+        else if (canon === 'pr aprobado') netMsByBucket.prApproved += ms
+        else if (canon === 'en revision') netMsByBucket.inReview += ms
+        else if (canon === 'en progreso') netMsByBucket.inProgress += ms
+        else if (canon === 'bloqueado' || canon === 'pausado' || canon === 'rechazado') {
+          netMsByBucket.stopped += ms
+        } else {
+          netMsByBucket.todo += ms
+        }
+      }
+    }
+
+    const entry = {
+      sprintId,
+      periodKey,
+      hasLiveRows,
+      totalLive,
+      counts,
+      netMsByBucket,
+      rowTaskIds,
+      readyToDeliverQaPct,
+      prApprovedPct
+    }
+
+    perSprint.push(entry)
+    if (sprintId) bySprintId.set(sprintId, entry)
+
+    const existingPeriod = uniquePeriodsForConsolidation.get(periodKey)
+    if (!existingPeriod || entry.totalLive >= existingPeriod.totalLive) {
+      uniquePeriodsForConsolidation.set(periodKey, entry)
+    }
+  }
+
+  const uniqueEntries = Array.from(uniquePeriodsForConsolidation.values())
+  const anyLiveRows = uniqueEntries.some((e) => e.hasLiveRows)
+
+  const consolidatedCounts = {
+    approved: 0,
+    controlQa: 0,
+    prApproved: 0,
+    inReview: 0,
+    inProgress: 0,
+    stopped: 0,
+    todo: 0
+  }
+  const consolidatedMs = {
+    approved: 0,
+    controlQa: 0,
+    prApproved: 0,
+    inReview: 0,
+    inProgress: 0,
+    stopped: 0,
+    todo: 0
+  }
+
+  // Carry-Over de tareas repetidas por Task ID entre períodos únicos comparados
+  const seenPriorTaskIds = new Set()
+  const carriedTaskIds = new Set()
+  const allUniqueTaskIds = new Set()
+
+  uniqueEntries.forEach((e, idx) => {
+    for (const k of Object.keys(consolidatedCounts)) {
+      consolidatedCounts[k] += e.counts[k] || 0
+      consolidatedMs[k] += e.netMsByBucket[k] || 0
+    }
+    for (const tid of e.rowTaskIds) {
+      allUniqueTaskIds.add(tid)
+      if (idx > 0 && seenPriorTaskIds.has(tid)) {
+        carriedTaskIds.add(tid)
+      }
+    }
+    for (const tid of e.rowTaskIds) {
+      seenPriorTaskIds.add(tid)
+    }
+  })
+
+  // Fallback seguro si no hay filas crudas en memoria (consume pieConsolidated)
+  if (!anyLiveRows) {
+    const pieRaw =
+      props.summary?.comparativeCharts?.doughnut ||
+      props.summary?.multiSprintCharts?.pieConsolidated ||
+      null
+    const rawLabels = pieRaw?.labels || []
+    const rawVals = pieRaw?.datasets?.[0]?.data || []
+    rawLabels.forEach((lbl, i) => {
+      const low = String(lbl || '').toLowerCase()
+      const val = Number(rawVals[i] || 0)
+      if (low.includes('aprobado / cerrado')) consolidatedCounts.approved += val
+      else if (low.includes('qa')) consolidatedCounts.controlQa += val
+      else if (low.includes('pr aprob') && !low.includes('revisión')) consolidatedCounts.prApproved += val
+      else if (low.includes('revisión')) consolidatedCounts.inReview += val
+      else if (low.includes('desarrollo')) consolidatedCounts.inProgress += val
+      else if (low.includes('rechazado') || low.includes('frenad')) consolidatedCounts.stopped += val
+      else consolidatedCounts.todo += val
+    })
+  }
+
+  const isWeb = isCurrentSquadWeb.value
+  const statusSlices = [
+    {
+      key: 'approved',
+      label: 'Aprobado / Cerrado',
+      color: '#22C55E',
+      count: consolidatedCounts.approved,
+      formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedMs.approved) : ''
+    },
+    {
+      key: 'controlQa',
+      label: 'Control QA / En QA',
+      color: '#14B8A6',
+      count: consolidatedCounts.controlQa,
+      formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedMs.controlQa) : ''
+    },
+    {
+      key: 'prApproved',
+      label: 'PR Aprobado (Pend. pasar a QA)',
+      color: '#F59E0B',
+      count: consolidatedCounts.prApproved,
+      formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedMs.prApproved) : ''
+    },
+    {
+      key: 'inReview',
+      label: 'En Revisión',
+      color: '#38BDF8',
+      count: consolidatedCounts.inReview,
+      formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedMs.inReview) : ''
+    },
+    {
+      key: 'inProgress',
+      label: 'En Desarrollo',
+      color: '#00D4FF',
+      count: consolidatedCounts.inProgress,
+      formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedMs.inProgress) : ''
+    },
+    {
+      key: 'stopped',
+      label: 'Frenado / Rechazado',
+      color: '#F43F5E',
+      count: consolidatedCounts.stopped,
+      formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedMs.stopped) : ''
+    },
+    {
+      key: 'todo',
+      label: 'Por Hacer / Pendiente',
+      color: '#64748B',
+      count: consolidatedCounts.todo,
+      formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedMs.todo) : ''
+    }
+  ]
+
+  const carryOverPct =
+    allUniqueTaskIds.size > 0
+      ? Math.round((carriedTaskIds.size / allUniqueTaskIds.size) * 1000) / 10
+      : 0
+
+  return {
+    perSprint,
+    bySprintId,
+    anyLiveRows,
+    statusSlices,
+    carryOverSummary: {
+      hasLiveRows: anyLiveRows && allUniqueTaskIds.size > 0,
+      pct: carryOverPct,
+      carriedCount: carriedTaskIds.size,
+      totalUniqueTasks: allUniqueTaskIds.size
+    }
+  }
+})
+
 const core7KpisRows = computed(() => {
   const evolutionMap = props.summary?.coreKpiEvolution || {}
   const stepPairs = Array.isArray(props.summary?.sprintOverSprintVariations)
@@ -336,13 +1008,64 @@ const core7KpisRows = computed(() => {
       }
     }
 
+    const mappedSprintValues = valuesBySprint.map((sp, spIdx) => {
+      const sprintMetaObj = sprintsMeta.value[spIdx] || {}
+      const liveGov = liveComparisonGovernance.value.bySprintId.get(sp.sprintId)
+      const governedValue =
+        meta.key === 'kpi02ReadyToDeliver' && liveGov?.hasLiveRows
+          ? liveGov.readyToDeliverQaPct
+          : sp.value
+
+      return {
+        ...sp,
+        value: governedValue,
+        stepDelta:
+          spIdx > 0 ? stepDeltasByToSprintId[sp.sprintId] || null : null,
+        webHoursBadge: (() => {
+          if (meta.key !== 'kpi04StoppedImpediments' || !hasAnyWebHoursInComparison.value) {
+            return ''
+          }
+          const consolidatedSp = webMultiSprintHours.value.bySprintId?.get(sp.sprintId)
+          if (consolidatedSp?.formattedNetHours) {
+            return consolidatedSp.formattedNetHours
+          }
+          return sprintMetaObj.isWebSquad && sprintMetaObj.webTotalHoursFormatted
+            ? sprintMetaObj.webTotalHoursFormatted
+            : ''
+        })(),
+        bugsExtraLabel:
+          meta.key === 'kpi07BugResolutionRate'
+            ? `${Number(sprintMetaObj.totalReportedBugs || 0)} bugs${
+                Number(sprintMetaObj.crossSupportBugsCount || 0) > 0
+                  ? ` · ${sprintMetaObj.crossSupportBugsCount} apoyo cruzado`
+                  : ''
+              }`
+            : '',
+      }
+    })
+
+    let governedAverage = rawEntry.average ?? null
+    if (
+      meta.key === 'kpi02ReadyToDeliver' &&
+      liveComparisonGovernance.value.anyLiveRows &&
+      mappedSprintValues.length > 0
+    ) {
+      const validNums = mappedSprintValues
+        .map((v) => Number(v.value))
+        .filter((n) => Number.isFinite(n))
+      if (validNums.length > 0) {
+        governedAverage =
+          Math.round((validNums.reduce((a, b) => a + b, 0) / validNums.length) * 10) / 10
+      }
+    }
+
     return {
       ...meta,
       accentColor:
         activeTheme.value.series[index % activeTheme.value.series.length],
       unit: rawEntry.unit || '%',
       lowerIsBetter: Boolean(rawEntry.lowerIsBetter),
-      average: rawEntry.average ?? null,
+      average: governedAverage,
       min: rawEntry.min ?? null,
       max: rawEntry.max ?? null,
       netVariation: rawEntry.netVariation || {
@@ -351,29 +1074,7 @@ const core7KpisRows = computed(() => {
         trendDirection: 'FLAT',
         trendSemantic: 'NEUTRAL',
       },
-      valuesBySprint: valuesBySprint.map((sp, spIdx) => {
-        const sprintMetaObj = sprintsMeta.value[spIdx] || {}
-        return {
-          ...sp,
-          stepDelta:
-            spIdx > 0 ? stepDeltasByToSprintId[sp.sprintId] || null : null,
-          webHoursBadge:
-            meta.key === 'kpi04StoppedImpediments' &&
-            hasAnyWebHoursInComparison.value &&
-            sprintMetaObj.isWebSquad &&
-            sprintMetaObj.webTotalHoursFormatted
-              ? sprintMetaObj.webTotalHoursFormatted
-              : '',
-          bugsExtraLabel:
-            meta.key === 'kpi07BugResolutionRate'
-              ? `${Number(sprintMetaObj.totalReportedBugs || 0)} bugs${
-                  Number(sprintMetaObj.crossSupportBugsCount || 0) > 0
-                    ? ` · ${sprintMetaObj.crossSupportBugsCount} apoyo cruzado`
-                    : ''
-                }`
-              : '',
-        }
-      }),
+      valuesBySprint: mappedSprintValues,
     }
   })
 })
@@ -440,33 +1141,49 @@ function formatVariationBadge(variation) {
 // 5. DATASETS ECHARTS REACTIVOS AL TEMA ACTIVO (`Barras | Área | Torta`)
 // ============================================================================
 const barSeriesMeta = computed(() => {
-  const palette = activeTheme.value.series
   return [
     {
       label: 'Avance General (%)',
-      color: palette[0],
+      color: '#22D3EE',
       data: sprintsMeta.value.map((s) => Number(s.generalProgressPercent || 0)),
     },
     {
-      label: 'Listo para Entregar (%)',
-      color: palette[1],
-      data: sprintsMeta.value.map((s) => Number(s.readyToDeliverPercent || 0)),
+      label: 'Listas para Entrega (QA)',
+      color: '#14B8A6',
+      data: sprintsMeta.value.map((s, idx) => {
+        const liveGov =
+          liveComparisonGovernance.value.bySprintId.get(s.sprintId) ||
+          liveComparisonGovernance.value.perSprint[idx]
+        return liveGov ? Number(liveGov.readyToDeliverQaPct || 0) : Number(s.readyToDeliverPercent || 0)
+      }),
+    },
+    {
+      label: 'PR Aprobado (Pend. QA)',
+      color: '#F59E0B',
+      isPrApprovedSeries: true,
+      execTooltip: PR_APPROVED_EXEC_TOOLTIP,
+      data: sprintsMeta.value.map((s, idx) => {
+        const liveGov =
+          liveComparisonGovernance.value.bySprintId.get(s.sprintId) ||
+          liveComparisonGovernance.value.perSprint[idx]
+        return liveGov ? Number(liveGov.prApprovedPct || 0) : 0
+      }),
     },
     {
       label: 'Ritmo Desarrollador (%)',
-      color: palette[2],
+      color: '#BEF264',
       data: sprintsMeta.value.map((s) =>
         Number(s.developerAverageProgressPercent || 0)
       ),
     },
     {
       label: 'Resolución de Bugs (%)',
-      color: palette[3],
+      color: '#22C55E',
       data: sprintsMeta.value.map((s) => Number(s.bugResolutionPercent || 0)),
     },
     {
       label: 'Tareas Frenadas (%)',
-      color: activeTheme.value.danger,
+      color: '#F43F5E',
       data: sprintsMeta.value.map((s) =>
         Number(s.stoppedImpedimentsPercent || 0)
       ),
@@ -482,6 +1199,65 @@ const reactiveDoughnutChartData = computed(() => {
   const palette = activeTheme.value.series
 
   if (
+    isCurrentSquadWeb.value &&
+    activeDoughnutVariant.value === 'timeLogged' &&
+    webMultiSprintHours.value.isAppWeb
+  ) {
+    const sprintPalette = ['#00D4FF', '#BEF264', '#14B8A6', '#38BDF8', '#F59E0B', '#94A3B8']
+
+    if (timeLoggedSliceMode.value === 'developer') {
+      const devs = webMultiSprintHours.value.developers || []
+      return {
+        isTimeLogged: true,
+        isStatusWithWebHours: false,
+        labels: devs.map((d) => d.name),
+        subLabels: devs.map(() => ''),
+        datasets: [
+          {
+            label: 'Horas Netas por Desarrollador',
+            data: devs.map((d) => d.totalNetMinutes),
+            formattedValues: devs.map((d) => d.formattedTotalHours),
+            backgroundColor: devs.map((d, idx) =>
+              d.isUnassigned ? '#F59E0B' : sprintPalette[idx % sprintPalette.length]
+            ),
+            borderColor: '#0B0F17',
+            borderWidth: 3,
+            hoverOffset: 8,
+          },
+        ],
+      }
+    }
+
+    // Por defecto al abrir en App Web: desglose de Horas Invertidas por Sprint comparado
+    const sprintSlices =
+      uniquePeriodWebSprints.value.length >= 2
+        ? uniquePeriodWebSprints.value
+        : webMultiSprintHours.value.sprints || []
+
+    return {
+      isTimeLogged: true,
+      isStatusWithWebHours: false,
+      labels: sprintSlices.map((sp, idx) =>
+        formatCleanSprintTitle(sp.sprintName || `Sprint ${idx + 1}`)
+      ),
+      subLabels: sprintSlices.map((sp) => sp.periodLabel || ''),
+      datasets: [
+        {
+          label: 'Horas Netas por Sprint',
+          data: sprintSlices.map((sp) => Number(sp.netMinutes || 0)),
+          formattedValues: sprintSlices.map((sp) => sp.formattedNetHours),
+          backgroundColor: sprintSlices.map(
+            (_, idx) => sprintPalette[idx % sprintPalette.length]
+          ),
+          borderColor: '#0B0F17',
+          borderWidth: 3,
+          hoverOffset: 8,
+        },
+      ],
+    }
+  }
+
+  if (
     activeDoughnutVariant.value === 'agileWorkType' &&
     pieRaw?.variants?.byAgileWorkType
   ) {
@@ -493,11 +1269,15 @@ const reactiveDoughnutChartData = computed(() => {
       activeTheme.value.danger,
     ]
     return {
+      isTimeLogged: false,
+      isStatusWithWebHours: false,
       labels: wt.labels || [],
+      subLabels: [],
       datasets: [
         {
           label: 'Consolidado por Categoría Agile',
           data: wt.data || [],
+          formattedValues: [],
           backgroundColor: colors,
           borderColor: '#0B0F17',
           borderWidth: 3,
@@ -507,29 +1287,19 @@ const reactiveDoughnutChartData = computed(() => {
     }
   }
 
-  const statusLabels = pieRaw?.labels || [
-    'Aprobado / Cerrado',
-    'En Desarrollo',
-    'En Revisión / QA',
-    'Rechazado',
-    'Pendiente / Backlog',
-  ]
-  const statusData = pieRaw?.datasets?.[0]?.data || [0, 0, 0, 0, 0]
-  const statusColors = [
-    palette[0],
-    palette[1],
-    palette[3],
-    activeTheme.value.danger,
-    '#64748B',
-  ]
-
+  // Gobernanza: 7 tajadas separadas (`PR Aprobado` independiente de `En Revisión` y de `Control QA / En QA`)
+  const slices = liveComparisonGovernance.value.statusSlices
   return {
-    labels: statusLabels,
+    isTimeLogged: false,
+    isStatusWithWebHours: Boolean(isCurrentSquadWeb.value),
+    labels: slices.map((s) => s.label),
+    subLabels: [],
     datasets: [
       {
         label: 'Consolidado por Estado ClickUp',
-        data: statusData,
-        backgroundColor: statusColors,
+        data: slices.map((s) => s.count),
+        formattedValues: slices.map((s) => s.formattedHours || ''),
+        backgroundColor: slices.map((s) => s.color),
         borderColor: '#0B0F17',
         borderWidth: 3,
         hoverOffset: 8,
@@ -541,7 +1311,9 @@ const reactiveDoughnutChartData = computed(() => {
 const doughnutBreakdownItems = computed(() => {
   const chart = reactiveDoughnutChartData.value
   const labels = chart.labels || []
+  const subLabels = chart.subLabels || []
   const values = chart.datasets?.[0]?.data || []
+  const formattedValues = chart.datasets?.[0]?.formattedValues || []
   const colors = chart.datasets?.[0]?.backgroundColor || []
   const total = values.reduce((acc, v) => acc + Number(v || 0), 0)
 
@@ -550,12 +1322,120 @@ const doughnutBreakdownItems = computed(() => {
     const pct = total > 0 ? ((count / total) * 100).toFixed(1) : '0.0'
     return {
       label: lbl,
+      subLabel: subLabels[idx] || '',
       count,
+      isTimeLogged: Boolean(chart.isTimeLogged),
+      isStatusWithWebHours: Boolean(chart.isStatusWithWebHours),
+      isPrApprovedSlice: /pr aprobado/i.test(String(lbl || '')),
+      formattedHours: formattedValues[idx] || '',
       pct,
+      pctComma: pct.replace('.', ','),
       color: colors[idx] || '#22D3EE',
     }
   })
 })
+
+function polishComparisonDonutOption(
+  opt,
+  { centerValue = '', centerLabel = '', richSlices = [], isHoursMode = false } = {}
+) {
+  if (!opt || typeof opt !== 'object') return opt
+  const next = { ...opt }
+
+  // Ajusta el título central nativo de ECharts (de 28px → 19px) para dejar amplio aire interior y transicionar limpio a Barras/Área
+  const valFontSize = String(centerValue || '').length >= 7 ? 19 : 22
+  next.title = {
+    ...(next.title || {}),
+    text: String(centerValue || ''),
+    subtext: String(centerLabel || ''),
+    left: 'center',
+    top: 'center',
+    itemGap: 3,
+    textStyle: {
+      ...(next.title?.textStyle || {}),
+      color: '#FFFFFF',
+      fontSize: valFontSize,
+      fontWeight: 800,
+      fontFamily: "'Space Grotesk', ui-monospace, sans-serif"
+    },
+    subtextStyle: {
+      ...(next.title?.subtextStyle || {}),
+      color: '#94A3B8',
+      fontSize: 11,
+      fontWeight: 600,
+      fontFamily: "'Plus Jakarta Sans', Inter, sans-serif"
+    }
+  }
+
+  if (Array.isArray(next.series) && next.series.length > 0) {
+    next.series = next.series.map((s, sIdx) => {
+      if (sIdx !== 0 || s?.type !== 'pie') return s
+      return {
+        ...s,
+        // Cutout interior ~70% (47 / 67 = 70.1%) + margen exterior amplio para etiquetas radiales
+        radius: ['47%', '67%'],
+        center: ['50%', '50%'],
+        avoidLabelOverlap: true,
+        minShowLabelAngle: 2,
+        itemStyle: {
+          ...(s.itemStyle || {}),
+          borderColor: '#0B0F17',
+          borderWidth: 3,
+          borderRadius: 5
+        },
+        labelLine: {
+          show: true,
+          length: 18,
+          length2: 16,
+          smooth: 0.2,
+          minTurnAngle: 90,
+          lineStyle: {
+            width: 1.35,
+            opacity: 0.88
+          }
+        },
+        label: {
+          show: true,
+          position: 'outside',
+          distanceToLabelLine: 6,
+          overflow: 'none',
+          formatter: (params) => {
+            const sliceMeta = richSlices[params.dataIndex]
+            if (!sliceMeta) return String(params.name || '')
+            return `{title|${sliceMeta.cleanTitle}}\n{meta|${sliceMeta.secondLine}}`
+          },
+          rich: {
+            title: {
+              fontSize: 11.5,
+              fontWeight: 700,
+              color: '#F1F5F9',
+              lineHeight: 16,
+              padding: [0, 0, 2, 0]
+            },
+            meta: {
+              fontSize: 11,
+              fontWeight: 700,
+              fontFamily:
+                'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+              color: isHoursMode ? '#22D3EE' : '#CBD5E1',
+              lineHeight: 15
+            }
+          }
+        }
+      }
+    })
+  }
+
+  if (next.tooltip) {
+    next.tooltip = {
+      ...next.tooltip,
+      confine: true,
+      extraCssText: `${next.tooltip.extraCssText || ''}; max-width: 340px; white-space: normal;`
+    }
+  }
+
+  return next
+}
 
 /**
  * Instancia única de Apache ECharts para `Barras | Área | Torta`: la misma gráfica
@@ -569,19 +1449,94 @@ const comparisonChartOption = computed(() => {
         ? 'area'
         : 'donut'
 
+  const isWebHoursDonut =
+    isCurrentSquadWeb.value &&
+    activeDoughnutVariant.value === 'timeLogged' &&
+    webMultiSprintHours.value.isAppWeb
+
+  const isWebHoursBarsOrArea =
+    isCurrentSquadWeb.value &&
+    barViewVariant.value === 'webHours' &&
+    webMultiSprintHours.value.isAppWeb
+
   if (mode === 'donut') {
     const chart = reactiveDoughnutChartData.value
     const labels = chart.labels || []
     const values = (chart.datasets?.[0]?.data || []).map((v) => Number(v) || 0)
+    const formattedValues = chart.datasets?.[0]?.formattedValues || []
     const colors = chart.datasets?.[0]?.backgroundColor || []
     const total = values.reduce((acc, v) => acc + v, 0)
-    const items = labels.map((lbl, idx) => ({
-      key: `slice:${idx}`,
-      name: String(lbl),
-      color: colors[idx] || '#22D3EE',
-      detail: [`${total > 0 ? ((values[idx] / total) * 100).toFixed(1) : '0.0'}% del consolidado`],
-    }))
-    return buildEChartOption({
+
+    if (isWebHoursDonut) {
+      const richSlices = []
+      const items = labels.map((lbl, idx) => {
+        const pct = total > 0 ? ((values[idx] / total) * 100).toFixed(1) : '0.0'
+        const pctComma = pct.replace('.', ',')
+        const hrsText =
+          formattedValues[idx] || formatMsAsHoursMinutes(Number(values[idx] || 0) * 60_000)
+        const cleanTitle = String(lbl || '').trim()
+        richSlices.push({
+          cleanTitle,
+          secondLine: `${hrsText} · ${pctComma}%`
+        })
+        return {
+          key: `web-h:${idx}`,
+          name: cleanTitle,
+          fullName: cleanTitle,
+          color: colors[idx] || '#00D4FF',
+          detail: [
+            `Horas netas: ${hrsText}`,
+            `${pctComma}% del tiempo neto consolidado`
+          ],
+        }
+      })
+      const baseOpt = buildEChartOption({
+        mode: 'donut',
+        items,
+        series: [{ key: 'horas', name: 'Horas Netas', color: '#00D4FF', values }],
+        donutValues: values,
+        donutCenter: {
+          value: webMultiSprintHours.value.formattedTotalNetHours,
+          label: 'horas netas'
+        },
+        formatValue: (v) => formatMsAsHoursMinutes(Number(v || 0) * 60_000),
+      })
+      return polishComparisonDonutOption(baseOpt, {
+        centerValue: webMultiSprintHours.value.formattedTotalNetHours,
+        centerLabel: 'horas netas',
+        richSlices,
+        isHoursMode: true
+      })
+    }
+
+    const richSlices = []
+    const items = labels.map((lbl, idx) => {
+      const pct = total > 0 ? ((values[idx] / total) * 100).toFixed(1) : '0.0'
+      const pctComma = pct.replace('.', ',')
+      const cleanTitle = String(lbl || '').trim()
+      const detail = [`${pctComma}% del consolidado`]
+      if (chart.isStatusWithWebHours && formattedValues[idx]) {
+        detail.push(`Horas netas: ${formattedValues[idx]}`)
+      }
+      if (/pr aprobado/i.test(cleanTitle)) {
+        detail.push(`ⓘ ${PR_APPROVED_EXEC_TOOLTIP}`)
+      }
+      richSlices.push({
+        cleanTitle,
+        secondLine:
+          chart.isStatusWithWebHours && formattedValues[idx]
+            ? `${formattedValues[idx]} · ${pctComma}%`
+            : `${values[idx]} · ${pctComma}%`
+      })
+      return {
+        key: `slice:${idx}`,
+        name: cleanTitle,
+        fullName: cleanTitle,
+        color: colors[idx] || '#22D3EE',
+        detail,
+      }
+    })
+    const baseOpt = buildEChartOption({
       mode: 'donut',
       items,
       series: [{ key: 'consolidado', name: 'Entregables', color: '#22D3EE', values }],
@@ -589,12 +1544,52 @@ const comparisonChartOption = computed(() => {
       donutCenter: { value: String(total), label: 'entregables' },
       formatValue: (v) => `${Math.round(Number(v) || 0)} entregables`,
     })
+    return polishComparisonDonutOption(baseOpt, {
+      centerValue: String(total),
+      centerLabel: 'entregables',
+      richSlices,
+      isHoursMode: false
+    })
+  }
+
+  if (isWebHoursBarsOrArea) {
+    const webSprints = webMultiSprintHours.value.sprints || []
+    const items = webSprints.map((sp, idx) => {
+      const cleanName = formatCleanSprintTitle(sp.sprintName || `Sprint ${idx + 1}`)
+      const detailLines = []
+      if (sp.periodLabel) detailLines.push(`Período: ${sp.periodLabel}`)
+      if (idx > 0 && sp.stepDeltaMinutes < 0) {
+        detailLines.push(`ⓘ ${getStepSprintDeltaExecText(idx)}`)
+      }
+      return {
+        key: `sp-h:${sp.sprintId ?? idx}`,
+        name: cleanName,
+        fullName: cleanName,
+        color: '#00D4FF',
+        detail: detailLines,
+      }
+    })
+    return buildEChartOption({
+      mode,
+      items,
+      series: [
+        {
+          key: 'webHours',
+          name: 'Horas Netas Invertidas',
+          color: '#00D4FF',
+          values: webSprints.map((sp) => sp.netMinutes),
+        },
+      ],
+      rotateLabels: items.length > 4,
+      formatAxis: (v) => `${Math.round(Number(v || 0) / 60)}h`,
+      formatValue: (v) => formatMsAsHoursMinutes(Number(v || 0) * 60_000),
+    })
   }
 
   const items = sprintsMeta.value.map((s, idx) => ({
     key: `sp:${s.sprintId ?? idx}`,
-    name: String(s.sprintName || `Sprint ${idx + 1}`),
-    fullName: String(s.sprintName || `Sprint ${idx + 1}`),
+    name: formatCleanSprintTitle(String(s.sprintName || `Sprint ${idx + 1}`)),
+    fullName: formatCleanSprintTitle(String(s.sprintName || `Sprint ${idx + 1}`)),
     color: activeTheme.value.primary,
   }))
   const series = barSeriesMeta.value
@@ -604,10 +1599,11 @@ const comparisonChartOption = computed(() => {
       key: `kpi:${idx}`,
       name: serie.label,
       color: serie.color,
+      isPrApprovedSeries: Boolean(serie.isPrApprovedSeries),
       values: serie.data,
     }))
 
-  return buildEChartOption({
+  const baseBarAreaOpt = buildEChartOption({
     mode,
     items,
     series,
@@ -618,6 +1614,56 @@ const comparisonChartOption = computed(() => {
       return `${Number.isInteger(n) ? n : n.toFixed(1)}%`
     },
   })
+
+  // Etiqueta naranja visible con ⓘ en `PR Aprobado (Pend. QA)` + nota ejecutiva llana en tooltip ECharts
+  if (Array.isArray(baseBarAreaOpt.series)) {
+    baseBarAreaOpt.series = baseBarAreaOpt.series.map((s) => {
+      if (s?.name !== 'PR Aprobado (Pend. QA)') return s
+      return {
+        ...s,
+        label: {
+          show: true,
+          position: 'top',
+          distance: 5,
+          color: '#FBBF24',
+          fontSize: 10.5,
+          fontWeight: 800,
+          fontFamily:
+            'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+          formatter: (p) => {
+            const num = Number(p.value || 0)
+            if (num <= 0) return ''
+            const txt = Number.isInteger(num) ? String(num) : num.toFixed(1)
+            return `${txt}% ⓘ`
+          }
+        }
+      }
+    })
+  }
+
+  if (baseBarAreaOpt.tooltip) {
+    const origFormatter = baseBarAreaOpt.tooltip.formatter
+    baseBarAreaOpt.tooltip = {
+      ...baseBarAreaOpt.tooltip,
+      confine: true,
+      extraCssText: `${baseBarAreaOpt.tooltip.extraCssText || ''}; max-width: 365px; white-space: normal;`,
+      formatter: (params) => {
+        const list = Array.isArray(params) ? params : [params]
+        const baseHtml =
+          typeof origFormatter === 'function' ? origFormatter(params) : ''
+        const prParam = list.find(
+          (p) => p && String(p.seriesName || '').includes('PR Aprobado')
+        )
+        if (!prParam) return baseHtml
+        const valNum = Number(prParam.value || 0)
+        const valStr = Number.isInteger(valNum) ? `${valNum}%` : `${valNum.toFixed(1)}%`
+        const noteBox = `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);color:#FDE68A;font-size:11px;line-height:1.45;white-space:normal;"><strong style="color:#FBBF24;">ⓘ PR Aprobado (${valStr}):</strong> ${PR_APPROVED_EXEC_TOOLTIP}</div>`
+        return `${baseHtml}${noteBox}`
+      }
+    }
+  }
+
+  return baseBarAreaOpt
 })
 </script>
 
@@ -670,7 +1716,7 @@ const comparisonChartOption = computed(() => {
                 <template v-for="(sp, idx) in sprintsMeta" :key="`head-sp-${sp.sprintId}`">
                   <span class="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-[#0B0F17] px-2.5 py-0.5 font-mono text-[11px] text-slate-200">
                     <strong class="text-[#BEF264]">#{{ idx + 1 }}</strong>
-                    <span class="truncate max-w-[210px]">{{ sp.sprintName }}</span>
+                    <span class="truncate max-w-[210px]">{{ formatCleanSprintTitle(sp.sprintName) }}</span>
                     <span class="text-slate-400">({{ sp.totalTasksCount }} entregables)</span>
                   </span>
                   <ArrowRight
@@ -726,7 +1772,10 @@ const comparisonChartOption = computed(() => {
         <!-- ================================================================ -->
         <!-- CUERPO DESPLAZABLE (SOLO MÉTRICAS Y GRÁFICOS · CERO TAREAS)      -->
         <!-- ================================================================ -->
-        <div class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+        <div
+          class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6"
+          @scroll.passive="hideExecHoverTip"
+        >
           <!-- Estado de Carga -->
           <div
             v-if="isLoading"
@@ -874,13 +1923,26 @@ const comparisonChartOption = computed(() => {
             <!-- ============================================================== -->
             <!-- 2. TARJETAS DE SÍNTESIS EJECUTIVA CONSOLIDADA                  -->
             <!-- ============================================================== -->
-            <section class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-              <div class="rounded-2xl border border-white/10 bg-[#111827] p-4">
-                <p class="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                  Avance Oficial Promedio
-                </p>
-                <div class="mt-1.5 flex items-baseline justify-between gap-2">
-                  <strong class="font-mono text-2xl font-black text-[#BEF264]">
+            <section
+              class="gap-3.5"
+              :class="
+                isCurrentSquadWeb && webMultiSprintHours.isAppWeb
+                  ? 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5'
+                  : 'grid grid-cols-2 lg:grid-cols-4'
+              "
+            >
+              <!-- Caja 1: Avance Oficial Promedio (POR DEFINIR) -->
+              <div class="rounded-2xl border border-white/10 bg-[#111827] p-4 flex flex-col justify-between">
+                <div class="flex items-start justify-between gap-2">
+                  <p class="text-[11px] font-mono uppercase tracking-wider text-slate-300 leading-snug">
+                    Avance Oficial Promedio
+                  </p>
+                  <span class="shrink-0 rounded-md border border-amber-400/55 bg-amber-500/15 px-2 py-0.5 text-[9.5px] font-mono font-extrabold uppercase tracking-wider text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.12)]">
+                    POR DEFINIR
+                  </span>
+                </div>
+                <div class="mt-2 flex items-baseline justify-between gap-2">
+                  <strong class="font-mono text-2xl font-black text-[#BEF264] tabular-nums">
                     {{ formatScalarValue(summary.executiveSummary?.coreAverages?.kpi01GeneralProgress, '%') }}
                   </strong>
                   <span class="text-[11px] font-mono text-slate-400">
@@ -889,26 +1951,46 @@ const comparisonChartOption = computed(() => {
                 </div>
               </div>
 
-              <div class="rounded-2xl border border-white/10 bg-[#111827] p-4">
-                <p class="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                  Recta Final Consolidada
-                </p>
-                <div class="mt-1.5 flex items-baseline justify-between gap-2">
-                  <strong class="font-mono text-2xl font-black text-[#22D3EE]">
-                    {{ formatScalarValue(summary.executiveSummary?.coreAverages?.kpi02ReadyToDeliver, '%') }}
+              <!-- Caja 2: Carry-Over y Arrastre (POR DEFINIR) -->
+              <div class="rounded-2xl border border-white/10 bg-[#111827] p-4 flex flex-col justify-between">
+                <div class="flex items-start justify-between gap-2">
+                  <p class="text-[11px] font-mono uppercase tracking-wider text-slate-300 leading-snug">
+                    Carry-Over y Arrastre
+                  </p>
+                  <span class="shrink-0 rounded-md border border-amber-400/55 bg-amber-500/15 px-2 py-0.5 text-[9.5px] font-mono font-extrabold uppercase tracking-wider text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.12)]">
+                    POR DEFINIR
+                  </span>
+                </div>
+                <div class="mt-2 flex items-baseline justify-between gap-2">
+                  <strong class="font-mono text-2xl font-black text-[#22D3EE] tabular-nums">
+                    {{
+                      liveComparisonGovernance.carryOverSummary.hasLiveRows
+                        ? formatScalarValue(liveComparisonGovernance.carryOverSummary.pct, '%')
+                        : '—'
+                    }}
                   </strong>
                   <span class="text-[11px] font-mono text-slate-400">
-                    {{ summary.executiveSummary?.totals?.totalCompletedTasks || 0 }} aprobadas
+                    {{
+                      liveComparisonGovernance.carryOverSummary.hasLiveRows
+                        ? `${liveComparisonGovernance.carryOverSummary.carriedCount} arrastradas`
+                        : 'Entre ciclos'
+                    }}
                   </span>
                 </div>
               </div>
 
-              <div class="rounded-2xl border border-white/10 bg-[#111827] p-4">
-                <p class="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                  Espera Media Post-DEV
-                </p>
-                <div class="mt-1.5 flex items-baseline justify-between gap-2">
-                  <strong class="font-mono text-2xl font-black text-white">
+              <!-- Caja 3: Espera Media Post-Dev (POR DEFINIR) -->
+              <div class="rounded-2xl border border-white/10 bg-[#111827] p-4 flex flex-col justify-between">
+                <div class="flex items-start justify-between gap-2">
+                  <p class="text-[11px] font-mono uppercase tracking-wider text-slate-300 leading-snug">
+                    Espera Media Post-Dev
+                  </p>
+                  <span class="shrink-0 rounded-md border border-amber-400/55 bg-amber-500/15 px-2 py-0.5 text-[9.5px] font-mono font-extrabold uppercase tracking-wider text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.12)]">
+                    POR DEFINIR
+                  </span>
+                </div>
+                <div class="mt-2 flex items-baseline justify-between gap-2">
+                  <strong class="font-mono text-2xl font-black text-white tabular-nums">
                     {{ formatScalarValue(summary.executiveSummary?.coreAverages?.kpi03PostDevWaitDays, 'días') }}
                   </strong>
                   <span class="text-[11px] font-mono text-slate-400">
@@ -917,17 +1999,97 @@ const comparisonChartOption = computed(() => {
                 </div>
               </div>
 
-              <div class="rounded-2xl border border-white/10 bg-[#111827] p-4">
-                <p class="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                  Bugs Consolidados y Resolución
-                </p>
-                <div class="mt-1.5 flex items-baseline justify-between gap-2">
-                  <strong class="font-mono text-2xl font-black text-emerald-300">
+              <!-- Caja 4: Bugs Identificados y Resolución (POR DEFINIR) -->
+              <div class="rounded-2xl border border-white/10 bg-[#111827] p-4 flex flex-col justify-between">
+                <div class="flex items-start justify-between gap-2">
+                  <p class="text-[11px] font-mono uppercase tracking-wider text-slate-300 leading-snug">
+                    Bugs Identificados y Resolución
+                  </p>
+                  <span class="shrink-0 rounded-md border border-amber-400/55 bg-amber-500/15 px-2 py-0.5 text-[9.5px] font-mono font-extrabold uppercase tracking-wider text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.12)]">
+                    POR DEFINIR
+                  </span>
+                </div>
+                <div class="mt-2 flex items-baseline justify-between gap-2">
+                  <strong class="font-mono text-2xl font-black text-emerald-300 tabular-nums">
                     {{ formatScalarValue(summary.executiveSummary?.coreAverages?.kpi07BugResolutionRate, '%') }}
                   </strong>
                   <span class="text-[11px] font-mono text-slate-400">
                     {{ summary.executiveSummary?.totals?.totalBugsReported || 0 }} reportados
                   </span>
+                </div>
+              </div>
+
+              <!-- 5ta Tarjeta Ejecutiva Exclusiva App Web (ID 004): Horas Netas Consolidadas (SIN POR DEFINIR + Tooltip ⓘ) -->
+              <div
+                v-if="isCurrentSquadWeb && webMultiSprintHours.isAppWeb"
+                class="group/whkpi relative rounded-2xl border border-[#00D4FF]/35 bg-[#111827] p-4 shadow-[0_0_24px_rgba(0,212,255,0.08)] flex flex-col justify-between"
+              >
+                <div class="flex items-start justify-between gap-2">
+                  <p class="text-[11px] font-mono uppercase tracking-wider text-[#00D4FF] flex items-center gap-1.5 leading-snug">
+                    <Clock class="h-3.5 w-3.5 shrink-0" />
+                    <span>Horas Netas Consolidadas</span>
+                  </p>
+                  <button
+                    type="button"
+                    aria-label="Información sobre Horas Netas Consolidadas"
+                    class="cursor-pointer inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[#00D4FF]/45 bg-[#00D4FF]/15 text-[#00D4FF] hover:bg-[#00D4FF]/25 hover:text-white focus:outline-none transition"
+                  >
+                    <Info class="h-3 w-3" />
+                  </button>
+                </div>
+
+                <div class="mt-2 space-y-0.5">
+                  <strong class="block font-mono text-2xl font-black text-[#00D4FF] tabular-nums">
+                    {{ webMultiSprintHours.formattedTotalNetHours }}
+                  </strong>
+                  <span class="block text-[11px] font-mono text-slate-400 tabular-nums">
+                    {{ webMultiSprintHours.formattedAverageNetHours }} / ciclo ·
+                    <span
+                      class="inline-flex items-center gap-0.5 cursor-help transition"
+                      :class="
+                        webMultiSprintHours.deltaMinutes < 0
+                          ? 'text-amber-300 font-bold hover:text-amber-200'
+                          : webMultiSprintHours.deltaMinutes > 0
+                            ? 'text-[#BEF264] font-bold'
+                            : 'text-slate-300'
+                      "
+                      @mouseenter="
+                        showExecHoverTip($event, {
+                          title: 'Variación de Horas entre Sprints',
+                          body: overallHoursDeltaExecText
+                        })
+                      "
+                      @mouseleave="hideExecHoverTip"
+                    >
+                      <span>Δ {{ webMultiSprintHours.formattedDeltaPctComma }}</span>
+                      <Info
+                        v-if="webMultiSprintHours.deltaMinutes < 0"
+                        class="h-3 w-3 text-amber-300 shrink-0"
+                      />
+                    </span>
+                  </span>
+                </div>
+
+                <!-- Tooltip interactivo ⓘ (lenguaje ejecutivo, cero jerga técnica) -->
+                <div class="pointer-events-none absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-xl border border-[#00D4FF]/45 bg-[#0B0F19]/95 p-3.5 text-left shadow-[0_14px_38px_rgba(0,0,0,0.94)] opacity-0 -translate-y-1 group-hover/whkpi:opacity-100 group-hover/whkpi:translate-y-0 group-focus-within/whkpi:opacity-100 group-focus-within/whkpi:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                  <p class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#00D4FF]">
+                    Horas Netas Consolidadas
+                  </p>
+                  <p class="text-xs text-slate-200 leading-relaxed mt-1.5">
+                    Tiempo total registrado por el equipo en los sprints seleccionados, contando una sola vez cada actividad compartida para evitar duplicados.
+                  </p>
+                  <p
+                    v-if="webSprintsContributionTooltipLine"
+                    class="mt-2 pt-2 border-t border-white/[0.08] font-mono text-[11px] font-semibold text-[#BEF264] leading-relaxed"
+                  >
+                    {{ webSprintsContributionTooltipLine }}
+                  </p>
+                  <p
+                    v-if="overallHoursDeltaExecText && webMultiSprintHours.deltaMinutes < 0"
+                    class="mt-2 pt-2 border-t border-amber-400/25 text-[11px] text-amber-200 leading-relaxed"
+                  >
+                    ⓘ {{ overallHoursDeltaExecText }}
+                  </p>
                 </div>
               </div>
             </section>
@@ -995,9 +2157,42 @@ const comparisonChartOption = computed(() => {
                 </div>
               </div>
 
-              <!-- Toggles interactivos de series para Barras -->
+              <!-- Selector secundario en Barras / Área para App Web: Series KPI (%) vs Horas Netas -->
               <div
-                v-if="activeChartType === 'bars'"
+                v-if="(activeChartType === 'bars' || activeChartType === 'area') && isCurrentSquadWeb && webMultiSprintHours.isAppWeb"
+                class="flex items-center gap-2 flex-wrap"
+              >
+                <span class="text-[11px] font-mono text-slate-400">Eje comparativo:</span>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-lg border px-3 py-1 text-xs font-semibold transition"
+                  :class="
+                    barViewVariant === 'kpis'
+                      ? 'border-[#22D3EE] bg-[#22D3EE]/15 text-[#22D3EE]'
+                      : 'border-white/10 bg-[#0B0F17] text-slate-300 hover:text-white'
+                  "
+                  @click="barViewVariant = 'kpis'"
+                >
+                  Series KPI de Flujo (%)
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold transition"
+                  :class="
+                    barViewVariant === 'webHours'
+                      ? 'border-[#00D4FF] bg-[#00D4FF]/15 text-[#00D4FF]'
+                      : 'border-white/10 bg-[#0B0F17] text-slate-300 hover:text-white'
+                  "
+                  @click="barViewVariant = 'webHours'"
+                >
+                  <Clock class="h-3.5 w-3.5 shrink-0" />
+                  <span>Horas Netas por Sprint (Time Logged)</span>
+                </button>
+              </div>
+
+              <!-- Toggles interactivos de Series activas para Barras Y Área (Todos los Squads) -->
+              <div
+                v-if="(activeChartType === 'bars' || activeChartType === 'area') && !(isCurrentSquadWeb && barViewVariant === 'webHours')"
                 class="flex items-center gap-2 flex-wrap"
               >
                 <span class="text-[11px] font-mono text-slate-400">Series activas:</span>
@@ -1009,48 +2204,127 @@ const comparisonChartOption = computed(() => {
                   :class="
                     hiddenBarDatasetIndexes.includes(sIdx)
                       ? 'border-white/10 bg-[#0B0F17]/60 text-slate-500 line-through'
-                      : 'border-white/15 bg-[#0B0F17] text-slate-100'
+                      : serie.isPrApprovedSeries
+                        ? 'border-amber-400/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                        : 'border-white/15 bg-[#0B0F17] text-slate-100'
                   "
                   @click="toggleBarDatasetIndex(sIdx)"
+                  @mouseenter="
+                    serie.isPrApprovedSeries
+                      ? showExecHoverTip($event, {
+                          title: 'PR Aprobado (Pendiente de Calidad QA)',
+                          body: PR_APPROVED_EXEC_TOOLTIP
+                        })
+                      : null
+                  "
+                  @mouseleave="serie.isPrApprovedSeries ? hideExecHoverTip() : null"
+                  @focus="
+                    serie.isPrApprovedSeries
+                      ? showExecHoverTip($event, {
+                          title: 'PR Aprobado (Pendiente de Calidad QA)',
+                          body: PR_APPROVED_EXEC_TOOLTIP
+                        })
+                      : null
+                  "
+                  @blur="serie.isPrApprovedSeries ? hideExecHoverTip() : null"
                 >
                   <span
                     class="h-2.5 w-2.5 rounded-full shrink-0"
                     :style="{ backgroundColor: serie.color }"
                   />
                   <span>{{ serie.label }}</span>
+                  <span
+                    v-if="serie.isPrApprovedSeries"
+                    class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-amber-400/60 bg-amber-500/20 text-amber-200 shrink-0"
+                    @click.stop="
+                      showExecHoverTip($event, {
+                        title: 'PR Aprobado (Pendiente de Calidad QA)',
+                        body: PR_APPROVED_EXEC_TOOLTIP
+                      })
+                    "
+                  >
+                    <Info class="h-2.5 w-2.5" />
+                  </span>
                 </button>
               </div>
 
-              <!-- Sub-selector para Torta (Estado vs Categoría Agile) -->
+              <!-- Sub-selector de Agrupación para Torta (Estado vs Categoría Agile + Por Horas Invertidas solo App Web) -->
               <div
                 v-if="activeChartType === 'doughnut'"
-                class="flex items-center gap-2 flex-wrap"
+                class="flex items-center justify-between gap-3 flex-wrap"
               >
-                <span class="text-[11px] font-mono text-slate-400">Agrupación consolidada:</span>
-                <button
-                  type="button"
-                  class="cursor-pointer rounded-lg border px-3 py-1 text-xs font-semibold transition"
-                  :class="
-                    activeDoughnutVariant === 'status'
-                      ? 'border-[#22D3EE] bg-[#22D3EE]/15 text-[#22D3EE]'
-                      : 'border-white/10 bg-[#0B0F17] text-slate-300 hover:text-white'
-                  "
-                  @click="activeDoughnutVariant = 'status'"
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="text-[11px] font-mono text-slate-400">Agrupación consolidada:</span>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-lg border px-3 py-1 text-xs font-semibold transition"
+                    :class="
+                      activeDoughnutVariant === 'status'
+                        ? 'border-[#22D3EE] bg-[#22D3EE]/15 text-[#22D3EE]'
+                        : 'border-white/10 bg-[#0B0F17] text-slate-300 hover:text-white'
+                    "
+                    @click="selectComparisonGrouping('status')"
+                  >
+                    Por Estado Oficial ClickUp
+                  </button>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-lg border px-3 py-1 text-xs font-semibold transition"
+                    :class="
+                      activeDoughnutVariant === 'agileWorkType'
+                        ? 'border-[#BEF264] bg-[#BEF264]/15 text-[#BEF264]'
+                        : 'border-white/10 bg-[#0B0F17] text-slate-300 hover:text-white'
+                    "
+                    @click="selectComparisonGrouping('agileWorkType')"
+                  >
+                    Por Categoría Agile (HU / Épica / Tarea / Bug)
+                  </button>
+                  <button
+                    v-if="isCurrentSquadWeb && webMultiSprintHours.isAppWeb"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold transition"
+                    :class="
+                      activeDoughnutVariant === 'timeLogged'
+                        ? 'border-[#00D4FF] bg-[#00D4FF]/15 text-[#00D4FF]'
+                        : 'border-white/10 bg-[#0B0F17] text-slate-300 hover:text-white'
+                    "
+                    @click="selectComparisonGrouping('timeLogged')"
+                  >
+                    <Clock class="h-3.5 w-3.5 shrink-0" />
+                    <span>Por Horas Invertidas (Time Logged)</span>
+                  </button>
+                </div>
+
+                <!-- Sub-selector Por Sprint / Por Desarrollador exclusivo en Torta Time Logged (App Web) -->
+                <div
+                  v-if="isCurrentSquadWeb && webMultiSprintHours.isAppWeb && activeDoughnutVariant === 'timeLogged'"
+                  class="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#0B0F17] p-0.5"
                 >
-                  Por Estado Oficial ClickUp
-                </button>
-                <button
-                  type="button"
-                  class="cursor-pointer rounded-lg border px-3 py-1 text-xs font-semibold transition"
-                  :class="
-                    activeDoughnutVariant === 'agileWorkType'
-                      ? 'border-[#BEF264] bg-[#BEF264]/15 text-[#BEF264]'
-                      : 'border-white/10 bg-[#0B0F17] text-slate-300 hover:text-white'
-                  "
-                  @click="activeDoughnutVariant = 'agileWorkType'"
-                >
-                  Por Categoría Agile (HU / Épica / Tarea / Bug)
-                </button>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-mono font-bold transition"
+                    :class="
+                      timeLoggedSliceMode === 'sprint'
+                        ? 'bg-[#00D4FF] text-[#0B0F17]'
+                        : 'text-slate-300 hover:text-white'
+                    "
+                    @click="timeLoggedSliceMode = 'sprint'"
+                  >
+                    Por Sprint
+                  </button>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-mono font-bold transition"
+                    :class="
+                      timeLoggedSliceMode === 'developer'
+                        ? 'bg-[#00D4FF] text-[#0B0F17]'
+                        : 'text-slate-300 hover:text-white'
+                    "
+                    @click="timeLoggedSliceMode = 'developer'"
+                  >
+                    Por Desarrollador
+                  </button>
+                </div>
               </div>
 
               <!-- Lienzo Apache ECharts (instancia única con transición universal) -->
@@ -1059,39 +2333,345 @@ const comparisonChartOption = computed(() => {
                 :class="activeChartType === 'doughnut' ? 'lg:grid-cols-12 p-4' : ''"
               >
                 <div
-                  :class="activeChartType === 'doughnut' ? 'lg:col-span-5' : ''"
+                  :class="activeChartType === 'doughnut' ? 'lg:col-span-6' : ''"
                   class="w-full"
                 >
                   <EpicEChart
-                    :height="activeChartType === 'doughnut' ? 260 : 310"
+                    :height="activeChartType === 'doughnut' ? 300 : 310"
                     :option="comparisonChartOption"
                   />
                 </div>
                 <div
                   v-if="activeChartType === 'doughnut'"
-                  class="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+                  class="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-2.5"
                 >
                   <div
                     v-for="(slice, slIdx) in doughnutBreakdownItems"
                     :key="`slice-${slIdx}`"
-                    class="rounded-xl border border-white/10 bg-[#111827] px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    class="rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 transition"
+                    :class="
+                      slice.isPrApprovedSlice
+                        ? 'border-amber-400/40 bg-[#111827] cursor-help hover:border-amber-400/70'
+                        : 'border-white/10 bg-[#111827]'
+                    "
+                    @mouseenter="
+                      slice.isPrApprovedSlice
+                        ? showExecHoverTip($event, {
+                            title: 'PR Aprobado (Pendiente de Calidad QA)',
+                            body: PR_APPROVED_EXEC_TOOLTIP
+                          })
+                        : null
+                    "
+                    @mouseleave="slice.isPrApprovedSlice ? hideExecHoverTip() : null"
                   >
                     <div class="flex items-center gap-2.5 min-w-0">
                       <span
                         class="h-3 w-3 rounded-full shrink-0"
                         :style="{ backgroundColor: slice.color }"
                       />
-                      <span class="text-xs font-semibold text-slate-200 truncate">
-                        {{ slice.label }}
-                      </span>
+                      <div class="min-w-0">
+                        <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200 max-w-full" :title="slice.label">
+                          <span class="truncate">{{ slice.label }}</span>
+                          <Info
+                            v-if="slice.isPrApprovedSlice"
+                            class="h-3.5 w-3.5 text-amber-300 shrink-0"
+                          />
+                        </span>
+                        <span
+                          v-if="slice.subLabel"
+                          class="block text-[10px] font-mono text-slate-400 truncate"
+                        >
+                          {{ slice.subLabel }}
+                        </span>
+                      </div>
                     </div>
-                    <div class="text-right font-mono shrink-0">
-                      <span class="text-xs font-bold text-white">{{ slice.pct }}%</span>
-                      <span class="block text-[10px] text-slate-400">
-                        {{ slice.count }} entregables
+                    <div class="text-right font-mono shrink-0 tabular-nums">
+                      <span
+                        v-if="slice.isStatusWithWebHours && slice.formattedHours"
+                        class="text-xs font-bold"
+                        :class="slice.isPrApprovedSlice ? 'text-amber-300' : 'text-white'"
+                      >
+                        {{ slice.pctComma }}% <span class="text-[#00D4FF]">· {{ slice.formattedHours }}</span>
+                      </span>
+                      <span
+                        v-else
+                        class="text-xs font-bold"
+                        :class="slice.isPrApprovedSlice ? 'text-amber-300' : 'text-white'"
+                      >
+                        {{ slice.pctComma }}%
+                      </span>
+                      <span
+                        class="block text-[10px]"
+                        :class="slice.isTimeLogged ? 'text-[#00D4FF] font-semibold' : 'text-slate-400'"
+                      >
+                        {{ slice.isTimeLogged ? slice.formattedHours : `${slice.count} entregables` }}
                       </span>
                     </div>
                   </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ============================================================== -->
+            <!-- 3B. HORAS NETAS INVERTIDAS + TABLA POR DESARROLLADOR (APP WEB) -->
+            <!--     (Ubicado primero justo debajo de las gráficas)             -->
+            <!-- ============================================================== -->
+            <section
+              v-if="isCurrentSquadWeb && webMultiSprintHours.isAppWeb"
+              class="rounded-2xl border border-[#00D4FF]/40 bg-[#0B0F19] p-5 space-y-4 shadow-[0_0_28px_rgba(0,212,255,0.08)]"
+            >
+              <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div class="lg:w-[300px] shrink-0 space-y-1">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="inline-flex items-center gap-1 rounded-md bg-[#00D4FF] px-2 py-0.5 text-[10px] font-mono font-extrabold text-[#0B0F17]">
+                      <Clock class="h-3 w-3 shrink-0" />
+                      <span>APP WEB</span>
+                    </span>
+                    <h3 class="text-sm sm:text-base font-extrabold text-white leading-snug">
+                      Horas Netas Invertidas (Time Logged)
+                    </h3>
+                  </div>
+                  <p class="text-[11px] text-slate-400 leading-relaxed">
+                    Tiempo real registrado por el equipo en cada ciclo, contando una sola vez las actividades compartidas entre sprints.
+                  </p>
+                  <span
+                    v-if="webMultiSprintHours.hasCarryOver"
+                    class="cursor-help inline-flex items-center gap-1 rounded-md border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-mono font-semibold text-amber-300"
+                    @mouseenter="
+                      showExecHoverTip($event, {
+                        title: 'Horas de Sprints Anteriores Descontadas',
+                        body: 'Horas registradas en ciclos previos sobre tareas que continuaron en este sprint. Se descuentan automáticamente para no sumar dos veces el mismo esfuerzo.'
+                      })
+                    "
+                    @mouseleave="hideExecHoverTip"
+                  >
+                    <span>Carry-Over descontado: {{ webMultiSprintHours.formattedTotalCarryOver }}</span>
+                    <Info class="h-3 w-3 shrink-0" />
+                  </span>
+                </div>
+
+                <div class="flex-1 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5">
+                  <div
+                    v-for="(spH, spIdx) in webMultiSprintHours.sprints"
+                    :key="`wh-${spH.sprintId || spIdx}`"
+                    class="rounded-lg border border-white/10 bg-[#111827]/90 px-3 py-2.5 flex flex-col justify-between gap-1"
+                  >
+                    <div class="flex items-center justify-between gap-1.5">
+                      <span
+                        class="text-[10px] font-mono text-slate-400 truncate"
+                        :title="spH.sprintName"
+                      >
+                        #{{ spIdx + 1 }} · {{ formatCleanSprintTitle(spH.sprintName) }}
+                      </span>
+                      <span
+                        v-if="spIdx > 0 && spH.stepDeltaPct !== null"
+                        class="inline-flex items-center gap-0.5 text-[10.5px] font-mono font-bold shrink-0 cursor-help"
+                        :class="
+                          spH.stepDeltaMinutes > 0
+                            ? 'text-[#00D4FF]'
+                            : spH.stepDeltaMinutes < 0
+                              ? 'text-amber-300 hover:text-amber-200'
+                              : 'text-slate-400'
+                        "
+                        @mouseenter="
+                          showExecHoverTip($event, {
+                            title: 'Variación respecto al Sprint Anterior',
+                            body: getStepSprintDeltaExecText(spIdx)
+                          })
+                        "
+                        @mouseleave="hideExecHoverTip"
+                      >
+                        <span>{{ spH.stepDeltaPctComma }}</span>
+                        <Info v-if="spH.stepDeltaMinutes < 0" class="h-3 w-3 text-amber-300 shrink-0" />
+                      </span>
+                    </div>
+                    <div class="flex items-baseline justify-between gap-2">
+                      <strong class="font-mono text-base font-extrabold text-[#00D4FF]">
+                        {{ spH.formattedNetHours }}
+                      </strong>
+                      <span
+                        v-if="spH.carryOverMinutes > 0"
+                        class="cursor-help inline-flex items-center gap-0.5 text-[10px] font-mono text-amber-300"
+                        @mouseenter="
+                          showExecHoverTip($event, {
+                            title: 'Horas Previas Descontadas',
+                            body: 'Horas ya registradas en un sprint anterior sobre tareas que siguieron en curso; se descuentan para evitar doble conteo.'
+                          })
+                        "
+                        @mouseleave="hideExecHoverTip"
+                      >
+                        <span>Prev. {{ spH.formattedCarryOver }}</span>
+                        <Info class="h-2.5 w-2.5 shrink-0" />
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="flex items-center justify-between lg:justify-end gap-3 lg:w-[240px] shrink-0 border-t lg:border-t-0 border-white/10 pt-2.5 lg:pt-0">
+                  <div class="text-left lg:text-right">
+                    <span class="block text-[10px] font-mono uppercase text-slate-400">
+                      Media / Ciclo
+                    </span>
+                    <strong class="font-mono text-sm font-extrabold text-slate-100">
+                      {{ webMultiSprintHours.formattedAverageNetHours }}
+                    </strong>
+                  </div>
+
+                  <div class="text-right">
+                    <button
+                      type="button"
+                      class="cursor-help inline-flex items-center justify-end gap-1 text-[10px] font-mono uppercase text-slate-300 hover:text-amber-200 mb-0.5 transition"
+                      @mouseenter="
+                        showExecHoverTip($event, {
+                          title: '¿Cómo leer la Variación Neta Δ?',
+                          body: overallHoursDeltaExecText
+                        })
+                      "
+                      @mouseleave="hideExecHoverTip"
+                      @focus="
+                        showExecHoverTip($event, {
+                          title: '¿Cómo leer la Variación Neta Δ?',
+                          body: overallHoursDeltaExecText
+                        })
+                      "
+                      @blur="hideExecHoverTip"
+                    >
+                      <span>Variación Neta Δ</span>
+                      <Info class="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                    </button>
+                    <span
+                      class="cursor-help inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-xs font-extrabold whitespace-nowrap transition"
+                      :class="
+                        webMultiSprintHours.deltaMinutes < 0
+                          ? 'border-amber-400/45 bg-amber-500/12 text-amber-300 hover:bg-amber-500/20'
+                          : 'border-[#00D4FF]/40 bg-[#00D4FF]/10 text-[#00D4FF]'
+                      "
+                      @mouseenter="
+                        showExecHoverTip($event, {
+                          title: 'Variación Neta de Horas entre Sprints',
+                          body: overallHoursDeltaExecText
+                        })
+                      "
+                      @mouseleave="hideExecHoverTip"
+                    >
+                      <span>{{ webMultiSprintHours.formattedDeltaHours }} · {{ webMultiSprintHours.formattedDeltaPctComma }}</span>
+                      <Info v-if="webMultiSprintHours.deltaMinutes < 0" class="h-3 w-3 text-amber-300 shrink-0" />
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Mini-tabla Horas por Desarrollador Lado a Lado (EXCLUSIVO App Web) -->
+              <div
+                v-if="webMultiSprintHours.developers.length > 0"
+                class="border-t border-white/10 pt-3"
+              >
+                <button
+                  type="button"
+                  class="cursor-pointer w-full flex items-center justify-between gap-2 text-left text-xs font-bold text-slate-200 hover:text-[#00D4FF] transition"
+                  @click="isWebDevHoursTableOpen = !isWebDevHoursTableOpen"
+                >
+                  <span class="inline-flex items-center gap-2 font-mono uppercase tracking-wider text-[11px] text-slate-300">
+                    <span class="h-2 w-2 rounded-full bg-[#A3E635]" />
+                    <span>Horas por Desarrollador Lado a Lado</span>
+                  </span>
+                  <ChevronDown
+                    class="h-4 w-4 text-slate-400 transition-transform duration-200"
+                    :class="{ 'rotate-180': isWebDevHoursTableOpen }"
+                  />
+                </button>
+
+                <div
+                  v-if="isWebDevHoursTableOpen"
+                  class="mt-2.5 overflow-x-auto rounded-xl border border-white/10 bg-[#111827]"
+                >
+                  <table class="min-w-[540px] w-full text-left text-xs border-collapse">
+                    <thead class="border-b border-white/[0.08] bg-[#0B0F19] text-[10px] font-mono uppercase text-slate-400">
+                      <tr>
+                        <th class="px-3 py-2">Desarrollador</th>
+                        <th
+                          v-for="(spH, spIdx) in webMultiSprintHours.sprints"
+                          :key="`devth-${spH.sprintId || spIdx}`"
+                          class="px-3 py-2 text-right whitespace-nowrap"
+                        >
+                          #{{ spIdx + 1 }} {{ formatCleanSprintTitle(spH.sprintName) }}
+                        </th>
+                        <th class="px-3 py-2 text-right text-[#00D4FF]">Total</th>
+                        <th class="px-3 py-2 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            class="cursor-help inline-flex items-center justify-end gap-1 uppercase text-slate-300 hover:text-amber-200 transition"
+                            @mouseenter="
+                              showExecHoverTip($event, {
+                                title: '¿Qué significa la columna Δ %?',
+                                body: overallHoursDeltaExecText
+                              })
+                            "
+                            @mouseleave="hideExecHoverTip"
+                            @focus="
+                              showExecHoverTip($event, {
+                                title: '¿Qué significa la columna Δ %?',
+                                body: overallHoursDeltaExecText
+                              })
+                            "
+                            @blur="hideExecHoverTip"
+                          >
+                            <span>Δ %</span>
+                            <Info class="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                          </button>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-white/5 font-mono">
+                      <tr
+                        v-for="devRow in webMultiSprintHours.developers"
+                        :key="`devrow-${devRow.key}`"
+                        class="hover:bg-white/[0.03] transition"
+                      >
+                        <td class="px-3 py-2 font-sans font-semibold text-white">
+                          <span class="inline-flex items-center gap-2">
+                            <span
+                              class="h-1.5 w-1.5 rounded-full shrink-0"
+                              :class="devRow.isUnassigned ? 'bg-amber-400' : 'bg-[#A3E635]'"
+                            />
+                            <span>{{ devRow.name }}</span>
+                          </span>
+                        </td>
+                        <td
+                          v-for="(devCell, cIdx) in devRow.valuesBySprint"
+                          :key="`devcell-${devRow.key}-${cIdx}`"
+                          class="px-3 py-2 text-right text-slate-200 whitespace-nowrap"
+                        >
+                          {{ devCell.formattedHours }}
+                        </td>
+                        <td class="px-3 py-2 text-right font-bold text-[#00D4FF] whitespace-nowrap">
+                          {{ devRow.formattedTotalHours }}
+                        </td>
+                        <td class="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                          <span
+                            class="cursor-help inline-flex items-center justify-end gap-1 rounded-md px-1.5 py-0.5 transition"
+                            :class="
+                              devRow.deltaMinutes > 0
+                                ? 'text-[#A3E635] hover:bg-[#A3E635]/10'
+                                : devRow.deltaMinutes < 0
+                                  ? 'text-amber-300 bg-amber-500/10 border border-amber-400/30 hover:bg-amber-500/20'
+                                  : 'text-slate-400'
+                            "
+                            @mouseenter="
+                              showExecHoverTip($event, {
+                                title: `Variación de Horas · ${devRow.name}`,
+                                body: getDevRowDeltaExecText(devRow)
+                              })
+                            "
+                            @mouseleave="hideExecHoverTip"
+                          >
+                            <span>{{ devRow.formattedDeltaPctComma }}</span>
+                            <Info v-if="devRow.deltaMinutes < 0" class="h-3 w-3 text-amber-300 shrink-0" />
+                          </span>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </section>
@@ -1102,9 +2682,14 @@ const comparisonChartOption = computed(() => {
             <section class="rounded-2xl border border-white/10 bg-[#111827] p-5 space-y-4">
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3">
                 <div>
-                  <h3 class="text-sm sm:text-base font-extrabold text-white">
-                    Comparativa Lado a Lado · Los 7 KPIs Oficiales del Sprint
-                  </h3>
+                  <div class="flex items-center gap-2.5 flex-wrap">
+                    <h3 class="text-sm sm:text-base font-extrabold text-white">
+                      Comparativa Lado a Lado · Los 7 KPIs Oficiales del Sprint
+                    </h3>
+                    <span class="shrink-0 rounded-md border border-amber-400/55 bg-amber-500/15 px-2 py-0.5 text-[9.5px] font-mono font-extrabold uppercase tracking-wider text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.12)]">
+                      POR DEFINIR
+                    </span>
+                  </div>
                   <p class="text-xs text-slate-400 mt-0.5">
                     Contraste directo entre los {{ sprintsMeta.length }} Sprints seleccionados con media consolidada y variación neta Δ% del primer al último ciclo.
                   </p>
@@ -1151,7 +2736,7 @@ const comparisonChartOption = computed(() => {
                             class="text-[10px] font-mono text-slate-400 truncate"
                             :title="spVal.sprintName"
                           >
-                            #{{ idx + 1 }} · {{ spVal.sprintName }}
+                            #{{ idx + 1 }} · {{ formatCleanSprintTitle(spVal.sprintName) }}
                           </span>
                           <span
                             v-if="spVal.stepDelta && spVal.stepDelta.percentageVariation !== null"
@@ -1247,6 +2832,31 @@ const comparisonChartOption = computed(() => {
             </p>
           </div>
         </div>
+      </div>
+
+      <!-- Tooltip Ejecutivo Flotante (Inmune a overflow-x-auto y bordes del modal) -->
+      <div
+        v-if="execHoverTip.visible"
+        class="pointer-events-none fixed z-[10030] w-[340px] max-w-[calc(100vw-24px)] rounded-xl border border-amber-400/55 bg-[#0B0F19]/98 p-3.5 text-left shadow-[0_16px_42px_rgba(0,0,0,0.95)] backdrop-blur-md transition-opacity duration-150"
+        :style="{
+          left: `${execHoverTip.x}px`,
+          top: `${execHoverTip.y}px`,
+          transform: execHoverTip.placement === 'top' ? 'translateY(-100%)' : 'translateY(0)'
+        }"
+      >
+        <p class="flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase tracking-wider text-amber-300">
+          <Info class="h-3.5 w-3.5 shrink-0" />
+          <span>{{ execHoverTip.title }}</span>
+        </p>
+        <p class="mt-1.5 text-xs text-slate-100 leading-relaxed font-sans">
+          {{ execHoverTip.body }}
+        </p>
+        <p
+          v-if="execHoverTip.subNote"
+          class="mt-1.5 pt-1.5 border-t border-white/10 text-[11px] font-mono text-slate-300"
+        >
+          {{ execHoverTip.subNote }}
+        </p>
       </div>
     </div>
   </Teleport>

@@ -862,7 +862,7 @@ export const AGILE_TASK_TYPE_OPTIONS = Object.freeze([
 export function evaluateHomologatedStatus(rawStatus) {
   const norm = normalizeClickUpVocabularyKey(rawStatus)
 
-  // 70% — PR Aprobado (evaluar antes que 'aprobado' para jamás confundirlos; NUNCA 100%)
+  // 70% — PR Aprobado (código mergeado pendiente de pasar formalmente a QA; NUNCA es QA ni 100%)
   if (
     norm === 'pr aprobado' ||
     norm === 'pr aprobada' ||
@@ -876,8 +876,10 @@ export function evaluateHomologatedStatus(rawStatus) {
       canonical: 'pr aprobado',
       displayLabel: 'PR Aprobado',
       progressPct: 70,
-      workGroupKey: 'ready',
-      isFinalStretch: true,
+      workGroupKey: 'working',
+      isFinalStretch: false,
+      isQaOrApproved: false,
+      isPrApproved: true,
       isApproved: false,
       isStopped: false,
       isBlockedOrRejected: false,
@@ -885,7 +887,7 @@ export function evaluateHomologatedStatus(rawStatus) {
     }
   }
 
-  // 90% — Listo para QA (y variantes QA activas homologadas en el tramo 90%)
+  // 90% — Listo para QA / En QA (fase real de QA / certificación previa a Aprobado)
   if (
     norm === 'listo para qa' ||
     norm === 'lista para qa' ||
@@ -901,12 +903,23 @@ export function evaluateHomologatedStatus(rawStatus) {
     norm === 'validacion' ||
     norm === 'certificacion'
   ) {
+    const isActiveQaLabel =
+      norm === 'en qa' ||
+      norm === 'qa' ||
+      norm === 'in qa' ||
+      norm === 'pruebas' ||
+      norm === 'en pruebas' ||
+      norm === 'testing' ||
+      norm === 'validacion' ||
+      norm === 'certificacion'
     return {
       canonical: 'listo para qa',
-      displayLabel: 'Listo para QA',
+      displayLabel: isActiveQaLabel ? 'En QA' : 'Listo para QA',
       progressPct: 90,
       workGroupKey: 'ready',
       isFinalStretch: true,
+      isQaOrApproved: true,
+      isPrApproved: false,
       isApproved: false,
       isStopped: false,
       isBlockedOrRejected: false,
@@ -931,6 +944,8 @@ export function evaluateHomologatedStatus(rawStatus) {
       progressPct: 100,
       workGroupKey: 'ready',
       isFinalStretch: true,
+      isQaOrApproved: true,
+      isPrApproved: false,
       isApproved: true,
       isStopped: false,
       isBlockedOrRejected: false,
@@ -954,6 +969,8 @@ export function evaluateHomologatedStatus(rawStatus) {
       progressPct: 50,
       workGroupKey: 'working',
       isFinalStretch: false,
+      isQaOrApproved: false,
+      isPrApproved: false,
       isApproved: false,
       isStopped: false,
       isBlockedOrRejected: false,
@@ -977,6 +994,8 @@ export function evaluateHomologatedStatus(rawStatus) {
       progressPct: 25,
       workGroupKey: 'working',
       isFinalStretch: false,
+      isQaOrApproved: false,
+      isPrApproved: false,
       isApproved: false,
       isStopped: false,
       isBlockedOrRejected: false,
@@ -992,6 +1011,8 @@ export function evaluateHomologatedStatus(rawStatus) {
       progressPct: 0,
       workGroupKey: 'stopped',
       isFinalStretch: false,
+      isQaOrApproved: false,
+      isPrApproved: false,
       isApproved: false,
       isStopped: true,
       isBlockedOrRejected: true,
@@ -1016,6 +1037,8 @@ export function evaluateHomologatedStatus(rawStatus) {
       progressPct: 0,
       workGroupKey: 'stopped',
       isFinalStretch: false,
+      isQaOrApproved: false,
+      isPrApproved: false,
       isApproved: false,
       isStopped: true,
       isBlockedOrRejected: true,
@@ -1038,6 +1061,8 @@ export function evaluateHomologatedStatus(rawStatus) {
       progressPct: 0,
       workGroupKey: 'stopped',
       isFinalStretch: false,
+      isQaOrApproved: false,
+      isPrApproved: false,
       isApproved: false,
       isStopped: true,
       isBlockedOrRejected: false,
@@ -1052,6 +1077,8 @@ export function evaluateHomologatedStatus(rawStatus) {
     progressPct: 0,
     workGroupKey: 'todo',
     isFinalStretch: false,
+    isQaOrApproved: false,
+    isPrApproved: false,
     isApproved: false,
     isStopped: false,
     isBlockedOrRejected: false,
@@ -1614,12 +1641,14 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
     }
   })
 
+  const prApprovedBucketTasks = normalizedTasks.filter((t) => t.statusInfo.isPrApproved)
+
   const statusGroups = [
     {
       key: 'ready',
-      label: 'Terminado / Por probar',
-      shortLabel: 'Terminado/QA',
-      detailHint: 'Aprobado · Listo QA · PR Aprob.',
+      label: 'QA / Aprobado',
+      shortLabel: 'QA / Aprob.',
+      detailHint: 'Aprobado · Listo para QA · En QA',
       colorHex: '#A3E635',
       count: readyBucketTasks.length,
       pct: pctOfTotal(readyBucketTasks.length),
@@ -1627,9 +1656,9 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
     },
     {
       key: 'working',
-      label: 'Trabajando ahora',
-      shortLabel: 'En curso/Rev.',
-      detailHint: 'En Progreso · En Revisión',
+      label: 'En Desarrollo / PR',
+      shortLabel: 'Des. / Rev. / PR',
+      detailHint: 'En Progreso · En Revisión · PR Aprob.',
       colorHex: '#00E5FF',
       count: workingBucketTasks.length,
       pct: pctOfTotal(workingBucketTasks.length),
@@ -1661,11 +1690,15 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
     readyCount: readyBucketTasks.length,
     readyPct: pctOfTotal(readyBucketTasks.length),
     approvedOnlyCount: approvedTasks.length,
+    qaOnlyCount: readyBucketTasks.length - approvedTasks.length,
+    prApprovedCount: prApprovedBucketTasks.length,
     qaAndPrReadyCount: readyBucketTasks.length - approvedTasks.length,
     totalCount: totalTasks,
     statuses: statusItems,
     groups: statusGroups,
     readyTasks: readyBucketTasks,
+    qaOnlyTasks: readyBucketTasks.filter((t) => !t.statusInfo.isApproved),
+    prApprovedTasks: prApprovedBucketTasks,
     qaAndPrTasks: readyBucketTasks.filter((t) => !t.statusInfo.isApproved),
     allTasks: normalizedTasks,
   }

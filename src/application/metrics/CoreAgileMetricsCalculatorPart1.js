@@ -122,7 +122,7 @@ export const OFFICIAL_CLICKUP_STATUS_DESCRIPTORS = Object.freeze([
     key: 'pr aprobado',
     label: 'PR Aprobado',
     progressWeight: OFFICIAL_STATUS_PROGRESS_SCALE['pr aprobado'],
-    isReadyToDeliver: true,
+    isReadyToDeliver: false,
     isPostDevWaitStage: true,
     isStoppedImpediment: false,
   }),
@@ -877,6 +877,8 @@ export function calculateKpi02ReadyToDeliverAndWorkState(rows = []) {
   const approvedCount = bucketsByKey.get('aprobado').length
   const readyForQaCount = bucketsByKey.get('listo para qa').length
   const prApprovedCount = bucketsByKey.get('pr aprobado').length
+  const qaTasks = bucketsByKey.get('listo para qa') || []
+  const prApprovedTasks = bucketsByKey.get('pr aprobado') || []
 
   return {
     kpiId: 'kpi-02-ready-and-work-state',
@@ -887,12 +889,15 @@ export function calculateKpi02ReadyToDeliverAndWorkState(rows = []) {
     readyToDeliverPercent,
     approvedCount,
     readyForQaCount,
+    qaCount: readyForQaCount,
     prApprovedCount,
-    qaAndPrCount: readyForQaCount + prApprovedCount,
+    qaAndPrCount: readyForQaCount,
     inConstructionOrQueueCount: inConstructionOrQueueTasks.length,
     statusBreakdown,
     byStatus,
     readyToDeliverTasks,
+    qaTasks,
+    prApprovedTasks,
     inConstructionOrQueueTasks,
     tasks: allDeliverableSummaries,
   }
@@ -1218,20 +1223,7 @@ function consolidateWebSquadHours(allRows, childrenByParentId) {
     tasksWithLoggedHoursCount += 1
 
     const rowStatus = resolveCanonicalNineStatus(row['Status'] ?? row.status)
-    let rowReadyShareMinutes = 0
-
-    if (rowStatus.isReadyToDeliver) {
-      rowReadyShareMinutes = effectiveMinutes
-    } else if (hasChildrenInCsv && (childrenDirectSumByParentId.get(taskId) || 0) === 0) {
-      // Si el padre contenedor concentra las horas (ej. 31h 34m) y sus subtareas tienen 0h,
-      // acredita proporcionalmente las entregas listas alcanzadas por sus subtareas.
-      const readyChildrenCount = childRows.filter(
-        (child) => resolveCanonicalNineStatus(child['Status'] ?? child.status).isReadyToDeliver
-      ).length
-      if (readyChildrenCount > 0) {
-        rowReadyShareMinutes = (effectiveMinutes * readyChildrenCount) / childRows.length
-      }
-    }
+    const rowReadyShareMinutes = rowStatus.isReadyToDeliver ? effectiveMinutes : 0
 
     readyMinutes += rowReadyShareMinutes
 

@@ -38,6 +38,8 @@ import {
   compareSprintsSplitParity,
   loadSprintParitySnapshotReadOnly,
 } from '@/utils/sprintParityComparator.js'
+import CsvSchemaBadge from './CsvSchemaBadge.vue'
+import { formatCleanSprintTitle } from '@/application/utils/sprintTitleFormatter.js'
 
 const props = defineProps({
   open: {
@@ -472,12 +474,12 @@ function downloadSplitMarkdownFile() {
                       PARTE 1 · LADO IZQUIERDO
                     </span>
                     <div class="flex items-center gap-2 flex-wrap">
-                      <span class="inline-flex items-center gap-1.5 rounded-full border border-slate-400/70 bg-white/10 px-3 py-0.5 text-sm font-mono font-normal text-slate-200 uppercase">
-                        <FileSpreadsheet class="h-4 w-4 shrink-0 text-slate-300" />
-                        <span>{{ splitComparison.left.shortFormat }}</span>
-                      </span>
+                      <CsvSchemaBadge
+                        :export-type="splitComparison.left.shortFormat"
+                        :column-count="splitComparison.left.rawColumnCount"
+                      />
                       <span class="rounded-lg bg-slate-800 px-3 py-0.5 text-sm font-mono font-normal text-slate-300">
-                        {{ splitComparison.left.rawColumnCount }} cols · {{ splitComparison.left.rowCount }} filas
+                        {{ splitComparison.left.rowCount }} filas
                       </span>
                     </div>
                   </div>
@@ -488,11 +490,11 @@ function downloadSplitMarkdownFile() {
                     class="w-full h-10 rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm font-medium text-slate-200 focus:border-[#22D3EE] focus:outline-none"
                   >
                     <option v-for="sp in selectableSprints" :key="`sel-l-${sp.id}`" :value="sp.id">
-                      {{ sp.name }}
+                      {{ formatCleanSprintTitle(sp.name) }}
                     </option>
                   </select>
                   <h3 v-else class="text-base sm:text-lg font-medium text-slate-200 break-words leading-snug">
-                    {{ splitComparison.left.name }}
+                    {{ formatCleanSprintTitle(splitComparison.left.name) }}
                   </h3>
                 </div>
 
@@ -503,12 +505,12 @@ function downloadSplitMarkdownFile() {
                       PARTE 2 · LADO DERECHO
                     </span>
                     <div class="flex items-center gap-2 flex-wrap">
-                      <span class="inline-flex items-center gap-1.5 rounded-full border border-slate-400/70 bg-white/10 px-3 py-0.5 text-sm font-mono font-normal text-slate-200 uppercase">
-                        <FileSpreadsheet class="h-4 w-4 shrink-0 text-slate-300" />
-                        <span>{{ splitComparison.right.shortFormat }}</span>
-                      </span>
+                      <CsvSchemaBadge
+                        :export-type="splitComparison.right.shortFormat"
+                        :column-count="splitComparison.right.rawColumnCount"
+                      />
                       <span class="rounded-lg bg-slate-800 px-3 py-0.5 text-sm font-mono font-normal text-slate-300">
-                        {{ splitComparison.right.rawColumnCount }} cols · {{ splitComparison.right.rowCount }} filas
+                        {{ splitComparison.right.rowCount }} filas
                       </span>
                       <span
                         v-if="splitComparison.right.rowCount !== splitComparison.left.rowCount"
@@ -525,11 +527,11 @@ function downloadSplitMarkdownFile() {
                     class="w-full h-10 rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm font-medium text-slate-200 focus:border-[#BBF900] focus:outline-none"
                   >
                     <option v-for="sp in selectableSprints" :key="`sel-r-${sp.id}`" :value="sp.id">
-                      {{ sp.name }}
+                      {{ formatCleanSprintTitle(sp.name) }}
                     </option>
                   </select>
                   <h3 v-else class="text-base sm:text-lg font-medium text-slate-200 break-words leading-snug">
-                    {{ splitComparison.right.name }}
+                    {{ formatCleanSprintTitle(splitComparison.right.name) }}
                   </h3>
                 </div>
               </div>

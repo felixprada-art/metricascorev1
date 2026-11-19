@@ -59,12 +59,16 @@ import {
   analyzeCsvPreIngestion,
   buildIngestionAuditFromRows,
   formatSprintCsvBadgeText,
+  detectNestedMultiListLevel,
+  detectCsvOriginSquad,
 } from './csvIngestionValidator.js'
 
 export {
   analyzeCsvPreIngestion,
   buildIngestionAuditFromRows,
   formatSprintCsvBadgeText,
+  detectNestedMultiListLevel,
+  detectCsvOriginSquad,
 }
 
 /**
@@ -1181,35 +1185,14 @@ export function consolidateHierarchyAndAppWebHours(enrichedRows = [], options = 
     row.inferredModule = inferredMod
     row.moduleName = pid && parentNameClean ? parentNameClean : inferredMod
 
-    // Consolidación de horas sin pérdida ni doble conteo (exclusivo App Web)
+    // Consolidación de horas propias sin resta padre-hijo ni Rolled Up (exclusivo App Web)
     if (isWebHoursEnabled) {
       const directMin = directMinutesByRow.get(row) || 0
       const rolledMin = rolledMinutesByRow.get(row) || 0
 
-      let effectiveMin = directMin
-      if (childRows.length > 0) {
-        const childrenDirectSum = childRows.reduce(
-          (acc, child) => acc + (directMinutesByRow.get(child) || 0),
-          0
-        )
-
-        if (childrenDirectSum === 0) {
-          // Padre tiene ej. 31h 34m y sus subtareas tienen 0h -> conservar 100% de las horas del padre
-          effectiveMin = directMin > 0 ? directMin : rolledMin
-        } else if (rolledMin > 0 && Math.abs(directMin - rolledMin) < 0.01) {
-          // ClickUp volcó el total Rolled Up también en Time Logged del padre -> descontar hijas
-          effectiveMin = Math.max(0, directMin - childrenDirectSum)
-        } else {
-          // Padre tiene horas propias independientes de las horas directas de sus hijas
-          effectiveMin = directMin
-        }
-      } else if (directMin === 0 && rolledMin > 0) {
-        effectiveMin = rolledMin
-      }
-
       row.timeLoggedMinutes = directMin
       row.timeLoggedRolledUpMinutes = rolledMin
-      row.effectiveTimeLoggedMinutes = Math.round(effectiveMin * 100) / 100
+      row.effectiveTimeLoggedMinutes = Math.round(directMin * 100) / 100
     } else {
       row.timeLoggedMinutes = 0
       row.timeLoggedRolledUpMinutes = 0
@@ -1920,6 +1903,8 @@ export const CsvIngestionAdapter = Object.freeze({
   parseAndPruneCsv,
   analyzeCsvPreIngestion,
   buildIngestionAuditFromRows,
+  detectNestedMultiListLevel,
+  detectCsvOriginSquad,
   reprocessStoredSprintRows,
   reconcileAndMergeWeeklyCsvRows,
   sanitizeAndPruneClickUpRow,

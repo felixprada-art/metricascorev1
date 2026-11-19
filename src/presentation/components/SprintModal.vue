@@ -34,7 +34,8 @@ import {
   Loader2,
   Database,
   ShieldCheck,
-  Check
+  Check,
+  Folder
 } from 'lucide-vue-next'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 import { useUsersStore } from '../stores/usersStore.js'
@@ -53,6 +54,8 @@ import {
   compressForLocalCache,
   decompressFromFirestore
 } from '../../infrastructure/compression/PayloadCompressionService.js'
+import CsvSchemaBadge from './CsvSchemaBadge.vue'
+import { formatCleanSprintTitle } from '../../application/utils/sprintTitleFormatter.js'
 
 const props = defineProps({
   open: {
@@ -318,22 +321,79 @@ function extractExactSprintsColumnString(rawCsvText, fallbackDetected = '') {
 /**
  * Parsea el string exacto de la columna 'Sprints' extrayendo nombre y fechas ISO.
  */
-function parseClickUpSprintMetadata(rawSprintColText) {
+/**
+ * Parsea el string de la columna 'Sprints' de ClickUp extrayendo el nombre base y rango de fechas.
+ * Si la celda viene vacía, intenta resolver las fechas numéricas desde el nombre del archivo (ej. ClickUp export "9 21 10 23").
+ */
+function parseClickUpSprintMetadata(rawSprintColText, rawFileName = '') {
   const cleanRaw = String(rawSprintColText || '').trim()
-  if (!cleanRaw) return null
+  const cleanFileName = String(rawFileName || '').trim()
+  if (!cleanRaw && !cleanFileName) return null
 
-  const match = cleanRaw.match(CLICKUP_SPRINT_COLUMN_REGEX)
+  const match = cleanRaw ? cleanRaw.match(CLICKUP_SPRINT_COLUMN_REGEX) : null
   if (!match) {
-    const fallbackClean = cleanRaw.replace(/^\[|\]$/g, '').trim()
+    let fallbackClean = cleanRaw.replace(/^\[|\]$/g, '').trim()
+    if (!fallbackClean && cleanFileName) {
+      fallbackClean = cleanFileName.replace(/\.csv$/i, '')
+    }
+
+    let fileStartIso = ''
+    let fileEndIso = ''
+    let startDateRaw = ''
+    let endDateRaw = ''
+    let formattedName = fallbackClean
+
+    if (cleanFileName) {
+      const textWithoutSprint = cleanFileName.replace(/\bsprint[\s_-]*#?\d+\b/gi, '')
+      const spaceFourMatch = textWithoutSprint.match(
+        /\b(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\b/
+      )
+      if (spaceFourMatch) {
+        const p1 = Number.parseInt(spaceFourMatch[1], 10)
+        const p2 = Number.parseInt(spaceFourMatch[2], 10)
+        const p3 = Number.parseInt(spaceFourMatch[3], 10)
+        const p4 = Number.parseInt(spaceFourMatch[4], 10)
+        let isAmerican = true
+        if (p1 > 12 || p3 > 12) {
+          isAmerican = false
+        } else if (p2 > 12 || p4 > 12) {
+          isAmerican = true
+        }
+        const day1 = isAmerican ? p2 : p1
+        const mon1 = isAmerican ? p1 : p2
+        const day2 = isAmerican ? p4 : p3
+        const mon2 = isAmerican ? p3 : p4
+        const curYear = new Date().getFullYear()
+        if (
+          mon1 >= 1 &&
+          mon1 <= 12 &&
+          mon2 >= 1 &&
+          mon2 <= 12 &&
+          day1 >= 1 &&
+          day1 <= 31 &&
+          day2 >= 1 &&
+          day2 <= 31
+        ) {
+          const d1Str = String(day1).padStart(2, '0')
+          const d2Str = String(day2).padStart(2, '0')
+          fileStartIso = `${curYear}-${String(mon1).padStart(2, '0')}-${d1Str}`
+          fileEndIso = `${curYear}-${String(mon2).padStart(2, '0')}-${d2Str}`
+          startDateRaw = `${d1Str}/${String(mon1).padStart(2, '0')}`
+          endDateRaw = `${d2Str}/${String(mon2).padStart(2, '0')}`
+          formattedName = `${fallbackClean} (${startDateRaw} al ${endDateRaw})`
+        }
+      }
+    }
+
     return fallbackClean
       ? {
-          rawText: cleanRaw,
+          rawText: cleanRaw || cleanFileName,
           baseName: fallbackClean,
-          startDateRaw: '',
-          endDateRaw: '',
-          formattedName: fallbackClean,
-          startIso: '',
-          endIso: ''
+          startDateRaw,
+          endDateRaw,
+          formattedName,
+          startIso: fileStartIso,
+          endIso: fileEndIso
         }
       : null
   }
@@ -372,24 +432,17 @@ function ensureUniqueSprintCandidate(
   isNew = true,
   exportModeSuffix = ''
 ) {
-  const cleanBase = String(baseCandidate || '').trim()
+  const cleanBase = formatCleanSprintTitle(baseCandidate, false)
   if (!cleanBase) return ''
 
   const existingLowerSet = new Set(
     (Array.isArray(existingSprints) ? existingSprints : [])
       .filter((s) => s && (isNew || s.id !== currentSprintId) && s.name)
-      .map((s) => String(s.name).trim().toLowerCase())
+      .map((s) => formatCleanSprintTitle(s.name, false).toLowerCase())
   )
 
   if (!existingLowerSet.has(cleanBase.toLowerCase())) {
     return cleanBase
-  }
-
-  if (exportModeSuffix) {
-    const withMode = `${cleanBase} — ${exportModeSuffix}`
-    if (!existingLowerSet.has(withMode.toLowerCase())) {
-      return withMode
-    }
   }
 
   let suffix = 2
@@ -1020,7 +1073,7 @@ async function stageCsvFileForPreIngestion(file) {
       rawCsvText,
       audit.detectedSprintName
     )
-    const parsedMeta = parseClickUpSprintMetadata(exactSprintsColumnString)
+    const parsedMeta = parseClickUpSprintMetadata(exactSprintsColumnString, file.name)
     const exportShortSuffix =
       audit.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
         ? 'TODAS LAS COLUMNAS'
@@ -1088,6 +1141,7 @@ async function stageCsvFileForPreIngestion(file) {
       rawCsvText,
       previousRows,
       audit,
+      nestedLevelAudit: audit?.nestedLevelAudit || null,
       exactSprintsColumnString,
       parsedMeta,
       stagedStartIso: parsedMeta?.startIso || formData.value.startDate,
@@ -1323,7 +1377,7 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
         rawCsvText,
         audit.detectedSprintName
       )
-      const parsedMeta = parseClickUpSprintMetadata(exactSprintsColumnString)
+      const parsedMeta = parseClickUpSprintMetadata(exactSprintsColumnString, file.name)
       const isAllColumns = audit.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
       const exportShortSuffix = isAllColumns
         ? 'TODAS LAS COLUMNAS'
@@ -1362,6 +1416,7 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
         rawCsvText,
         audit,
         parsedMeta,
+        nestedLevelAudit: audit?.nestedLevelAudit || null,
         sprintName: uniqueBatchName,
         detectedRawSprintName: canonicalTitle,
         nameError: '',
@@ -1395,6 +1450,12 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
 
 function removeBatchCsvItem(uid) {
   if (isProcessingBatchCsv.value) return
+  if (nestedTooltipState.value.key === uid) {
+    closeNestedTooltip()
+  }
+  if (nestedRoutesPopoverState.value.key === uid) {
+    closeNestedRoutesPopover()
+  }
   pendingBatchPreIngestion.value = pendingBatchPreIngestion.value.filter(
     (item) => item.uid !== uid
   )
@@ -1406,6 +1467,7 @@ function removeBatchCsvItem(uid) {
 
 function cancelBatchCsv() {
   if (isProcessingBatchCsv.value) return
+  closeAllNestedOverlays()
   pendingBatchPreIngestion.value = []
   confirmBatchCrossSquadOverride.value = false
   batchProgressIndex.value = 0
@@ -1676,6 +1738,7 @@ function applyFallbackSprintName() {
 }
 
 function removeUploadedCsv() {
+  closeAllNestedOverlays()
   const prevAutoFallback = fallbackCsvSprintName.value
   if (props.isNew && draftSprintId.value) {
     schemaStore.clearSchemaContext(draftSprintId.value)
@@ -1694,7 +1757,206 @@ function removeUploadedCsv() {
   csvUploadError.value = ''
 }
 
+// ============================================================================
+// TOOLTIP ⓘ Y POPOVER DE RUTAS PARA ANIDADO MULTI-LISTA (EXCLUSIÓN MUTUA)
+// ============================================================================
+const nestedTooltipRef = ref(null)
+const nestedTooltipState = ref({
+  open: false,
+  key: '',
+  pinned: false,
+  levelsCount: 1,
+  top: 0,
+  left: 0,
+  arrowLeft: 24,
+  placement: 'bottom'
+})
+let nestedTooltipCloseTimer = null
+
+const nestedRoutesPopoverRef = ref(null)
+const nestedRoutesPopoverState = ref({
+  open: false,
+  key: '',
+  nestedCount: 0,
+  routes: [],
+  top: 0,
+  left: 0,
+  arrowLeft: 24,
+  placement: 'bottom'
+})
+
+function clearNestedTooltipCloseTimer() {
+  if (nestedTooltipCloseTimer) {
+    clearTimeout(nestedTooltipCloseTimer)
+    nestedTooltipCloseTimer = null
+  }
+}
+
+function closeNestedTooltip() {
+  clearNestedTooltipCloseTimer()
+  if (!nestedTooltipState.value.open) return
+  nestedTooltipState.value = {
+    ...nestedTooltipState.value,
+    open: false,
+    key: '',
+    pinned: false
+  }
+}
+
+function closeNestedRoutesPopover() {
+  if (!nestedRoutesPopoverState.value.open) return
+  nestedRoutesPopoverState.value = {
+    ...nestedRoutesPopoverState.value,
+    open: false,
+    key: '',
+    nestedCount: 0,
+    routes: []
+  }
+}
+
+function closeAllNestedOverlays() {
+  closeNestedTooltip()
+  closeNestedRoutesPopover()
+}
+
+function scheduleCloseNestedTooltip(targetKey = '') {
+  clearNestedTooltipCloseTimer()
+  nestedTooltipCloseTimer = setTimeout(() => {
+    if (
+      nestedTooltipState.value.open &&
+      !nestedTooltipState.value.pinned &&
+      (!targetKey || nestedTooltipState.value.key === targetKey)
+    ) {
+      closeNestedTooltip()
+    }
+  }, 120)
+}
+
+function resolveNestedLevelsCount(nestedAudit) {
+  const breakdown = Array.isArray(nestedAudit?.sourceBreakdown)
+    ? nestedAudit.sourceBreakdown
+    : []
+  return Math.max(1, breakdown.length)
+}
+
+function computeFloatingOverlayCoords(triggerEl, desktopWidth, mobileWidth, minSpaceBelow = 185) {
+  if (!triggerEl || typeof window === 'undefined') {
+    return { top: 0, left: 0, arrowLeft: 24, placement: 'bottom' }
+  }
+  const rect = triggerEl.getBoundingClientRect()
+  const viewportWidth = window.innerWidth
+  const viewportHeight = window.innerHeight
+  const popoverWidth = Math.min(viewportWidth >= 640 ? desktopWidth : mobileWidth, viewportWidth - 24)
+  const triggerCenterX = rect.left + rect.width / 2
+  const left = Math.max(
+    12,
+    Math.min(triggerCenterX - popoverWidth / 2, viewportWidth - popoverWidth - 12)
+  )
+  const arrowLeft = Math.max(14, Math.min(triggerCenterX - left, popoverWidth - 14))
+
+  const spaceBelow = viewportHeight - rect.bottom
+  const shouldPlaceBottom = spaceBelow >= minSpaceBelow || spaceBelow >= rect.top
+
+  return {
+    top: shouldPlaceBottom ? rect.bottom + 10 : rect.top - 10,
+    left,
+    arrowLeft,
+    placement: shouldPlaceBottom ? 'bottom' : 'top'
+  }
+}
+
+function openNestedTooltip(key, nestedAudit, event, pin = false) {
+  clearNestedTooltipCloseTimer()
+  closeNestedRoutesPopover()
+  const triggerEl = event?.currentTarget
+  if (!triggerEl) return
+  const coords = computeFloatingOverlayCoords(triggerEl, 320, 288, 175)
+  const alreadyPinned =
+    nestedTooltipState.value.open &&
+    nestedTooltipState.value.key === key &&
+    nestedTooltipState.value.pinned
+
+  nestedTooltipState.value = {
+    open: true,
+    key,
+    pinned: pin || alreadyPinned,
+    levelsCount: resolveNestedLevelsCount(nestedAudit),
+    ...coords
+  }
+}
+
+function toggleNestedTooltip(key, nestedAudit, event) {
+  clearNestedTooltipCloseTimer()
+  if (
+    nestedTooltipState.value.open &&
+    nestedTooltipState.value.key === key &&
+    nestedTooltipState.value.pinned
+  ) {
+    closeNestedTooltip()
+    return
+  }
+  openNestedTooltip(key, nestedAudit, event, true)
+}
+
+function toggleNestedRoutesPopover(key, nestedAudit, event) {
+  if (nestedRoutesPopoverState.value.open && nestedRoutesPopoverState.value.key === key) {
+    closeNestedRoutesPopover()
+    return
+  }
+  closeNestedTooltip()
+  const triggerEl = event?.currentTarget
+  if (!triggerEl) return
+  const coords = computeFloatingOverlayCoords(triggerEl, 384, 320, 220)
+  const routes = Array.isArray(nestedAudit?.sourceBreakdown) ? nestedAudit.sourceBreakdown : []
+  nestedRoutesPopoverState.value = {
+    open: true,
+    key,
+    nestedCount: Number(nestedAudit?.nestedRowsCount || 0),
+    routes,
+    ...coords
+  }
+}
+
+function handleNestedTooltipBlur(key) {
+  setTimeout(() => {
+    const active = typeof document !== 'undefined' ? document.activeElement : null
+    if (nestedTooltipRef.value && active && nestedTooltipRef.value.contains(active)) {
+      return
+    }
+    if (nestedTooltipState.value.open && nestedTooltipState.value.key === key) {
+      closeNestedTooltip()
+    }
+  }, 60)
+}
+
+function handleDocumentPointerDown(event) {
+  const target = event?.target
+  if (!target) return
+
+  if (nestedTooltipState.value.open) {
+    const insideTooltip = nestedTooltipRef.value && nestedTooltipRef.value.contains(target)
+    const onInfoTrigger =
+      typeof target.closest === 'function' && target.closest('[data-nested-info-trigger="true"]')
+    if (!insideTooltip && !onInfoTrigger) {
+      closeNestedTooltip()
+    }
+  }
+
+  if (nestedRoutesPopoverState.value.open) {
+    const insidePopover = nestedRoutesPopoverRef.value && nestedRoutesPopoverRef.value.contains(target)
+    const onRoutesTrigger =
+      typeof target.closest === 'function' && target.closest('[data-nested-routes-trigger="true"]')
+    if (!insidePopover && !onRoutesTrigger) {
+      closeNestedRoutesPopover()
+    }
+  }
+}
+
 function handleKeyDown(e) {
+  if (e.key === 'Escape' && (nestedTooltipState.value.open || nestedRoutesPopoverState.value.open)) {
+    closeAllNestedOverlays()
+    return
+  }
   if (e.key === 'Escape' && props.open && !isProcessingCsv.value && !isProcessingBatchCsv.value) {
     if (pendingBatchPreIngestion.value.length > 0) {
       cancelBatchCsv()
@@ -1710,14 +1972,20 @@ function handleKeyDown(e) {
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeyDown)
+  document.addEventListener('pointerdown', handleDocumentPointerDown)
+  window.addEventListener('resize', closeAllNestedOverlays)
 })
 
 onUnmounted(() => {
+  clearNestedTooltipCloseTimer()
   window.removeEventListener('keydown', handleKeyDown)
+  document.removeEventListener('pointerdown', handleDocumentPointerDown)
+  window.removeEventListener('resize', closeAllNestedOverlays)
 })
 
 function closeModal() {
   if (isProcessingCsv.value || isProcessingBatchCsv.value) return
+  closeAllNestedOverlays()
   discardUnsavedDraftDataset()
   emit('update:open', false)
 }
@@ -2297,10 +2565,48 @@ function handleDelete() {
                 {{ projectName }}
               </span>
 
+              <CsvSchemaBadge
+                :export-type="preIngestionWidescreenModel.isAllColumns ? 'all_columns' : 'visible_columns'"
+                :column-count="preIngestionWidescreenModel.rawColumnCount"
+              />
+
+              <!-- Badge Informativo No Bloqueante: Anidado de otro nivel (2 zonas interactivas) -->
               <span
-                class="rounded-lg border-2 border-white bg-white/10 text-sm px-3 py-1 font-bold text-white tracking-wide shadow-[0_0_10px_rgba(255,255,255,0.12)]"
+                v-if="pendingPreIngestionReview.nestedLevelAudit?.hasNestedRows"
+                class="inline-flex items-center rounded-md border border-amber-500/40 bg-amber-500/10 text-xs font-semibold text-amber-200 select-none shrink-0"
               >
-                {{ preIngestionWidescreenModel.formatBadgeLabel }}
+                <button
+                  type="button"
+                  data-nested-routes-trigger="true"
+                  :aria-expanded="nestedRoutesPopoverState.open && nestedRoutesPopoverState.key === 'single-review'"
+                  class="inline-flex items-center gap-1 pl-2.5 pr-2 py-1 hover:bg-amber-500/15 rounded-l-md transition-colors cursor-pointer focus:outline-none whitespace-nowrap"
+                  @click.stop="toggleNestedRoutesPopover('single-review', pendingPreIngestionReview.nestedLevelAudit, $event)"
+                >
+                  <span>
+                    ⚠ Anidado: {{ pendingPreIngestionReview.nestedLevelAudit.nestedRowsCount }}/{{ pendingPreIngestionReview.nestedLevelAudit.totalRows }} · {{ resolveNestedLevelsCount(pendingPreIngestionReview.nestedLevelAudit) }} {{ resolveNestedLevelsCount(pendingPreIngestionReview.nestedLevelAudit) === 1 ? 'ruta' : 'rutas' }}
+                  </span>
+                  <span
+                    class="text-[10px] leading-none transition-transform duration-150"
+                    :class="nestedRoutesPopoverState.open && nestedRoutesPopoverState.key === 'single-review' ? 'rotate-180' : ''"
+                  >▾</span>
+                </button>
+                <span class="w-px h-3.5 bg-amber-400/30 shrink-0" aria-hidden="true" />
+                <span class="px-1.5 py-0.5 inline-flex items-center">
+                  <button
+                    type="button"
+                    data-nested-info-trigger="true"
+                    :aria-expanded="nestedTooltipState.open && nestedTooltipState.key === 'single-review'"
+                    aria-label="¿Qué significa este aviso?"
+                    class="w-[18px] h-[18px] rounded-full border border-amber-400/60 bg-amber-500/15 text-amber-200 hover:bg-amber-400/25 hover:border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-400/50 flex items-center justify-center text-[11px] font-bold leading-none cursor-pointer transition-colors shrink-0"
+                    @mouseenter="openNestedTooltip('single-review', pendingPreIngestionReview.nestedLevelAudit, $event, false)"
+                    @mouseleave="scheduleCloseNestedTooltip('single-review')"
+                    @focus="openNestedTooltip('single-review', pendingPreIngestionReview.nestedLevelAudit, $event, false)"
+                    @blur="handleNestedTooltipBlur('single-review')"
+                    @click.stop="toggleNestedTooltip('single-review', pendingPreIngestionReview.nestedLevelAudit, $event)"
+                  >
+                    i
+                  </button>
+                </span>
               </span>
 
               <span
@@ -2633,7 +2939,7 @@ function handleDelete() {
       @mousedown.self="cancelBatchCsv"
     >
       <div
-        class="relative w-[96vw] max-w-5xl max-h-[92vh] p-5 sm:p-7 flex flex-col gap-4 rounded-2xl border border-slate-800 bg-[#090d16] shadow-[0_0_80px_rgba(0,0,0,0.95)] text-white"
+        class="relative w-[96vw] max-w-6xl max-h-[92vh] p-5 sm:p-7 flex flex-col gap-4 rounded-2xl border border-slate-800 bg-[#090d16] shadow-[0_0_80px_rgba(0,0,0,0.95)] text-white"
         role="dialog"
         aria-modal="true"
       >
@@ -2720,7 +3026,10 @@ function handleDelete() {
         </div>
 
         <!-- 3. Lista Compacta de Tarjetas / Filas Resumen por Archivo CSV -->
-        <div class="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
+        <div
+          class="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1"
+          @scroll="closeAllNestedOverlays"
+        >
           <div
             v-for="(item, idx) in pendingBatchPreIngestion"
             :key="item.uid"
@@ -2731,55 +3040,95 @@ function handleDelete() {
                 : 'border-slate-800 hover:border-slate-700'
             "
           >
-            <!-- Fila Superior: Índice, Archivo, Formato, Contadores Rápidos y Quitar -->
-            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-              <div class="flex items-center gap-2 flex-wrap min-w-0">
-                <span class="inline-flex h-6 min-w-[24px] items-center justify-center rounded-md bg-[#22D3EE]/15 border border-[#22D3EE]/40 px-1.5 font-mono text-xs font-bold text-[#22D3EE]">
+            <!-- Fila Superior Única: Índice, Archivo, Badge CSV, Píldora Anidado, Contadores Rápidos y Quitar -->
+            <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-2">
+              <div class="flex items-center gap-2 flex-wrap xl:flex-nowrap min-w-0">
+                <span class="inline-flex h-6 min-w-[24px] items-center justify-center rounded-md bg-[#22D3EE]/15 border border-[#22D3EE]/40 px-1.5 font-mono text-xs font-bold text-[#22D3EE] shrink-0">
                   #{{ idx + 1 }}
                 </span>
 
                 <span
-                  class="text-xs font-mono text-slate-300 truncate max-w-[260px]"
+                  class="text-xs font-mono text-slate-300 truncate max-w-[160px] 2xl:max-w-[200px]"
                   :title="item.fileName"
                 >
                   {{ item.fileName }}
                 </span>
 
                 <!-- Badge de Formato CSV -->
+                <CsvSchemaBadge
+                  :audit="item.audit"
+                  :export-type="item.audit?.exportType || item.formatBadgeLabel"
+                  :column-count="item.rawColumnCount"
+                  size="sm"
+                />
+
+                <!-- Píldora Compacta No Bloqueante: Anidado con 2 Zonas Interactivas -->
                 <span
-                  class="inline-flex items-center gap-1 rounded-md border border-white/80 bg-white/10 px-2.5 py-0.5 font-mono text-[10px] font-bold text-white uppercase tracking-wide"
+                  v-if="item.nestedLevelAudit?.hasNestedRows"
+                  class="inline-flex items-center rounded-md border border-amber-500/40 bg-amber-500/10 text-xs font-semibold text-amber-200 select-none shrink-0"
                 >
-                  {{ item.formatBadgeLabel }} • {{ item.rawColumnCount }} cols
+                  <button
+                    type="button"
+                    data-nested-routes-trigger="true"
+                    :aria-expanded="nestedRoutesPopoverState.open && nestedRoutesPopoverState.key === item.uid"
+                    class="inline-flex items-center gap-1 pl-2.5 pr-2 py-0.5 hover:bg-amber-500/15 rounded-l-md transition-colors cursor-pointer focus:outline-none whitespace-nowrap"
+                    @click.stop="toggleNestedRoutesPopover(item.uid, item.nestedLevelAudit, $event)"
+                  >
+                    <span>
+                      ⚠ Anidado: {{ item.nestedLevelAudit.nestedRowsCount }}/{{ item.nestedLevelAudit.totalRows }} · {{ resolveNestedLevelsCount(item.nestedLevelAudit) }} {{ resolveNestedLevelsCount(item.nestedLevelAudit) === 1 ? 'ruta' : 'rutas' }}
+                    </span>
+                    <span
+                      class="text-[10px] leading-none transition-transform duration-150"
+                      :class="nestedRoutesPopoverState.open && nestedRoutesPopoverState.key === item.uid ? 'rotate-180' : ''"
+                    >▾</span>
+                  </button>
+                  <span class="w-px h-3.5 bg-amber-400/30 shrink-0" aria-hidden="true" />
+                  <span class="px-1.5 py-0.5 inline-flex items-center">
+                    <button
+                      type="button"
+                      data-nested-info-trigger="true"
+                      :aria-expanded="nestedTooltipState.open && nestedTooltipState.key === item.uid"
+                      aria-label="¿Qué significa este aviso?"
+                      class="w-[18px] h-[18px] rounded-full border border-amber-400/60 bg-amber-500/15 text-amber-200 hover:bg-amber-400/25 hover:border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-400/50 flex items-center justify-center text-[11px] font-bold leading-none cursor-pointer transition-colors shrink-0"
+                      @mouseenter="openNestedTooltip(item.uid, item.nestedLevelAudit, $event, false)"
+                      @mouseleave="scheduleCloseNestedTooltip(item.uid)"
+                      @focus="openNestedTooltip(item.uid, item.nestedLevelAudit, $event, false)"
+                      @blur="handleNestedTooltipBlur(item.uid)"
+                      @click.stop="toggleNestedTooltip(item.uid, item.nestedLevelAudit, $event)"
+                    >
+                      i
+                    </button>
+                  </span>
                 </span>
 
                 <!-- Indicador si pertenece a otro Squad -->
                 <span
                   v-if="item.hasSquadMismatch"
-                  class="inline-flex items-center gap-1 rounded-md border border-rose-500/60 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-300"
+                  class="inline-flex items-center gap-1 rounded-md border border-rose-500/60 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-300 shrink-0"
                 >
                   Squad detectado: {{ item.detectedSquadName }}
                 </span>
               </div>
 
               <!-- Contadores Rápidos + Botón Quitar -->
-              <div class="flex items-center gap-2 flex-wrap justify-end shrink-0">
-                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 font-mono text-[11px] text-slate-200">
+              <div class="flex items-center gap-1.5 flex-wrap sm:flex-nowrap justify-end shrink-0">
+                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-200 whitespace-nowrap">
                   Filas: <strong class="text-white">{{ item.validRows }}/{{ item.rawRows }}</strong>
                 </span>
-                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 font-mono text-[11px] text-slate-200">
+                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-200 whitespace-nowrap">
                   HUs/Tareas: <strong class="text-[#22D3EE]">{{ item.husAndTasksCount }}</strong>
                 </span>
-                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 font-mono text-[11px] text-slate-200">
+                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-200 whitespace-nowrap">
                   Bugs: <strong class="text-[#FF2E54]">{{ item.bugsCount }}</strong>
                 </span>
-                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 font-mono text-[11px] text-slate-200">
+                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-200 whitespace-nowrap">
                   Épicas: <strong class="text-[#A3E635]">{{ item.epicsCount }}</strong>
                 </span>
 
                 <button
                   type="button"
                   :disabled="isProcessingBatchCsv"
-                  class="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25 hover:text-white disabled:opacity-40"
+                  class="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25 hover:text-white disabled:opacity-40 shrink-0"
                   title="Quitar este archivo de la cola"
                   @click="removeBatchCsvItem(item.uid)"
                 >
@@ -2856,6 +3205,117 @@ function handleDelete() {
           </div>
         </div>
       </div>
+    </div>
+  </Teleport>
+
+  <!-- ====================================================================== -->
+  <!-- TOOLTIP FLOTANTE INFORMATIVO DE ANIDADO MULTI-LISTA (SOLO ÍCONO ⓘ)     -->
+  <!-- ====================================================================== -->
+  <Teleport to="body">
+    <div
+      v-if="nestedTooltipState.open"
+      ref="nestedTooltipRef"
+      role="tooltip"
+      class="fixed z-[90] w-72 sm:w-80 rounded-lg border border-amber-500/35 bg-[#111827] p-3 text-xs leading-relaxed text-slate-200 shadow-xl shadow-black/60"
+      :style="{
+        top: `${nestedTooltipState.top}px`,
+        left: `${nestedTooltipState.left}px`,
+        transform: nestedTooltipState.placement === 'top' ? 'translateY(-100%)' : 'none'
+      }"
+      @mouseenter="clearNestedTooltipCloseTimer"
+      @mouseleave="scheduleCloseNestedTooltip(nestedTooltipState.key)"
+    >
+      <!-- Flecha / puntero orientado hacia el circulito ⓘ -->
+      <span
+        aria-hidden="true"
+        class="absolute h-2.5 w-2.5 rotate-45 bg-[#111827]"
+        :class="
+          nestedTooltipState.placement === 'bottom'
+            ? '-top-[6px] border-l border-t border-amber-500/35'
+            : '-bottom-[6px] border-r border-b border-amber-500/35'
+        "
+        :style="{ left: `${nestedTooltipState.arrowLeft - 5}px` }"
+      />
+
+      <p class="font-bold text-[#F59E0B] mb-1.5">
+        ¿Qué significa este aviso?
+      </p>
+      <p class="text-slate-100 mb-1.5">
+        Estas tareas fueron vinculadas al Sprint desde otros espacios o listas en ClickUp (detectadas en
+        <strong class="text-white font-semibold">
+          {{ nestedTooltipState.levelsCount }}
+          {{ nestedTooltipState.levelsCount === 1 ? 'nivel externo distinto' : 'niveles externos distintos' }}
+        </strong>).
+      </p>
+      <p class="text-slate-300">
+        Esto refleja una dispersión en la estructura de anidamiento que conviene estandarizar en ClickUp para mantener la higiene de los datos; es únicamente informativo y NO bloquea tu carga.
+      </p>
+    </div>
+  </Teleport>
+
+  <!-- ====================================================================== -->
+  <!-- POPOVER FLOTANTE MINIMALISTA DE RUTAS DE ORIGEN EN CLICKUP             -->
+  <!-- ====================================================================== -->
+  <Teleport to="body">
+    <div
+      v-if="nestedRoutesPopoverState.open"
+      ref="nestedRoutesPopoverRef"
+      role="dialog"
+      aria-label="Origen en ClickUp"
+      class="fixed z-[90] w-80 sm:w-96 rounded-lg border border-amber-500/35 bg-[#111827] p-3 text-xs text-slate-200 shadow-2xl shadow-black/70"
+      :style="{
+        top: `${nestedRoutesPopoverState.top}px`,
+        left: `${nestedRoutesPopoverState.left}px`,
+        transform: nestedRoutesPopoverState.placement === 'top' ? 'translateY(-100%)' : 'none'
+      }"
+    >
+      <!-- Flecha / puntero orientado hacia la píldora -->
+      <span
+        aria-hidden="true"
+        class="absolute h-2.5 w-2.5 rotate-45 bg-[#111827]"
+        :class="
+          nestedRoutesPopoverState.placement === 'bottom'
+            ? '-top-[6px] border-l border-t border-amber-500/35'
+            : '-bottom-[6px] border-r border-b border-amber-500/35'
+        "
+        :style="{ left: `${nestedRoutesPopoverState.arrowLeft - 5}px` }"
+      />
+
+      <!-- Cabecera compacta -->
+      <div class="text-[11px] uppercase tracking-wider text-slate-400 flex items-center justify-between pb-2 mb-2 border-b border-slate-700/60">
+        <span class="font-semibold">Origen en ClickUp</span>
+        <span class="font-mono font-semibold text-amber-200">
+          {{ nestedRoutesPopoverState.nestedCount }} filas
+        </span>
+      </div>
+
+      <!-- Lista minimalista de rutas y conteo -->
+      <ul class="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+        <li
+          v-for="(routeItem, rIdx) in nestedRoutesPopoverState.routes"
+          :key="`nested-route-${rIdx}`"
+          class="flex items-center justify-between gap-2.5 rounded-md bg-[#0B0F19]/80 border border-slate-800/80 px-2.5 py-1.5"
+        >
+          <div class="flex items-center gap-2 min-w-0">
+            <Folder class="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span
+              class="text-xs font-medium text-slate-100 truncate"
+              :title="routeItem.routePath || routeItem.origin"
+            >
+              {{ routeItem.routePath || routeItem.origin }}
+            </span>
+          </div>
+          <div class="shrink-0 flex items-center gap-1.5 font-mono text-xs">
+            <span class="font-semibold text-amber-200">{{ routeItem.count }}</span>
+            <span
+              v-if="typeof routeItem.percent === 'number'"
+              class="text-[10px] text-slate-400"
+            >
+              ({{ routeItem.percent }}%)
+            </span>
+          </div>
+        </li>
+      </ul>
     </div>
   </Teleport>
 </template>

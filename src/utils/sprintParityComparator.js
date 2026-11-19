@@ -733,7 +733,7 @@ export function loadSprintParitySnapshotReadOnly(
       label: '% Listo para Entregar',
       numeric: unifiedReadyToDeliver,
       display: `${unifiedReadyToDeliver}%`,
-      sub: `${kpi02.readyToDeliverCount || 0}/${deliverableTotalCount} en recta final (Aprobado + Listo QA + PR Aprobado)`,
+      sub: `${kpi02.readyToDeliverCount || 0}/${deliverableTotalCount} en QA / Aprobado (Listo para QA + En QA + Aprobado)`,
       unit: '%',
       decimals: 1,
       expectedMetaCols: ['parentId', 'sprints'],

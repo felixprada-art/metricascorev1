@@ -1055,3 +1055,35 @@ export function summarizeRowsByTaskType(rows = []) {
   }
 }
 
+/**
+ * Nota canónica de gobernanza sobre `PR Aprobado` para tooltips y modales en todos los squads.
+ */
+export const PR_APPROVED_GOVERNANCE_NOTE =
+  'PR Aprobado = rama mergeada pendiente de traspaso formal a Listo para QA; no cuenta como carga recibida ni certificación de QA.'
+
+/**
+ * Determina si una tarea o cadena de estado pertenece estrictamente a la fase
+ * de certificación QA o entrega final (`Listo para QA`, `En QA` o `Aprobado`).
+ * Excluye explícitamente `PR Aprobado` (`70%`).
+ *
+ * @param {unknown} statusOrRow
+ * @returns {boolean}
+ */
+export function isQaOrApprovedStatus(statusOrRow) {
+  const desc = resolveClickUpStatusDescriptor(statusOrRow)
+  return Boolean(desc.isQaStage || desc.isDeliveredToProduction)
+}
+
+/**
+ * Determina si una tarea o cadena de estado se encuentra detenida en `PR Aprobado`
+ * pendiente de movimiento manual hacia `Listo para QA`.
+ *
+ * @param {unknown} statusOrRow
+ * @returns {boolean}
+ */
+export function isPrApprovedWaitingQaStatus(statusOrRow) {
+  const desc = resolveClickUpStatusDescriptor(statusOrRow)
+  return Boolean(desc.isWaitingManualQaMove || desc.key === FLOW_STAGE_KEYS.PR_APPROVED_WAITING_QA)
+}
+
+

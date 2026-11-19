@@ -44,10 +44,12 @@ import {
   reactive,
   computed,
   watch,
+  nextTick,
   onMounted,
   onBeforeUnmount,
   defineAsyncComponent
 } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   ChevronDown,
   Check,
@@ -79,6 +81,13 @@ import {
   Scale
 } from 'lucide-vue-next'
 import { isAppWebSquad } from '../../../domain/schema/clickupSchemaConstants.js'
+import { PR_APPROVED_GOVERNANCE_NOTE } from '../../../domain/schema/clickupStatusVocabulary.js'
+import { calculateConstructionDays } from '../../../domain/schema/dateResolutionPolicy.js'
+import { normalizeTaskId } from '../../../domain/schema/taskHierarchy.js'
+import { normalizePersonName } from '../../../domain/entities/User.js'
+import { useSprintsStore } from '../../stores/sprintsStore.js'
+import { useSchemaCatalogStore } from '../../../state/useSchemaCatalogStore.js'
+import { useUsersStore } from '../../stores/usersStore.js'
 import { runAllSprintKpis } from '../../../application/metrics/MetricsEngineOrchestrator.js'
 import { buildEChartOption } from '../../charts/echartsKit.js'
 import {
@@ -86,10 +95,19 @@ import {
   DEFAULT_THEME_KEY
 } from '../../charts/chartThemes.js'
 import {
-  extractAvailableMonthsFromRows,
   filterRowsByTimeWindow,
+  classifyHumanizedTaskType,
   AGILE_TASK_TYPE_OPTIONS
 } from '../../../application/metrics/bentoSprintAnalytics.js'
+import {
+  isAppWebContext,
+  consolidateAppWebSprintHours,
+  consolidateAppWebMonthlyHours,
+  deduplicateRowsByTaskIdForWebCutoff,
+  formatSprintPeriodBadgeLabel,
+  resolveSprintMonthKey
+} from '../../../application/metrics/appWebHoursConsolidator.js'
+import { formatCleanSprintTitle } from '../../../application/utils/sprintTitleFormatter.js'
 import epicMascotFabUrl from '../../../assets/epic-mascot-fab.png'
 
 // Gráficas reactivas con Apache ECharts (carga diferida del canvas + transición universal)
@@ -204,7 +222,9 @@ function handleDocumentClick(e) {
 
 function handleKeyDown(e) {
   if (e.key === 'Escape') {
-    if (auditModal.isOpen) {
+    if (isMonthlyConsolidationModalOpen.value) {
+      isMonthlyConsolidationModalOpen.value = false
+    } else if (auditModal.isOpen) {
       closeAuditModal()
     } else if (isFabSpeedDialOpen.value) {
       isFabSpeedDialOpen.value = false
@@ -475,6 +495,7 @@ function restoreDashboardDefaultState() {
   legendHighlights.workState = null
   legendHighlights.bottleneck = null
   legendHighlights.bugs = null
+  applyDefaultUnitModesForSquad(isWebSquadContext.value)
 }
 
 const isDashboardModified = computed(() => {
@@ -502,16 +523,42 @@ function toggleFabSpeedDial() {
   }
 }
 
-const unitModes = reactive({
-  kpi02Card: 'pct', // 'pct' | 'count'
-  kpi03Card: 'days', // 'days' | 'count' | 'pct'
-  kpi04Card: 'pct', // 'pct' | 'count'
-  workStateChart: 'pct', // 'pct' | 'count'
-  kpi05Pills: 'pct', // 'pct' | 'count' (predeterminado por %)
-  bottleneckChart: 'days', // 'days' | 'count' | 'pct'
-  bugsChart: 'count', // 'count' | 'pct'
-  devColumn: 'pct' // 'pct' | 'days' | 'count' | 'hours'
+const initialWebSquadFlag = isAppWebContext({
+  productId: props.productId,
+  squadId: props.productId,
+  squadName: props.squadLabel
 })
+
+const unitModes = reactive({
+  kpi02Card: initialWebSquadFlag ? 'hours' : 'pct', // 'hours' (App Web) | 'pct' | 'count'
+  kpi03Card: initialWebSquadFlag ? 'hours' : 'days', // 'hours' (App Web) | 'days' | 'count' | 'pct'
+  kpi04Card: 'pct', // 'pct' | 'count'
+  workStateChart: initialWebSquadFlag ? 'hours' : 'pct', // 'hours' (App Web) | 'pct' | 'count'
+  kpi05Pills: initialWebSquadFlag ? 'hours' : 'pct', // 'hours' (App Web) | 'count' | 'pct'
+  bottleneckChart: initialWebSquadFlag ? 'hours' : 'days', // 'hours' (App Web) | 'days' | 'count' | 'pct'
+  bugsChart: initialWebSquadFlag ? 'hours' : 'count', // 'hours' (App Web) | 'count' | 'pct'
+  devColumn: initialWebSquadFlag ? 'hours' : 'pct' // 'hours' (App Web) | 'pct' | 'days' | 'count'
+})
+
+function applyDefaultUnitModesForSquad(isWeb) {
+  if (isWeb) {
+    unitModes.kpi02Card = 'hours'
+    unitModes.kpi03Card = 'hours'
+    unitModes.workStateChart = 'hours'
+    unitModes.kpi05Pills = 'hours'
+    unitModes.bottleneckChart = 'hours'
+    unitModes.bugsChart = 'hours'
+    unitModes.devColumn = 'hours'
+  } else {
+    unitModes.kpi02Card = 'pct'
+    unitModes.kpi03Card = 'days'
+    unitModes.workStateChart = 'pct'
+    unitModes.kpi05Pills = 'pct'
+    unitModes.bottleneckChart = 'days'
+    unitModes.bugsChart = 'count'
+    unitModes.devColumn = 'pct'
+  }
+}
 
 /**
  * Estado de sombreado tipo filtro en las leyendas inferiores de las gráficas:
@@ -602,63 +649,247 @@ function resetWorkStatusSeries() {
   legendHighlights.workState = null
 }
 
-// Filtro de ventana temporal exclusivo cuando el Squad es App Web
-const selectedMonthCutoff = ref('ALL')
-const dateFilterFrom = ref('')
-const dateFilterTo = ref('')
+const sprintsStore = useSprintsStore()
+const schemaStore = useSchemaCatalogStore()
+const usersStore = useUsersStore()
+let route = null
+try {
+  route = useRoute()
+} catch {
+  route = null
+}
 
-const hasActiveDateFilter = computed(
-  () =>
-    selectedMonthCutoff.value !== 'ALL' ||
-    Boolean(dateFilterFrom.value) ||
-    Boolean(dateFilterTo.value)
+const activeSprintId = computed(() =>
+  String(schemaStore.activeSprintId || route?.params?.sprintId || '').trim()
 )
 
-function clearDateWindowFilter() {
-  selectedMonthCutoff.value = 'ALL'
-  dateFilterFrom.value = ''
-  dateFilterTo.value = ''
-}
+const activeSprintRecord = computed(() =>
+  activeSprintId.value ? sprintsStore.getSprintById(props.productId, activeSprintId.value) : null
+)
+
+// Candado obligatorio: las horas aplican ÚNICAMENTE cuando el proyecto activo es App Web (ID 004)
+const isWebSquadContext = computed(() =>
+  isAppWebContext({
+    productId: props.productId,
+    squadId: props.productId,
+    squadName: props.squadLabel
+  })
+)
 
 const universeRows = computed(() =>
   Array.isArray(props.allRows) && props.allRows.length > 0 ? props.allRows : props.rows
 )
 
-const isWebSquadContext = computed(
-  () =>
-    isAppWebSquad(props.productId) ||
-    isAppWebSquad(props.squadLabel) ||
-    Boolean(props.coreKpis?.kpi04?.isHoursEnabled)
+// Motor único en memoria para consolidación mensual sin duplicados (Mejora 01 + 06) en Corte Web
+const appWebMonthlyHoursSummary = computed(() => {
+  if (!isWebSquadContext.value) {
+    return {
+      isAppWeb: false,
+      months: [],
+      latestMonthKey: '',
+      byMonthKey: new Map()
+    }
+  }
+  const sid = activeSprintId.value
+  const allProductSprints = sprintsStore.getSprintsByProduct(props.productId)
+  return consolidateAppWebMonthlyHours({
+    sprints: allProductSprints,
+    schemaStore,
+    activeSprintId: sid,
+    activeRows: props.rows,
+    productId: props.productId,
+    squadName: props.squadLabel,
+    isDeveloperExcluded: (devName) =>
+      usersStore.isDeveloperExcludedFromSprint(devName, props.sprintName, sid)
+  })
+})
+
+// Mes por defecto del Sprint activo y etiqueta fija oficial del período del Sprint
+const activeSprintDefaultMonthMeta = computed(() => {
+  if (!isWebSquadContext.value) {
+    return { monthKey: '', monthLabel: '' }
+  }
+  const sprintMeta = activeSprintRecord.value || {
+    id: activeSprintId.value,
+    name: props.sprintName,
+    detectedSprintName: props.sprintName
+  }
+  const resolved = resolveSprintMonthKey(sprintMeta, props.rows)
+  if (resolved?.monthKey) return resolved
+  const latest = appWebMonthlyHoursSummary.value.months?.[0]
+  if (latest?.monthKey) {
+    return { monthKey: latest.monthKey, monthLabel: latest.monthLabel }
+  }
+  return { monthKey: '', monthLabel: '' }
+})
+
+const sprintPeriodCutLabel = computed(() => {
+  if (!isWebSquadContext.value) return ''
+  const sprintMeta = activeSprintRecord.value || {
+    id: activeSprintId.value,
+    name: props.sprintName,
+    detectedSprintName: props.sprintName
+  }
+  return formatSprintPeriodBadgeLabel(sprintMeta, props.rows)
+})
+
+// Filtro opcional de rango de fechas (Desde — Hasta) dentro del Sprint activo
+const dateFilterFrom = ref('')
+const dateFilterTo = ref('')
+
+const hasCustomDateRange = computed(
+  () => Boolean(dateFilterFrom.value) || Boolean(dateFilterTo.value)
 )
 
+const hasActiveDateFilter = computed(() => hasCustomDateRange.value)
+
+function clearDateWindowFilter() {
+  dateFilterFrom.value = ''
+  dateFilterTo.value = ''
+}
+
+// Estado aislado del Modal Auditor Mensual (sin alterar el 100% de tareas del Sprint)
+const isMonthlyConsolidationModalOpen = ref(false)
+const monthlyAuditSelectedKey = ref('')
+const monthlyAuditSearch = ref('')
+const monthlyAuditDevFilter = ref(null)
+
+watch(monthlyAuditSelectedKey, () => {
+  monthlyAuditDevFilter.value = null
+})
+
+function toggleMonthlyModalDevFilter(dev) {
+  if (!dev?.key) return
+  if (monthlyAuditDevFilter.value?.key === dev.key) {
+    monthlyAuditDevFilter.value = null
+  } else {
+    monthlyAuditDevFilter.value = { key: dev.key, name: dev.name }
+  }
+}
+
+const sortedMonthlyConsolidationMonths = computed(() =>
+  [...(appWebMonthlyHoursSummary.value.months || [])].sort((a, b) =>
+    b.monthKey.localeCompare(a.monthKey)
+  )
+)
+
+const activeMonthlyModalSummary = computed(() => {
+  if (!isWebSquadContext.value) return null
+  const months = sortedMonthlyConsolidationMonths.value
+  if (months.length === 0) return null
+  return (
+    appWebMonthlyHoursSummary.value.byMonthKey.get(monthlyAuditSelectedKey.value) ||
+    months[0] ||
+    null
+  )
+})
+
+const activeMonthlyModalDevelopersWithHours = computed(() => {
+  const devs = activeMonthlyModalSummary.value?.byDeveloper || []
+  const withHours = devs.filter((d) => d.netHoursMs > 0)
+  return withHours.length > 0 ? withHours : devs
+})
+
+const filteredMonthlyModalTasks = computed(() => {
+  const tasks = activeMonthlyModalSummary.value?.tasks || []
+  const devFilter = monthlyAuditDevFilter.value
+  const q = monthlyAuditSearch.value.trim().toLowerCase()
+
+  return tasks.filter((t) => {
+    if (devFilter) {
+      const matchByKey =
+        Array.isArray(t.executorKeys) && t.executorKeys.includes(devFilter.key)
+      const matchByLabel = String(t.assigneesLabel || '')
+        .toLowerCase()
+        .includes(String(devFilter.name || '').toLowerCase())
+      if (!matchByKey && !matchByLabel) return false
+    }
+
+    if (!q) return true
+    return (
+      String(t.taskId || '').toLowerCase().includes(q) ||
+      String(t.taskName || '').toLowerCase().includes(q) ||
+      String(t.assigneesLabel || '').toLowerCase().includes(q) ||
+      String(t.statusLabel || '').toLowerCase().includes(q) ||
+      String(t.sprintName || '').toLowerCase().includes(q)
+    )
+  })
+})
+
+function openMonthlyConsolidationModal(dev = null) {
+  if (!isWebSquadContext.value) return
+  const months = sortedMonthlyConsolidationMonths.value
+  if (months.length === 0) return
+  const preferredKey = activeSprintDefaultMonthMeta.value.monthKey
+  const hasPreferred = preferredKey && appWebMonthlyHoursSummary.value.byMonthKey.has(preferredKey)
+  monthlyAuditSelectedKey.value = hasPreferred
+    ? preferredKey
+    : appWebMonthlyHoursSummary.value.latestMonthKey || months[0].monthKey
+  monthlyAuditSearch.value = ''
+  monthlyAuditDevFilter.value =
+    dev && typeof dev === 'object' && dev.key ? { key: dev.key, name: dev.name } : null
+  isMonthlyConsolidationModalOpen.value = true
+}
+
+const monthlyConsolidationButtonLabel = computed(() => {
+  const label =
+    activeSprintDefaultMonthMeta.value.monthLabel ||
+    sortedMonthlyConsolidationMonths.value[0]?.monthLabel ||
+    ''
+  return label ? `Ver Consolidado Mensual (${label})` : 'Ver Consolidado Mensual'
+})
+
 watch(
-  () => [props.productId, props.sprintName, props.rows],
+  () => [props.productId, activeSprintId.value, props.sprintName, isWebSquadContext.value],
   () => {
     clearDateWindowFilter()
+    isMonthlyConsolidationModalOpen.value = false
+    monthlyAuditSearch.value = ''
     hiddenWorkStatusKeys.value = []
     legendHighlights.workState = null
     legendHighlights.bottleneck = null
     legendHighlights.bugs = null
-    if (unitModes.devColumn === 'hours' && !isWebSquadContext.value) {
-      unitModes.devColumn = 'pct'
-    }
-  }
+    applyDefaultUnitModesForSquad(isWebSquadContext.value)
+  },
+  { immediate: true }
 )
-
-const availableMonthCutoffs = computed(() => {
-  if (!isWebSquadContext.value) return []
-  return extractAvailableMonthsFromRows(props.rows)
-})
 
 const effectiveFilteredRows = computed(() => {
   const baseRows = Array.isArray(props.rows) ? props.rows : []
-  if (!isWebSquadContext.value || !hasActiveDateFilter.value) {
+  if (!isWebSquadContext.value) {
     return baseRows
   }
-  return filterRowsByTimeWindow(baseRows, {
-    monthKey: selectedMonthCutoff.value,
-    dateFrom: dateFilterFrom.value,
-    dateTo: dateFilterTo.value
+  const windowedRows = !hasCustomDateRange.value
+    ? baseRows
+    : filterRowsByTimeWindow(baseRows, {
+        monthKey: 'ALL',
+        dateFrom: dateFilterFrom.value,
+        dateTo: dateFilterTo.value
+      })
+  return deduplicateRowsByTaskIdForWebCutoff(windowedRows)
+})
+
+// Motor único en memoria para Horas Netas y Carry-Over del Sprint (Mejora 02 + 06B)
+const appWebHoursSummary = computed(() => {
+  if (!isWebSquadContext.value) {
+    return consolidateAppWebSprintHours({
+      rows: [],
+      productId: props.productId,
+      squadName: props.squadLabel
+    })
+  }
+  const sid = activeSprintId.value
+  const allProductSprints = sprintsStore.getSprintsByProduct(props.productId)
+  return consolidateAppWebSprintHours({
+    rows: effectiveFilteredRows.value,
+    sprintId: sid,
+    sprintName: props.sprintName,
+    productId: props.productId,
+    squadName: props.squadLabel,
+    allProductSprints,
+    schemaStore,
+    isDeveloperExcluded: (devName) =>
+      usersStore.isDeveloperExcludedFromSprint(devName, props.sprintName, sid)
   })
 })
 
@@ -668,13 +899,15 @@ const effectiveFilteredRows = computed(() => {
 
 /**
  * Fuente única de verdad de los 7 KPIs Core:
- * - Si no hay filtro temporal activo y `props.coreKpis` ya viene hidratado desde
+ * - Si no hay recorte manual Desde/Hasta y `props.coreKpis` ya viene hidratado desde
  *   `useDynamicMetricsStore.coreKpisResult`, lo consume en `O(1)` sin recalcular nada.
  * - Solo invoca `runAllSprintKpis` del mismo orquestador limpio si el usuario aplica
- *   un recorte temporal manual en `App Web` o activa datos demo antes de cargar CSV.
+ *   un rango de fechas manual (`Desde` / `Hasta`) en `App Web`.
  */
 const activeCoreKpis = computed(() => {
-  if (!hasActiveDateFilter.value && props.coreKpis?.kpi01) {
+  const isFullSprintScope = !hasCustomDateRange.value
+
+  if (isFullSprintScope && props.coreKpis?.kpi01) {
     return props.coreKpis
   }
 
@@ -696,6 +929,12 @@ function fmtNum(val) {
   const n = Number(val)
   if (!Number.isFinite(n)) return '0'
   if (Number.isInteger(n)) return String(n)
+  return n.toFixed(1).replace('.', ',')
+}
+
+function fmtPct1(val) {
+  const n = Number(val)
+  if (!Number.isFinite(n)) return '0,0'
   return n.toFixed(1).replace('.', ',')
 }
 
@@ -759,13 +998,17 @@ const crossKpiTaskMetadataMap = computed(() => {
   ]
   for (const pItem of allPersonItems) {
     if (!pItem?.taskId) continue
+    const normTid = normalizeTaskId(pItem.taskId)
+    const netHourEntry = isWebSquadContext.value
+      ? appWebHoursSummary.value.byTaskIdMap.get(normTid)
+      : null
     map.set(pItem.taskId, {
       ...(map.get(pItem.taskId) || {}),
       buildDays: pItem.buildDays,
       parentUrl: pItem.parentUrl,
       parentName: pItem.parentName,
-      timeLoggedMinutes: pItem.timeLoggedMinutes,
-      timeLoggedFormatted: pItem.timeLoggedFormatted
+      timeLoggedMinutes: netHourEntry ? netHourEntry.netMinutes : (isWebSquadContext.value ? 0 : pItem.timeLoggedMinutes),
+      timeLoggedFormatted: netHourEntry ? netHourEntry.formattedNetHours : (isWebSquadContext.value ? '0h 0m' : pItem.timeLoggedFormatted)
     })
   }
 
@@ -855,9 +1098,18 @@ function adaptCleanTaskForModal(item, idx = 0) {
     mrApproverPrimary: approvers[0] || 'Sin MR',
     mrApproverFull: approvers.join(', ') || 'Sin aprobador MR',
     buildDays: item.buildDays ?? extra.buildDays ?? null,
-    timeLoggedMinutes: item.timeLoggedMinutes ?? extra.timeLoggedMinutes ?? 0,
-    timeLoggedFormatted:
-      item.timeLoggedFormatted || extra.timeLoggedFormatted || '0h 0m',
+    timeLoggedMinutes: (() => {
+      if (!isWebSquadContext.value) return 0
+      const normTid = normalizeTaskId(taskId)
+      const netEntry = normTid ? appWebHoursSummary.value.byTaskIdMap.get(normTid) : null
+      return netEntry ? netEntry.netMinutes : 0
+    })(),
+    timeLoggedFormatted: (() => {
+      if (!isWebSquadContext.value) return '0h 0m'
+      const normTid = normalizeTaskId(taskId)
+      const netEntry = normTid ? appWebHoursSummary.value.byTaskIdMap.get(normTid) : null
+      return netEntry ? netEntry.formattedNetHours : '0h 0m'
+    })(),
     isCrossSupport: Boolean(item.isCrossSupport ?? extra.isCrossSupport),
     bugOriginSummary:
       item.originSummaryLabel ||
@@ -883,9 +1135,30 @@ const totalDeliverableTasks = computed(
   () => Number(activeCoreKpis.value?.kpi01?.totalTasksCount || 0)
 )
 
-const isHoursModeActive = computed(() =>
-  Boolean(activeCoreKpis.value?.kpi04?.isHoursEnabled)
+const isHoursModeActive = computed(() => Boolean(isWebSquadContext.value))
+
+const totalSprintNetHoursMs = computed(() =>
+  isWebSquadContext.value ? Math.max(0, Number(appWebHoursSummary.value.totalNetHoursMs || 0)) : 0
 )
+
+function formatHoursFromMs(ms) {
+  const safeMinutes = Math.max(0, Math.round(Number(ms || 0) / 60_000))
+  if (safeMinutes <= 0) return '0h 00m'
+  const hh = Math.floor(safeMinutes / 60)
+  const mm = String(safeMinutes % 60).padStart(2, '0')
+  return `${hh}h ${mm}m`
+}
+
+function resolveOwnTaskNetMs(task) {
+  if (!isWebSquadContext.value || !task) return 0
+  if (typeof task.netHoursMs === 'number') return Math.max(0, task.netHoursMs)
+  const tid = normalizeTaskId(task.taskId ?? task.rawTaskId ?? task['Task ID'] ?? task.id ?? '')
+  if (tid) {
+    const entry = appWebHoursSummary.value.byTaskIdMap.get(tid)
+    if (entry) return Math.max(0, Number(entry.netMs || 0))
+  }
+  return Math.max(0, Number(task.timeLoggedMinutes || 0) * 60_000)
+}
 
 const kpi01View = computed(() => {
   const src = activeCoreKpis.value?.kpi01 || {}
@@ -905,30 +1178,108 @@ const kpi01View = computed(() => {
 const kpi02View = computed(() => {
   const src = activeCoreKpis.value?.kpi02 || {}
   const breakdown = Array.isArray(src.statusBreakdown) ? src.statusBreakdown : []
-  const statuses = breakdown.map((st) => ({
-    key: st.key,
-    label: st.label,
-    shortLabel: SHORT_STATUS_LABELS[st.key] || st.label,
-    count: Number(st.count || 0),
-    pct: Number(st.percentage || 0),
-    isReadyToDeliver: Boolean(st.isReadyToDeliver),
-    tasks: adaptTaskCollection(st.tasks)
+  const hasSeparateEnQaKey = breakdown.some((s) => s.key === 'en qa')
+  const totalSprintMs = totalSprintNetHoursMs.value
+  const statusHoursMsMap = new Map()
+
+  if (isWebSquadContext.value) {
+    for (const evalEntry of appWebHoursSummary.value.evaluatedTasks || []) {
+      const rawCanon = String(evalEntry.statusKey || 'por hacer').toLowerCase().trim()
+      const targetKey =
+        rawCanon === 'en qa' && !hasSeparateEnQaKey ? 'listo para qa' : rawCanon
+      statusHoursMsMap.set(
+        targetKey,
+        (statusHoursMsMap.get(targetKey) || 0) + Math.max(0, Number(evalEntry.netMs || 0))
+      )
+    }
+  }
+
+  const statuses = breakdown.map((st) => {
+    const hoursMs = isWebSquadContext.value ? statusHoursMsMap.get(st.key) || 0 : 0
+    const hoursMinutes = Math.round(hoursMs / 60_000)
+    const hoursPct =
+      totalSprintMs > 0 ? Math.round((hoursMs / totalSprintMs) * 1000) / 10 : 0
+    return {
+      key: st.key,
+      label: st.label,
+      shortLabel: SHORT_STATUS_LABELS[st.key] || st.label,
+      count: Number(st.count || 0),
+      pct: Number(st.percentage || 0),
+      hoursMs,
+      hoursMinutes,
+      hoursFormatted: isWebSquadContext.value ? formatHoursFromMs(hoursMs) : '',
+      hoursPct,
+      isReadyToDeliver: st.key === 'aprobado' || st.key === 'listo para qa',
+      tasks: adaptTaskCollection(st.tasks).map((t) => ({
+        ...t,
+        isReadyToDeliver:
+          t.statusKey === 'aprobado' ||
+          t.statusKey === 'listo para qa' ||
+          t.statusKey === 'en qa'
+      }))
+    }
+  })
+
+  const allTasks = adaptTaskCollection(src.tasks).map((t) => ({
+    ...t,
+    isReadyToDeliver:
+      t.statusKey === 'aprobado' ||
+      t.statusKey === 'listo para qa' ||
+      t.statusKey === 'en qa'
   }))
 
-  const allTasks = adaptTaskCollection(src.tasks)
-  const readyTasks = adaptTaskCollection(src.readyToDeliverTasks)
+  const totalCount = Number(src.totalTasksCount ?? allTasks.length ?? 0)
+  const approvedTasks = allTasks.filter((t) => t.statusKey === 'aprobado' || t.isApproved)
+  const qaTasks = allTasks.filter(
+    (t) => t.statusKey === 'listo para qa' || t.statusKey === 'en qa'
+  )
+  const prApprovedTasks = allTasks.filter((t) => t.statusKey === 'pr aprobado')
+  const readyTasks = allTasks.filter((t) => t.isReadyToDeliver)
+
+  const approvedCount =
+    allTasks.length > 0
+      ? approvedTasks.length
+      : Number(statuses.find((s) => s.key === 'aprobado')?.count ?? src.approvedCount ?? 0)
+  const qaCount =
+    allTasks.length > 0
+      ? qaTasks.length
+      : Number(statuses.find((s) => s.key === 'listo para qa')?.count ?? src.readyForQaCount ?? 0)
+  const prApprovedCount =
+    allTasks.length > 0
+      ? prApprovedTasks.length
+      : Number(statuses.find((s) => s.key === 'pr aprobado')?.count ?? src.prApprovedCount ?? 0)
+
+  const readyCount = approvedCount + qaCount
+  const readyPct = totalCount > 0 ? Math.round((readyCount / totalCount) * 1000) / 10 : 0
+
+  const approvedHoursMs = isWebSquadContext.value ? statusHoursMsMap.get('aprobado') || 0 : 0
+  const qaHoursMs = isWebSquadContext.value
+    ? (statusHoursMsMap.get('listo para qa') || 0) + (statusHoursMsMap.get('en qa') || 0)
+    : 0
+  const readyHoursMs = approvedHoursMs + qaHoursMs
+  const readyHoursPct =
+    totalSprintMs > 0 ? Math.round((readyHoursMs / totalSprintMs) * 1000) / 10 : 0
 
   return {
-    totalCount: Number(src.totalTasksCount || 0),
-    readyCount: Number(src.readyToDeliverCount || 0),
-    readyPct: Number(src.readyToDeliverPercent || 0),
-    approvedCount: Number(src.approvedCount || 0),
-    qaAndPrCount: Number(src.qaAndPrCount || 0),
-    inConstructionCount: Number(src.inConstructionOrQueueCount || 0),
+    totalCount,
+    readyCount,
+    readyPct,
+    approvedCount,
+    qaCount,
+    prApprovedCount,
+    qaAndPrCount: qaCount,
+    inConstructionCount: Math.max(0, totalCount - readyCount),
+    approvedHoursFormatted: isWebSquadContext.value ? formatHoursFromMs(approvedHoursMs) : '',
+    qaHoursFormatted: isWebSquadContext.value ? formatHoursFromMs(qaHoursMs) : '',
+    readyHoursFormatted: isWebSquadContext.value ? formatHoursFromMs(readyHoursMs) : '',
+    readyHoursPct,
     statuses,
     allTasks,
     readyTasks,
-    qaAndPrTasks: readyTasks.filter((t) => !t.isApproved)
+    approvedTasks,
+    qaTasks,
+    prApprovedTasks,
+    qaAndPrTasks: qaTasks
   }
 })
 
@@ -942,6 +1293,53 @@ const kpi03View = computed(() => {
   const mrCoverageStatus = src.mrCoverageStatus || 'SIN_DATOS_CSV'
   const isMrDataMissing = mrCoverageStatus === 'SIN_DATOS_CSV'
   const complexityDataMissing = src.complexityDataMissing !== false
+  const totalSprintMs = totalSprintNetHoursMs.value
+
+  // Horas retenidas por etapa post-desarrollo y por complejidad (incluye épicas con horas propias en App Web)
+  const stageHoursMsMap = new Map([
+    ['en revision', 0],
+    ['pr aprobado', 0],
+    ['listo para qa', 0]
+  ])
+  const compHoursMsMap = new Map([
+    ['Alta', 0],
+    ['Media', 0],
+    ['Baja', 0],
+    ['Sin estimar', 0]
+  ])
+  const stageCompHoursMsMap = new Map()
+
+  if (isWebSquadContext.value) {
+    for (const evalEntry of appWebHoursSummary.value.evaluatedTasks || []) {
+      const ms = Math.max(0, Number(evalEntry.netMs || 0))
+      const rawCanon = String(evalEntry.statusKey || '').toLowerCase().trim()
+      const normStage = rawCanon === 'en qa' ? 'listo para qa' : rawCanon
+
+      const r = evalEntry.row || {}
+      const complexityRaw = String(
+        r['Complejidad (drop down)'] ?? r['Complejidad'] ?? r.complexity ?? ''
+      ).trim()
+      let compLvl = 'Sin estimar'
+      if (/alta|critica|crítica/i.test(complexityRaw)) compLvl = 'Alta'
+      else if (/media/i.test(complexityRaw)) compLvl = 'Media'
+      else if (/baja/i.test(complexityRaw)) compLvl = 'Baja'
+
+      compHoursMsMap.set(compLvl, (compHoursMsMap.get(compLvl) || 0) + ms)
+
+      if (stageHoursMsMap.has(normStage)) {
+        stageHoursMsMap.set(normStage, (stageHoursMsMap.get(normStage) || 0) + ms)
+        const scKey = `${normStage}__${compLvl}`
+        stageCompHoursMsMap.set(scKey, (stageCompHoursMsMap.get(scKey) || 0) + ms)
+      }
+    }
+  }
+
+  const totalWaitingHoursMs =
+    (stageHoursMsMap.get('en revision') || 0) +
+    (stageHoursMsMap.get('pr aprobado') || 0) +
+    (stageHoursMsMap.get('listo para qa') || 0)
+  const waitingHoursPctOfSprint =
+    totalSprintMs > 0 ? Math.round((totalWaitingHoursMs / totalSprintMs) * 1000) / 10 : 0
 
   const rawStages = Array.isArray(src.stageBreakdown) ? src.stageBreakdown : []
   const stages = rawStages.map((st) => {
@@ -952,6 +1350,9 @@ const kpi03View = computed(() => {
       ? 0
       : stageTasksRaw.filter((t) => !t.hasApprover).length
 
+    const stageHoursMs = isWebSquadContext.value ? stageHoursMsMap.get(st.key) || 0 : 0
+    const stageHoursMinutes = Math.round(stageHoursMs / 60_000)
+
     // Sub-distribución por complejidad dentro de la etapa cuando existe data real
     const byComplexity = {}
     for (const compLevel of ['Alta', 'Media', 'Baja', 'Sin estimar']) {
@@ -959,6 +1360,9 @@ const kpi03View = computed(() => {
       const measured = matching
         .map((t) => t.waitDays)
         .filter((d) => typeof d === 'number')
+      const cellHoursMs = isWebSquadContext.value
+        ? stageCompHoursMsMap.get(`${st.key}__${compLevel}`) || 0
+        : 0
       byComplexity[compLevel] = {
         count: matching.length,
         avgDays:
@@ -966,7 +1370,10 @@ const kpi03View = computed(() => {
             ? Math.round((measured.reduce((a, b) => a + b, 0) / measured.length) * 10) / 10
             : 0,
         pctOfBottleneck:
-          totalWaiting > 0 ? Math.round((matching.length / totalWaiting) * 1000) / 10 : 0
+          totalWaiting > 0 ? Math.round((matching.length / totalWaiting) * 1000) / 10 : 0,
+        hoursMs: cellHoursMs,
+        hoursMinutes: Math.round(cellHoursMs / 60_000),
+        hoursFormatted: isWebSquadContext.value ? formatHoursFromMs(cellHoursMs) : ''
       }
     }
 
@@ -980,6 +1387,15 @@ const kpi03View = computed(() => {
       pctOfSprint: totalSprint > 0 ? Math.round((count / totalSprint) * 1000) / 10 : 0,
       pctOfBottleneck:
         totalWaiting > 0 ? Math.round((count / totalWaiting) * 1000) / 10 : 0,
+      hoursMs: stageHoursMs,
+      hoursMinutes: stageHoursMinutes,
+      hoursFormatted: isWebSquadContext.value ? formatHoursFromMs(stageHoursMs) : '',
+      hoursPctOfSprint:
+        totalSprintMs > 0 ? Math.round((stageHoursMs / totalSprintMs) * 1000) / 10 : 0,
+      hoursPctOfBottleneck:
+        totalWaitingHoursMs > 0
+          ? Math.round((stageHoursMs / totalWaitingHoursMs) * 1000) / 10
+          : 0,
       withoutApproverCount,
       byComplexity,
       tasks: adaptTaskCollection(stageTasksRaw)
@@ -994,12 +1410,18 @@ const kpi03View = computed(() => {
       const waitingInLevel = levelTasksRaw.filter((t) =>
         ['en revision', 'pr aprobado', 'listo para qa'].includes(t.statusKey)
       ).length
+      const cHoursMs = isWebSquadContext.value ? compHoursMsMap.get(c.level) || 0 : 0
       return {
         complexity: c.level,
         totalCount: Number(c.count || 0),
         waitingCount: waitingInLevel,
         pctOfSprint: Number(c.percentage || 0),
         avgWaitDays: Number(c.averageWaitDays || 0),
+        hoursMs: cHoursMs,
+        hoursMinutes: Math.round(cHoursMs / 60_000),
+        hoursFormatted: isWebSquadContext.value ? formatHoursFromMs(cHoursMs) : '',
+        hoursPctOfSprint:
+          totalSprintMs > 0 ? Math.round((cHoursMs / totalSprintMs) * 1000) / 10 : 0,
         tasks: adaptTaskCollection(levelTasksRaw)
       }
     })
@@ -1014,6 +1436,13 @@ const kpi03View = computed(() => {
     totalTasksCount: totalSprint,
     totalWaitingCount: totalWaiting,
     waitingPctOfSprint,
+    totalWaitingHoursMs,
+    totalWaitingHoursMinutes: Math.round(totalWaitingHoursMs / 60_000),
+    totalWaitingHoursFormatted: isWebSquadContext.value
+      ? formatHoursFromMs(totalWaitingHoursMs)
+      : '',
+    waitingHoursPctOfSprint,
+    compHoursMsMap,
     avgWaitDays: Number(src.averageWaitDays || 0),
     medianWaitDays: src.medianWaitDays,
     maxWaitDays: src.maxWaitDays,
@@ -1044,8 +1473,139 @@ const kpi04View = computed(() => {
     }
   }
 
+  const webSummary = isWebSquadContext.value ? appWebHoursSummary.value : null
+
+  // Universo auditable 1:1 del Sprint para Horas Netas (incluye Épicas contenedoras con horas propias)
+  const allHoursUniverseTasks = (() => {
+    if (!webSummary || !Array.isArray(webSummary.evaluatedTasks)) return []
+    const containerEpicsAdapted = adaptTaskCollection(activeCoreKpis.value?.kpi01?.containerEpics)
+    const adaptedByNormId = new Map()
+    for (const t of [...kpi02View.value.allTasks, ...containerEpicsAdapted]) {
+      const nId = normalizeTaskId(t.taskId)
+      if (nId && !adaptedByNormId.has(nId)) {
+        adaptedByNormId.set(nId, t)
+      }
+    }
+
+    const list = webSummary.evaluatedTasks.map((evalEntry, idx) => {
+      const existing = !evalEntry.isAnonymous
+        ? adaptedByNormId.get(evalEntry.rawTaskId) || null
+        : null
+      if (existing) {
+        return {
+          ...existing,
+          uid: `wh-${evalEntry.rawTaskId || idx}`,
+          statusKey: evalEntry.statusKey,
+          statusLabel: evalEntry.statusLabel,
+          progressPct: evalEntry.progressPercent,
+          isApproved: evalEntry.isApproved,
+          isReadyToDeliver: evalEntry.isQaOrApproved,
+          isQaOrApproved: evalEntry.isQaOrApproved,
+          isPrApproved: evalEntry.isPrApproved,
+          netHoursMs: evalEntry.netMs,
+          timeLoggedMinutes: evalEntry.netMinutes,
+          timeLoggedFormatted: evalEntry.formattedNetHours
+        }
+      }
+
+      const r = evalEntry.row || {}
+      const agileType = classifyHumanizedTaskType(r)
+      const typeLabel = agileType.label || 'Tarea Técnica'
+      const typeKey = AGILE_TYPE_KEY_BY_LABEL[typeLabel] || 'technicalTask'
+      const rawPrio = String(r['Priority'] ?? r.priority ?? 'Normal').trim() || 'Normal'
+      const prioNorm = rawPrio.toLowerCase()
+      const isCritPrio =
+        prioNorm === 'urgent' ||
+        prioNorm === 'urgente' ||
+        prioNorm === 'high' ||
+        prioNorm === 'alta' ||
+        prioNorm === '1' ||
+        prioNorm === '2'
+      const complexityRaw = String(
+        r['Complejidad (drop down)'] ?? r['Complejidad'] ?? r.complexity ?? ''
+      ).trim()
+      let cleanComp = 'Sin estimar'
+      if (/alta|critica|crítica/i.test(complexityRaw)) cleanComp = 'Alta'
+      else if (/media/i.test(complexityRaw)) cleanComp = 'Media'
+      else if (/baja/i.test(complexityRaw)) cleanComp = 'Baja'
+
+      const execs = Array.isArray(evalEntry.executors) ? evalEntry.executors : []
+      const primaryAssignee = execs[0]?.name || 'Sin responsable'
+      const isUnassigned = execs.length === 0 || Boolean(execs[0]?.isUnassigned)
+      const rawParentId = String(r['Parent ID'] ?? r.parentId ?? r.parent_id ?? '')
+        .replace(/^#+/, '')
+        .trim()
+      const rawParentName = String(r['Parent Name'] ?? r.parentName ?? '').trim()
+
+      return {
+        uid: `wh-${evalEntry.rawTaskId || idx}`,
+        taskId: evalEntry.taskId || '—',
+        taskName: evalEntry.taskName || 'Tarea sin título',
+        typeKey,
+        typeLabel,
+        statusKey: evalEntry.statusKey || 'por hacer',
+        statusLabel: evalEntry.statusLabel || 'Por Hacer',
+        progressPct: Number(evalEntry.progressPercent || 0),
+        isApproved: Boolean(evalEntry.isApproved),
+        isReadyToDeliver: Boolean(evalEntry.isQaOrApproved),
+        isQaOrApproved: Boolean(evalEntry.isQaOrApproved),
+        isPrApproved: Boolean(evalEntry.isPrApproved),
+        primaryAssignee,
+        extraAssigneesCount: Math.max(0, execs.length - 1),
+        allAssigneesLabel:
+          execs.length > 0 ? execs.map((e) => e.name).join(', ') : 'Sin responsable',
+        isUnassigned,
+        complexity: cleanComp,
+        priority: { label: rawPrio, isCritical: isCritPrio },
+        parentName: rawParentName || null,
+        parentUrl: rawParentId ? `https://app.clickup.com/t/${rawParentId}` : null,
+        waitDays: null,
+        hasMrApprover: false,
+        mrApproverPrimary: 'Sin MR',
+        mrApproverFull: 'Sin aprobador MR',
+        buildDays: calculateConstructionDays(r),
+        netHoursMs: evalEntry.netMs,
+        timeLoggedMinutes: evalEntry.netMinutes,
+        timeLoggedFormatted: evalEntry.formattedNetHours,
+        isCrossSupport: false,
+        bugOriginSummary: '',
+        reportedByLabel: '',
+        clickupUrl:
+          evalEntry.taskId && evalEntry.taskId !== '—'
+            ? `https://app.clickup.com/t/${encodeURIComponent(evalEntry.taskId)}`
+            : '#'
+      }
+    })
+
+    list.sort(
+      (a, b) =>
+        (b.netHoursMs || 0) - (a.netHoursMs || 0) ||
+        (b.progressPct || 0) - (a.progressPct || 0) ||
+        String(a.taskName || '').localeCompare(String(b.taskName || ''), 'es')
+    )
+    return list
+  })()
+
+  const netTasksWithHours = allHoursUniverseTasks.filter((t) => (t.netHoursMs || 0) > 0)
+  const qaApprovedHoursTasks = allHoursUniverseTasks.filter((t) => t.isQaOrApproved)
+  const prApprovedHoursTasks = allHoursUniverseTasks.filter(
+    (t) => t.isPrApproved || t.statusKey === 'pr aprobado'
+  )
+  const hoursUniverseStopped = allHoursUniverseTasks.filter((t) =>
+    ['bloqueado', 'pausado', 'rechazado'].includes(t.statusKey)
+  )
+  const hoursUniverseCritical = allHoursUniverseTasks.filter((t) => t.priority?.isCritical)
+  const seenHoursAlertIds = new Set()
+  const hoursUniverseAlerts = []
+  for (const item of [...hoursUniverseStopped, ...hoursUniverseCritical]) {
+    if (!seenHoursAlertIds.has(item.uid)) {
+      seenHoursAlertIds.add(item.uid)
+      hoursUniverseAlerts.push(item)
+    }
+  }
+
   return {
-    isHoursEnabled: Boolean(src.isHoursEnabled),
+    isHoursEnabled: Boolean(isWebSquadContext.value),
     stoppedCount: Number(src.stoppedTasksCount || 0),
     stoppedPct: Number(src.stoppedPercent || 0),
     blockedCount: Number(src.blockedCount || 0),
@@ -1053,10 +1613,21 @@ const kpi04View = computed(() => {
     rejectedCount: Number(src.rejectedCount || 0),
     blockedOrRejectedCount: Number(src.blockedOrRejectedCount || 0),
     criticalPriorityCount: Number(src.criticalTasksCount || 0),
-    totalHoursFormatted: src.totalHoursFormatted || '0h 0m',
-    avgHoursPerTaskFormatted: src.averageHoursFormatted || '0h 0m',
-    readyHoursPct: Number(src.readyHoursPercent || 0),
-    readyHoursFormatted: src.readyHoursFormatted || '0h 0m',
+    uniqueTasksCount: webSummary ? webSummary.uniqueTasksCount : 0,
+    uniqueTasksWithHoursCount: webSummary ? webSummary.uniqueTasksWithNetHoursCount : 0,
+    totalHoursFormatted: webSummary ? webSummary.formattedNetHours : '0h 0m',
+    totalNetHoursMs: webSummary ? webSummary.totalNetHoursMs : 0,
+    carryOverFormatted: webSummary ? webSummary.formattedCarryOver : '0h 0m',
+    totalCarryOverMs: webSummary ? webSummary.totalCarryOverMs : 0,
+    carryOverTasksCount: webSummary ? webSummary.carryOverTasksCount : 0,
+    avgHoursPerTaskFormatted: webSummary ? webSummary.formattedAvgNetHoursPerTask : '0h 0m',
+    readyHoursPct: webSummary ? webSummary.readyNetHoursPct : 0,
+    readyHoursFormatted: webSummary ? webSummary.formattedReadyNetHours : '0h 0m',
+    readyHoursZeroPadded: webSummary ? webSummary.formattedReadyNetHoursZeroPadded : '0h 00m',
+    prApprovedNetHoursMs: webSummary ? webSummary.prApprovedNetHoursMs : 0,
+    prApprovedHoursFormatted: webSummary ? webSummary.formattedPrApprovedNetHours : '0h 0m',
+    prApprovedHoursPct: webSummary ? webSummary.prApprovedNetHoursPct : 0,
+    prApprovedTasksCount: webSummary ? webSummary.prApprovedTasksCount : 0,
     stoppedTasks,
     blockedOrRejectedTasks: adaptTaskCollection([
       ...(src.blockedTasks || []),
@@ -1065,21 +1636,49 @@ const kpi04View = computed(() => {
     pausedTasks: adaptTaskCollection(src.pausedTasks),
     criticalTasks,
     combinedAlertTasks,
-    tasksWithHours: adaptTaskCollection(src.hoursEntries)
+    allHoursUniverseTasks,
+    tasksWithHours: netTasksWithHours,
+    qaApprovedHoursTasks,
+    prApprovedHoursTasks,
+    hoursUniverseStoppedCount: hoursUniverseStopped.length,
+    hoursUniverseCriticalCount: hoursUniverseCritical.length,
+    hoursUniverseAlerts
   }
 })
 
 const kpi05View = computed(() => {
   const src = activeCoreKpis.value?.kpi05 || {}
   const categories = Array.isArray(src.categories) ? src.categories : []
-  const pills = categories.map((cat) => ({
-    key: cat.key,
-    label: cat.label,
-    borderHex: cat.colorHex || '#22D3EE',
-    count: Number(cat.count || 0),
-    pct: Number(cat.percentage || 0),
-    tasks: adaptTaskCollection(cat.tasks)
-  }))
+  const totalSprintMs = totalSprintNetHoursMs.value
+  const hoursMsByTypeKey = new Map()
+
+  if (isWebSquadContext.value) {
+    for (const evalEntry of appWebHoursSummary.value.evaluatedTasks || []) {
+      const agileType = classifyHumanizedTaskType(evalEntry.row || {})
+      const tKey = AGILE_TYPE_KEY_BY_LABEL[agileType.label] || 'technicalTask'
+      hoursMsByTypeKey.set(
+        tKey,
+        (hoursMsByTypeKey.get(tKey) || 0) + Math.max(0, Number(evalEntry.netMs || 0))
+      )
+    }
+  }
+
+  const pills = categories.map((cat) => {
+    const hoursMs = isWebSquadContext.value ? hoursMsByTypeKey.get(cat.key) || 0 : 0
+    return {
+      key: cat.key,
+      label: cat.label,
+      borderHex: cat.colorHex || '#22D3EE',
+      count: Number(cat.count || 0),
+      pct: Number(cat.percentage || 0),
+      hoursMs,
+      hoursMinutes: Math.round(hoursMs / 60_000),
+      hoursFormatted: isWebSquadContext.value ? formatHoursFromMs(hoursMs) : '',
+      hoursPct:
+        totalSprintMs > 0 ? Math.round((hoursMs / totalSprintMs) * 1000) / 10 : 0,
+      tasks: adaptTaskCollection(cat.tasks)
+    }
+  })
   // Orden oficial solicitado: Épica primero, luego Historias, Tareas técnicas y Bugs
   const KPI05_ORDER = ['epicMilestone', 'userStory', 'technicalTask', 'bugError']
   pills.sort((a, b) => {
@@ -1160,6 +1759,7 @@ const KPI08_CANONICAL_STAGE_BY_KEY = new Map(
 
 function summarizeStageBuckets(adaptedTasks, fallbackTotal = 0) {
   let approvedFromTasks = 0
+  let qaCount = 0
   let prRevCount = 0
   let inProgressCount = 0
   let todoCount = 0
@@ -1190,7 +1790,9 @@ function summarizeStageBuckets(adaptedTasks, fallbackTotal = 0) {
 
     if (sk === 'aprobado') {
       approvedFromTasks += 1
-    } else if (['listo para qa', 'en qa', 'pr aprobado', 'en revision'].includes(sk)) {
+    } else if (['listo para qa', 'en qa'].includes(sk)) {
+      qaCount += 1
+    } else if (['pr aprobado', 'en revision'].includes(sk)) {
       prRevCount += 1
     } else if (['en progreso', 'pausado'].includes(sk)) {
       inProgressCount += 1
@@ -1210,6 +1812,7 @@ function summarizeStageBuckets(adaptedTasks, fallbackTotal = 0) {
   const taskSum = Math.max(1, adaptedTasks.length || fallbackTotal)
   return {
     approvedFromTasks,
+    qaCount,
     prRevCount,
     inProgressCount,
     todoCount,
@@ -1219,6 +1822,7 @@ function summarizeStageBuckets(adaptedTasks, fallbackTotal = 0) {
       adaptedTasks.length > 0 ? Math.round((progressSum / adaptedTasks.length) * 10) / 10 : 0,
     segments: {
       approvedPct: Math.round((approvedFromTasks / taskSum) * 1000) / 10,
+      qaPct: Math.round((qaCount / taskSum) * 1000) / 10,
       prRevPct: Math.round((prRevCount / taskSum) * 1000) / 10,
       inProgressPct: Math.round((inProgressCount / taskSum) * 1000) / 10,
       todoPct: Math.round((todoCount / taskSum) * 1000) / 10
@@ -1229,10 +1833,17 @@ function summarizeStageBuckets(adaptedTasks, fallbackTotal = 0) {
 const kpi06View = computed(() => {
   const src = activeCoreKpis.value?.kpi06 || {}
   const devs = Array.isArray(src.developers) ? src.developers : []
+  const devHoursMap = isWebSquadContext.value ? appWebHoursSummary.value.byDeveloperMap : null
+
   const mappedDevs = devs.map((d) => {
     const adaptedTasks = adaptTaskCollection(d.tasks)
     const fallbackTotal = Number(d.totalAssignedCount ?? d.totalTasks ?? 0)
     const buckets = summarizeStageBuckets(adaptedTasks, fallbackTotal)
+    const netDevEntry = devHoursMap
+      ? devHoursMap.get(d.key) || devHoursMap.get(normalizePersonName(d.developer || d.name))
+      : null
+    const netHoursMs = isWebSquadContext.value ? Number(netDevEntry?.netHoursMs || 0) : 0
+    const hoursSharePct = isWebSquadContext.value ? Number(netDevEntry?.sharePercent || 0) : 0
 
     const devObj = {
       key: d.key,
@@ -1244,13 +1855,18 @@ const kpi06View = computed(() => {
       totalPoints: buckets.totalPoints,
       activeStates: buckets.activeStates,
       approvedCount: Number(d.approvedCount ?? buckets.approvedFromTasks),
+      qaCount: buckets.qaCount,
       prRevCount: buckets.prRevCount,
       inProgressCount: buckets.inProgressCount,
       todoCount: buckets.todoCount,
       segments: buckets.segments,
       inCourseCount: Number(d.inCourseCount || 0),
       avgBuildDays: d.averageBuildDays ?? null,
-      formattedHours: d.formattedHours || '0h 0m',
+      formattedHours: isWebSquadContext.value
+        ? formatHoursFromMs(netHoursMs)
+        : d.formattedHours || '0h 0m',
+      netHoursMs,
+      hoursSharePct,
       tasks: adaptedTasks
     }
     devObj.sparkline = buildDevSparkline(devObj, buckets.prRevCount, buckets.inProgressCount)
@@ -1259,8 +1875,16 @@ const kpi06View = computed(() => {
 
   const unassignedCount = Number(src.unassignedCount || 0)
   const unassignedPct = Number(src.unassignedPercentOfSprint || 0)
-  const unassignedFormattedHours =
-    src.unassignedBlock?.formattedHours || src.unassignedFormattedHours || '0h 0m'
+  const unassignedDevEntry = devHoursMap ? devHoursMap.get('__unassigned__') : null
+  const unassignedNetMs = isWebSquadContext.value
+    ? Number(unassignedDevEntry?.netHoursMs || 0)
+    : 0
+  const unassignedHoursSharePct = isWebSquadContext.value
+    ? Number(unassignedDevEntry?.sharePercent || 0)
+    : 0
+  const unassignedFormattedHours = isWebSquadContext.value
+    ? formatHoursFromMs(unassignedNetMs)
+    : src.unassignedBlock?.formattedHours || src.unassignedFormattedHours || '0h 0m'
   const unassignedTasks = adaptTaskCollection(src.unassignedTasks)
 
   if (unassignedCount > 0) {
@@ -1289,13 +1913,16 @@ const kpi06View = computed(() => {
       totalPoints: uBuckets.totalPoints,
       activeStates: uBuckets.activeStates,
       approvedCount: uBuckets.approvedFromTasks,
+      qaCount: uBuckets.qaCount,
       prRevCount: uBuckets.prRevCount,
       inProgressCount: uBuckets.inProgressCount,
       todoCount: uBuckets.todoCount,
       segments: uBuckets.segments,
-      inCourseCount: uBuckets.prRevCount + uBuckets.inProgressCount,
+      inCourseCount: uBuckets.qaCount + uBuckets.prRevCount + uBuckets.inProgressCount,
       avgBuildDays: uAvgDays,
       formattedHours: unassignedFormattedHours,
+      netHoursMs: unassignedNetMs,
+      hoursSharePct: unassignedHoursSharePct,
       tasks: unassignedTasks
     }
     unassignedCard.sparkline = buildDevSparkline(
@@ -1335,20 +1962,100 @@ const kpi07View = computed(() => {
   const devList = Array.isArray(src.byDeveloper) ? src.byDeveloper : []
   const repList = Array.isArray(src.byReporter) ? src.byReporter : []
   const modList = Array.isArray(src.byModule) ? src.byModule : []
+  const bugsTasks = adaptTaskCollection(src.tasks)
+  const totalSprintMs = totalSprintNetHoursMs.value
+  const crossSupportTasks = adaptTaskCollection(src.crossSupportTasks)
+
+  const resolvedTasks =
+    bugsTasks.length > 0
+      ? bugsTasks.filter(
+          (t) =>
+            t.statusKey === 'aprobado' ||
+            t.statusKey === 'listo para qa' ||
+            t.statusKey === 'en qa'
+        )
+      : adaptTaskCollection(src.resolvedTasks)
+  const prApprovedBugTasks =
+    bugsTasks.length > 0
+      ? bugsTasks.filter((t) => t.statusKey === 'pr aprobado')
+      : adaptTaskCollection(src.prApprovedTasks)
+  const openTasks =
+    bugsTasks.length > 0
+      ? bugsTasks.filter(
+          (t) =>
+            t.statusKey !== 'aprobado' &&
+            t.statusKey !== 'listo para qa' &&
+            t.statusKey !== 'en qa'
+        )
+      : adaptTaskCollection(src.openTasks)
+
+  const resolvedCount = bugsTasks.length > 0 ? resolvedTasks.length : Number(src.resolvedBugsCount || 0)
+  const openCount = bugsTasks.length > 0 ? openTasks.length : Number(src.openBugsCount || 0)
+
+  const sumOwnMs = (taskList = []) =>
+    isWebSquadContext.value
+      ? taskList.reduce((acc, t) => acc + resolveOwnTaskNetMs(t), 0)
+      : 0
+
+  const totalBugsHoursMs = sumOwnMs(bugsTasks)
+  const resolvedHoursMs = sumOwnMs(resolvedTasks)
+  const openHoursMs = sumOwnMs(openTasks)
+  const crossSupportHoursMs = sumOwnMs(crossSupportTasks)
 
   return {
     totalBugs,
-    resolvedCount: Number(src.resolvedBugsCount || 0),
-    resolvedPct: Number(src.resolvedPercent || 0),
-    openCount: Number(src.openBugsCount || 0),
-    openPct: Number(src.openPercent || 0),
+    resolvedCount,
+    resolvedPct: totalBugs > 0 ? Math.round((resolvedCount / totalBugs) * 1000) / 10 : 0,
+    openCount,
+    openPct: totalBugs > 0 ? Math.round((openCount / totalBugs) * 1000) / 10 : 0,
+    prApprovedBugsCount: prApprovedBugTasks.length,
     crossSupportCount: Number(src.crossSupportCount || 0),
     bugsWithParentCount: Number(src.bugsWithParentCount || 0),
     reporterDataAvailable: Boolean(src.reporterDataAvailable),
+    totalBugsHoursMs,
+    totalBugsHoursFormatted: isWebSquadContext.value ? formatHoursFromMs(totalBugsHoursMs) : '',
+    bugsHoursPctOfSprint:
+      totalSprintMs > 0 ? Math.round((totalBugsHoursMs / totalSprintMs) * 1000) / 10 : 0,
+    resolvedHoursMs,
+    resolvedHoursFormatted: isWebSquadContext.value ? formatHoursFromMs(resolvedHoursMs) : '',
+    resolvedHoursPctOfSprint:
+      totalSprintMs > 0 ? Math.round((resolvedHoursMs / totalSprintMs) * 1000) / 10 : 0,
+    openHoursMs,
+    openHoursFormatted: isWebSquadContext.value ? formatHoursFromMs(openHoursMs) : '',
+    openHoursPctOfSprint:
+      totalSprintMs > 0 ? Math.round((openHoursMs / totalSprintMs) * 1000) / 10 : 0,
+    crossSupportHoursMs,
+    crossSupportHoursFormatted: isWebSquadContext.value ? formatHoursFromMs(crossSupportHoursMs) : '',
+    crossSupportHoursPctOfSprint:
+      totalSprintMs > 0 ? Math.round((crossSupportHoursMs / totalSprintMs) * 1000) / 10 : 0,
     byDeveloper: devList.map((d) => {
-      const dTotal = Number(d.totalBugs || 0)
-      const dRes = Number(d.resolvedCount || 0)
-      const dOpen = Number(d.openCount || 0)
+      const adaptedDevBugs = adaptTaskCollection(d.tasks)
+      const dTotal = adaptedDevBugs.length > 0 ? adaptedDevBugs.length : Number(d.totalBugs || 0)
+      const dResTasks = adaptedDevBugs.filter(
+        (t) =>
+          t.statusKey === 'aprobado' ||
+          t.statusKey === 'listo para qa' ||
+          t.statusKey === 'en qa'
+      )
+      const dOpenTasks = adaptedDevBugs.filter(
+        (t) =>
+          t.statusKey !== 'aprobado' &&
+          t.statusKey !== 'listo para qa' &&
+          t.statusKey !== 'en qa'
+      )
+      const dRes = adaptedDevBugs.length > 0 ? dResTasks.length : Number(d.resolvedCount || 0)
+      const dOpen = Math.max(0, dTotal - dRes)
+      const devDivisor = (t) => Math.max(1, 1 + Number(t.extraAssigneesCount || 0))
+      const devHoursMs = isWebSquadContext.value
+        ? adaptedDevBugs.reduce((acc, t) => acc + resolveOwnTaskNetMs(t) / devDivisor(t), 0)
+        : 0
+      const devResHoursMs = isWebSquadContext.value
+        ? dResTasks.reduce((acc, t) => acc + resolveOwnTaskNetMs(t) / devDivisor(t), 0)
+        : 0
+      const devOpenHoursMs = isWebSquadContext.value
+        ? dOpenTasks.reduce((acc, t) => acc + resolveOwnTaskNetMs(t) / devDivisor(t), 0)
+        : 0
+
       return {
         name: d.developer || d.name,
         isUnassigned: Boolean(d.isUnassigned),
@@ -1359,7 +2066,14 @@ const kpi07View = computed(() => {
         pctOfBugs: Number(d.shareOfBugsPercent || 0),
         resolvedPctOfBugs: totalBugs > 0 ? Math.round((dRes / totalBugs) * 1000) / 10 : 0,
         openPctOfBugs: totalBugs > 0 ? Math.round((dOpen / totalBugs) * 1000) / 10 : 0,
-        tasks: adaptTaskCollection(d.tasks)
+        hoursMs: devHoursMs,
+        hoursMinutes: Math.round(devHoursMs / 60_000),
+        hoursFormatted: isWebSquadContext.value ? formatHoursFromMs(devHoursMs) : '',
+        hoursPctOfSprint:
+          totalSprintMs > 0 ? Math.round((devHoursMs / totalSprintMs) * 1000) / 10 : 0,
+        resolvedHoursMinutes: Math.round(devResHoursMs / 60_000),
+        openHoursMinutes: Math.round(devOpenHoursMs / 60_000),
+        tasks: adaptedDevBugs
       }
     }),
     byReporter: repList.map((r) => ({
@@ -1373,10 +2087,11 @@ const kpi07View = computed(() => {
       pct: Number(m.percentage || 0),
       tasks: adaptTaskCollection(m.tasks)
     })),
-    bugsTasks: adaptTaskCollection(src.tasks),
-    resolvedTasks: adaptTaskCollection(src.resolvedTasks),
-    openTasks: adaptTaskCollection(src.openTasks),
-    crossSupportTasks: adaptTaskCollection(src.crossSupportTasks)
+    bugsTasks,
+    resolvedTasks,
+    prApprovedBugTasks,
+    openTasks,
+    crossSupportTasks
   }
 })
 
@@ -1390,7 +2105,14 @@ const kpi01CompletedPct = computed(() => {
 })
 
 const workStatePeakStatus = computed(() => {
-  const list = (kpi02View.value.statuses || []).filter((st) => st.count > 0)
+  const allStatuses = kpi02View.value.statuses || []
+  if (isHoursModeActive.value && unitModes.workStateChart === 'hours') {
+    const withHours = allStatuses.filter((st) => st.hoursMs > 0)
+    if (withHours.length > 0) {
+      return withHours.reduce((best, cur) => (cur.hoursMs > best.hoursMs ? cur : best), withHours[0])
+    }
+  }
+  const list = allStatuses.filter((st) => st.count > 0)
   if (list.length === 0) return null
   return list.reduce((best, cur) => (cur.count > best.count ? cur : best), list[0])
 })
@@ -1448,6 +2170,20 @@ const workBalanceComparison = computed(() => {
   const valueTasksPct = total > 0 ? Math.round((valueTasksCount / total) * 1000) / 10 : 0
   const bugsPct = total > 0 ? Math.round((bugsCount / total) * 1000) / 10 : 0
 
+  const valueHoursMs = isWebSquadContext.value
+    ? valuePills.reduce((sum, p) => sum + Number(p.hoursMs || 0), 0)
+    : 0
+  const bugsHoursMs = isWebSquadContext.value ? Number(bugPill?.hoursMs || 0) : 0
+  const totalHoursMs = valueHoursMs + bugsHoursMs
+  const valueHoursPct =
+    totalHoursMs > 0
+      ? Math.round((valueHoursMs / totalHoursMs) * 1000) / 10
+      : valueTasksPct
+  const bugsHoursPct =
+    totalHoursMs > 0
+      ? Math.round((bugsHoursMs / totalHoursMs) * 1000) / 10
+      : bugsPct
+
   let vsBadgeLabel = 'Sin entregables en corte'
   if (total > 0) {
     if (bugsCount === 0) {
@@ -1466,6 +2202,12 @@ const workBalanceComparison = computed(() => {
     valueTasksPct,
     bugsCount,
     bugsPct,
+    valueHoursMs,
+    valueHoursFormatted: isWebSquadContext.value ? formatHoursFromMs(valueHoursMs) : '',
+    valueHoursPct,
+    bugsHoursMs,
+    bugsHoursFormatted: isWebSquadContext.value ? formatHoursFromMs(bugsHoursMs) : '',
+    bugsHoursPct,
     vsBadgeLabel,
     valueTasksItems: valuePills.flatMap((p) => p.tasks || []),
     bugTasksItems: bugPill?.tasks || []
@@ -1510,6 +2252,8 @@ const kpi03ComplexityGridCards = computed(() => {
     ? activeCoreKpis.value.kpi03.complexityBreakdown
     : []
   const byLevel = new Map(rawComp.map((c) => [c.level, c]))
+  const compHoursMap = kpi03View.value.compHoursMsMap || new Map()
+  const totalSprintMs = totalSprintNetHoursMs.value
   const levels = ['Alta', 'Media', 'Baja', 'Sin estimar']
 
   const entries = levels.map((lvl) => {
@@ -1518,12 +2262,17 @@ const kpi03ComplexityGridCards = computed(() => {
     const waitingCount = levelTasksRaw.filter((t) =>
       ['en revision', 'pr aprobado', 'listo para qa'].includes(t.statusKey)
     ).length
+    const hoursMs = isWebSquadContext.value ? compHoursMap.get(lvl) || 0 : 0
     return {
       complexity: lvl,
       totalCount: Number(src.count || 0),
       waitingCount,
       pctOfSprint: Number(src.percentage || 0),
       avgWaitDays: Number(src.averageWaitDays || 0),
+      hoursMs,
+      hoursFormatted: isWebSquadContext.value ? formatHoursFromMs(hoursMs) : '',
+      hoursPctOfSprint:
+        totalSprintMs > 0 ? Math.round((hoursMs / totalSprintMs) * 1000) / 10 : 0,
       tasks: adaptTaskCollection(levelTasksRaw),
       style: COMPLEXITY_CARD_STYLES[lvl] || COMPLEXITY_CARD_STYLES['Sin estimar']
     }
@@ -1531,26 +2280,31 @@ const kpi03ComplexityGridCards = computed(() => {
 
   const maxWait = Math.max(1, ...entries.map((e) => e.avgWaitDays || 0))
   const maxTotal = Math.max(1, ...entries.map((e) => e.totalCount || 0))
+  const maxHoursMs = Math.max(1, ...entries.map((e) => e.hoursMs || 0))
   const mode = unitModes.bottleneckChart
 
   return entries.map((e) => ({
     ...e,
     barPct:
-      mode === 'days'
-        ? e.avgWaitDays > 0
-          ? Math.min(100, Math.max(10, Math.round((e.avgWaitDays / maxWait) * 100)))
+      mode === 'hours' && isHoursModeActive.value
+        ? e.hoursMs > 0
+          ? Math.min(100, Math.max(10, Math.round((e.hoursMs / maxHoursMs) * 100)))
           : 0
-        : mode === 'pct'
-          ? Math.min(100, Math.max(e.totalCount > 0 ? 10 : 0, Math.round(e.pctOfSprint)))
-          : e.totalCount > 0
-            ? Math.min(100, Math.max(10, Math.round((e.totalCount / maxTotal) * 100)))
+        : mode === 'days'
+          ? e.avgWaitDays > 0
+            ? Math.min(100, Math.max(10, Math.round((e.avgWaitDays / maxWait) * 100)))
             : 0
+          : mode === 'pct'
+            ? Math.min(100, Math.max(e.totalCount > 0 ? 10 : 0, Math.round(e.pctOfSprint)))
+            : e.totalCount > 0
+              ? Math.min(100, Math.max(10, Math.round((e.totalCount / maxTotal) * 100)))
+              : 0
   }))
 })
 
 const DEV_AVATAR_TINTS = Object.freeze([
   'bg-cyan-950 text-cyan-400 border-cyan-700/60',
-  'bg-indigo-950 text-indigo-400 border-indigo-700/60',
+  'bg-teal-950 text-teal-400 border-teal-700/60',
   'bg-sky-950 text-sky-400 border-sky-700/60',
   'bg-emerald-950 text-emerald-400 border-emerald-700/60',
   'bg-amber-950 text-amber-400 border-amber-700/60',
@@ -1567,10 +2321,12 @@ function getDevAvatarTintClass(idx) {
 const kpi03HorizontalStages = computed(() => {
   const stages = kpi03View.value.stages || []
   const mode = unitModes.bottleneckChart
+  const isHours = isHoursModeActive.value && mode === 'hours'
   const theme = activeTheme.value.colors
   const stagePalette = [theme.warning, theme.primary, theme.success]
   const maxDays = Math.max(1, ...stages.map((s) => Number(s.avgDays) || 0))
   const maxCount = Math.max(1, ...stages.map((s) => Number(s.count) || 0))
+  const maxHoursMs = Math.max(1, ...stages.map((s) => Number(s.hoursMs) || 0))
   const highlight = legendHighlights.bottleneck
 
   return stages.map((st, idx) => {
@@ -1579,8 +2335,11 @@ const kpi03HorizontalStages = computed(() => {
     const isDimmed = Boolean(
       String(highlight || '').startsWith('stage:') && highlight !== legendKey
     )
-    const barPct =
-      mode === 'days'
+    const barPct = isHours
+      ? st.hoursMs > 0
+        ? Math.min(100, Math.max(8, Math.round((st.hoursMs / maxHoursMs) * 100)))
+        : 0
+      : mode === 'days'
         ? st.avgDays > 0
           ? Math.min(100, Math.max(8, Math.round((st.avgDays / maxDays) * 100)))
           : 0
@@ -1590,15 +2349,17 @@ const kpi03HorizontalStages = computed(() => {
             ? Math.min(100, Math.max(8, Math.round((st.count / maxCount) * 100)))
             : 0
 
-    const primaryValue =
-      mode === 'days'
+    const primaryValue = isHours
+      ? `${st.hoursFormatted} (${fmtNum(st.hoursPctOfSprint)}%)`
+      : mode === 'days'
         ? `${fmtNum(st.avgDays)}d`
         : mode === 'pct'
           ? `${fmtNum(st.pctOfSprint)}%`
           : `${st.count} ${st.count === 1 ? 'tarea' : 'tareas'}`
 
-    const secondaryValue =
-      mode === 'days'
+    const secondaryValue = isHours
+      ? `${fmtNum(st.avgDays)}d · ${st.count} ${st.count === 1 ? 'tarea' : 'tareas'}`
+      : mode === 'days'
         ? `${st.count} ${st.count === 1 ? 'tarea' : 'tareas'} (${fmtNum(st.pctOfSprint)}%)`
         : `${fmtNum(st.avgDays)}d esp.`
 
@@ -1618,6 +2379,7 @@ const kpi03HorizontalComplexities = computed(() => {
   if (kpi03View.value.complexityDataMissing) return []
   const list = kpi03View.value.complexities || []
   const mode = unitModes.bottleneckChart
+  const isHours = isHoursModeActive.value && mode === 'hours'
   const theme = activeTheme.value.colors
   const compColorMap = {
     Alta: theme.danger,
@@ -1627,6 +2389,7 @@ const kpi03HorizontalComplexities = computed(() => {
   }
   const maxDays = Math.max(1, ...list.map((c) => Number(c.avgWaitDays) || 0))
   const maxCount = Math.max(1, ...list.map((c) => Number(c.totalCount) || 0))
+  const maxHoursMs = Math.max(1, ...list.map((c) => Number(c.hoursMs) || 0))
   const highlight = legendHighlights.bottleneck
 
   return list.map((item) => {
@@ -1635,8 +2398,11 @@ const kpi03HorizontalComplexities = computed(() => {
     const isDimmed = Boolean(
       String(highlight || '').startsWith('comp:') && highlight !== legendKey
     )
-    const barPct =
-      mode === 'days'
+    const barPct = isHours
+      ? item.hoursMs > 0
+        ? Math.min(100, Math.max(8, Math.round((item.hoursMs / maxHoursMs) * 100)))
+        : 0
+      : mode === 'days'
         ? item.avgWaitDays > 0
           ? Math.min(100, Math.max(8, Math.round((item.avgWaitDays / maxDays) * 100)))
           : 0
@@ -1646,15 +2412,17 @@ const kpi03HorizontalComplexities = computed(() => {
             ? Math.min(100, Math.max(8, Math.round((item.totalCount / maxCount) * 100)))
             : 0
 
-    const primaryValue =
-      mode === 'days'
+    const primaryValue = isHours
+      ? `${item.hoursFormatted} (${fmtNum(item.hoursPctOfSprint)}%)`
+      : mode === 'days'
         ? `${fmtNum(item.avgWaitDays)}d`
         : mode === 'pct'
           ? `${fmtNum(item.pctOfSprint)}%`
           : `${item.totalCount}`
 
-    const secondaryValue =
-      mode === 'days'
+    const secondaryValue = isHours
+      ? `${fmtNum(item.avgWaitDays)}d · ${item.totalCount} tareas`
+      : mode === 'days'
         ? `${item.totalCount} total · ${item.waitingCount} en cola`
         : `${fmtNum(item.avgWaitDays)}d esp.`
 
@@ -1689,21 +2457,32 @@ const workStateLegendItems = computed(() => {
 
 /**
  * Gráfica Principal (KPI 06): Estado del Trabajo con los 9 estados reales de ClickUp.
- * Eje X directo con los nombres de los estados activos de ClickUp; en modo `Área` dibuja
- * curva suave (spline) con relleno degradado traslúcido, puntos por estado, tooltip
- * interactivo idéntico al de KPI 09 y reescalado dinámico del eje Y al filtrar checkboxes.
+ * En App Web soporta modo `Horas` predeterminado (`Xh Ym` y `% de horas` sobre el total neto del Sprint).
  */
 const workStateChartConfig = computed(() => {
   const theme = activeTheme.value.colors
   const type = chartTypes.workState
+  const isHours = isHoursModeActive.value && unitModes.workStateChart === 'hours'
   const isPct = unitModes.workStateChart === 'pct'
   const visibleStatuses = (kpi02View.value.statuses || []).filter((st) =>
     isWorkStatusVisible(st.key)
   )
   const totalSprint = kpi02View.value.totalCount
   const visibleSum = visibleStatuses.reduce((acc, st) => acc + st.count, 0)
+  const visibleHoursMs = visibleStatuses.reduce((acc, st) => acc + (st.hoursMs || 0), 0)
   const activeHighlight = legendHighlights.workState
   const hasHighlight = Boolean(activeHighlight)
+
+  const buildStatusDetail = (st) =>
+    isHours
+      ? [
+          `${st.hoursFormatted} · ${fmtNum(st.hoursPct)}% de las horas del Sprint`,
+          `${st.count} ${st.count === 1 ? 'tarea' : 'tareas'} en este estado`
+        ]
+      : [
+          `${st.count} ${st.count === 1 ? 'tarea' : 'tareas'} · ${fmtNum(st.pct)}% del Sprint`,
+          `${visibleSum} visibles de ${totalSprint} tareas`
+        ]
 
   const items = visibleStatuses.map((st) => ({
     key: st.key,
@@ -1712,34 +2491,42 @@ const workStateChartConfig = computed(() => {
     color: resolveStatusThemeColor(st.key),
     dimmed: hasHighlight && activeHighlight !== st.key,
     focused: hasHighlight && activeHighlight === st.key,
-    detail: [
-      `${st.count} ${st.count === 1 ? 'tarea' : 'tareas'} · ${fmtNum(st.pct)}% del Sprint`,
-      `${visibleSum} visibles de ${totalSprint} tareas`
-    ]
+    detail: buildStatusDetail(st)
   }))
 
-  const values = visibleStatuses.map((st) => (isPct ? st.pct : st.count))
+  const values = visibleStatuses.map((st) =>
+    isHours ? st.hoursMinutes : isPct ? st.pct : st.count
+  )
   const maxVal = Math.max(0, ...values)
-  // Eje Y con escalones limpios y reescalado automático al máximo de los estados visibles
-  const yStep = isPct
-    ? maxVal > 40
-      ? 20
-      : maxVal > 15
-        ? 10
-        : 5
-    : maxVal > 40
-      ? 20
-      : maxVal > 16
-        ? 5
-        : maxVal > 6
-          ? 2
-          : 1
+  const yStep = isHours
+    ? maxVal > 2400
+      ? 600
+      : maxVal > 600
+        ? 180
+        : 60
+    : isPct
+      ? maxVal > 40
+        ? 20
+        : maxVal > 15
+          ? 10
+          : 5
+      : maxVal > 40
+        ? 20
+        : maxVal > 16
+          ? 5
+          : maxVal > 6
+            ? 2
+            : 1
   const rawYMax = Math.max(yStep * 2, Math.ceil((maxVal * 1.18) / yStep) * yStep)
   const yMax = isPct && maxVal <= 100 && rawYMax > 100 ? 100 : rawYMax
 
-  // En modo Torta (Donut), omitir estados con count === 0 para cerrar el anillo al 100%
-  // continuo (sin huecos vacíos) y sincronizar los colores 1:1 con la leyenda lateral
-  const activeDonutStatuses = visibleStatuses.filter((st) => st.count > 0)
+  const activeDonutStatuses = isHours
+    ? (() => {
+        const withHours = visibleStatuses.filter((st) => st.hoursMinutes > 0)
+        return withHours.length > 0 ? withHours : visibleStatuses.filter((st) => st.count > 0)
+      })()
+    : visibleStatuses.filter((st) => st.count > 0)
+
   const donutItems = activeDonutStatuses.map((st) => ({
     key: st.key,
     name: st.label,
@@ -1747,39 +2534,59 @@ const workStateChartConfig = computed(() => {
     color: resolveStatusThemeColor(st.key),
     dimmed: hasHighlight && activeHighlight !== st.key,
     focused: hasHighlight && activeHighlight === st.key,
-    detail: [
-      `${st.count} ${st.count === 1 ? 'tarea' : 'tareas'} · ${fmtNum(st.pct)}% del Sprint`,
-      `${visibleSum} visibles de ${totalSprint} tareas`
-    ]
+    detail: buildStatusDetail(st)
   }))
 
+  const donutSliceValues = isHours
+    ? activeDonutStatuses.some((st) => st.hoursMinutes > 0)
+      ? activeDonutStatuses.map((st) => st.hoursMinutes)
+      : activeDonutStatuses.map((st) => st.count)
+    : activeDonutStatuses.map((st) => st.count)
+
   return {
-    hasData: totalSprint > 0 && visibleStatuses.length > 0,
+    hasData: (totalSprint > 0 || visibleHoursMs > 0) && visibleStatuses.length > 0,
     option: buildEChartOption({
       mode: type,
       items: type === 'donut' ? donutItems : items,
       series: [
         {
           key: 'estado',
-          name: isPct ? '% del Sprint' : 'Tareas',
+          name: isHours ? 'Horas propias' : isPct ? '% del Sprint' : 'Tareas',
           color: theme.primary,
-          values: type === 'donut' ? activeDonutStatuses.map((st) => (isPct ? st.pct : st.count)) : values
+          values:
+            type === 'donut'
+              ? activeDonutStatuses.map((st) =>
+                  isHours ? st.hoursMinutes : isPct ? st.pct : st.count
+                )
+              : values
         }
       ],
       distributed: true,
       rotateLabels: type !== 'donut' && visibleStatuses.length > 5,
-      donutValues: activeDonutStatuses.map((st) => st.count),
-      donutCenter: {
-        value: isPct ? `${fmtNum(kpi02View.value.readyPct)}%` : `${visibleSum}`,
-        label: isPct ? `${totalSprint} tareas` : 'Total tareas'
-      },
+      donutValues: donutSliceValues,
+      donutCenter: isHours
+        ? {
+            value: formatHoursFromMs(visibleHoursMs),
+            label: 'Horas propias'
+          }
+        : {
+            value: isPct ? `${fmtNum(kpi02View.value.readyPct)}%` : `${visibleSum}`,
+            label: isPct ? `${totalSprint} tareas` : 'Total tareas'
+          },
       yMax,
       formatValue: (v, ctx) => {
+        if (isHours) {
+          if (visibleHoursMs <= 0) return '0h 00m'
+          return formatHoursFromMs(Number(v || 0) * 60_000)
+        }
         if (ctx?.label) return isPct ? `${fmtNum(v)}%` : `${Math.round(Number(v) || 0)}`
         if (ctx?.percent !== undefined) return `${Math.round(Number(v) || 0)} tareas`
         return isPct ? `${fmtNum(v)}%` : `${Math.round(Number(v) || 0)}`
       },
-      formatAxis: (v) => (isPct ? `${Math.round(v)}%` : `${Math.round(v)}`)
+      formatAxis: (v) => {
+        if (isHours) return `${Math.round(Number(v || 0) / 60)}h`
+        return isPct ? `${Math.round(v)}%` : `${Math.round(v)}`
+      }
     })
   }
 })
@@ -1787,7 +2594,6 @@ const workStateChartConfig = computed(() => {
 /**
  * Leyenda interactiva inferior de KPI 03 (Espera y Dificultad) con candado cuando
  * `complexityDataMissing === true` (evita exponer series mudas de `'Sin estimar'`).
- * Con complejidad real, Barras/Área grafican una serie por nivel; la Torta, los tramos.
  */
 const bottleneckLegendItems = computed(() => {
   const theme = activeTheme.value.colors
@@ -1817,15 +2623,12 @@ const bottleneckLegendItems = computed(() => {
 
 /**
  * Gráfica Inferior Izquierda (KPI 03): Espera y Dificultad (ECharts).
- * Candados de datos:
- *  - `complexityDataMissing === true` => jamás se dibuja serie/dona de dificultad vacía:
- *    solo los 3 tramos reales de espera post-desarrollo.
- *  - `mrCoverageStatus === 'SIN_DATOS_CSV'` => no existe serie de MR (solo badge en cabecera).
  */
 const bottleneckChartConfig = computed(() => {
   const theme = activeTheme.value.colors
   const type = chartTypes.bottleneck
   const mode = unitModes.bottleneckChart
+  const isHours = isHoursModeActive.value && mode === 'hours'
   const stages = kpi03View.value.stages || []
   const complexityMissing = kpi03View.value.complexityDataMissing
   const activeHighlight = legendHighlights.bottleneck
@@ -1840,8 +2643,19 @@ const bottleneckChartConfig = computed(() => {
   const stageHighlight = String(activeHighlight || '').startsWith('stage:')
   const compHighlight = String(activeHighlight || '').startsWith('comp:')
 
-  const fmtMode = (v) =>
-    mode === 'days' ? `${fmtNum(v)}d` : mode === 'pct' ? `${fmtNum(v)}%` : `${Math.round(Number(v) || 0)}`
+  const fmtMode = (v) => {
+    if (isHours) return formatHoursFromMs(Number(v || 0) * 60_000)
+    return mode === 'days'
+      ? `${fmtNum(v)}d`
+      : mode === 'pct'
+        ? `${fmtNum(v)}%`
+        : `${Math.round(Number(v) || 0)}`
+  }
+
+  const fmtAxisMode = (v) => {
+    if (isHours) return `${Math.round(Number(v || 0) / 60)}h`
+    return fmtMode(v)
+  }
 
   const stageItems = stages.map((s, idx) => ({
     key: `stage:${s.key}`,
@@ -1849,44 +2663,75 @@ const bottleneckChartConfig = computed(() => {
     fullName: s.label,
     color: stagePalette[idx % stagePalette.length],
     dimmed: stageHighlight && activeHighlight !== `stage:${s.key}`,
-    detail: [
-      `${s.count} ${s.count === 1 ? 'tarea' : 'tareas'} (${fmtNum(s.pctOfSprint)}% del Sprint)`,
-      `Espera promedio: ${fmtNum(s.avgDays)}d`,
-      ...(!kpi03View.value.isMrDataMissing && s.withoutApproverCount > 0
-        ? [`${s.withoutApproverCount} sin aprobador MR`]
-        : [])
-    ]
+    detail: isHours
+      ? [
+          `Horas retenidas: ${s.hoursFormatted} (${fmtNum(s.hoursPctOfSprint)}% del Sprint)`,
+          `${s.count} ${s.count === 1 ? 'tarea' : 'tareas'} · Espera media: ${fmtNum(s.avgDays)}d`,
+          ...(!kpi03View.value.isMrDataMissing && s.withoutApproverCount > 0
+            ? [`${s.withoutApproverCount} sin aprobador MR`]
+            : [])
+        ]
+      : [
+          `${s.count} ${s.count === 1 ? 'tarea' : 'tareas'} (${fmtNum(s.pctOfSprint)}% del Sprint)`,
+          `Espera promedio: ${fmtNum(s.avgDays)}d`,
+          ...(!kpi03View.value.isMrDataMissing && s.withoutApproverCount > 0
+            ? [`${s.withoutApproverCount} sin aprobador MR`]
+            : [])
+        ]
   }))
 
-  const stageValue = (s) => (mode === 'days' ? s.avgDays : mode === 'pct' ? s.pctOfSprint : s.count)
+  const stageValue = (s) =>
+    isHours
+      ? s.hoursMinutes
+      : mode === 'days'
+        ? s.avgDays
+        : mode === 'pct'
+          ? s.pctOfSprint
+          : s.count
 
   if (type === 'donut') {
     const stageSlices = stages
       .map((s, idx) => ({ s, item: stageItems[idx], val: stageValue(s) }))
-      .filter((x) => x.val > 0 || x.s.count > 0)
+      .filter((x) => x.val > 0 || (!isHours && x.s.count > 0))
 
     let items = stageSlices.map((x) => x.item)
     let donutValues = stageSlices.map((x) => (x.val > 0 ? x.val : x.s.count))
-    let center = {
-      value: `${fmtNum(kpi03View.value.avgWaitDays)}d`,
-      label: 'Espera media'
-    }
+    let center = isHours
+      ? {
+          value: kpi03View.value.totalWaitingHoursFormatted || '0h 00m',
+          label: 'Horas retenidas'
+        }
+      : {
+          value: `${fmtNum(kpi03View.value.avgWaitDays)}d`,
+          label: 'Espera media'
+        }
 
     if (stageSlices.length === 0 && !complexityMissing) {
-      const comps = (kpi03View.value.complexities || []).filter((c) => c.totalCount > 0)
+      const comps = (kpi03View.value.complexities || []).filter((c) =>
+        isHours ? c.hoursMinutes > 0 : c.totalCount > 0
+      )
       items = comps.map((c) => ({
         key: `comp:${c.complexity}`,
         name: c.complexity,
         fullName: `Complejidad ${c.complexity}`,
         color: compColorMap[c.complexity] || theme.primary,
         dimmed: compHighlight && activeHighlight !== `comp:${c.complexity}`,
-        detail: [
-          `${c.totalCount} tareas (${fmtNum(c.pctOfSprint)}% del Sprint)`,
-          `Espera promedio: ${fmtNum(c.avgWaitDays)}d`
-        ]
+        detail: isHours
+          ? [
+              `Horas invertidas: ${c.hoursFormatted} (${fmtNum(c.hoursPctOfSprint)}%)`,
+              `${c.totalCount} tareas · Espera media: ${fmtNum(c.avgWaitDays)}d`
+            ]
+          : [
+              `${c.totalCount} tareas (${fmtNum(c.pctOfSprint)}% del Sprint)`,
+              `Espera promedio: ${fmtNum(c.avgWaitDays)}d`
+            ]
       }))
-      donutValues = comps.map((c) => (mode === 'pct' ? c.pctOfSprint : c.totalCount))
-      center = { value: `${totalDeliverableTasks.value}`, label: 'Estimadas' }
+      donutValues = comps.map((c) =>
+        isHours ? c.hoursMinutes : mode === 'pct' ? c.pctOfSprint : c.totalCount
+      )
+      center = isHours
+        ? { value: kpi04View.value.totalHoursFormatted || '0h 00m', label: 'Horas estimadas' }
+        : { value: `${totalDeliverableTasks.value}`, label: 'Estimadas' }
     }
 
     return {
@@ -1897,12 +2742,8 @@ const bottleneckChartConfig = computed(() => {
         series: [{ key: 'tramos', name: 'Tramos', color: theme.primary, values: donutValues }],
         donutValues,
         donutCenter: center,
-        // En modo Días el % del anillo no representa tareas: solo se pinta el valor
         donutShowPercent: mode !== 'days',
-        formatValue: (v, ctx) => {
-          if (ctx?.item) return fmtMode(v)
-          return fmtMode(v)
-        }
+        formatValue: (v) => fmtMode(v)
       })
     }
   }
@@ -1912,23 +2753,28 @@ const bottleneckChartConfig = computed(() => {
     const values = stages.map(stageValue)
     const maxVal = Math.max(0, ...values)
     return {
-      hasData: totalDeliverableTasks.value > 0,
+      hasData: totalDeliverableTasks.value > 0 || kpi03View.value.totalWaitingHoursMs > 0,
       option: buildEChartOption({
         mode: type,
         items: stageItems,
         series: [
           {
             key: 'espera',
-            name:
-              mode === 'days' ? 'Días de espera' : mode === 'pct' ? '% del Sprint' : 'Tareas en espera',
+            name: isHours
+              ? 'Horas retenidas'
+              : mode === 'days'
+                ? 'Días de espera'
+                : mode === 'pct'
+                  ? '% del Sprint'
+                  : 'Tareas en espera',
             color: theme.primary,
             values
           }
         ],
         distributed: true,
-        yMax: maxVal > 0 ? maxVal + Math.max(1, Math.ceil(maxVal * 0.32)) : 5,
+        yMax: maxVal > 0 ? maxVal + Math.max(1, Math.ceil(maxVal * 0.32)) : isHours ? 60 : 5,
         formatValue: fmtMode,
-        formatAxis: fmtMode
+        formatAxis: fmtAxisMode
       })
     }
   }
@@ -1942,12 +2788,12 @@ const bottleneckChartConfig = computed(() => {
     values: stages.map((st) => {
       const cell = st.byComplexity?.[comp]
       if (!cell) return 0
+      if (isHours) return cell.hoursMinutes || 0
       if (mode === 'days') return cell.avgDays
       if (mode === 'pct') return cell.pctOfBottleneck
       return cell.count
     })
   }))
-  // Filtro dinámico: el eje Y se reescala a la(s) serie(s) activa(s)
   const maxVal = Math.max(
     0,
     ...(series.some((s) => !s.dimmed) ? series.filter((s) => !s.dimmed) : series).flatMap(
@@ -1956,14 +2802,14 @@ const bottleneckChartConfig = computed(() => {
   )
 
   return {
-    hasData: totalDeliverableTasks.value > 0,
+    hasData: totalDeliverableTasks.value > 0 || kpi03View.value.totalWaitingHoursMs > 0,
     option: buildEChartOption({
       mode: type,
       items: stageItems.map((it) => ({ ...it, dimmed: false })),
       series,
-      yMax: maxVal > 0 ? maxVal + Math.max(1, Math.ceil(maxVal * 0.32)) : 5,
+      yMax: maxVal > 0 ? maxVal + Math.max(1, Math.ceil(maxVal * 0.32)) : isHours ? 60 : 5,
       formatValue: fmtMode,
-      formatAxis: fmtMode
+      formatAxis: fmtAxisMode
     })
   }
 })
@@ -2002,13 +2848,11 @@ const bugsLegendItems = computed(() => {
 
 /**
  * Gráfica Inferior Derecha (KPI 07): Errores y Quién los Resuelve (ECharts).
- * Barras apiladas / Área: contraste claro Resueltos (verde) vs Abiertos (rojo) por
- * desarrollador. Torta: anillo limpio proporcional por desarrollador con el bloque
- * `Sin responsable` diferenciado en ámbar.
  */
 const bugsChartConfig = computed(() => {
   const theme = activeTheme.value.colors
   const type = chartTypes.bugs
+  const isHours = isHoursModeActive.value && unitModes.bugsChart === 'hours'
   const isPct = unitModes.bugsChart === 'pct'
   const devEntries = kpi07View.value.byDeveloper.slice(0, 8)
   const totalBugs = kpi07View.value.totalBugs
@@ -2038,22 +2882,35 @@ const bugsChartConfig = computed(() => {
     '#94A3B8'
   ]
 
+  const hasAnyBugHours = isHours && devEntries.some((d) => d.hoursMinutes > 0)
+
   const items = devEntries.map((d, idx) => ({
     key: `dev:${d.name}`,
     name: shortDevName(d.name),
     fullName: d.name,
     color: d.isUnassigned ? theme.warning : palette[idx % palette.length],
     dimmed: devHighlight && activeHighlight !== `dev:${d.name}`,
-    detail: [
-      `${d.total} bugs · ${d.resolved} resueltos · ${d.open} abiertos`,
-      `${fmtNum(d.pctOfBugs)}% del total de errores`,
-      ...(d.crossSupportCount > 0 ? [`Apoyo cruzado: ${d.crossSupportCount}`] : []),
-      ...(d.isUnassigned ? ['Bloque separado: Sin responsable'] : [])
-    ]
+    detail: isHours
+      ? [
+          `Horas en bugs: ${d.hoursFormatted} (${fmtNum(d.hoursPctOfSprint)}% de horas del Sprint)`,
+          `${d.total} bugs · ${d.resolved} resueltos · ${d.open} abiertos`,
+          ...(d.crossSupportCount > 0 ? [`Apoyo cruzado: ${d.crossSupportCount}`] : []),
+          ...(d.isUnassigned ? ['Bloque separado: Sin responsable'] : [])
+        ]
+      : [
+          `${d.total} bugs · ${d.resolved} resueltos · ${d.open} abiertos`,
+          `${fmtNum(d.pctOfBugs)}% del total de errores`,
+          ...(d.crossSupportCount > 0 ? [`Apoyo cruzado: ${d.crossSupportCount}`] : []),
+          ...(d.isUnassigned ? ['Bloque separado: Sin responsable'] : [])
+        ]
   }))
 
   if (type === 'donut') {
-    const donutValues = devEntries.map((d) => (isPct ? d.pctOfBugs : d.total))
+    const donutValues = isHours
+      ? hasAnyBugHours
+        ? devEntries.map((d) => d.hoursMinutes)
+        : devEntries.map((d) => d.total)
+      : devEntries.map((d) => (isPct ? d.pctOfBugs : d.total))
     return {
       hasData: true,
       option: buildEChartOption({
@@ -2061,24 +2918,44 @@ const bugsChartConfig = computed(() => {
         items,
         series: [{ key: 'bugs', name: 'Bugs', color: theme.danger, values: donutValues }],
         donutValues,
-        donutCenter: {
-          value: isPct ? `${fmtNum(kpi07View.value.resolvedPct)}%` : `${totalBugs}`,
-          label: isPct ? 'Resueltos' : 'Total Bugs'
-        },
-        formatValue: (v) => (isPct ? `${fmtNum(v)}%` : `${Math.round(Number(v) || 0)} bugs`)
+        donutCenter: isHours
+          ? {
+              value: kpi07View.value.totalBugsHoursFormatted || '0h 00m',
+              label: `${fmtNum(kpi07View.value.bugsHoursPctOfSprint)}% hrs sprint`
+            }
+          : {
+              value: isPct ? `${fmtNum(kpi07View.value.resolvedPct)}%` : `${totalBugs}`,
+              label: isPct ? 'Resueltos' : 'Total Bugs'
+            },
+        formatValue: (v) => {
+          if (isHours) {
+            return hasAnyBugHours ? formatHoursFromMs(Number(v || 0) * 60_000) : '0h 00m'
+          }
+          return isPct ? `${fmtNum(v)}%` : `${Math.round(Number(v) || 0)} bugs`
+        }
       })
     }
   }
 
-  const resolvedData = devEntries.map((d) => (isPct ? d.resolvedPctOfBugs : d.resolved))
-  const openData = devEntries.map((d) => (isPct ? d.openPctOfBugs : d.open))
-  const stackedTotals = devEntries.map((d) => (isPct ? d.pctOfBugs : d.total))
+  const resolvedData = devEntries.map((d) =>
+    isHours ? d.resolvedHoursMinutes : isPct ? d.resolvedPctOfBugs : d.resolved
+  )
+  const openData = devEntries.map((d) =>
+    isHours ? d.openHoursMinutes : isPct ? d.openPctOfBugs : d.open
+  )
+  const stackedTotals = devEntries.map((d) =>
+    isHours ? d.hoursMinutes : isPct ? d.pctOfBugs : d.total
+  )
   const maxVal = Math.max(0, ...resolvedData, ...openData, ...stackedTotals)
-  const yMax = isPct
-    ? Math.min(115, Math.max(25, Math.ceil(maxVal * 1.28)))
-    : maxVal > 0
-      ? maxVal + Math.max(1, Math.ceil(maxVal * 0.28))
-      : 4
+  const yMax = isHours
+    ? maxVal > 0
+      ? maxVal + Math.max(15, Math.ceil(maxVal * 0.28))
+      : 60
+    : isPct
+      ? Math.min(115, Math.max(25, Math.ceil(maxVal * 1.28)))
+      : maxVal > 0
+        ? maxVal + Math.max(1, Math.ceil(maxVal * 0.28))
+        : 4
 
   const option = buildEChartOption({
     mode: type,
@@ -2101,8 +2978,18 @@ const bugsChartConfig = computed(() => {
     ],
     stacked: type === 'bar',
     yMax,
-    formatValue: (v) => (isPct ? `${Math.round(Number(v) || 0)}%` : `${Math.round(Number(v) || 0)}`),
-    formatAxis: (v) => (isPct ? `${Math.round(v)}%` : `${Math.round(v)}`)
+    formatValue: (v) =>
+      isHours
+        ? formatHoursFromMs(Number(v || 0) * 60_000)
+        : isPct
+          ? `${Math.round(Number(v) || 0)}%`
+          : `${Math.round(Number(v) || 0)}`,
+    formatAxis: (v) =>
+      isHours
+        ? `${Math.round(Number(v || 0) / 60)}h`
+        : isPct
+          ? `${Math.round(v)}%`
+          : `${Math.round(v)}`
   })
 
   if (type === 'bar' && Array.isArray(option.series)) {
@@ -2131,6 +3018,7 @@ const bugsChartConfig = computed(() => {
 // ============================================================================
 const auditModal = reactive({
   isOpen: false,
+  isHoursAudit: false,
   kpiKey: '',
   kpiTag: '',
   title: '',
@@ -2168,6 +3056,7 @@ function handleAuditSelectChange() {
 function openKpiModal(kind, payload = {}) {
   resetAuditModalFilters()
   auditModal.webHoursPill = ''
+  auditModal.isHoursAudit = kind === 'kpi04_hours'
   const theme = activeTheme.value.colors
 
   if (kind === 'kpi01') {
@@ -2228,31 +3117,36 @@ function openKpiModal(kind, payload = {}) {
       ? resolveStatusThemeColor(statusItem.key)
       : theme.success
     auditModal.explanation =
-      'Desglosa el 100% del universo entregable en los 9 estados reales de ClickUp sin duplicar co-asignaciones, destacando las tareas en recta final (Aprobado, Listo para QA y PR Aprobado).'
+      `Desglosa el 100% del universo entregable en los 9 estados reales de ClickUp sin duplicar co-asignaciones. QA / Aprobado contabiliza exclusivamente Listo para QA (90%), En QA y Aprobado (100%). ${PR_APPROVED_GOVERNANCE_NOTE}`
     auditModal.subMetrics = [
       {
-        label: 'Listas / Recta Final',
+        label: 'QA / Aprobado',
         value: `${kpi02View.value.readyCount} (${fmtNum(kpi02View.value.readyPct)}%)`,
-        hint: 'Aprobado + Listo QA + PR Aprobado',
+        hint: 'Listo para QA + En QA + Aprobado',
+        tooltip: 'Agrupa exclusivamente tareas en Listo para QA (90%), En QA y Aprobado (100%).',
         tasks: kpi02View.value.readyTasks
       },
       {
         label: 'Aprobadas (100%)',
         value: `${kpi02View.value.approvedCount}`,
-        hint: 'Entregadas al 100%',
-        tasks: kpi02View.value.allTasks.filter((t) => t.isApproved)
+        hint: 'Certificadas al 100%',
+        tooltip: 'Tareas finalizadas y certificadas en estado Aprobado (100%).',
+        tasks: kpi02View.value.approvedTasks
       },
       {
-        label: 'Listo QA / PR Aprobado',
-        value: `${kpi02View.value.qaAndPrCount}`,
-        hint: '90% y 70% de avance',
-        tasks: kpi02View.value.qaAndPrTasks
+        label: 'Listo QA / En QA',
+        value: `${kpi02View.value.qaCount}`,
+        hint: '90% · En cola o validación QA',
+        tooltip: 'Tareas recibidas formalmente por QA en Listo para QA o En QA.',
+        tasks: kpi02View.value.qaTasks
       },
       {
-        label: 'En Construcción / Cola',
-        value: `${kpi02View.value.inConstructionCount}`,
-        hint: 'En Revisión, Progreso, Por Hacer o Frenadas',
-        tasks: kpi02View.value.allTasks.filter((t) => !t.isReadyToDeliver)
+        label: 'PR Aprobado (pend. pasar a QA)',
+        value: `${kpi02View.value.prApprovedCount}`,
+        hint: '70% · Pend. traspaso formal a QA',
+        tooltip: PR_APPROVED_GOVERNANCE_NOTE,
+        isAmberWarning: kpi02View.value.prApprovedCount > 0,
+        tasks: kpi02View.value.prApprovedTasks
       }
     ]
     auditModal.baseTasks = kpi02View.value.allTasks
@@ -2289,7 +3183,8 @@ function openKpiModal(kind, payload = {}) {
       {
         label: 'PR Aprobado',
         value: `${fmtNum(stPr?.avgDays || 0)}d`,
-        hint: `${stPr?.count || 0} tareas esperando QA`,
+        hint: `${stPr?.count || 0} tareas pend. pasar a QA`,
+        tooltip: PR_APPROVED_GOVERNANCE_NOTE,
         tasks: stPr?.tasks || []
       },
       {
@@ -2336,39 +3231,62 @@ function openKpiModal(kind, payload = {}) {
       auditModal.filteredSubsetTasks = kpi03View.value.waitingTasks
     }
   } else if (kind === 'kpi04_hours') {
+    const hasPrApprovedHoursOrTasks =
+      kpi04View.value.prApprovedNetHoursMs > 0 || kpi04View.value.prApprovedTasksCount > 0
+    const prApprovedAlertObj = hasPrApprovedHoursOrTasks
+      ? {
+          label: 'PR Aprobado (pend. pasar a QA)',
+          text:
+            kpi04View.value.prApprovedNetHoursMs > 0
+              ? `⚠ ${kpi04View.value.prApprovedHoursFormatted} en PR Aprobado (pend. pasar a QA)`
+              : `⚠ ${kpi04View.value.prApprovedTasksCount} ${kpi04View.value.prApprovedTasksCount === 1 ? 'tarea' : 'tareas'} en PR Aprobado (pend. pasar a QA)`,
+          chipText: `⚠ PR Aprobado · Pend. pasar a QA (${fmtPct1(kpi04View.value.prApprovedHoursPct)}% · ${kpi04View.value.prApprovedHoursFormatted})`,
+          tasks: kpi04View.value.prApprovedHoursTasks
+        }
+      : null
+
     auditModal.kpiKey = 'kpi04'
-    auditModal.baseTasks = kpi02View.value.allTasks
+    auditModal.baseTasks = kpi04View.value.allHoursUniverseTasks
     auditModal.kpiTag = 'App Web · Horas Reales Invertidas (Time Logged)'
-    auditModal.title = 'Horas Reales Invertidas y Consolidación Padre / Subtareas'
+    auditModal.title = 'Horas Netas del Sprint y Carry-Over (Sin Doble Conteo)'
     auditModal.currentValueBadge = kpi04View.value.totalHoursFormatted
-    auditModal.webHoursPill = `Horas invertidas: ${kpi04View.value.totalHoursFormatted || '0h 0m'}`
+    auditModal.webHoursPill = `Netas: ${kpi04View.value.totalHoursFormatted || '0h 0m'} · Carry-Over: ${kpi04View.value.carryOverFormatted || '0h 0m'}`
     auditModal.accentHex = theme.primary
     auditModal.explanation =
-      'Consolida las horas reales registradas en Time Logged exclusivamente para App Web sin pérdida ni doble conteo entre Épicas padres y subtareas hijas.'
+      `Calcula las horas propias netas registradas en Time Logged (sin Time Logged Rolled Up) sobre las ${kpi04View.value.uniqueTasksCount} tareas/épicas únicas del Sprint, descontando Carry-Over y separando QA / Aprobado de PR Aprobado. ${PR_APPROVED_GOVERNANCE_NOTE}`
     auditModal.subMetrics = [
       {
         label: 'Con Horas Registradas',
         value: kpi04View.value.totalHoursFormatted,
         hint: `${kpi04View.value.tasksWithHours.length} ítems con horas activas`,
+        tooltip:
+          'Suma de Time Logged propio por Task ID único (sin Time Logged Rolled Up y descontando Carry-Over de Sprints previos).',
         tasks: kpi04View.value.tasksWithHours
       },
       {
         label: 'Promedio por Tarea',
         value: kpi04View.value.avgHoursPerTaskFormatted,
-        hint: `Sobre ${totalDeliverableTasks.value} entregables`,
-        tasks: kpi02View.value.allTasks
+        hint: `Sobre ${kpi04View.value.uniqueTasksCount} tareas únicas`,
+        tooltip:
+          'Horas netas totales divididas entre las tareas únicas del Sprint (incluyendo Épicas con horas propias).',
+        tasks: kpi04View.value.allHoursUniverseTasks
       },
       {
-        label: 'Horas en Listas',
-        value: `${fmtNum(kpi04View.value.readyHoursPct)}%`,
-        hint: kpi04View.value.readyHoursFormatted,
-        tasks: kpi02View.value.readyTasks
+        label: 'Horas en QA / Aprobado',
+        value: `${fmtPct1(kpi04View.value.readyHoursPct)}%`,
+        hint: kpi04View.value.readyHoursZeroPadded,
+        tooltip:
+          'Horas en Listo para QA, En QA o Aprobado. PR Aprobado es rama mergeada pendiente de traspaso formal a Listo para QA y se reporta aparte.',
+        amberAlert: prApprovedAlertObj,
+        tasks: kpi04View.value.qaApprovedHoursTasks
       },
       {
         label: 'Frenos / Urgencias',
-        value: `${kpi04View.value.stoppedCount} det. · ${kpi04View.value.criticalPriorityCount} urg.`,
-        hint: 'Bloqueadas, pausadas o críticas',
-        tasks: kpi04View.value.combinedAlertTasks
+        value: `${kpi04View.value.hoursUniverseStoppedCount} det. · ${kpi04View.value.hoursUniverseCriticalCount} urg.`,
+        hint: 'Bloqueadas, pausadas o urgentes',
+        tooltip:
+          'Tareas en estado Bloqueado, Pausado, Rechazado o con prioridad Urgente / Alta.',
+        tasks: kpi04View.value.hoursUniverseAlerts
       }
     ]
     if (payload.subFilterLabel) {
@@ -2376,6 +3294,22 @@ function openKpiModal(kind, payload = {}) {
       if (found) {
         auditModal.activeSubFilterLabel = found.label
         auditModal.filteredSubsetTasks = found.tasks
+      } else {
+        const foundAlert = auditModal.subMetrics
+          .map((s) => s.amberAlert)
+          .find((a) => a && a.label === payload.subFilterLabel)
+        if (foundAlert) {
+          auditModal.activeSubFilterLabel = foundAlert.label
+          auditModal.filteredSubsetTasks = foundAlert.tasks
+          const prStatusTask = (auditModal.baseTasks || []).find(
+            (t) =>
+              String(t.statusKey || '').toLowerCase().trim() === 'pr aprobado' ||
+              String(t.statusLabel || '').toLowerCase().trim() === 'pr aprobado'
+          )
+          if (prStatusTask?.statusLabel) {
+            auditModal.selectedStatus = prStatusTask.statusLabel
+          }
+        }
       }
     }
   } else if (kind === 'kpi04') {
@@ -2482,9 +3416,9 @@ function openKpiModal(kind, payload = {}) {
           tasks: kpi06View.value.unassignedTasks
         },
         {
-          label: 'En Recta Final',
+          label: 'En QA / Aprobado',
           value: `${kpi06View.value.unassignedTasks.filter((t) => t.isReadyToDeliver).length}`,
-          hint: 'Listas / QA / PR sin dueño',
+          hint: 'Listo para QA / En QA / Aprobado sin dueño',
           tasks: kpi06View.value.unassignedTasks.filter((t) => t.isReadyToDeliver)
         }
       ]
@@ -2572,7 +3506,7 @@ function openKpiModal(kind, payload = {}) {
     auditModal.currentValueBadge = `${kpi07View.value.totalBugs} bugs (${fmtNum(kpi07View.value.resolvedPct)}% resueltos)`
     auditModal.accentHex = theme.danger
     auditModal.explanation =
-      'Audita todos los ítems Bug / Error: abiertos vs resueltos, qué desarrollador los tomó, de qué tarea padre provienen (Parent ID) y cuándo existe apoyo cruzado entre desarrolladores.'
+      `Audita todos los ítems Bug / Error: resueltos en QA / Aprobado frente a abiertos, qué desarrollador los tomó, origen padre (Parent ID) y apoyo cruzado. ${PR_APPROVED_GOVERNANCE_NOTE}`
     auditModal.subMetrics = [
       {
         label: 'Total Reportados',
@@ -2583,7 +3517,16 @@ function openKpiModal(kind, payload = {}) {
       {
         label: 'Resueltos / En QA',
         value: `${kpi07View.value.resolvedCount}`,
-        hint: `${fmtNum(kpi07View.value.resolvedPct)}% solucionados`,
+        hint: `${fmtNum(kpi07View.value.resolvedPct)}% en QA / Aprobado`,
+        tooltip: 'Bugs en Listo para QA, En QA o Aprobado (excluye PR Aprobado pend. pasar a QA).',
+        amberAlert:
+          kpi07View.value.prApprovedBugsCount > 0
+            ? {
+                label: 'Bugs en PR Aprobado (pend. pasar a QA)',
+                text: `⚠ ${kpi07View.value.prApprovedBugsCount} ${kpi07View.value.prApprovedBugsCount === 1 ? 'bug' : 'bugs'} en PR Aprobado (pend. pasar a QA)`,
+                tasks: kpi07View.value.prApprovedBugTasks
+              }
+            : null,
         tasks: kpi07View.value.resolvedTasks
       },
       {
@@ -2608,6 +3551,14 @@ function openKpiModal(kind, payload = {}) {
       if (found) {
         auditModal.activeSubFilterLabel = found.label
         auditModal.filteredSubsetTasks = found.tasks
+      } else {
+        const foundAlert = auditModal.subMetrics
+          .map((s) => s.amberAlert)
+          .find((a) => a && a.label === payload.subFilterLabel)
+        if (foundAlert) {
+          auditModal.activeSubFilterLabel = foundAlert.label
+          auditModal.filteredSubsetTasks = foundAlert.tasks
+        }
       }
     } else if (topModule && payload.filterTopModule) {
       auditModal.activeSubFilterLabel = `Módulo: ${topModule.module}`
@@ -2664,10 +3615,20 @@ function toggleSubMetricFilter(sub) {
   if (auditModal.activeSubFilterLabel === sub.label) {
     auditModal.activeSubFilterLabel = ''
     auditModal.filteredSubsetTasks = null
+    auditModal.selectedStatus = 'ALL'
   } else {
     auditModal.activeSubFilterLabel = sub.label
     auditModal.filteredSubsetTasks = sub.tasks
-    auditModal.selectedStatus = 'ALL'
+    if (/pr aprobado/i.test(String(sub.label || ''))) {
+      const prStatusTask = (auditModal.baseTasks || []).find(
+        (t) =>
+          String(t.statusKey || '').toLowerCase().trim() === 'pr aprobado' ||
+          String(t.statusLabel || '').toLowerCase().trim() === 'pr aprobado'
+      )
+      auditModal.selectedStatus = prStatusTask?.statusLabel || 'ALL'
+    } else {
+      auditModal.selectedStatus = 'ALL'
+    }
     auditModal.selectedType = 'ALL'
   }
 }
@@ -2920,54 +3881,55 @@ const bentoCustomMetricCards = computed(() =>
     >
       <!-- Izquierda: Filtro exclusivo de Fechas App Web o resumen de vista activa -->
       <div class="flex items-center gap-3 flex-wrap" @click.stop>
-        <!-- Filtro exclusivo de Rango de Fechas / Corte Mensual (SOLO App Web) -->
+        <!-- Barra Simplificada Corte Web (SOLO App Web) -->
         <div
           v-if="isWebSquadContext"
           class="flex items-center gap-2 flex-wrap rounded-xl border border-white/[0.06] px-3 py-1.5 text-xs bg-[#182235]/90 transition-all duration-300 ease-out"
           @click.stop
         >
-          <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
-            <Calendar class="h-3.5 w-3.5" />
-            Corte Web:
+          <span
+            class="inline-flex items-center gap-1.5 rounded-lg border border-[#00D4FF]/35 bg-[#090D16] px-2.5 py-1 text-xs font-kpi font-semibold text-white"
+          >
+            <Calendar class="h-3.5 w-3.5 text-[#00D4FF] shrink-0" />
+            <span>
+              Corte del Sprint{{ sprintPeriodCutLabel ? ` · ${sprintPeriodCutLabel}` : '' }}
+            </span>
           </span>
 
-          <select
-            v-model="selectedMonthCutoff"
-            class="cursor-pointer rounded-lg border border-white/[0.08] bg-[#090D16] px-2.5 py-1 text-xs font-kpi text-white focus:outline-none"
-            aria-label="Corte mensual App Web"
-          >
-            <option value="ALL">Todos los meses</option>
-            <option
-              v-for="m in availableMonthCutoffs"
-              :key="m.key"
-              :value="m.key"
-            >
-              {{ m.label }} ({{ m.count }})
-            </option>
-          </select>
-
-          <input
-            v-model="dateFilterFrom"
-            type="date"
-            class="rounded-lg border border-white/[0.08] bg-[#090D16] px-2 py-0.5 text-xs font-kpi text-slate-200 focus:outline-none"
-            title="Fecha inicial"
-          />
-          <span class="text-slate-400 text-xs">→</span>
-          <input
-            v-model="dateFilterTo"
-            type="date"
-            class="rounded-lg border border-white/[0.08] bg-[#090D16] px-2 py-0.5 text-xs font-kpi text-slate-200 focus:outline-none"
-            title="Fecha final"
-          />
+          <div class="inline-flex items-center gap-1.5">
+            <input
+              v-model="dateFilterFrom"
+              type="date"
+              class="rounded-lg border border-white/[0.08] bg-[#090D16] px-2 py-1 text-xs font-kpi text-slate-200 focus:border-[#00D4FF] focus:outline-none"
+              aria-label="Fecha inicial"
+              title="Desde (recorte opcional)"
+            />
+            <span class="text-slate-400 text-xs">—</span>
+            <input
+              v-model="dateFilterTo"
+              type="date"
+              class="rounded-lg border border-white/[0.08] bg-[#090D16] px-2 py-1 text-xs font-kpi text-slate-200 focus:border-[#00D4FF] focus:outline-none"
+              aria-label="Fecha final"
+              title="Hasta (recorte opcional)"
+            />
+          </div>
 
           <button
             v-if="hasActiveDateFilter"
             type="button"
-            class="cursor-pointer rounded-lg border border-white/[0.08] bg-[#090D16] px-2.5 py-1 text-xs font-semibold text-rose-300 hover:bg-rose-500/15 transition"
+            class="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-[#A3E635]/45 bg-[#A3E635]/15 px-2.5 py-1 text-xs font-semibold text-[#A3E635] hover:bg-[#A3E635]/25 transition"
             @click.stop="clearDateWindowFilter"
           >
-            Limpiar
+            <RotateCcw class="h-3 w-3 shrink-0" />
+            <span>Restablecer (Todo el Sprint)</span>
           </button>
+          <span
+            v-else
+            class="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#090D16] px-2.5 py-1 text-[11px] font-kpi font-semibold text-[#A3E635]"
+          >
+            <span class="h-1.5 w-1.5 rounded-full bg-[#A3E635]" />
+            <span>Todo el Sprint</span>
+          </span>
         </div>
 
         <span v-else class="text-xs font-medium text-slate-400">
@@ -2975,8 +3937,19 @@ const bentoCustomMetricCards = computed(() =>
         </span>
       </div>
 
-      <!-- Derecha: Universo Evaluable -->
+      <!-- Derecha: Botón Directo Consolidado Mensual (App Web) + Universo Evaluable -->
       <div class="flex items-center justify-between sm:justify-end gap-2.5 flex-wrap border-t xl:border-t-0 xl:border-l border-white/[0.08] pt-2 xl:pt-0 xl:pl-4" @click.stop>
+        <button
+          v-if="isWebSquadContext && sortedMonthlyConsolidationMonths.length > 0"
+          type="button"
+          class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-[#00D4FF]/45 bg-[#00D4FF]/12 px-3 py-1.5 text-xs font-kpi font-bold text-[#00D4FF] hover:bg-[#00D4FF]/20 hover:border-[#00D4FF] transition-all"
+          title="Abrir modal auditor del consolidado mensual sin tareas repetidas"
+          @click.stop="openMonthlyConsolidationModal"
+        >
+          <Clock class="h-3.5 w-3.5 shrink-0" />
+          <span>{{ monthlyConsolidationButtonLabel }}</span>
+        </button>
+
         <span class="text-xs text-slate-300">
           Entregables:
           <strong class="font-kpi text-white text-sm">{{ totalDeliverableTasks }}</strong>
@@ -3146,6 +4119,15 @@ const bentoCustomMetricCards = computed(() =>
 
               <div class="inline-flex items-center rounded-lg border border-white/[0.06] bg-[#182235] p-0.5 text-xs font-semibold shrink-0">
                 <button
+                  v-if="isHoursModeActive"
+                  type="button"
+                  class="cursor-pointer rounded-md px-2 py-0.5 transition"
+                  :class="unitModes.kpi02Card === 'hours' ? 'bg-lime-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                  @click.stop="unitModes.kpi02Card = 'hours'"
+                >
+                  Horas
+                </button>
+                <button
                   type="button"
                   class="cursor-pointer rounded-md px-2 py-0.5 transition"
                   :class="unitModes.kpi02Card === 'pct' ? 'bg-lime-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
@@ -3177,56 +4159,114 @@ const bentoCustomMetricCards = computed(() =>
                   <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
                 </div>
                 <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
-                  Consolida los entregables que superaron las fases críticas de desarrollo.
+                  Consolida exclusivamente la fase de certificación QA y entrega final.
                 </p>
                 <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
-                  Reúne las tareas aprobadas al 100% y las que están en validación técnica final (QA y PR), listas para su puesta a disposición del usuario.
+                  Agrupa únicamente las tareas en <strong class="text-slate-200">Listo para QA (90%)</strong>, <strong class="text-slate-200">En QA</strong> y <strong class="text-slate-200">Aprobado (100%)</strong>.
+                </p>
+                <p class="text-[11px] text-amber-300/95 leading-relaxed mt-2 pt-2 border-t border-white/[0.08]">
+                  ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
                 </p>
               </div>
             </div>
             <p class="text-xs text-slate-400 truncate mt-0.5">
-              Tareas terminadas (100%) o listas en QA
+              Tareas en Listo para QA, En QA o Aprobadas (100%)
             </p>
           </div>
 
           <div>
-            <div class="flex items-baseline gap-2.5 my-3">
+            <div class="flex items-baseline gap-2.5 my-3 flex-wrap">
               <span class="text-4xl xl:text-5xl font-bold font-kpi text-white tracking-tight">
                 {{
-                  unitModes.kpi02Card === 'pct'
-                    ? `${fmtNum(kpi02View.readyPct)}%`
-                    : `${kpi02View.readyCount}`
+                  unitModes.kpi02Card === 'hours' && isHoursModeActive
+                    ? kpi02View.readyHoursFormatted
+                    : unitModes.kpi02Card === 'pct'
+                      ? `${fmtNum(kpi02View.readyPct)}%`
+                      : `${kpi02View.readyCount}`
                 }}
               </span>
               <span class="text-xs sm:text-sm font-medium text-slate-400 truncate">
-                de {{ kpi02View.totalCount }} tareas
+                <template v-if="unitModes.kpi02Card === 'hours' && isHoursModeActive">
+                  ({{ fmtNum(kpi02View.readyHoursPct) }}% de {{ kpi04View.totalHoursFormatted }})
+                </template>
+                <template v-else>
+                  de {{ kpi02View.totalCount }} tareas
+                </template>
               </span>
             </div>
 
             <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#182235]">
               <div
                 class="h-full rounded-full bg-lime-400 transition-all duration-300 ease-out"
-                :style="{ width: `${Math.min(100, Math.max(0, kpi02View.readyPct))}%` }"
+                :style="{
+                  width: `${Math.min(
+                    100,
+                    Math.max(
+                      0,
+                      unitModes.kpi02Card === 'hours' && isHoursModeActive
+                        ? kpi02View.readyHoursPct
+                        : kpi02View.readyPct
+                    )
+                  )}%`
+                }"
               />
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-2.5 mt-5">
+          <div class="mt-5 space-y-2">
+            <div class="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left transition hover:bg-[#1f2b42]"
+                @click.stop="openKpiModal('kpi02', { subFilterLabel: 'Aprobadas (100%)' })"
+              >
+                <span class="block text-xs font-medium text-slate-300 truncate">Aprobadas (100%)</span>
+                <strong class="block text-lg font-bold font-kpi text-white mt-0.5">
+                  <template v-if="unitModes.kpi02Card === 'hours' && isHoursModeActive">
+                    {{ kpi02View.approvedHoursFormatted }}
+                    <span class="text-xs text-slate-400 font-normal">({{ kpi02View.approvedCount }})</span>
+                  </template>
+                  <template v-else>
+                    {{ kpi02View.approvedCount }}
+                  </template>
+                </strong>
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left transition hover:bg-[#1f2b42]"
+                @click.stop="openKpiModal('kpi02', { subFilterLabel: 'Listo QA / En QA' })"
+              >
+                <span class="block text-xs font-medium text-slate-300 truncate">Listo QA / En QA</span>
+                <strong class="block text-lg font-bold font-kpi text-white mt-0.5">
+                  <template v-if="unitModes.kpi02Card === 'hours' && isHoursModeActive">
+                    {{ kpi02View.qaHoursFormatted }}
+                    <span class="text-xs text-slate-400 font-normal">({{ kpi02View.qaCount }})</span>
+                  </template>
+                  <template v-else>
+                    {{ kpi02View.qaCount }}
+                  </template>
+                </strong>
+              </button>
+            </div>
+
             <button
+              v-if="kpi02View.prApprovedCount > 0"
               type="button"
-              class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left transition hover:bg-[#1f2b42]"
-              @click.stop="openKpiModal('kpi02', { subFilterLabel: 'Aprobadas (100%)' })"
+              class="cursor-pointer w-full flex items-center justify-between gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-2 text-left text-[11px] font-semibold text-amber-200 transition"
+              :title="PR_APPROVED_GOVERNANCE_NOTE"
+              @mousedown.stop
+              @click.stop="openKpiModal('kpi02', { subFilterLabel: 'PR Aprobado (pend. pasar a QA)' })"
             >
-              <span class="block text-xs font-medium text-slate-300 truncate">Aprobadas (100%)</span>
-              <strong class="block text-lg font-bold font-kpi text-white mt-0.5">{{ kpi02View.approvedCount }}</strong>
-            </button>
-            <button
-              type="button"
-              class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left transition hover:bg-[#1f2b42]"
-              @click.stop="openKpiModal('kpi02', { subFilterLabel: 'Listo QA / PR Aprobado' })"
-            >
-              <span class="block text-xs font-medium text-slate-300 truncate">En QA / PR Aprob.</span>
-              <strong class="block text-lg font-bold font-kpi text-white mt-0.5">{{ kpi02View.qaAndPrCount }}</strong>
+              <span class="leading-snug">
+                ⚠
+                <template v-if="unitModes.kpi02Card === 'hours' && isHoursModeActive && kpi04View.prApprovedNetHoursMs > 0">
+                  {{ kpi04View.prApprovedHoursFormatted }} ({{ kpi02View.prApprovedCount }}) en PR Aprobado (pend. pasar a QA)
+                </template>
+                <template v-else>
+                  {{ kpi02View.prApprovedCount }} {{ kpi02View.prApprovedCount === 1 ? 'tarea' : 'tareas' }} en PR Aprobado (pend. pasar a QA)
+                </template>
+              </span>
+              <span class="font-kpi text-amber-300 shrink-0">↗</span>
             </button>
           </div>
         </article>
@@ -3270,6 +4310,15 @@ const bentoCustomMetricCards = computed(() =>
 
               <div class="inline-flex items-center rounded-lg border border-white/[0.06] bg-[#182235] p-0.5 text-xs font-semibold shrink-0">
                 <button
+                  v-if="isHoursModeActive"
+                  type="button"
+                  class="cursor-pointer rounded-md px-2 py-0.5 transition"
+                  :class="unitModes.kpi03Card === 'hours' ? 'bg-amber-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                  @click.stop="unitModes.kpi03Card = 'hours'"
+                >
+                  Horas
+                </button>
+                <button
                   v-for="uOpt in [{ k: 'days', l: 'Días' }, { k: 'count', l: 'Cant.' }, { k: 'pct', l: '%' }]"
                   :key="uOpt.k"
                   type="button"
@@ -3300,17 +4349,23 @@ const bentoCustomMetricCards = computed(() =>
                 <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
                   Mide la demora en revisión de código y validación técnica, facilitando la detección temprana de cuellos de botella en el ciclo de entrega.
                 </p>
+                <p class="text-[11px] text-amber-300/95 leading-relaxed mt-2 pt-2 border-t border-white/[0.08]">
+                  ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                </p>
               </div>
             </div>
             <p class="text-xs text-slate-400 truncate mt-0.5">
-              Días promedio esperando revisión o pruebas
+              Días promedio esperando revisión, traspaso o pruebas QA
             </p>
           </div>
 
           <div>
-            <div class="flex items-baseline gap-2.5 my-3">
+            <div class="flex items-baseline gap-2.5 my-3 flex-wrap">
               <span class="text-4xl xl:text-5xl font-bold font-kpi text-white tracking-tight">
-                <template v-if="unitModes.kpi03Card === 'days'">
+                <template v-if="unitModes.kpi03Card === 'hours' && isHoursModeActive">
+                  {{ kpi03View.totalWaitingHoursFormatted }}
+                </template>
+                <template v-else-if="unitModes.kpi03Card === 'days'">
                   {{ fmtNum(kpi03View.avgWaitDays) }}d
                 </template>
                 <template v-else-if="unitModes.kpi03Card === 'count'">
@@ -3321,14 +4376,29 @@ const bentoCustomMetricCards = computed(() =>
                 </template>
               </span>
               <span class="text-xs sm:text-sm font-medium text-slate-400 truncate">
-                {{ unitModes.kpi03Card === 'days' ? 'espera media' : 'en espera media' }}
+                <template v-if="unitModes.kpi03Card === 'hours' && isHoursModeActive">
+                  retenidas ({{ fmtNum(kpi03View.waitingHoursPctOfSprint) }}%)
+                </template>
+                <template v-else>
+                  {{ unitModes.kpi03Card === 'days' ? 'espera media' : 'en espera media' }}
+                </template>
               </span>
             </div>
 
             <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#182235]">
               <div
                 class="h-full rounded-full bg-amber-400 transition-all duration-300 ease-out"
-                :style="{ width: `${Math.min(100, Math.max(kpi03View.totalWaitingCount > 0 ? 12 : 0, kpi03View.waitingPctOfSprint))}%` }"
+                :style="{
+                  width: `${Math.min(
+                    100,
+                    Math.max(
+                      kpi03View.totalWaitingCount > 0 ? 12 : 0,
+                      unitModes.kpi03Card === 'hours' && isHoursModeActive
+                        ? kpi03View.waitingHoursPctOfSprint
+                        : kpi03View.waitingPctOfSprint
+                    )
+                  )}%`
+                }"
               />
             </div>
           </div>
@@ -3340,7 +4410,15 @@ const bentoCustomMetricCards = computed(() =>
               @click.stop="openKpiModal('kpi03', { subFilterLabel: 'En cola' })"
             >
               <span class="block text-xs font-medium text-slate-300 truncate">En cola revisión</span>
-              <strong class="block text-lg font-bold font-kpi text-white mt-0.5">{{ kpi03View.totalWaitingCount }}</strong>
+              <strong class="block text-lg font-bold font-kpi text-white mt-0.5">
+                <template v-if="unitModes.kpi03Card === 'hours' && isHoursModeActive">
+                  {{ kpi03View.totalWaitingHoursFormatted }}
+                  <span class="text-xs text-slate-400 font-normal">({{ kpi03View.totalWaitingCount }})</span>
+                </template>
+                <template v-else>
+                  {{ kpi03View.totalWaitingCount }}
+                </template>
+              </strong>
             </button>
 
             <!-- CANDADO NORMATIVO OBLIGATORIO SIN_DATOS_CSV -->
@@ -3510,36 +4588,131 @@ const bentoCustomMetricCards = computed(() =>
       >
         <div class="space-y-1.5 min-w-0">
           <div class="flex items-center gap-2.5 flex-wrap">
-            <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-cyan-300">
+            <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-[#00D4FF]">
               Time Logged · App Web
             </span>
             <h3 class="text-lg font-bold text-white inline-flex items-center gap-2">
-              <Clock class="h-4 w-4 text-cyan-400" />
+              <Clock class="h-4 w-4 text-[#00D4FF]" />
               <span>Horas Reales Invertidas en el Sprint</span>
             </h3>
+            <div
+              class="group/carry relative inline-flex items-center gap-1.5 rounded-full border border-[#00D4FF]/35 bg-[#0B0F19] px-3 py-0.5 text-xs font-kpi font-semibold text-slate-200 cursor-help"
+              :title="`Horas ya registradas en Sprints previos para estos Task ID (${kpi04View.carryOverTasksCount} tarea(s) con arrastre).`"
+              @click.stop
+            >
+              <span class="h-1.5 w-1.5 rounded-full bg-[#A3E635]" />
+              <span>Carry-Over: <strong class="text-[#00D4FF]">{{ kpi04View.carryOverFormatted }}</strong></span>
+              <Info class="h-3.5 w-3.5 text-slate-400 group-hover/carry:text-[#00D4FF] transition-colors" />
+
+              <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 rounded-xl bg-[#0B0F19]/95 border border-[#00D4FF]/35 p-3 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/carry:opacity-100 group-hover/carry:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                <p class="text-[11px] font-bold font-kpi text-[#00D4FF] uppercase tracking-wider">
+                  Horas Arrastradas (Carry-Over)
+                </p>
+                <p class="text-xs text-slate-200 leading-relaxed mt-1">
+                  Son horas ya registradas en Sprints previos para estos Task ID ({{ kpi04View.carryOverTasksCount }} tarea(s) arrastrada(s)). Se separan del Total registrado neto de este Sprint para evitar doble conteo.
+                </p>
+              </div>
+            </div>
           </div>
           <p class="text-xs text-slate-400 leading-relaxed">
-            Tiempo consolidado en ClickUp entre tareas, subtareas y épicas contenedoras de App Web sin doble conteo.
+            Horas netas propias en ClickUp (Time Logged sin Rollup), deduplicadas por Task ID respecto a Sprints previos.
           </p>
         </div>
 
-        <div class="flex flex-wrap items-center gap-3 shrink-0">
-          <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-right min-w-[130px]">
-            <span class="block text-xs font-medium text-slate-300">Total registrado</span>
-            <strong class="font-kpi text-2xl font-bold text-cyan-300">{{ kpi04View.totalHoursFormatted }}</strong>
-          </div>
-          <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 text-left">
-            <span class="block text-xs font-medium text-slate-300">Promedio / tarea</span>
-            <strong class="font-kpi text-lg font-bold text-white">{{ kpi04View.avgHoursPerTaskFormatted }}</strong>
-          </div>
+        <div class="flex flex-wrap items-stretch gap-3 shrink-0">
+          <!-- Caja 1: Total registrado / Con Horas Registradas -->
           <button
             type="button"
-            class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3.5 text-left transition"
-            @click.stop="openKpiModal('kpi04_hours', { subFilterLabel: 'Horas en Listas' })"
+            class="group/htip1 relative cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3.5 text-right min-w-[148px] transition flex flex-col justify-between"
+            @click.stop="openKpiModal('kpi04_hours', { subFilterLabel: 'Con Horas Registradas' })"
           >
-            <span class="block text-xs font-medium text-slate-300">Horas en listas (QA/Aprob.)</span>
-            <strong class="font-kpi text-lg font-bold text-lime-300">{{ fmtNum(kpi04View.readyHoursPct) }}% ({{ kpi04View.readyHoursFormatted }})</strong>
+            <span class="inline-flex items-center justify-end gap-1 text-xs font-medium text-slate-300">
+              <span>Con Horas Registradas</span>
+              <Info class="h-3.5 w-3.5 text-slate-500 group-hover/htip1:text-[#00D4FF] transition-colors shrink-0" />
+            </span>
+            <strong class="font-kpi text-2xl font-bold text-[#00D4FF] tabular-nums mt-0.5">
+              {{ kpi04View.totalHoursFormatted }}
+            </strong>
+            <span class="text-[10.5px] font-mono text-slate-400 mt-0.5">
+              {{ kpi04View.tasksWithHours.length }} ítems con horas activas
+            </span>
+
+            <div class="pointer-events-none absolute right-0 bottom-full mb-2 hidden group-hover/htip1:block w-64 rounded-xl bg-[#0B0F19]/95 border border-[#00D4FF]/35 p-3 text-left shadow-2xl z-50 backdrop-blur-md">
+              <p class="text-[11px] font-bold font-kpi text-[#00D4FF] uppercase tracking-wider">Con Horas Registradas</p>
+              <p class="text-[11px] text-slate-200 leading-relaxed mt-1">
+                Suma de Time Logged propio por Task ID único (sin Time Logged Rolled Up y descontando Carry-Over).
+              </p>
+            </div>
           </button>
+
+          <!-- Caja 2: Promedio por Tarea -->
+          <button
+            type="button"
+            class="group/htip2 relative cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3.5 text-left min-w-[140px] transition flex flex-col justify-between"
+            @click.stop="openKpiModal('kpi04_hours', { subFilterLabel: 'Promedio por Tarea' })"
+          >
+            <span class="inline-flex items-center gap-1 text-xs font-medium text-slate-300">
+              <span>Promedio por Tarea</span>
+              <Info class="h-3.5 w-3.5 text-slate-500 group-hover/htip2:text-[#00D4FF] transition-colors shrink-0" />
+            </span>
+            <strong class="font-kpi text-lg font-bold text-white tabular-nums mt-0.5">
+              {{ kpi04View.avgHoursPerTaskFormatted }}
+            </strong>
+            <span class="text-[10.5px] font-mono text-slate-400 mt-0.5">
+              Sobre {{ kpi04View.uniqueTasksCount }} tareas únicas
+            </span>
+
+            <div class="pointer-events-none absolute right-0 bottom-full mb-2 hidden group-hover/htip2:block w-64 rounded-xl bg-[#0B0F19]/95 border border-[#00D4FF]/35 p-3 text-left shadow-2xl z-50 backdrop-blur-md">
+              <p class="text-[11px] font-bold font-kpi text-[#00D4FF] uppercase tracking-wider">Promedio por Tarea</p>
+              <p class="text-[11px] text-slate-200 leading-relaxed mt-1">
+                Horas netas totales divididas entre las {{ kpi04View.uniqueTasksCount }} tareas únicas del Sprint.
+              </p>
+            </div>
+          </button>
+
+          <!-- Caja 3: Horas en QA / Aprobado + alerta ámbar PR Aprobado -->
+          <div
+            role="button"
+            tabindex="0"
+            class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3.5 text-left min-w-[215px] flex flex-col justify-between gap-1.5 transition"
+            @click.stop="openKpiModal('kpi04_hours', { subFilterLabel: 'Horas en QA / Aprobado' })"
+            @keydown.enter.stop="openKpiModal('kpi04_hours', { subFilterLabel: 'Horas en QA / Aprobado' })"
+          >
+            <div class="group/htip3 relative">
+              <span class="inline-flex items-center gap-1 text-xs font-medium text-slate-300">
+                <span>Horas en QA / Aprobado</span>
+                <Info class="h-3.5 w-3.5 text-slate-500 group-hover/htip3:text-lime-300 transition-colors shrink-0" />
+              </span>
+              <strong class="block font-kpi text-lg font-bold text-lime-300 tabular-nums mt-0.5">
+                {{ fmtPct1(kpi04View.readyHoursPct) }}% · {{ kpi04View.readyHoursZeroPadded }}
+              </strong>
+
+              <div class="pointer-events-none absolute right-0 bottom-full mb-2 hidden group-hover/htip3:block w-72 rounded-xl bg-[#0B0F19]/95 border border-lime-400/35 p-3 text-left shadow-2xl z-50 backdrop-blur-md">
+                <p class="text-[11px] font-bold font-kpi text-lime-300 uppercase tracking-wider">Horas en QA / Aprobado</p>
+                <p class="text-[11px] text-slate-200 leading-relaxed mt-1">
+                  Suma exclusivamente horas en Listo para QA, En QA o Aprobado.
+                </p>
+                <p class="text-[10.5px] text-amber-300/95 leading-relaxed mt-1.5 pt-1.5 border-t border-white/[0.08]">
+                  ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                </p>
+              </div>
+            </div>
+
+            <button
+              v-if="kpi04View.prApprovedNetHoursMs > 0 || kpi04View.prApprovedTasksCount > 0"
+              type="button"
+              class="cursor-pointer inline-flex items-center justify-between gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1 text-[10.5px] font-semibold text-amber-200 transition text-left"
+              :title="PR_APPROVED_GOVERNANCE_NOTE"
+              @mousedown.stop
+              @keydown.enter.stop="openKpiModal('kpi04_hours', { subFilterLabel: 'PR Aprobado (pend. pasar a QA)' })"
+              @click.stop.prevent="openKpiModal('kpi04_hours', { subFilterLabel: 'PR Aprobado (pend. pasar a QA)' })"
+            >
+              <span>
+                ⚠ {{ kpi04View.prApprovedNetHoursMs > 0 ? kpi04View.prApprovedHoursFormatted : `${kpi04View.prApprovedTasksCount} tarea(s)` }} en PR Aprobado (pend. pasar a QA)
+              </span>
+              <span class="font-kpi text-amber-300 shrink-0">↗</span>
+            </button>
+          </div>
         </div>
       </article>
     </section>
@@ -3627,6 +4800,9 @@ const bentoCustomMetricCards = computed(() =>
                       <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
                         Permite supervisar cuántas tareas están por iniciar, cuántas se encuentran en desarrollo activo y cuántas están en proceso de verificación o listas para entrega.
                       </p>
+                      <p class="text-[11px] text-amber-300/95 leading-relaxed mt-2 pt-2 border-t border-white/[0.08]">
+                        ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -3634,9 +4810,18 @@ const bentoCustomMetricCards = computed(() =>
                 <div class="flex items-center gap-2 flex-wrap" @click.stop>
                   <div class="flex items-center bg-[#182235] border border-white/[0.06] rounded-xl p-0.5 text-xs font-semibold">
                     <button
+                      v-if="isHoursModeActive"
                       type="button"
                       class="cursor-pointer px-2.5 py-1 rounded-lg transition"
-                      :class="unitModes.workStateChart === 'pct' ? 'bg-[#111827] text-white' : 'text-slate-400 hover:text-white'"
+                      :class="unitModes.workStateChart === 'hours' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'"
+                      @click.stop="unitModes.workStateChart = 'hours'"
+                    >
+                      Horas
+                    </button>
+                    <button
+                      type="button"
+                      class="cursor-pointer px-2.5 py-1 rounded-lg transition"
+                      :class="unitModes.workStateChart === 'pct' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
                       @click.stop="unitModes.workStateChart = 'pct'"
                     >
                       %
@@ -3644,7 +4829,7 @@ const bentoCustomMetricCards = computed(() =>
                     <button
                       type="button"
                       class="cursor-pointer px-2.5 py-1 rounded-lg transition"
-                      :class="unitModes.workStateChart === 'count' ? 'bg-[#111827] text-white' : 'text-slate-400 hover:text-white'"
+                      :class="unitModes.workStateChart === 'count' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
                       @click.stop="unitModes.workStateChart = 'count'"
                     >
                       Cantidad
@@ -3653,9 +4838,23 @@ const bentoCustomMetricCards = computed(() =>
                 </div>
               </div>
 
-              <p class="text-xs text-slate-400 leading-relaxed mt-3 mb-4">
-                Distribución de entregables por estado oficial de ClickUp. Toca un estado o segmento para filtrar y auditar.
-              </p>
+              <div class="flex flex-wrap items-center justify-between gap-2 mt-3 mb-4">
+                <p class="text-xs text-slate-400 leading-relaxed">
+                  Distribución de entregables por estado oficial de ClickUp. Toca un estado o segmento para filtrar y auditar.
+                </p>
+                <button
+                  v-if="kpi02View.prApprovedCount > 0"
+                  type="button"
+                  class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 transition shrink-0"
+                  :title="PR_APPROVED_GOVERNANCE_NOTE"
+                  @click.stop="openKpiModal('kpi02', { subFilterLabel: 'PR Aprobado (pend. pasar a QA)' })"
+                >
+                  <span>
+                    ⚠ {{ kpi02View.prApprovedCount }} {{ kpi02View.prApprovedCount === 1 ? 'tarea' : 'tareas' }} en PR Aprobado (pend. pasar a QA)
+                  </span>
+                  <span class="font-kpi text-amber-300">↗</span>
+                </button>
+              </div>
 
               <!-- Layout Interno en 2 Columnas -->
               <div class="grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch">
@@ -3668,7 +4867,12 @@ const bentoCustomMetricCards = computed(() =>
                     <span class="font-medium">Distribución por estado</span>
                     <div class="flex items-center gap-2 min-w-0">
                       <span v-if="workStatePeakStatus" class="text-cyan-300 font-semibold font-kpi truncate">
-                        Mayor: {{ workStatePeakStatus.label }} ({{ fmtNum(workStatePeakStatus.pct) }}%)
+                        <template v-if="unitModes.workStateChart === 'hours' && isHoursModeActive">
+                          Mayor: {{ workStatePeakStatus.label }} ({{ workStatePeakStatus.hoursFormatted }} · {{ fmtNum(workStatePeakStatus.hoursPct) }}%)
+                        </template>
+                        <template v-else>
+                          Mayor: {{ workStatePeakStatus.label }} ({{ fmtNum(workStatePeakStatus.pct) }}%)
+                        </template>
                       </span>
                       <button
                         v-if="legendHighlights.workState"
@@ -3766,17 +4970,33 @@ const bentoCustomMetricCards = computed(() =>
                         <button
                           type="button"
                           class="cursor-pointer flex-1 flex items-center justify-between gap-2 min-w-0 text-left"
-                          :title="`Filtrar la gráfica por ${st.label}`"
+                          :title="st.key === 'pr aprobado' ? PR_APPROVED_GOVERNANCE_NOTE : `Filtrar la gráfica por ${st.label}`"
                           @click.stop="selectWorkStatusFilter(st.key)"
                         >
-                          <span class="truncate text-sm font-semibold text-slate-100">
-                            {{ st.label }}
-                          </span>
-                          <span class="flex items-center gap-2 shrink-0 text-sm font-bold font-kpi text-white">
-                            <span>{{ st.count }}</span>
-                            <span class="w-12 text-right text-slate-300">
-                              {{ fmtNum(st.pct) }}%
+                          <span class="inline-flex items-center gap-1.5 truncate text-sm font-semibold text-slate-100">
+                            <span class="truncate">{{ st.label }}</span>
+                            <span
+                              v-if="st.key === 'pr aprobado'"
+                              class="text-[11px] font-mono text-amber-300 shrink-0"
+                              :title="PR_APPROVED_GOVERNANCE_NOTE"
+                            >
+                              ⓘ
                             </span>
+                          </span>
+                          <span class="flex items-center gap-2 shrink-0 text-sm font-bold font-kpi text-white tabular-nums">
+                            <template v-if="unitModes.workStateChart === 'hours' && isHoursModeActive">
+                              <span class="text-cyan-300">{{ st.hoursFormatted }}</span>
+                              <span class="text-xs font-normal text-slate-400">({{ st.count }})</span>
+                              <span class="w-12 text-right text-slate-300">
+                                {{ fmtNum(st.hoursPct) }}%
+                              </span>
+                            </template>
+                            <template v-else>
+                              <span>{{ st.count }}</span>
+                              <span class="w-12 text-right text-slate-300">
+                                {{ fmtNum(st.pct) }}%
+                              </span>
+                            </template>
                           </span>
                         </button>
 
@@ -3793,12 +5013,20 @@ const bentoCustomMetricCards = computed(() =>
                     </div>
                   </div>
 
-                  <!-- Pie Universo Entregable -->
+                  <!-- Pie Universo Entregable / Horas Propias -->
                   <div class="mt-3 pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-xs font-semibold">
-                    <span class="text-slate-300">Universo entregable</span>
-                    <span class="font-kpi text-emerald-300 bg-[#111827] px-2.5 py-1 rounded-lg border border-white/[0.06]">
-                      {{ kpi02View.totalCount }} = {{ kpi02View.totalCount > 0 ? '100%' : '0%' }}
-                    </span>
+                    <template v-if="unitModes.workStateChart === 'hours' && isHoursModeActive">
+                      <span class="text-slate-300">Horas propias del Sprint</span>
+                      <span class="font-kpi text-cyan-300 bg-[#111827] px-2.5 py-1 rounded-lg border border-white/[0.06]">
+                        {{ kpi04View.totalHoursFormatted }} = {{ totalSprintNetHoursMs > 0 ? '100%' : '0%' }}
+                      </span>
+                    </template>
+                    <template v-else>
+                      <span class="text-slate-300">Universo entregable</span>
+                      <span class="font-kpi text-emerald-300 bg-[#111827] px-2.5 py-1 rounded-lg border border-white/[0.06]">
+                        {{ kpi02View.totalCount }} = {{ kpi02View.totalCount > 0 ? '100%' : '0%' }}
+                      </span>
+                    </template>
                   </div>
                 </div>
               </div>
@@ -3872,6 +5100,15 @@ const bentoCustomMetricCards = computed(() =>
                 @click.stop
               >
                 <button
+                  v-if="isHoursModeActive"
+                  type="button"
+                  class="cursor-pointer rounded-lg px-2.5 py-1 transition"
+                  :class="unitModes.kpi05Pills === 'hours' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'"
+                  @click.stop="unitModes.kpi05Pills = 'hours'"
+                >
+                  Horas
+                </button>
+                <button
                   type="button"
                   class="cursor-pointer rounded-lg px-2.5 py-1 transition"
                   :class="unitModes.kpi05Pills === 'count' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
@@ -3892,13 +5129,18 @@ const bentoCustomMetricCards = computed(() =>
 
             <!-- MARCADOR EJECUTIVO AMPLIO: Tareas de Construcción vs. Bugs del Sprint -->
             <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-4 sm:p-5 space-y-4">
-              <div class="flex items-center justify-between gap-2 text-xs font-semibold text-slate-300">
+              <div class="flex items-center justify-between gap-2 text-xs font-semibold text-slate-300 flex-wrap">
                 <span class="inline-flex items-center gap-2">
                   <Scale class="w-4 h-4 text-cyan-400" />
                   <span>Marcador de Esfuerzo del Sprint</span>
                 </span>
                 <span class="font-kpi text-slate-400">
-                  {{ workBalanceComparison.total }} entregables evaluados
+                  <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                    {{ kpi04View.totalHoursFormatted }} netas · {{ workBalanceComparison.total }} entregables
+                  </template>
+                  <template v-else>
+                    {{ workBalanceComparison.total }} entregables evaluados
+                  </template>
                 </span>
               </div>
 
@@ -3921,16 +5163,26 @@ const bentoCustomMetricCards = computed(() =>
                   <div class="text-sm font-semibold text-slate-200">
                     Tareas de Construcción
                   </div>
-                  <div class="flex items-baseline justify-center gap-2.5 mt-1.5">
+                  <div class="flex items-baseline justify-center gap-2.5 mt-1.5 flex-wrap">
                     <span class="text-3xl md:text-4xl font-bold font-kpi text-white tracking-tight">
-                      {{ workBalanceComparison.valueTasksCount }}
+                      <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                        {{ workBalanceComparison.valueHoursFormatted }}
+                      </template>
+                      <template v-else>
+                        {{ workBalanceComparison.valueTasksCount }}
+                      </template>
                     </span>
                     <span class="text-lg font-bold font-kpi text-cyan-300">
-                      {{ fmtNum(workBalanceComparison.valueTasksPct) }}%
+                      <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                        {{ fmtNum(workBalanceComparison.valueHoursPct) }}%
+                      </template>
+                      <template v-else>
+                        {{ fmtNum(workBalanceComparison.valueTasksPct) }}%
+                      </template>
                     </span>
                   </div>
                   <p class="text-xs text-slate-400 mt-1">
-                    Historias, tareas técnicas y épicas
+                    Historias, tareas técnicas y épicas<template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive"> ({{ workBalanceComparison.valueTasksCount }})</template>
                   </p>
                 </button>
 
@@ -3959,16 +5211,26 @@ const bentoCustomMetricCards = computed(() =>
                   <div class="text-sm font-semibold text-slate-200">
                     Bugs del Sprint
                   </div>
-                  <div class="flex items-baseline justify-center gap-2.5 mt-1.5">
+                  <div class="flex items-baseline justify-center gap-2.5 mt-1.5 flex-wrap">
                     <span class="text-3xl md:text-4xl font-bold font-kpi text-white tracking-tight">
-                      {{ workBalanceComparison.bugsCount }}
+                      <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                        {{ workBalanceComparison.bugsHoursFormatted }}
+                      </template>
+                      <template v-else>
+                        {{ workBalanceComparison.bugsCount }}
+                      </template>
                     </span>
                     <span class="text-lg font-bold font-kpi text-rose-400">
-                      {{ fmtNum(workBalanceComparison.bugsPct) }}%
+                      <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                        {{ fmtNum(workBalanceComparison.bugsHoursPct) }}%
+                      </template>
+                      <template v-else>
+                        {{ fmtNum(workBalanceComparison.bugsPct) }}%
+                      </template>
                     </span>
                   </div>
                   <p class="text-xs text-slate-400 mt-1">
-                    Incidencias y correcciones
+                    Incidencias y correcciones<template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive"> ({{ workBalanceComparison.bugsCount }})</template>
                   </p>
                 </button>
               </div>
@@ -3978,18 +5240,56 @@ const bentoCustomMetricCards = computed(() =>
                 <div class="h-3.5 w-full rounded-full bg-[#090D16] overflow-hidden flex">
                   <div
                     class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-500"
-                    :style="{ width: `${workBalanceComparison.valueTasksPct}%` }"
-                    :title="`Tareas de Construcción: ${fmtNum(workBalanceComparison.valueTasksPct)}%`"
+                    :style="{
+                      width: `${
+                        unitModes.kpi05Pills === 'hours' && isHoursModeActive
+                          ? totalSprintNetHoursMs > 0
+                            ? workBalanceComparison.valueHoursPct
+                            : workBalanceComparison.valueTasksPct
+                          : workBalanceComparison.valueTasksPct
+                      }%`
+                    }"
+                    :title="
+                      unitModes.kpi05Pills === 'hours' && isHoursModeActive
+                        ? `Tareas de Construcción: ${workBalanceComparison.valueHoursFormatted} (${fmtNum(workBalanceComparison.valueHoursPct)}%)`
+                        : `Tareas de Construcción: ${fmtNum(workBalanceComparison.valueTasksPct)}%`
+                    "
                   />
                   <div
                     class="h-full bg-gradient-to-r from-rose-500 to-red-500 transition-all duration-500"
-                    :style="{ width: `${workBalanceComparison.bugsPct}%` }"
-                    :title="`Bugs del Sprint: ${fmtNum(workBalanceComparison.bugsPct)}%`"
+                    :style="{
+                      width: `${
+                        unitModes.kpi05Pills === 'hours' && isHoursModeActive
+                          ? totalSprintNetHoursMs > 0
+                            ? workBalanceComparison.bugsHoursPct
+                            : workBalanceComparison.bugsPct
+                          : workBalanceComparison.bugsPct
+                      }%`
+                    }"
+                    :title="
+                      unitModes.kpi05Pills === 'hours' && isHoursModeActive
+                        ? `Bugs del Sprint: ${workBalanceComparison.bugsHoursFormatted} (${fmtNum(workBalanceComparison.bugsHoursPct)}%)`
+                        : `Bugs del Sprint: ${fmtNum(workBalanceComparison.bugsPct)}%`
+                    "
                   />
                 </div>
-                <div class="flex items-center justify-between text-xs font-medium text-slate-300">
-                  <span class="font-kpi text-cyan-300">Construcción: {{ fmtNum(workBalanceComparison.valueTasksPct) }}%</span>
-                  <span class="font-kpi text-rose-400">Bugs: {{ fmtNum(workBalanceComparison.bugsPct) }}%</span>
+                <div class="flex items-center justify-between text-xs font-medium text-slate-300 flex-wrap gap-2">
+                  <span class="font-kpi text-cyan-300">
+                    <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                      Construcción: {{ workBalanceComparison.valueHoursFormatted }} ({{ fmtNum(workBalanceComparison.valueHoursPct) }}%)
+                    </template>
+                    <template v-else>
+                      Construcción: {{ fmtNum(workBalanceComparison.valueTasksPct) }}%
+                    </template>
+                  </span>
+                  <span class="font-kpi text-rose-400">
+                    <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                      Bugs: {{ workBalanceComparison.bugsHoursFormatted }} ({{ fmtNum(workBalanceComparison.bugsHoursPct) }}%)
+                    </template>
+                    <template v-else>
+                      Bugs: {{ fmtNum(workBalanceComparison.bugsPct) }}%
+                    </template>
+                  </span>
                 </div>
               </div>
             </div>
@@ -4015,16 +5315,32 @@ const bentoCustomMetricCards = computed(() =>
                   />
                 </div>
 
-                <div class="flex items-baseline gap-2 font-kpi">
-                  <span class="text-2xl font-bold text-white">
-                    {{ unitModes.kpi05Pills === 'count' ? pill.count : `${fmtNum(pill.pct)}%` }}
-                  </span>
-                  <span
-                    class="text-sm font-bold"
-                    :class="resolveKpi05PillUi(pill.key).valueTextClass"
-                  >
-                    {{ unitModes.kpi05Pills === 'count' ? `(${fmtNum(pill.pct)}%)` : `(${pill.count})` }}
-                  </span>
+                <div class="flex items-baseline gap-2 font-kpi flex-wrap">
+                  <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                    <span class="text-2xl font-bold text-white">
+                      {{ pill.hoursFormatted }}
+                    </span>
+                    <span
+                      class="text-sm font-bold"
+                      :class="resolveKpi05PillUi(pill.key).valueTextClass"
+                    >
+                      {{ fmtNum(pill.hoursPct) }}%
+                    </span>
+                    <span class="text-xs text-slate-400 font-normal">
+                      ({{ pill.count }})
+                    </span>
+                  </template>
+                  <template v-else>
+                    <span class="text-2xl font-bold text-white">
+                      {{ unitModes.kpi05Pills === 'count' ? pill.count : `${fmtNum(pill.pct)}%` }}
+                    </span>
+                    <span
+                      class="text-sm font-bold"
+                      :class="resolveKpi05PillUi(pill.key).valueTextClass"
+                    >
+                      {{ unitModes.kpi05Pills === 'count' ? `(${fmtNum(pill.pct)}%)` : `(${pill.count})` }}
+                    </span>
+                  </template>
                 </div>
 
                 <span class="text-xs text-slate-400 leading-snug">
@@ -4078,11 +5394,21 @@ const bentoCustomMetricCards = computed(() =>
                   </span>
                 </div>
 
-                <!-- Selector de Unidades (% | Cant. | Días | Horas en App Web) -->
+                <!-- Selector de Unidades (Horas predeterminado en App Web | % | Cant. | Días) -->
                 <div
                   class="inline-flex items-center rounded-xl border border-white/[0.06] bg-[#182235] p-0.5 text-xs font-semibold shrink-0"
                   @click.stop
                 >
+                  <!-- Horas EXCLUSIVAMENTE en App Web (primera opción predeterminada) -->
+                  <button
+                    v-if="isHoursModeActive"
+                    type="button"
+                    class="cursor-pointer rounded-lg px-2.5 py-1 transition"
+                    :class="unitModes.devColumn === 'hours' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                    @click.stop="unitModes.devColumn = 'hours'"
+                  >
+                    Horas
+                  </button>
                   <button
                     type="button"
                     class="cursor-pointer rounded-lg px-2.5 py-1 transition"
@@ -4106,16 +5432,6 @@ const bentoCustomMetricCards = computed(() =>
                     @click.stop="unitModes.devColumn = 'days'"
                   >
                     Días
-                  </button>
-                  <!-- Horas EXCLUSIVAMENTE en App Web -->
-                  <button
-                    v-if="isHoursModeActive"
-                    type="button"
-                    class="cursor-pointer rounded-lg px-2.5 py-1 transition"
-                    :class="unitModes.devColumn === 'hours' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
-                    @click.stop="unitModes.devColumn = 'hours'"
-                  >
-                    Horas
                   </button>
                 </div>
               </div>
@@ -4161,8 +5477,8 @@ const bentoCustomMetricCards = computed(() =>
                   PR 70%
                 </span>
                 <span class="text-slate-600 font-bold">·</span>
-                <span class="inline-flex items-center gap-1 text-indigo-400 font-semibold">
-                  <span class="w-1.5 h-1.5 rounded-full bg-indigo-400"></span>
+                <span class="inline-flex items-center gap-1 text-teal-400 font-semibold">
+                  <span class="w-1.5 h-1.5 rounded-full bg-teal-400"></span>
                   QA 90%
                 </span>
               </div>
@@ -4258,6 +5574,7 @@ const bentoCustomMetricCards = computed(() =>
                       </template>
                       <template v-else-if="unitModes.devColumn === 'hours' && isHoursModeActive">
                         {{ dev.formattedHours }}
+                        <span class="text-xs font-semibold text-slate-400">({{ fmtNum(dev.hoursSharePct) }}%)</span>
                       </template>
                       <template v-else>
                         {{ fmtNum(dev.progressPct) }}%
@@ -4304,6 +5621,9 @@ const bentoCustomMetricCards = computed(() =>
                       <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] text-slate-400 leading-snug">
                         Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Bloq./Rech.
                       </p>
+                      <p class="mt-1 text-[10px] text-amber-300/90 leading-snug">
+                        ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -4318,10 +5638,16 @@ const bentoCustomMetricCards = computed(() =>
                       :title="`Aprobado: ${dev.approvedCount}`"
                     />
                     <div
+                      v-if="dev.segments.qaPct > 0"
+                      class="h-full bg-[#14B8A6] transition-all duration-300"
+                      :style="{ width: `${dev.segments.qaPct}%` }"
+                      :title="`Listo QA / En QA: ${dev.qaCount}`"
+                    />
+                    <div
                       v-if="dev.segments.prRevPct > 0"
                       class="h-full bg-[#38BDF8] transition-all duration-300"
                       :style="{ width: `${dev.segments.prRevPct}%` }"
-                      :title="`PR / Revisión / QA: ${dev.prRevCount}`"
+                      :title="`PR / Revisión: ${dev.prRevCount}`"
                     />
                     <div
                       v-if="dev.segments.inProgressPct > 0"
@@ -4373,6 +5699,13 @@ const bentoCustomMetricCards = computed(() =>
                       <span class="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />
                       <strong class="font-kpi text-white">{{ dev.approvedCount }}</strong> aprob.
                     </span>
+                    <template v-if="dev.qaCount > 0">
+                      <span class="text-slate-500">·</span>
+                      <span class="inline-flex items-center gap-1">
+                        <span class="w-1.5 h-1.5 rounded-full bg-[#14B8A6] shrink-0" />
+                        <strong class="font-kpi text-white">{{ dev.qaCount }}</strong> QA
+                      </span>
+                    </template>
                     <span class="text-slate-500">·</span>
                     <span class="inline-flex items-center gap-1">
                       <span class="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0" />
@@ -4495,6 +5828,19 @@ const bentoCustomMetricCards = computed(() =>
               <div class="flex items-center gap-2 shrink-0" @click.stop>
                 <div class="flex items-center bg-[#182235] border border-white/[0.06] rounded-xl p-0.5 text-xs font-semibold">
                   <button
+                    v-if="isHoursModeActive"
+                    type="button"
+                    class="cursor-pointer rounded-lg px-2.5 py-1 transition"
+                    :class="
+                      unitModes.bottleneckChart === 'hours'
+                        ? 'bg-amber-400 text-slate-950 font-bold'
+                        : 'text-slate-300 hover:text-white'
+                    "
+                    @click.stop="unitModes.bottleneckChart = 'hours'"
+                  >
+                    Horas
+                  </button>
+                  <button
                     v-for="mOpt in [{ k: 'days', l: 'Días' }, { k: 'count', l: 'Cantidad' }, { k: 'pct', l: '%' }]"
                     :key="`bn-u-${mOpt.k}`"
                     type="button"
@@ -4535,10 +5881,16 @@ const bentoCustomMetricCards = computed(() =>
 
             <!-- Parte 2: Etapas en cola post-desarrollo -->
             <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 space-y-2.5" @click.stop>
-              <div class="flex items-center justify-between text-xs text-slate-300 border-b border-white/[0.06] pb-2">
+              <div class="flex items-center justify-between text-xs text-slate-300 border-b border-white/[0.06] pb-2 flex-wrap gap-2">
                 <span class="font-semibold">Frenos en cola post-desarrollo</span>
                 <span class="text-slate-300">
-                  Espera media: <strong class="font-kpi text-white">{{ fmtNum(kpi03View.avgWaitDays) }}d</strong>
+                  <template v-if="unitModes.bottleneckChart === 'hours' && isHoursModeActive">
+                    Retenidas: <strong class="font-kpi text-amber-300">{{ kpi03View.totalWaitingHoursFormatted }}</strong>
+                    <span class="text-slate-400">({{ fmtNum(kpi03View.waitingHoursPctOfSprint) }}% · {{ fmtNum(kpi03View.avgWaitDays) }}d media)</span>
+                  </template>
+                  <template v-else>
+                    Espera media: <strong class="font-kpi text-white">{{ fmtNum(kpi03View.avgWaitDays) }}d</strong>
+                  </template>
                 </span>
               </div>
 
@@ -4573,9 +5925,15 @@ const bentoCustomMetricCards = computed(() =>
                     </span>
 
                     <span class="font-kpi font-bold text-white text-sm">
-                      {{ fmtNum(st.avgDays) }}d · {{ st.count }}
-                      {{ st.count === 1 ? 'tarea' : 'tareas' }}
-                      <span class="text-slate-400 font-normal">({{ fmtNum(st.pctOfSprint) }}%)</span>
+                      <template v-if="unitModes.bottleneckChart === 'hours' && isHoursModeActive">
+                        <span class="text-amber-200">{{ st.primaryValue }}</span>
+                        <span class="text-slate-400 font-normal text-xs"> · {{ st.secondaryValue }}</span>
+                      </template>
+                      <template v-else>
+                        {{ fmtNum(st.avgDays) }}d · {{ st.count }}
+                        {{ st.count === 1 ? 'tarea' : 'tareas' }}
+                        <span class="text-slate-400 font-normal">({{ fmtNum(st.pctOfSprint) }}%)</span>
+                      </template>
                     </span>
                   </div>
 
@@ -4628,12 +5986,20 @@ const bentoCustomMetricCards = computed(() =>
                   :class="comp.style.borderClass"
                   @click.stop="openKpiModal('kpi03', { complexityItem: comp })"
                 >
-                  <div class="flex items-center justify-between gap-2 mb-2">
+                  <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
                     <span class="text-sm font-bold inline-flex items-center gap-2" :class="comp.style.labelClass">
                       <span class="w-2 h-2 rounded-full" :class="comp.style.dotClass" />
                       <span>{{ comp.complexity }}</span>
                     </span>
-                    <strong class="text-lg font-bold font-kpi text-white">{{ fmtNum(comp.avgWaitDays) }}d</strong>
+                    <strong class="text-base sm:text-lg font-bold font-kpi text-white tabular-nums">
+                      <template v-if="unitModes.bottleneckChart === 'hours' && isHoursModeActive">
+                        {{ comp.hoursFormatted }}
+                        <span class="text-xs font-normal text-slate-300">({{ fmtNum(comp.hoursPctOfSprint) }}%)</span>
+                      </template>
+                      <template v-else>
+                        {{ fmtNum(comp.avgWaitDays) }}d
+                      </template>
+                    </strong>
                   </div>
 
                   <div class="h-1.5 w-full rounded-full bg-[#090D16] overflow-hidden mb-2">
@@ -4645,7 +6011,12 @@ const bentoCustomMetricCards = computed(() =>
                   </div>
 
                   <span class="text-xs text-slate-300 font-kpi block">
-                    {{ comp.totalCount }} {{ comp.totalCount === 1 ? 'tarea' : 'tareas' }} · {{ comp.waitingCount }} en cola
+                    <template v-if="unitModes.bottleneckChart === 'hours' && isHoursModeActive">
+                      {{ fmtNum(comp.avgWaitDays) }}d · {{ comp.totalCount }} {{ comp.totalCount === 1 ? 'tarea' : 'tareas' }} · {{ comp.waitingCount }} en cola
+                    </template>
+                    <template v-else>
+                      {{ comp.totalCount }} {{ comp.totalCount === 1 ? 'tarea' : 'tareas' }} · {{ comp.waitingCount }} en cola
+                    </template>
                   </span>
                 </button>
               </div>
@@ -4706,7 +6077,10 @@ const bentoCustomMetricCards = computed(() =>
                       Supervisa la trazabilidad de las incidencias reportadas y su resolución.
                     </p>
                     <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
-                      Detalla la cantidad de bugs abiertos vs. resueltos, tiempo de respuesta y la colaboración del equipo para asegurar la estabilidad del producto.
+                      Detalla la cantidad de bugs abiertos vs. resueltos en QA / Aprobado, tiempo de respuesta y apoyo cruzado.
+                    </p>
+                    <p class="text-[11px] text-amber-300/95 leading-relaxed mt-2 pt-2 border-t border-white/[0.08]">
+                      ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
                     </p>
                   </div>
                 </div>
@@ -4714,12 +6088,26 @@ const bentoCustomMetricCards = computed(() =>
                   class="rounded-lg px-2.5 py-0.5 text-xs font-semibold font-kpi border border-white/[0.06] bg-[#182235]"
                   :class="kpi07View.totalBugs > 0 ? 'text-rose-300' : 'text-emerald-300'"
                 >
-                  {{ kpi07View.totalBugs }} bugs
+                  <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
+                    {{ kpi07View.totalBugsHoursFormatted }} · {{ kpi07View.totalBugs }} bugs
+                  </template>
+                  <template v-else>
+                    {{ kpi07View.totalBugs }} bugs
+                  </template>
                 </span>
               </div>
 
               <div class="flex items-center gap-2 shrink-0" @click.stop>
                 <div class="flex items-center bg-[#182235] border border-white/[0.06] rounded-xl p-0.5 text-xs font-semibold">
+                  <button
+                    v-if="isHoursModeActive"
+                    type="button"
+                    class="cursor-pointer rounded-lg px-2.5 py-1 transition"
+                    :class="unitModes.bugsChart === 'hours' ? 'bg-rose-500 text-white font-bold' : 'text-slate-300 hover:text-white'"
+                    @click.stop="unitModes.bugsChart = 'hours'"
+                  >
+                    Horas
+                  </button>
                   <button
                     type="button"
                     class="cursor-pointer rounded-lg px-2.5 py-1 transition"
@@ -4752,8 +6140,14 @@ const bentoCustomMetricCards = computed(() =>
                 @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Resueltos / En QA' })"
               >
                 <span class="block text-xs font-medium text-emerald-300 truncate">Resueltos</span>
-                <strong class="block text-base font-bold font-kpi text-white mt-0.5">
-                  {{ kpi07View.resolvedCount }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07View.resolvedPct) }}%)</span>
+                <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
+                  <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
+                    {{ kpi07View.resolvedHoursFormatted }}
+                    <span class="text-[11px] text-slate-300 font-normal block sm:inline">({{ fmtNum(kpi07View.resolvedHoursPctOfSprint) }}% · {{ kpi07View.resolvedCount }})</span>
+                  </template>
+                  <template v-else>
+                    {{ kpi07View.resolvedCount }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07View.resolvedPct) }}%)</span>
+                  </template>
                 </strong>
               </button>
 
@@ -4763,8 +6157,14 @@ const bentoCustomMetricCards = computed(() =>
                 @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Abiertos' })"
               >
                 <span class="block text-xs font-medium text-rose-300 truncate">Abiertos</span>
-                <strong class="block text-base font-bold font-kpi text-white mt-0.5">
-                  {{ kpi07View.openCount }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07View.openPct) }}%)</span>
+                <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
+                  <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
+                    {{ kpi07View.openHoursFormatted }}
+                    <span class="text-[11px] text-slate-300 font-normal block sm:inline">({{ fmtNum(kpi07View.openHoursPctOfSprint) }}% · {{ kpi07View.openCount }})</span>
+                  </template>
+                  <template v-else>
+                    {{ kpi07View.openCount }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07View.openPct) }}%)</span>
+                  </template>
                 </strong>
               </button>
 
@@ -4774,8 +6174,14 @@ const bentoCustomMetricCards = computed(() =>
                 @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Total Reportados' })"
               >
                 <span class="block text-xs font-medium text-slate-300 truncate">Bugs / Total</span>
-                <strong class="block text-base font-bold font-kpi text-white mt-0.5">
-                  {{ kpi07View.totalBugs }}/{{ totalDeliverableTasks }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07BugsVsTotalPct) }}%)</span>
+                <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
+                  <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
+                    {{ kpi07View.totalBugsHoursFormatted }}
+                    <span class="text-[11px] text-slate-300 font-normal block sm:inline">({{ fmtNum(kpi07View.bugsHoursPctOfSprint) }}% · {{ kpi07View.totalBugs }}/{{ totalDeliverableTasks }})</span>
+                  </template>
+                  <template v-else>
+                    {{ kpi07View.totalBugs }}/{{ totalDeliverableTasks }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07BugsVsTotalPct) }}%)</span>
+                  </template>
                 </strong>
               </button>
 
@@ -4785,11 +6191,30 @@ const bentoCustomMetricCards = computed(() =>
                 @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Apoyo Cruzado' })"
               >
                 <span class="block text-xs font-medium text-amber-300 truncate">Apoyo cruzado</span>
-                <strong class="block text-base font-bold font-kpi text-white mt-0.5">
-                  {{ kpi07View.crossSupportCount }}
+                <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
+                  <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
+                    {{ kpi07View.crossSupportHoursFormatted }}
+                    <span class="text-[11px] text-slate-300 font-normal">({{ kpi07View.crossSupportCount }})</span>
+                  </template>
+                  <template v-else>
+                    {{ kpi07View.crossSupportCount }}
+                  </template>
                 </strong>
               </button>
             </div>
+
+            <button
+              v-if="kpi07View.prApprovedBugsCount > 0"
+              type="button"
+              class="cursor-pointer w-full flex items-center justify-between gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-2 text-left text-[11px] font-semibold text-amber-200 transition"
+              :title="PR_APPROVED_GOVERNANCE_NOTE"
+              @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Bugs en PR Aprobado (pend. pasar a QA)' })"
+            >
+              <span class="truncate">
+                ⚠ {{ kpi07View.prApprovedBugsCount }} {{ kpi07View.prApprovedBugsCount === 1 ? 'bug' : 'bugs' }} en PR Aprobado (pend. pasar a QA)
+              </span>
+              <span class="font-kpi text-amber-300 shrink-0">↗</span>
+            </button>
           </div>
 
           <!-- Gráfico Central (Predeterminado en Torta, sin mini-píldoras redundantes al pie) -->
@@ -4809,7 +6234,12 @@ const bentoCustomMetricCards = computed(() =>
               >
                 <CheckCircle2 class="h-8 w-8 text-emerald-400" />
                 <div class="text-sm font-bold text-emerald-300">
-                  0 Bug / Error reportados en este Sprint
+                  <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
+                    0h 00m en Bug / Error (0% de horas del Sprint)
+                  </template>
+                  <template v-else>
+                    0 Bug / Error reportados en este Sprint
+                  </template>
                 </div>
                 <p class="text-xs text-slate-400 max-w-sm">
                   Estabilidad del 100% en el corte activo: no existen incidencias clasificadas como Bug / Error.
@@ -5055,6 +6485,27 @@ const bentoCustomMetricCards = computed(() =>
               <p class="text-xs text-slate-300 leading-relaxed max-w-4xl">
                 {{ auditModal.explanation }}
               </p>
+
+              <!-- Cabecera de período del Sprint + acceso al Consolidado Mensual (exclusivo App Web) -->
+              <div
+                v-if="isWebSquadContext && auditModal.isHoursAudit"
+                class="flex flex-wrap items-center gap-2.5 pt-1.5"
+              >
+                <span class="inline-flex items-center gap-1.5 rounded-xl border border-[#00D4FF]/35 bg-[#111827] px-3 py-1 text-xs font-mono font-semibold text-white">
+                  <Calendar class="h-3.5 w-3.5 text-[#00D4FF] shrink-0" />
+                  <span>Corte del Sprint{{ sprintPeriodCutLabel ? ` · ${sprintPeriodCutLabel}` : '' }}</span>
+                </span>
+
+                <button
+                  v-if="sortedMonthlyConsolidationMonths.length > 0"
+                  type="button"
+                  class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-[#00D4FF]/45 bg-[#00D4FF]/12 px-3 py-1 text-xs font-mono font-bold text-[#00D4FF] hover:bg-[#00D4FF]/20 transition"
+                  @click="closeAuditModal(); openMonthlyConsolidationModal()"
+                >
+                  <Clock class="h-3.5 w-3.5 shrink-0" />
+                  <span>{{ monthlyConsolidationButtonLabel }}</span>
+                </button>
+              </div>
             </div>
 
             <button
@@ -5070,38 +6521,92 @@ const bentoCustomMetricCards = computed(() =>
           <!-- 2. Tarjetas de Sub-Métricas del KPI -->
           <div
             v-if="auditModal.subMetrics.length > 0"
-            class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 border-b border-white/[0.07] bg-[#0B0F17] px-4 sm:px-5 py-3 shrink-0"
+            class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 border-b border-white/[0.07] bg-[#0B0F17] px-4 sm:px-5 py-3 shrink-0"
           >
-            <button
+            <div
               v-for="(sub, sIdx) in auditModal.subMetrics"
               :key="sIdx"
-              type="button"
-              class="cursor-pointer rounded-xl border p-2.5 text-left transition-all duration-200"
-              :class="
+              role="button"
+              tabindex="0"
+              class="group/subtip relative cursor-pointer rounded-xl border p-2.5 text-left transition-all duration-200 flex flex-col justify-between gap-1"
+              :class="[
                 auditModal.activeSubFilterLabel === sub.label
                   ? 'bg-white/[0.08]'
-                  : 'border-white/[0.07] bg-[#0B0F17]/90 hover:border-white/25'
-              "
+                  : sub.isAmberWarning
+                    ? 'border-amber-500/40 bg-amber-500/[0.07] hover:border-amber-400/70'
+                    : 'border-white/[0.07] bg-[#0B0F17]/90 hover:border-white/25'
+              ]"
               :style="
                 auditModal.activeSubFilterLabel === sub.label
                   ? {
-                      borderColor: activeTheme.colors.primary,
-                      boxShadow: `0 0 16px ${activeTheme.colors.primary}35`
+                      borderColor: sub.isAmberWarning ? '#F59E0B' : activeTheme.colors.primary,
+                      boxShadow: `0 0 16px ${sub.isAmberWarning ? '#F59E0B' : activeTheme.colors.primary}35`
                     }
                   : {}
               "
               @click="toggleSubMetricFilter(sub)"
+              @keydown.enter="toggleSubMetricFilter(sub)"
             >
-              <div class="text-[11px] font-bold text-slate-400 truncate">
-                {{ sub.label }}
+              <div>
+                <div class="flex items-center justify-between gap-1.5">
+                  <span
+                    class="text-[11px] font-bold truncate"
+                    :class="sub.isAmberWarning ? 'text-amber-300' : 'text-slate-400'"
+                  >
+                    {{ sub.label }}
+                  </span>
+                  <span
+                    v-if="sub.tooltip"
+                    class="relative inline-flex items-center shrink-0 text-slate-500 group-hover/subtip:text-[#00D4FF] transition-colors"
+                    :title="sub.tooltip"
+                    @click.stop
+                  >
+                    <Info class="h-3.5 w-3.5" />
+                  </span>
+                </div>
+                <div
+                  class="font-mono text-base sm:text-lg font-black mt-0.5 truncate tabular-nums"
+                  :class="sub.isAmberWarning ? 'text-amber-200' : 'text-white'"
+                >
+                  {{ sub.value }}
+                </div>
+                <div class="text-[10px] font-mono text-slate-400 truncate mt-0.5">
+                  {{ sub.hint }}
+                </div>
               </div>
-              <div class="font-mono text-base sm:text-lg font-black text-white mt-0.5 truncate">
-                {{ sub.value }}
+
+              <!-- Tooltip flotante explicativo (ⓘ) -->
+              <div
+                v-if="sub.tooltip"
+                class="pointer-events-none absolute left-0 top-full mt-1.5 hidden group-hover/subtip:block w-64 sm:w-72 rounded-xl border border-[#00D4FF]/35 bg-[#0B0F19]/95 p-2.5 text-left shadow-2xl z-50 backdrop-blur-md"
+              >
+                <p class="text-[10.5px] font-bold font-kpi text-[#00D4FF] uppercase tracking-wider">
+                  {{ sub.label }}
+                </p>
+                <p class="text-[11px] text-slate-200 leading-relaxed mt-1">
+                  {{ sub.tooltip }}
+                </p>
               </div>
-              <div class="text-[10px] font-mono text-slate-400 truncate mt-0.5">
-                {{ sub.hint }}
-              </div>
-            </button>
+
+              <!-- Alerta ámbar clickeable debajo cuando existen horas/tareas en PR Aprobado -->
+              <button
+                v-if="sub.amberAlert"
+                type="button"
+                class="mt-1 cursor-pointer w-full flex items-center justify-between gap-1 rounded-lg border px-2 py-1 text-[10px] font-mono font-bold transition text-left"
+                :class="
+                  auditModal.activeSubFilterLabel === sub.amberAlert.label
+                    ? 'border-amber-400 bg-amber-500/25 text-amber-100 ring-1 ring-amber-400/50'
+                    : 'border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/22 text-amber-200'
+                "
+                :title="PR_APPROVED_GOVERNANCE_NOTE"
+                @mousedown.stop
+                @keydown.enter.stop="toggleSubMetricFilter({ label: sub.amberAlert.label, tasks: sub.amberAlert.tasks })"
+                @click.stop.prevent="toggleSubMetricFilter({ label: sub.amberAlert.label, tasks: sub.amberAlert.tasks })"
+              >
+                <span class="truncate">{{ sub.amberAlert.text }}</span>
+                <span class="text-amber-300 shrink-0">↗</span>
+              </button>
+            </div>
           </div>
 
           <!-- 3. Barra de Filtros Desbloqueados -->
@@ -5117,6 +6622,23 @@ const bentoCustomMetricCards = computed(() =>
             </div>
 
             <div class="flex items-center gap-2 flex-wrap">
+              <!-- Chip dedicado para auditar PR Aprobado pendiente de pasar a QA en Horas Netas -->
+              <button
+                v-if="auditModal.isHoursAudit && (kpi04View.prApprovedNetHoursMs > 0 || kpi04View.prApprovedTasksCount > 0)"
+                type="button"
+                class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-mono font-bold transition"
+                :class="
+                  auditModal.activeSubFilterLabel === 'PR Aprobado (pend. pasar a QA)'
+                    ? 'border-amber-400 bg-amber-500/25 text-amber-100 ring-1 ring-amber-400/50'
+                    : 'border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/22 text-amber-200'
+                "
+                :title="PR_APPROVED_GOVERNANCE_NOTE"
+                @click="toggleSubMetricFilter({ label: 'PR Aprobado (pend. pasar a QA)', tasks: kpi04View.prApprovedHoursTasks })"
+              >
+                <span>
+                  ⚠ PR Aprobado · Pend. pasar a QA ({{ fmtPct1(kpi04View.prApprovedHoursPct) }}% · {{ kpi04View.prApprovedHoursFormatted }})
+                </span>
+              </button>
               <span
                 v-if="auditModal.activeSubFilterLabel"
                 class="inline-flex items-center gap-1.5 rounded-xl border border-[#22D3EE]/45 bg-[#22D3EE]/15 px-2.5 py-1 text-[11px] font-mono font-bold text-[#22D3EE]"
@@ -5412,6 +6934,191 @@ const bentoCustomMetricCards = computed(() =>
             >
               Cerrar
             </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- ==================================================================== -->
+    <!-- MODAL AUDITOR DEL CONSOLIDADO MENSUAL DE HORAS (EXCLUSIVO APP WEB)   -->
+    <!-- ==================================================================== -->
+    <Teleport to="body">
+      <div
+        v-if="isWebSquadContext && isMonthlyConsolidationModalOpen && activeMonthlyModalSummary"
+        class="fixed inset-0 z-[9999] flex items-center justify-center p-2 sm:p-5 bg-black/85 backdrop-blur-md"
+        @click.self="isMonthlyConsolidationModalOpen = false"
+      >
+        <div
+          class="relative w-[96vw] max-w-6xl max-h-[90vh] flex flex-col rounded-2xl border border-[#1e293b] bg-[#0B0F19] shadow-[0_0_70px_rgba(0,0,0,0.95)] text-slate-100 overflow-hidden"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div class="relative border-b border-white/[0.08] bg-[#111827] px-5 py-4 pr-14 space-y-2 shrink-0">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <span class="inline-flex items-center gap-1.5 rounded-full border border-[#00D4FF]/40 bg-[#0B0F19] px-3 py-0.5 text-[11px] font-mono font-bold text-[#00D4FF] uppercase tracking-wider">
+                App Web · Consolidado Mensual
+              </span>
+              <span class="inline-flex items-center gap-1.5 rounded-full border border-[#A3E635]/40 bg-[#A3E635]/10 px-3 py-0.5 text-xs font-mono font-bold text-[#A3E635]">
+                Total Neto: {{ activeMonthlyModalSummary.formattedHours }}
+              </span>
+              <span class="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0B0F19] px-3 py-0.5 text-xs font-mono text-slate-300">
+                {{ activeMonthlyModalSummary.uniqueTasksCount }} tareas únicas ({{ activeMonthlyModalSummary.uniqueTasksWithHours }} con horas) · {{ activeMonthlyModalSummary.omittedDuplicateTaskCount }} duplicadas omitidas
+              </span>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="space-y-1">
+                <h3 class="text-lg sm:text-xl font-black text-white tracking-tight">
+                  Auditoría Mensual de Horas — {{ activeMonthlyModalSummary.fullMonthHeaderLabel }}
+                </h3>
+                <p class="text-xs text-slate-300 leading-relaxed max-w-4xl">
+                  Consolida los Sprints quincenales del mes calendario sin duplicar tareas por <code class="text-[#00D4FF]">Task ID</code> y sin sumar <code class="text-slate-400">Time Logged Rolled Up</code>, descontando únicamente las horas ya imputadas en meses previos.
+                </p>
+              </div>
+
+              <div class="relative shrink-0">
+                <Calendar class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#00D4FF]" />
+                <select
+                  v-model="monthlyAuditSelectedKey"
+                  aria-label="Cambiar mes en modal auditor mensual"
+                  class="h-8 rounded-xl border border-white/15 bg-[#0B0F19] pl-8 pr-7 text-xs font-mono font-semibold text-white focus:border-[#00D4FF] focus:outline-none appearance-none cursor-pointer"
+                >
+                  <option
+                    v-for="m in sortedMonthlyConsolidationMonths"
+                    :key="`dash-audit-m-${m.monthKey}`"
+                    :value="m.monthKey"
+                  >
+                    {{ m.fullMonthHeaderLabel || m.monthLabel }}
+                  </option>
+                </select>
+                <ChevronDown class="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              class="cursor-pointer absolute top-4 right-4 z-20 rounded-xl border border-white/15 bg-white/[0.06] p-2 text-slate-300 hover:bg-white/15 hover:text-white transition"
+              title="Cerrar modal"
+              @click="isMonthlyConsolidationModalOpen = false"
+            >
+              <X class="h-5 w-5" />
+            </button>
+          </div>
+
+          <div class="border-b border-white/[0.07] bg-[#0B0F19] px-4 sm:px-5 py-3 space-y-3 shrink-0">
+            <div v-if="activeMonthlyModalDevelopersWithHours.length > 0" class="flex flex-wrap items-center gap-2">
+              <button
+                v-for="dev in activeMonthlyModalDevelopersWithHours"
+                :key="`dash-audit-dev-${dev.key}`"
+                type="button"
+                class="cursor-pointer inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-mono transition"
+                :class="
+                  monthlyAuditDevFilter?.key === dev.key
+                    ? 'border-[#00D4FF] bg-[#00D4FF]/15 text-white ring-1 ring-[#00D4FF]/40'
+                    : 'border-[#1e293b] bg-[#111827] hover:border-[#00D4FF]/50 text-slate-200'
+                "
+                :title="`Filtrar tareas de ${dev.name}`"
+                @click="toggleMonthlyModalDevFilter(dev)"
+              >
+                <span class="h-1.5 w-1.5 rounded-full" :class="dev.isUnassigned ? 'bg-amber-400' : 'bg-[#A3E635]'" />
+                <span class="font-sans font-semibold text-white">{{ dev.name }}</span>
+                <strong class="text-[#00D4FF] tabular-nums">{{ dev.formattedHours }}</strong>
+                <span v-if="activeMonthlyModalSummary.totalNetHoursMs > 0" class="text-[10.5px] text-slate-400 tabular-nums">
+                  ({{ dev.formattedSharePercent || fmtPct1(dev.sharePercent) }}%)
+                </span>
+              </button>
+            </div>
+
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div class="flex items-center gap-2 flex-wrap flex-1">
+                <div class="relative flex-1 min-w-[220px] max-w-md">
+                  <Search class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  <input
+                    v-model="monthlyAuditSearch"
+                    type="text"
+                    placeholder="Buscar Task ID, tarea, sprint, responsable o estado..."
+                    class="w-full rounded-xl border border-white/10 bg-[#111827] pl-9 pr-3 py-1.5 text-xs font-mono text-white placeholder-slate-500 focus:border-[#00D4FF] focus:outline-none"
+                  />
+                </div>
+                <button
+                  v-if="monthlyAuditDevFilter"
+                  type="button"
+                  class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-[#00D4FF]/45 bg-[#00D4FF]/15 px-3 py-1.5 text-xs font-mono font-bold text-[#00D4FF] hover:bg-[#00D4FF]/25 transition"
+                  @click="monthlyAuditDevFilter = null"
+                >
+                  <span>Dev: {{ monthlyAuditDevFilter.name }}</span>
+                  <X class="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <span class="text-xs font-mono text-slate-400">
+                Mostrando <strong class="text-white">{{ filteredMonthlyModalTasks.length }}</strong> de <strong class="text-white">{{ activeMonthlyModalSummary.uniqueTasksCount || activeMonthlyModalSummary.tasks?.length || 0 }}</strong> tareas únicas
+              </span>
+            </div>
+          </div>
+
+          <div class="flex-1 overflow-y-auto p-4 sm:p-5">
+            <div class="overflow-x-auto rounded-xl border border-[#1e293b] bg-[#111827]/70">
+              <table class="min-w-[840px] w-full text-left text-xs border-collapse">
+                <thead class="border-b border-white/[0.07] bg-[#0B0F19] text-[10px] font-mono uppercase text-slate-400">
+                  <tr>
+                    <th class="px-3 py-2.5">Task ID</th>
+                    <th class="px-3 py-2.5">Tarea</th>
+                    <th class="px-3 py-2.5">Sprint</th>
+                    <th class="px-3 py-2.5">Responsable</th>
+                    <th class="px-3 py-2.5">Estado</th>
+                    <th class="px-3 py-2.5 text-right">Horas Netas</th>
+                    <th class="px-3 py-2.5 text-right">CLICKUP</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-white/5 font-mono">
+                  <tr
+                    v-for="t in filteredMonthlyModalTasks"
+                    :key="`dash-audit-t-${t.taskId}-${t.sprintName}`"
+                    class="hover:bg-white/[0.03] transition"
+                  >
+                    <td class="px-3 py-2.5 whitespace-nowrap">
+                      <a
+                        v-if="t.taskId !== '—'"
+                        :href="t.clickupUrl"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="font-bold text-[#00D4FF] hover:underline"
+                      >
+                        #{{ t.taskId }}
+                      </a>
+                      <span v-else class="text-slate-500">—</span>
+                    </td>
+                    <td class="px-3 py-2.5 font-sans font-medium text-white max-w-xs truncate" :title="t.taskName">
+                      {{ t.taskName }}
+                    </td>
+                    <td class="px-3 py-2.5 text-slate-300 truncate max-w-[180px]" :title="t.sprintName">
+                      {{ formatCleanSprintTitle(t.sprintName) }}
+                    </td>
+                    <td class="px-3 py-2.5 font-sans text-slate-200 truncate max-w-[180px]" :title="t.assigneesLabel">
+                      {{ t.assigneesLabel }}
+                    </td>
+                    <td class="px-3 py-2.5 text-slate-300">
+                      {{ t.statusLabel }}
+                    </td>
+                    <td class="px-3 py-2.5 text-right font-bold tabular-nums" :class="t.netMs > 0 ? 'text-[#00D4FF]' : 'text-slate-500'">
+                      {{ t.formattedNetHours }}
+                    </td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <a
+                        v-if="t.taskId !== '—'"
+                        :href="t.clickupUrl"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center justify-center gap-1 rounded-lg border border-[#00D4FF]/40 bg-[#00D4FF]/10 px-2.5 py-1 text-[10.5px] font-sans font-bold text-[#00D4FF] hover:bg-[#00D4FF]/20 hover:text-white transition"
+                      >
+                        <span>Abrir ↗</span>
+                      </a>
+                      <span v-else class="text-slate-600">—</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>

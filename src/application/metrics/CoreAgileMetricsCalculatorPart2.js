@@ -1076,6 +1076,7 @@ export function calculateKpi07BugTraceabilityAndResolution(rows = [], options = 
   const tracedBugs = []
   const resolvedBugs = []
   const openBugs = []
+  const prApprovedBugs = []
   const strictlyApprovedBugs = []
   const crossSupportBugs = []
 
@@ -1098,9 +1099,10 @@ export function calculateKpi07BugTraceabilityAndResolution(rows = [], options = 
       bugRow['Status'] ?? bugRow.status
     )
 
-    // Regla PASO 7: resueltos (aprobado / listo para qa / pr aprobado) vs abiertos
+    // Gobernanza 06C: resueltos (aprobado / listo para qa / en qa) vs abiertos (PR Aprobado pendiente de pasar a QA)
     const isResolved = statusDesc.isReadyToDeliver
     const isStrictlyApproved = statusDesc.key === 'aprobado'
+    const isPrApprovedBug = statusDesc.key === 'pr aprobado'
 
     const solverAssignees = resolveCapitalizedAssignees(bugRow)
     const reporterInfo = resolveCreatedByReporter(bugRow)
@@ -1213,6 +1215,7 @@ export function calculateKpi07BugTraceabilityAndResolution(rows = [], options = 
     if (isResolved) resolvedBugs.push(tracedBug)
     else openBugs.push(tracedBug)
     if (isStrictlyApproved) strictlyApprovedBugs.push(tracedBug)
+    if (isPrApprovedBug) prApprovedBugs.push(tracedBug)
     if (isCrossSupport) crossSupportBugs.push(tracedBug)
 
     // Agrupar carga por desarrollador que tomó el bug
@@ -1376,6 +1379,7 @@ export function calculateKpi07BugTraceabilityAndResolution(rows = [], options = 
         ? round((openBugs.length / totalReportedBugs) * 100, 1)
         : 0,
     strictlyApprovedBugsCount: strictlyApprovedBugs.length,
+    prApprovedBugsCount: prApprovedBugs.length,
     crossSupportCount: crossSupportBugs.length,
     crossSupportPercent:
       totalReportedBugs > 0
@@ -1391,6 +1395,7 @@ export function calculateKpi07BugTraceabilityAndResolution(rows = [], options = 
     byModule,
     byModuleWithoutParent,
     crossSupportTasks: crossSupportBugs,
+    prApprovedTasks: prApprovedBugs,
     resolvedTasks: resolvedBugs,
     openTasks: openBugs,
     tasks: tracedBugs,
@@ -2096,8 +2101,9 @@ export function buildSprintMultiChartDatasets(rows = [], options = {}) {
 
   const statusBuckets = {
     completed: 0,
+    inQa: 0,
+    inReviewPr: 0,
     inProgress: 0,
-    inReviewQa: 0,
     rejected: 0,
     pending: 0,
   }
@@ -2140,19 +2146,23 @@ export function buildSprintMultiChartDatasets(rows = [], options = {}) {
     const stage = resolveClickUpStatusDescriptor(row['Status'])
     const isCompleted = stage.isDeliveredToProduction
     const isRejected = stage.isRejected
-    const isReviewQa = !isCompleted && !isRejected && stage.macroBucket === 'inReviewOrQa'
+    const isQaStage = !isCompleted && !isRejected && Boolean(stage.isQaStage)
+    const isReviewPr = !isCompleted && !isRejected && !isQaStage && Boolean(stage.isInPrPipeline)
     const isInProgress =
       !isCompleted &&
       !isRejected &&
-      !isReviewQa &&
+      !isQaStage &&
+      !isReviewPr &&
       (stage.isInDevelopment || stage.isPaused)
 
     if (isCompleted) {
       statusBuckets.completed += 1
     } else if (isRejected) {
       statusBuckets.rejected += 1
-    } else if (isReviewQa) {
-      statusBuckets.inReviewQa += 1
+    } else if (isQaStage) {
+      statusBuckets.inQa += 1
+    } else if (isReviewPr) {
+      statusBuckets.inReviewPr += 1
     } else if (isInProgress) {
       statusBuckets.inProgress += 1
     } else {
@@ -2287,13 +2297,14 @@ export function buildSprintMultiChartDatasets(rows = [], options = {}) {
     ],
   }
 
-  // Modalidad 2: TORTA / DOUGHNUT
+  // Modalidad 2: TORTA / DOUGHNUT (Separación estricta QA vs Revisión/PR Aprobado)
   const doughnut = {
     chartType: 'doughnut',
     labels: [
       'Aprobado / Cerrado',
+      'Listo QA / En QA',
+      'En Revisión / PR Aprob.',
       'En Desarrollo',
-      'En Revisión / QA',
       'Rechazado',
       'Pendiente / Backlog',
     ],
@@ -2302,15 +2313,17 @@ export function buildSprintMultiChartDatasets(rows = [], options = {}) {
         label: 'Tareas por Estado',
         data: [
           statusBuckets.completed,
+          statusBuckets.inQa,
+          statusBuckets.inReviewPr,
           statusBuckets.inProgress,
-          statusBuckets.inReviewQa,
           statusBuckets.rejected,
           statusBuckets.pending,
         ],
         backgroundColor: [
           EPIC_CHART_PALETTE.emerald,
-          EPIC_CHART_PALETTE.cyan,
+          '#14B8A6',
           EPIC_CHART_PALETTE.amber,
+          EPIC_CHART_PALETTE.cyan,
           EPIC_CHART_PALETTE.rose,
           EPIC_CHART_PALETTE.slate,
         ],
@@ -2358,7 +2371,7 @@ export function buildSprintMultiChartDatasets(rows = [], options = {}) {
         borderRadius: 6,
       },
       {
-        label: 'Puntos en Flujo / QA',
+        label: 'Puntos en Flujo Activo',
         data: sortedDevs.map((item) => item.activePoints),
         backgroundColor: EPIC_CHART_PALETTE.cyan,
         borderRadius: 6,

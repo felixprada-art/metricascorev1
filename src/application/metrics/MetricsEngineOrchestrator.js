@@ -1923,12 +1923,21 @@ export function buildMultiSprintComparisonSummary(
     datasets: [idealReferenceDataset, ...sprintBurndownDatasets],
   }
 
-  // 6.C. Modalidad TORTA: Consolidado Multi-Sprint por Estado y por Categoría Agile
-  const consolidatedStatusTotals = [0, 0, 0, 0, 0]
+  // 6.C. Modalidad TORTA: Consolidado Multi-Sprint por Estado (QA separado de Revisión/PR Aprobado) y por Categoría Agile
+  const consolidatedStatusTotals = [0, 0, 0, 0, 0, 0]
   for (const pkt of orderedPackets) {
     const sliceValues = pkt.charts?.doughnut?.datasets?.[0]?.data || []
-    for (let i = 0; i < 5; i += 1) {
-      consolidatedStatusTotals[i] += Number(sliceValues[i] || 0)
+    if (sliceValues.length >= 6) {
+      for (let i = 0; i < 6; i += 1) {
+        consolidatedStatusTotals[i] += Number(sliceValues[i] || 0)
+      }
+    } else if (sliceValues.length === 5) {
+      // Compatibilidad con snapshots previos de 5 segmentos
+      consolidatedStatusTotals[0] += Number(sliceValues[0] || 0)
+      consolidatedStatusTotals[3] += Number(sliceValues[1] || 0)
+      consolidatedStatusTotals[2] += Number(sliceValues[2] || 0)
+      consolidatedStatusTotals[4] += Number(sliceValues[3] || 0)
+      consolidatedStatusTotals[5] += Number(sliceValues[4] || 0)
     }
   }
 
@@ -1936,8 +1945,9 @@ export function buildMultiSprintComparisonSummary(
     chartType: 'doughnut',
     labels: [
       'Aprobado / Cerrado',
+      'Listo QA / En QA',
+      'En Revisión / PR Aprob.',
       'En Desarrollo',
-      'En Revisión / QA',
       'Rechazado',
       'Pendiente / Backlog',
     ],
@@ -1947,8 +1957,9 @@ export function buildMultiSprintComparisonSummary(
         data: consolidatedStatusTotals,
         backgroundColor: [
           EPIC_CHART_PALETTE.emerald,
-          EPIC_CHART_PALETTE.cyan,
+          '#14B8A6',
           EPIC_CHART_PALETTE.amber,
+          EPIC_CHART_PALETTE.cyan,
           EPIC_CHART_PALETTE.rose,
           EPIC_CHART_PALETTE.slate,
         ],

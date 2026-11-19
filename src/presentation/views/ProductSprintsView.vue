@@ -34,6 +34,7 @@ import {
   FileSpreadsheet,
   BarChart3,
   Loader2,
+  Info,
   X
 } from 'lucide-vue-next'
 import { usePortfolioStore } from '../stores/portfolioStore.js'
@@ -61,6 +62,13 @@ import {
   findAndCompareTwinSprintReadOnly,
   orderPairSoloVisiblesFirst
 } from '../../utils/sprintParityComparator.js'
+import {
+  isAppWebContext,
+  consolidateAppWebMonthlyHours,
+  consolidateAppWebMultiSprintComparison
+} from '../../application/metrics/appWebHoursConsolidator.js'
+import CsvSchemaBadge from '../components/CsvSchemaBadge.vue'
+import { formatCleanSprintTitle } from '../../application/utils/sprintTitleFormatter.js'
 import epicLogo from '@/assets/epic-logo.png'
 
 const route = useRoute()
@@ -133,6 +141,211 @@ const productSprints = computed(() => {
 
 // Alias reactivo para control condicional estricto de Empty State vs botón superior
 const sprints = productSprints
+
+// Candado estricto: el consolidado mensual de horas aplica ÚNICAMENTE para App Web (ID 004)
+const isAppWebProduct = computed(() =>
+  isAppWebContext({
+    productId: productId.value,
+    squadId: productId.value,
+    squadName: currentProject.value?.name,
+    code: currentProject.value?.code,
+    id: currentProject.value?.id
+  })
+)
+
+const monthlyHoursConsolidation = computed(() => {
+  if (!isAppWebProduct.value || productSprints.value.length === 0) {
+    return {
+      isAppWeb: false,
+      months: [],
+      latestMonthKey: '',
+      byMonthKey: new Map()
+    }
+  }
+  // Seguimiento reactivo sobre datasets hidratados y lista de Sprints de App Web
+  void schemaStore.sprintsDatasetMap
+  return consolidateAppWebMonthlyHours({
+    sprints: productSprints.value,
+    schemaStore,
+    productId: productId.value,
+    squadName: currentProject.value?.name
+  })
+})
+
+const sortedConsolidatedMonths = computed(() =>
+  [...(monthlyHoursConsolidation.value.months || [])].sort((a, b) =>
+    String(b.monthKey || '').localeCompare(String(a.monthKey || ''))
+  )
+)
+
+const selectedConsolidatedMonthKey = ref('')
+const hasManualConsolidatedMonthSelection = ref(false)
+
+watch(
+  () => productSprints.value.length,
+  () => {
+    hasManualConsolidatedMonthSelection.value = false
+  }
+)
+
+watch(
+  () => [
+    productId.value,
+    monthlyHoursConsolidation.value.latestMonthKey,
+    sortedConsolidatedMonths.value
+  ],
+  () => {
+    const months = sortedConsolidatedMonths.value
+    if (months.length === 0) {
+      selectedConsolidatedMonthKey.value = ''
+      return
+    }
+    const stillValid = months.some((m) => m.monthKey === selectedConsolidatedMonthKey.value)
+    if (!hasManualConsolidatedMonthSelection.value || !stillValid) {
+      selectedConsolidatedMonthKey.value = months[0].monthKey
+    }
+  },
+  { immediate: true }
+)
+
+const activeMonthlySummary = computed(() => {
+  if (!isAppWebProduct.value || productSprints.value.length === 0) return null
+  const months = sortedConsolidatedMonths.value
+  if (months.length === 0) return null
+  return (
+    monthlyHoursConsolidation.value.byMonthKey.get(selectedConsolidatedMonthKey.value) ||
+    months[0] ||
+    null
+  )
+})
+
+const activeMonthlyDevelopersWithHours = computed(() => {
+  const devs = activeMonthlySummary.value?.byDeveloper || []
+  const withHours = devs.filter((d) => d.netHoursMs > 0)
+  return withHours.length > 0 ? withHours : devs
+})
+
+const isMonthlyAuditModalOpen = ref(false)
+const monthlyAuditSearch = ref('')
+const monthlyAuditDeveloperFilter = ref(null)
+const lockedMonthlyDeveloper = ref(null)
+
+// Resumen de aporte neto por cada período único de Sprint cargado en App Web (para tooltip ⓘ)
+const appWebSprintsBreakdownTooltipLine = computed(() => {
+  if (!isAppWebProduct.value || productSprints.value.length === 0) return ''
+  void schemaStore.sprintsDatasetMap
+  const comp = consolidateAppWebMultiSprintComparison({
+    selectedSprintsMeta: [...productSprints.value]
+      .reverse()
+      .map((s) => ({ sprintId: s.id, sprintName: s.name })),
+    allProductSprints: productSprints.value,
+    schemaStore,
+    productId: productId.value,
+    squadName: currentProject.value?.name
+  })
+  if (!comp.isAppWeb || !Array.isArray(comp.sprints) || comp.sprints.length === 0) return ''
+  const seenPeriodKeys = new Set()
+  const parts = []
+  for (const sp of comp.sprints) {
+    const pKey = sp.periodKey || sp.sprintId
+    if (seenPeriodKeys.has(pKey)) continue
+    seenPeriodKeys.add(pKey)
+    const baseClean = formatCleanSprintTitle(sp.sprintName)
+    const shortSprintLabel = baseClean.replace(/\s*[-–—]\s*app\s*web$/i, '').trim() || baseClean
+    parts.push(`${shortSprintLabel}: ${sp.formattedNetHours}`)
+  }
+  return parts.join(' · ')
+})
+
+function formatCommaPct(val) {
+  const n = Number(val)
+  if (!Number.isFinite(n)) return '0,0'
+  return n.toFixed(1).replace('.', ',')
+}
+
+function openMonthlyAuditModal(dev = null) {
+  if (!isAppWebProduct.value || !activeMonthlySummary.value) return
+  monthlyAuditSearch.value = ''
+  if (dev && typeof dev === 'object' && dev.key) {
+    lockedMonthlyDeveloper.value = { key: dev.key, name: dev.name }
+    monthlyAuditDeveloperFilter.value = null
+  } else {
+    lockedMonthlyDeveloper.value = null
+    monthlyAuditDeveloperFilter.value = null
+  }
+  isMonthlyAuditModalOpen.value = true
+}
+
+function closeMonthlyAuditModal() {
+  isMonthlyAuditModalOpen.value = false
+  lockedMonthlyDeveloper.value = null
+  monthlyAuditDeveloperFilter.value = null
+}
+
+function toggleMonthlyAuditDevFilter(dev) {
+  if (lockedMonthlyDeveloper.value || !dev?.key) return
+  if (monthlyAuditDeveloperFilter.value?.key === dev.key) {
+    monthlyAuditDeveloperFilter.value = null
+  } else {
+    monthlyAuditDeveloperFilter.value = { key: dev.key, name: dev.name }
+  }
+}
+
+watch(selectedConsolidatedMonthKey, () => {
+  if (!lockedMonthlyDeveloper.value) {
+    monthlyAuditDeveloperFilter.value = null
+  }
+})
+
+const resolvedLockedDevSummary = computed(() => {
+  const locked = lockedMonthlyDeveloper.value
+  if (!locked) return null
+  const devMap = activeMonthlySummary.value?.byDeveloperMap
+  const matched =
+    devMap?.get(locked.key) ||
+    (activeMonthlySummary.value?.byDeveloper || []).find((d) => d.key === locked.key)
+  if (matched) return matched
+  return {
+    key: locked.key,
+    name: locked.name,
+    isUnassigned: locked.key === '__unassigned__',
+    formattedHours: '0h 00m',
+    sharePercent: 0,
+    formattedSharePercent: '0,0',
+    uniqueTasksCount: 0,
+    tasksWithHoursCount: 0
+  }
+})
+
+const baseMonthlyAuditTasks = computed(() => {
+  const tasks = activeMonthlySummary.value?.tasks || []
+  const locked = lockedMonthlyDeveloper.value
+  if (!locked) return tasks
+  return tasks.filter((t) => {
+    const matchByKey =
+      Array.isArray(t.executorKeys) && t.executorKeys.includes(locked.key)
+    const matchByLabel = String(t.assigneesLabel || '')
+      .toLowerCase()
+      .includes(String(locked.name || '').toLowerCase())
+    return matchByKey || matchByLabel
+  })
+})
+
+const filteredMonthlyAuditTasks = computed(() => {
+  const tasks = baseMonthlyAuditTasks.value
+  const q = monthlyAuditSearch.value.trim().toLowerCase()
+
+  return tasks.filter((t) => {
+    if (!q) return true
+    return (
+      String(t.taskId || '').toLowerCase().includes(q) ||
+      String(t.taskName || '').toLowerCase().includes(q) ||
+      String(t.assigneesLabel || '').toLowerCase().includes(q) ||
+      String(t.statusLabel || '').toLowerCase().includes(q) ||
+      String(t.sprintName || '').toLowerCase().includes(q)
+    )
+  })
+})
 
 // Conteo reactivo para las pestañas de filtrado
 const counts = computed(() => {
@@ -350,6 +563,9 @@ watch(productId, () => {
   parityRightSprint.value = null
   isParityVerdictModalOpen.value = false
   activeParityVerdictSummary.value = null
+  isMonthlyAuditModalOpen.value = false
+  monthlyAuditSearch.value = ''
+  hasManualConsolidatedMonthSelection.value = false
 })
 
 watch(productSprints, (list) => {
@@ -574,6 +790,12 @@ function resolveSprintCsvFormatBadge(sprint) {
 
 async function handleSaveSprint(payload) {
   const { openAfterSave, ...sprintPayload } = payload || {}
+  if (sprintPayload.name) {
+    sprintPayload.name = formatCleanSprintTitle(
+      sprintPayload.name,
+      Boolean(sprintPayload.startDate || sprintPayload.endDate)
+    )
+  }
   const cleanName = String(sprintPayload.name || '').trim()
 
   // Validación defensiva anti-duplicados por nombre en el mismo proyecto
@@ -1150,6 +1372,210 @@ const breadcrumbItems = computed(() => [
           </div>
         </header>
 
+        <!-- BARRA COMPACTA EXCLUSIVA APP WEB (ID 004): CONSOLIDADO MENSUAL DE HORAS SIN TAREAS REPETIDAS -->
+        <section
+          v-if="isAppWebProduct && sprints.length >= 1 && activeMonthlySummary"
+          aria-label="Consolidado Mensual de Horas sin tareas repetidas"
+          class="rounded-2xl border border-[#1e293b] bg-[#0B0F19] p-4 sm:p-5 shadow-xl space-y-3.5"
+        >
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <!-- Izquierda: Título + Tooltip + Selector de Mes -->
+            <div class="flex flex-col sm:flex-row sm:items-center gap-3 flex-wrap min-w-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#00D4FF]/30 bg-[#111827] text-[#00D4FF]">
+                  <Clock class="h-4 w-4" />
+                </span>
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <h2 class="text-sm sm:text-base font-bold text-white tracking-tight">
+                      Consolidado Mensual de Horas (Sin Tareas Repetidas)
+                    </h2>
+                    <div
+                      class="group/monthtip relative inline-flex items-center cursor-help shrink-0"
+                      title="Consolida los Sprints quincenales cargados dentro de este mes sin duplicar tareas por Task ID."
+                    >
+                      <Info class="h-3.5 w-3.5 text-slate-400 group-hover/monthtip:text-[#00D4FF] transition-colors" />
+                      <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-[#00D4FF]/35 p-3 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/monthtip:opacity-100 group-hover/monthtip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                        <p class="text-[11px] font-bold font-mono text-[#00D4FF] uppercase tracking-wider">
+                          Regla Cero Doble Conteo
+                        </p>
+                        <p class="text-xs text-slate-200 leading-relaxed mt-1">
+                          El cálculo consolida los Sprints quincenales cargados dentro de ese mes sin duplicar tareas: si un mismo Task ID aparece en varios Sprints o cortes CSV del mes, sus horas se cuentan una sola vez.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono mt-0.5">
+                    <span class="text-[#A3E635] font-semibold">
+                      {{ activeMonthlySummary.fullMonthHeaderLabel }}
+                    </span>
+                    <span class="text-slate-600">·</span>
+                    <span class="text-slate-400">
+                      {{ activeMonthlySummary.uniqueTasksCount }} tareas únicas ({{ activeMonthlySummary.uniqueTasksWithHours }} con horas) · {{ activeMonthlySummary.omittedDuplicateTaskCount }} duplicadas omitidas
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Selector de mes preseleccionado en el más reciente (con nombre explícito del Sprint) -->
+              <div class="relative shrink-0 max-w-full">
+                <Calendar class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#00D4FF]" />
+                <select
+                  v-model="selectedConsolidatedMonthKey"
+                  aria-label="Seleccionar mes del consolidado de horas"
+                  class="h-8 max-w-full rounded-xl border border-white/15 bg-[#111827] pl-8 pr-7 text-xs font-mono font-semibold text-white focus:border-[#00D4FF] focus:outline-none appearance-none cursor-pointer truncate"
+                  @change="hasManualConsolidatedMonthSelection = true"
+                >
+                  <option
+                    v-for="m in sortedConsolidatedMonths"
+                    :key="m.monthKey"
+                    :value="m.monthKey"
+                  >
+                    {{ m.dropdownOptionLabel || m.fullMonthHeaderLabel || m.monthLabel }}
+                  </option>
+                </select>
+                <ChevronDown class="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+              </div>
+            </div>
+
+            <!-- Derecha: Total de Horas Netas del Mes (Deduplicado) + Tooltip ⓘ + acceso a Modal Auditor General -->
+            <div class="group/mhtotal relative shrink-0 self-start lg:self-auto">
+              <button
+                type="button"
+                class="cursor-pointer flex items-center gap-3 rounded-xl border border-[#00D4FF]/30 bg-[#111827] hover:border-[#00D4FF] hover:bg-[#162033] px-4 py-2.5 transition-all text-right"
+                title="Abrir modal auditor general del consolidado mensual"
+                @click="openMonthlyAuditModal(null)"
+              >
+                <div>
+                  <span class="inline-flex items-center justify-end gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                    <span>Horas Netas del Mes (Deduplicado) · Auditar ↗</span>
+                    <Info class="h-3.5 w-3.5 text-slate-400 group-hover/mhtotal:text-[#00D4FF] transition-colors shrink-0" />
+                  </span>
+                  <strong class="block font-mono text-xl sm:text-2xl font-extrabold text-[#00D4FF] tabular-nums mt-0.5">
+                    {{ activeMonthlySummary.formattedHours }}
+                  </strong>
+                </div>
+              </button>
+
+              <!-- Tooltip interactivo ⓘ con regla de deduplicación y aporte por Sprint -->
+              <div class="pointer-events-none absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-xl border border-[#00D4FF]/40 bg-[#0B0F19]/95 p-3.5 text-left shadow-[0_14px_38px_rgba(0,0,0,0.92)] opacity-0 -translate-y-1 group-hover/mhtotal:opacity-100 group-hover/mhtotal:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
+                <p class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#00D4FF]">
+                  Horas Netas del Mes (Deduplicado)
+                </p>
+                <p class="text-xs text-slate-200 leading-relaxed mt-1.5">
+                  Suma deduplicada de Time Logged propio por Task ID único (excluye Rolled Up para evitar doble conteo y omite duplicados por arrastre).
+                </p>
+                <p
+                  v-if="appWebSprintsBreakdownTooltipLine"
+                  class="mt-2 pt-2 border-t border-white/[0.08] font-mono text-[11px] font-semibold text-[#A3E635] leading-relaxed"
+                >
+                  {{ appWebSprintsBreakdownTooltipLine }}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mini-tarjetas horizontales proporcionales por desarrollador con tooltip y click a auditoría -->
+          <div
+            v-if="activeMonthlyDevelopersWithHours.length > 0"
+            class="pt-3 border-t border-white/[0.06] space-y-2"
+          >
+            <div class="flex items-center justify-between text-[11px] font-semibold text-slate-400">
+              <span>Por desarrollador:</span>
+              <span class="text-[10.5px] text-slate-500 hidden sm:inline">
+                Pasa el cursor para ver tareas · Clic para auditar
+              </span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 w-full">
+              <button
+                v-for="dev in activeMonthlyDevelopersWithHours"
+                :key="`month-dev-${dev.key}`"
+                type="button"
+                class="group/mdev relative cursor-pointer rounded-xl border bg-[#111827] hover:bg-[#162033] px-4 py-3 text-left transition-all duration-200 flex flex-col justify-between gap-2"
+                :class="
+                  dev.isUnassigned
+                    ? 'border-amber-400/35 hover:border-amber-400/70'
+                    : 'border-[#1e293b] hover:border-[#00D4FF]/60'
+                "
+                @click="openMonthlyAuditModal(dev)"
+              >
+                <div class="flex items-center justify-between gap-2 min-w-0">
+                  <span class="inline-flex items-center gap-2 min-w-0">
+                    <span
+                      class="h-2 w-2 rounded-full shrink-0"
+                      :class="dev.isUnassigned ? 'bg-amber-400' : 'bg-[#A3E635]'"
+                    />
+                    <span class="font-sans text-sm font-bold text-white truncate">
+                      {{ dev.name }}
+                    </span>
+                  </span>
+                  <span class="rounded-md border border-white/[0.08] bg-[#0B0F19] px-2 py-0.5 font-mono text-xs font-bold text-slate-200 tabular-nums shrink-0">
+                    {{ dev.formattedSharePercent || formatCommaPct(dev.sharePercent) }}%
+                  </span>
+                </div>
+
+                <div class="flex items-baseline justify-between gap-2">
+                  <strong class="font-mono text-lg sm:text-xl font-extrabold text-[#00D4FF] tabular-nums tracking-tight">
+                    {{ dev.formattedHours }}
+                  </strong>
+                  <span class="text-[11px] font-mono text-slate-400 group-hover/mdev:text-[#00D4FF] transition-colors">
+                    {{ dev.tasksWithHoursCount || dev.tasksWithHours?.length || 0 }} con horas ↗
+                  </span>
+                </div>
+
+                <div class="h-1.5 w-full rounded-full bg-[#0B0F19] overflow-hidden">
+                  <div
+                    class="h-full rounded-full transition-all duration-300"
+                    :class="
+                      dev.isUnassigned
+                        ? 'bg-amber-400'
+                        : 'bg-gradient-to-r from-[#00D4FF] to-[#A3E635]'
+                    "
+                    :style="{ width: `${Math.min(100, Math.max(4, Number(dev.sharePercent || 0)))}%` }"
+                  />
+                </div>
+
+                <!-- Tooltip limpio al hacer hover con las tareas con horas del desarrollador -->
+                <div
+                  v-if="dev.tasksWithHours && dev.tasksWithHours.length > 0"
+                  class="pointer-events-none absolute bottom-full left-0 mb-2 hidden group-hover/mdev:flex flex-col z-50 w-72 sm:w-80 rounded-xl border border-[#00D4FF]/35 bg-[#0B0F19]/95 p-3 shadow-[0_14px_38px_rgba(0,0,0,0.9)] backdrop-blur-md text-left"
+                >
+                  <div class="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-1.5 mb-2">
+                    <span class="text-xs font-bold text-white truncate">{{ dev.name }}</span>
+                    <span class="font-mono text-xs font-bold text-[#00D4FF] tabular-nums shrink-0">
+                      {{ dev.formattedHours }} ({{ dev.formattedSharePercent || formatCommaPct(dev.sharePercent) }}%)
+                    </span>
+                  </div>
+                  <div class="space-y-1.5 max-h-48 overflow-y-auto">
+                    <div
+                      v-for="(tItem, tIdx) in dev.tasksWithHours.slice(0, 8)"
+                      :key="`mdev-tip-${dev.key}-${tItem.taskId}-${tIdx}`"
+                      class="flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <span class="text-slate-200 truncate font-sans">
+                        {{ tItem.taskName }}
+                      </span>
+                      <strong class="font-mono text-[#00D4FF] tabular-nums shrink-0">
+                        · {{ tItem.formattedHours }}
+                      </strong>
+                    </div>
+                    <p
+                      v-if="dev.tasksWithHours.length > 8"
+                      class="text-[10.5px] font-mono text-slate-400 pt-0.5"
+                    >
+                      +{{ dev.tasksWithHours.length - 8 }} tarea(s) adicional(es)
+                    </p>
+                  </div>
+                  <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] font-mono text-slate-400">
+                    Clic para abrir Auditoría Mensual exclusiva de {{ dev.name }}
+                  </p>
+                </div>
+              </button>
+            </div>
+          </div>
+        </section>
+
         <!-- CONTENEDOR 2: Espacio de Trabajo de Sprints (Filtros + Selección Multi-Sprint + Drag & Drop + Paginador) -->
         <section class="rounded-2xl border border-white/[0.07] bg-[#0B0F17] p-5 sm:p-6 backdrop-blur-xl shadow-2xl space-y-5">
           <!-- Barra Superior: Filtros por Pestaña + Buscador + Comparativa Multi-Sprint (2+) + Botón Nuevo Sprint -->
@@ -1431,13 +1857,7 @@ const breadcrumbItems = computed(() => [
                     </span>
 
                     <!-- Badge de Formato y Cantidad de Campos CSV -->
-                    <span
-                      v-if="resolveSprintCsvFormatBadge(sprint)"
-                      class="inline-flex items-center gap-1.5 rounded-full border-2 border-white bg-white/10 px-3 py-0.5 text-[10px] font-mono font-bold text-white uppercase tracking-wider shadow-[0_0_10px_rgba(255,255,255,0.12)]"
-                    >
-                      <FileSpreadsheet class="h-3 w-3 shrink-0 text-white" />
-                      <span>{{ resolveSprintCsvFormatBadge(sprint).label }}</span>
-                    </span>
+                    <CsvSchemaBadge :sprint="sprint" />
 
                     <!-- Fechas Agrandadas -->
                     <span v-if="sprint.startDate || sprint.endDate" class="inline-flex items-center gap-1.5 text-sm sm:text-base text-white font-semibold">
@@ -1448,7 +1868,7 @@ const breadcrumbItems = computed(() => [
 
                   <div>
                     <h3 class="text-lg sm:text-xl font-extrabold text-white tracking-tight">
-                      {{ sprint.name }}
+                      {{ formatCleanSprintTitle(sprint.name, Boolean(sprint.startDate || sprint.endDate)) }}
                     </h3>
                     <p class="mt-1 text-xs text-slate-200 leading-relaxed">
                       {{ sprint.description || sprint.goal || 'Sin descripción detallada registrada para este sprint.' }}
@@ -1654,6 +2074,214 @@ const breadcrumbItems = computed(() => [
       :product-id="productId"
       @close="isParityComparatorOpen = false"
     />
+
+    <!-- Modal Auditor del Consolidado Mensual de Horas (EXCLUSIVO App Web ID 004) -->
+    <Teleport to="body">
+      <div
+        v-if="isAppWebProduct && isMonthlyAuditModalOpen && activeMonthlySummary"
+        class="fixed inset-0 z-[9999] flex items-center justify-center p-2 sm:p-5 bg-black/85 backdrop-blur-md"
+        @click.self="closeMonthlyAuditModal"
+      >
+        <div
+          class="relative w-[96vw] max-w-6xl max-h-[90vh] flex flex-col rounded-2xl border border-[#1e293b] bg-[#0B0F19] shadow-[0_0_70px_rgba(0,0,0,0.95)] text-slate-100 overflow-hidden"
+          role="dialog"
+          aria-modal="true"
+        >
+          <!-- Cabecera (Modo Individual Bloqueado vs. Modo Grupal del Squad) -->
+          <div class="flex items-start justify-between gap-4 border-b border-white/[0.07] bg-[#111827] p-4 sm:p-5 pr-14 relative shrink-0">
+            <div class="space-y-2 min-w-0">
+              <!-- Badges superiores: Modo Individual Exclusivo -->
+              <div v-if="resolvedLockedDevSummary" class="flex items-center gap-2 flex-wrap">
+                <span class="rounded-md border border-[#00D4FF]/40 bg-[#00D4FF]/10 px-2.5 py-0.5 text-[11px] font-mono font-bold text-[#00D4FF]">
+                  App Web · Auditoría Individual Exclusiva
+                </span>
+                <span class="rounded-full bg-[#00D4FF] px-3 py-0.5 text-xs font-mono font-black text-[#0B0F19] tabular-nums">
+                  {{ resolvedLockedDevSummary.formattedHours }}
+                </span>
+                <span class="rounded-full border border-white/15 bg-[#0B0F19] px-3 py-0.5 text-xs font-mono font-bold text-white tabular-nums">
+                  {{ resolvedLockedDevSummary.formattedSharePercent || formatCommaPct(resolvedLockedDevSummary.sharePercent) }}% del mes
+                </span>
+                <span class="inline-flex items-center gap-1.5 rounded-full border border-[#A3E635]/40 bg-[#0B0F19] px-3 py-0.5 text-xs font-mono font-semibold text-[#A3E635] tabular-nums">
+                  {{ baseMonthlyAuditTasks.length }} tareas únicas · {{ resolvedLockedDevSummary.tasksWithHoursCount || 0 }} con horas
+                </span>
+              </div>
+
+              <!-- Badges superiores: Modo Grupal Completo -->
+              <div v-else class="flex items-center gap-2 flex-wrap">
+                <span class="rounded-md border border-[#00D4FF]/40 bg-[#00D4FF]/10 px-2.5 py-0.5 text-[11px] font-mono font-bold text-[#00D4FF]">
+                  App Web · Auditoría Mensual de Horas
+                </span>
+                <span class="rounded-full bg-[#00D4FF] px-3 py-0.5 text-xs font-mono font-black text-[#0B0F19] tabular-nums">
+                  {{ activeMonthlySummary.formattedHours }}
+                </span>
+                <span class="inline-flex items-center gap-1.5 rounded-full border border-[#A3E635]/40 bg-[#0B0F19] px-3 py-0.5 text-xs font-mono font-semibold text-[#A3E635] tabular-nums">
+                  {{ activeMonthlySummary.uniqueTasksCount }} tareas únicas ({{ activeMonthlySummary.uniqueTasksWithHours }} con horas) · {{ activeMonthlySummary.omittedDuplicateTaskCount }} duplicadas omitidas
+                </span>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-3">
+                <h3 class="text-lg sm:text-xl font-black text-white tracking-tight">
+                  {{
+                    resolvedLockedDevSummary
+                      ? `Auditoría Mensual — ${resolvedLockedDevSummary.name}`
+                      : activeMonthlySummary.dropdownOptionLabel || activeMonthlySummary.fullMonthHeaderLabel
+                  }}
+                </h3>
+
+                <div class="relative shrink-0 max-w-full">
+                  <Calendar class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#00D4FF]" />
+                  <select
+                    v-model="selectedConsolidatedMonthKey"
+                    aria-label="Mes del auditor mensual de horas"
+                    class="h-8 max-w-[90vw] sm:max-w-[540px] rounded-xl border border-white/15 bg-[#0B0F19] pl-8 pr-7 text-xs font-mono font-semibold text-white focus:border-[#00D4FF] focus:outline-none appearance-none cursor-pointer truncate"
+                    @change="hasManualConsolidatedMonthSelection = true"
+                  >
+                    <option
+                      v-for="m in sortedConsolidatedMonths"
+                      :key="`audit-m-${m.monthKey}`"
+                      :value="m.monthKey"
+                    >
+                      {{ m.dropdownOptionLabel || m.fullMonthHeaderLabel || m.monthLabel }}
+                    </option>
+                  </select>
+                  <ChevronDown class="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                </div>
+              </div>
+
+              <p class="text-xs text-slate-300 leading-relaxed max-w-4xl">
+                <template v-if="resolvedLockedDevSummary">
+                  Vista individual bloqueada para <strong class="text-white">{{ resolvedLockedDevSummary.name }}</strong>: muestra exclusivamente sus propias tareas únicas del mes deduplicadas por <code class="font-mono text-[#00D4FF]">Task ID</code>.
+                </template>
+                <template v-else>
+                  El cálculo consolida los Sprints quincenales cargados dentro de este mes sin duplicar tareas (`Task ID`), descontando las horas ya contabilizadas en meses previos.
+                </template>
+              </p>
+            </div>
+
+            <button
+              type="button"
+              class="cursor-pointer absolute top-4 right-4 z-20 rounded-xl border border-white/15 bg-white/[0.06] p-2 text-slate-300 hover:bg-white/15 hover:text-white transition"
+              title="Cerrar auditoría mensual"
+              @click="closeMonthlyAuditModal"
+            >
+              <X class="h-5 w-5" />
+            </button>
+          </div>
+
+          <!-- Franja Informativa Estática del Equipo (SOLO en modo general, sin filtros por persona) + Buscador -->
+          <div class="border-b border-white/[0.07] bg-[#0B0F19] px-4 sm:px-5 py-3 space-y-3 shrink-0">
+            <div
+              v-if="!lockedMonthlyDeveloper && activeMonthlyDevelopersWithHours.length > 0"
+              class="flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.06] bg-[#111827]/75 px-3.5 py-2"
+            >
+              <span class="text-[11px] font-mono font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                Resumen por integrante:
+              </span>
+
+              <span
+                v-for="dev in activeMonthlyDevelopersWithHours"
+                :key="`audit-static-dev-${dev.key}`"
+                class="cursor-default inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#0B0F19] px-2.5 py-1 text-xs font-mono text-slate-200"
+              >
+                <span class="h-1.5 w-1.5 rounded-full shrink-0" :class="dev.isUnassigned ? 'bg-amber-400' : 'bg-[#A3E635]'" />
+                <span class="font-sans font-semibold text-white">{{ dev.name }}</span>
+                <strong class="text-[#00D4FF] tabular-nums">{{ dev.formattedHours }}</strong>
+                <span v-if="activeMonthlySummary.totalNetHoursMs > 0" class="text-[10.5px] text-slate-400 tabular-nums">
+                  ({{ dev.formattedSharePercent || formatCommaPct(dev.sharePercent) }}%)
+                </span>
+              </span>
+            </div>
+
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div class="flex items-center gap-2 flex-wrap flex-1">
+                <div class="relative flex-1 min-w-[220px] max-w-md">
+                  <Search class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  <input
+                    v-model="monthlyAuditSearch"
+                    type="text"
+                    :placeholder="
+                      resolvedLockedDevSummary
+                        ? `Buscar Task ID, tarea, sprint o estado de ${resolvedLockedDevSummary.name}...`
+                        : 'Buscar Task ID, tarea, sprint, responsable o estado...'
+                    "
+                    class="w-full rounded-xl border border-white/10 bg-[#111827] pl-9 pr-3 py-1.5 text-xs font-mono text-white placeholder-slate-500 focus:border-[#00D4FF] focus:outline-none"
+                  />
+                </div>
+              </div>
+              <span class="text-xs font-mono text-slate-400 tabular-nums">
+                Mostrando <strong class="text-white">{{ filteredMonthlyAuditTasks.length }}</strong> de <strong class="text-white">{{ baseMonthlyAuditTasks.length }}</strong> tareas únicas
+              </span>
+            </div>
+          </div>
+
+          <!-- Tabla Deduplicada del Mes -->
+          <div class="flex-1 overflow-y-auto p-4 sm:p-5">
+            <div class="overflow-x-auto rounded-xl border border-[#1e293b] bg-[#111827]/70">
+              <table class="min-w-[840px] w-full text-left text-xs border-collapse">
+                <thead class="border-b border-white/[0.07] bg-[#0B0F19] text-[10px] font-mono uppercase text-slate-400">
+                  <tr>
+                    <th class="px-3 py-2.5">Task ID</th>
+                    <th class="px-3 py-2.5">Tarea</th>
+                    <th class="px-3 py-2.5">Sprint</th>
+                    <th class="px-3 py-2.5">Responsable</th>
+                    <th class="px-3 py-2.5">Estado</th>
+                    <th class="px-3 py-2.5 text-right">Horas Netas</th>
+                    <th class="px-3 py-2.5 text-right">CLICKUP</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-white/5 font-mono">
+                  <tr
+                    v-for="t in filteredMonthlyAuditTasks"
+                    :key="`audit-t-${t.taskId}-${t.sprintName}`"
+                    class="hover:bg-white/[0.03] transition"
+                  >
+                    <td class="px-3 py-2.5 whitespace-nowrap">
+                      <a
+                        v-if="t.taskId !== '—'"
+                        :href="t.clickupUrl"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="font-bold text-[#00D4FF] hover:underline"
+                      >
+                        #{{ t.taskId }}
+                      </a>
+                      <span v-else class="text-slate-500">—</span>
+                    </td>
+                    <td class="px-3 py-2.5 font-sans font-medium text-white max-w-xs truncate" :title="t.taskName">
+                      {{ t.taskName }}
+                    </td>
+                    <td class="px-3 py-2.5 text-slate-300 truncate max-w-[180px]" :title="t.sprintName">
+                      {{ formatCleanSprintTitle(t.sprintName) }}
+                    </td>
+                    <td class="px-3 py-2.5 font-sans text-slate-200 truncate max-w-[180px]" :title="t.assigneesLabel">
+                      {{ t.assigneesLabel }}
+                    </td>
+                    <td class="px-3 py-2.5 text-slate-300">
+                      {{ t.statusLabel }}
+                    </td>
+                    <td class="px-3 py-2.5 text-right font-bold tabular-nums" :class="t.netMs > 0 ? 'text-[#00D4FF]' : 'text-slate-500'">
+                      {{ t.formattedNetHours }}
+                    </td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <a
+                        v-if="t.taskId !== '—'"
+                        :href="t.clickupUrl"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center justify-center gap-1 rounded-lg border border-[#00D4FF]/40 bg-[#00D4FF]/10 px-2.5 py-1 text-[10.5px] font-sans font-bold text-[#00D4FF] hover:bg-[#00D4FF]/20 hover:text-white transition"
+                      >
+                        <span>Abrir ↗</span>
+                      </a>
+                      <span v-else class="text-slate-600">—</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
     </template>
   </MainLayout>
 </template>

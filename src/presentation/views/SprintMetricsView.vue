@@ -69,6 +69,8 @@ import SprintBentoKpiDashboard from '../components/sprints/SprintBentoKpiDashboa
 import SprintDeveloperCardsSection from '../components/sprints/SprintDeveloperCardsSection.vue'
 import SprintTraceabilityTableSection from '../components/sprints/SprintTraceabilityTableSection.vue'
 import SprintIngestionAuditSection from '../components/sprints/SprintIngestionAuditSection.vue'
+import CsvSchemaBadge from '../components/CsvSchemaBadge.vue'
+import { formatCleanSprintTitle } from '../../application/utils/sprintTitleFormatter.js'
 import AppBreadcrumbBar from '../components/AppBreadcrumbBar.vue'
 import epicLogo from '@/assets/epic-logo.png'
 
@@ -228,13 +230,14 @@ const currentSprintName = computed(() => {
 })
 
 // Título homologado del Sprint con rango formateado una sola vez ('DD Mes - DD Mes')
-const formattedSprintDisplayTitle = computed(() =>
-  formatHomologatedSprintTitle(currentSprintName.value, {
+const formattedSprintDisplayTitle = computed(() => {
+  const homologated = formatHomologatedSprintTitle(currentSprintName.value, {
     activeSprintHint: currentSprint.value?.name || sprintId.value,
     fallbackStartDate: currentSprint.value?.startDate,
     fallbackEndDate: currentSprint.value?.endDate
   })
-)
+  return formatCleanSprintTitle(homologated, false)
+})
 
 const currentSprintCycleBadge = computed(() => {
   if (currentSprint.value?.status === 'closed') return 'SPRINT CERRADO'
@@ -990,6 +993,12 @@ const breadcrumbItems = computed(() => [
                     <span class="w-2 h-2 rounded-full bg-emerald-400" />
                     <span>{{ currentSprintCycleBadge }}</span>
                   </span>
+                  <CsvSchemaBadge
+                    v-if="hasRealSprintCsv"
+                    :sprint="currentSprint"
+                    :audit="activeSprintIngestionAudit"
+                    size="sm"
+                  />
                   <span class="text-slate-400 border-l border-white/[0.08] pl-3">
                     {{ lastSyncLabel }}
                   </span>

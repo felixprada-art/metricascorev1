@@ -799,11 +799,189 @@ function matchSquadKeyFromText(rawText, registry) {
   return ''
 }
 
+const PRODUCT_SQUAD_KEYS = Object.freeze([
+  'web',
+  'mobile',
+  'backend',
+  'blockchain',
+  'dinacode',
+  'sae',
+])
+
 /**
- * Detecta el Squad de origen probable de un archivo CSV evaluando:
- *   1. Columnas de ubicación de ClickUp si existen (`List`, `Folder`, `Space`, `Sprints`).
- *   2. Nombre del archivo cargado (`App Web`, `Backend`, `Blockchain`, `Mobile`, `Dinacode`).
- *   3. Mayoría (`>= 60%`) de `Assignee`s del CSV ya asignados a otra Área distinta en `usersStore`.
+ * Busca coincidencias exclusivas de Productos (App Web, App Mobile, Backend Core,
+ * Blockchain, Dinacode, SAE) priorizándolos por encima de etiquetas o prefijos de QA.
+ *
+ * @param {string} rawText
+ * @param {Map<string, Object>} registry
+ * @returns {string} Clave del producto o ''
+ */
+function matchProductSquadKeyFromText(rawText, registry) {
+  const norm = normalizeLooseText(rawText)
+  if (!norm) return ''
+  for (const key of PRODUCT_SQUAD_KEYS) {
+    const entry = registry.get(key)
+    if (entry && entry.patterns.some((rx) => rx.test(norm))) {
+      return key
+    }
+  }
+  for (const [key, entry] of registry.entries()) {
+    if (key === 'qa' || key === 'devops') continue
+    if (entry && entry.patterns.some((rx) => rx.test(norm))) {
+      return key
+    }
+  }
+  return ''
+}
+
+/**
+ * Detecta si el archivo CSV contiene tareas cuya ubicación nativa en ClickUp proviene
+ * de otro espacio o lista ajeno a la carpeta del Sprint (ClickUp Multi-Lista).
+ *
+ * Criterios de anidado de otro nivel:
+ *   1. `Space` sea distinto de `Desarrollo de Software` (ej. `Testig QA`, `Shared with me`).
+ *   2. `Folder` sea `hidden`.
+ *   3. `List` empiece por `QA -` o `Shared with me`.
+ *
+ * @param {Array<Object>} rows
+ * @returns {Object}
+ */
+export function detectNestedMultiListLevel(rows = []) {
+  const safeRows = Array.isArray(rows) ? rows : []
+  const totalRows = safeRows.length
+  if (totalRows === 0) {
+    return {
+      hasNestedRows: false,
+      nestedRowsCount: 0,
+      totalRows: 0,
+      sourceBreakdown: [],
+      badgeLabel: '',
+      detailLabel: '',
+    }
+  }
+
+  let nestedRowsCount = 0
+  const originCounts = new Map()
+
+  for (const row of safeRows) {
+    if (!row || typeof row !== 'object') continue
+
+    const spaceRaw = String(row['Space'] ?? row['Space Name'] ?? row['space'] ?? '').trim()
+    const folderRaw = String(row['Folder'] ?? row['Folder Name'] ?? row['folder'] ?? '').trim()
+    let listRaw = String(row['List'] ?? row['List Name'] ?? row['list'] ?? '').trim()
+    if (!listRaw && row['Lists']) {
+      const listsCol = String(row['Lists'] ?? '').replace(/[\[\]]/g, '').trim()
+      const listsNorm = normalizeLooseText(listsCol).toLowerCase()
+      if (listsNorm.startsWith('qa -') || listsNorm.startsWith('qa-') || listsNorm.startsWith('shared with me')) {
+        listRaw = listsCol
+      }
+    }
+
+    const spaceNorm = normalizeLooseText(spaceRaw).toLowerCase()
+    const folderNorm = normalizeLooseText(folderRaw).toLowerCase()
+    const listNorm = normalizeLooseText(listRaw).toLowerCase()
+
+    const isDifferentSpace = Boolean(spaceNorm && spaceNorm !== 'desarrollo de software')
+    const isHiddenFolder = folderNorm === 'hidden'
+    const isQaOrSharedList =
+      listNorm.startsWith('qa -') ||
+      listNorm.startsWith('qa-') ||
+      listNorm.startsWith('shared with me')
+
+    const isNested = isDifferentSpace || isHiddenFolder || isQaOrSharedList
+
+    if (isNested) {
+      nestedRowsCount++
+
+      let originLabel = ''
+      if (listRaw && spaceRaw && isDifferentSpace && listRaw.toLowerCase() !== spaceRaw.toLowerCase()) {
+        originLabel = `${listRaw} (${spaceRaw})`
+      } else if (spaceRaw && (isDifferentSpace || spaceNorm === 'shared with me')) {
+        originLabel = spaceRaw
+      } else if (listRaw) {
+        originLabel = listRaw
+      } else if (folderRaw && folderNorm !== 'hidden') {
+        originLabel = folderRaw
+      } else {
+        originLabel = 'Otro nivel / Lista externa'
+      }
+
+      const routeSegments = []
+      if (spaceRaw) routeSegments.push(spaceRaw)
+      if (folderRaw && folderNorm !== 'hidden') {
+        if (
+          routeSegments.length === 0 ||
+          routeSegments[routeSegments.length - 1].toLowerCase() !== folderRaw.toLowerCase()
+        ) {
+          routeSegments.push(folderRaw)
+        }
+      }
+      if (listRaw) {
+        if (
+          routeSegments.length === 0 ||
+          routeSegments[routeSegments.length - 1].toLowerCase() !== listRaw.toLowerCase()
+        ) {
+          routeSegments.push(listRaw)
+        }
+      }
+      const routePath = routeSegments.length >= 2 ? routeSegments.join(' › ') : originLabel
+
+      const existingOrigin = originCounts.get(routePath)
+      if (existingOrigin) {
+        existingOrigin.count += 1
+      } else {
+        originCounts.set(routePath, {
+          origin: originLabel,
+          routePath,
+          space: spaceRaw,
+          folder: folderRaw,
+          list: listRaw,
+          count: 1
+        })
+      }
+    }
+  }
+
+  const sourceBreakdown = Array.from(originCounts.values())
+    .map((item) => ({
+      ...item,
+      percent: nestedRowsCount > 0 ? Math.round((item.count / nestedRowsCount) * 100) : 0
+    }))
+    .sort((a, b) => b.count - a.count)
+
+  const hasNestedRows = nestedRowsCount > 0
+  const badgeLabel = hasNestedRows
+    ? `⚠ Anidado de otro nivel: ${nestedRowsCount}/${totalRows} filas`
+    : ''
+
+  let detailLabel = ''
+  if (hasNestedRows) {
+    const parts = sourceBreakdown.map((item) => `${item.count} en ${item.origin}`)
+    detailLabel = `Tareas vinculadas al Sprint desde otras listas en ClickUp: ${parts.join(' · ')}.`
+  }
+
+  return {
+    hasNestedRows,
+    nestedRowsCount,
+    totalRows,
+    sourceBreakdown,
+    badgeLabel,
+    detailLabel,
+  }
+}
+
+/**
+ * Detecta el Squad de origen probable de un archivo CSV evaluando en este orden estricto:
+ *   1. Prioridad 1 — Nombre del archivo CSV: Si `fileName` contiene explícitamente un squad
+ *      (App Web, App Mobile/Móvil, Backend Core/Backend, Blockchain, SAE/Dinacode), ese squad
+ *      gana automáticamente sin degradarse jamás a QA.
+ *   2. Prioridad 2 — Producto por encima de QA en `Folder`, `List`, `Space` y `Lists`:
+ *      Mapea `QA - App Web` -> `App Web`, `QA - App Móvil` -> `App Mobile`,
+ *      `QA - Backend` -> `Backend Core`, `QA - Blockchain` -> `Blockchain`,
+ *      ignorando terminantemente `Shared with me` y `hidden`.
+ *   3. Prioridad 2.5 — Mayoría (`>= 60%`) de `Assignee`s del CSV en `usersStore`.
+ *   4. Prioridad 3 — `QA` solo como último recurso si ningún producto aparece en ningún lado.
+ *   5. Candado real intacto: `hasMismatch` solo aparece si difiere del squad activo.
  *
  * @param {Object} params
  * @returns {Object}
@@ -820,6 +998,8 @@ export function detectCsvOriginSquad({
   const registry = buildResolvedSquadRegistry(knownSquads)
 
   const currentSquadKey =
+    matchProductSquadKeyFromText(currentSquadName, registry) ||
+    matchProductSquadKeyFromText(currentSquadId, registry) ||
     matchSquadKeyFromText(currentSquadName, registry) ||
     matchSquadKeyFromText(currentSquadId, registry) ||
     normalizeLooseText(currentSquadName).toLowerCase()
@@ -835,35 +1015,48 @@ export function detectCsvOriginSquad({
     )
   )
 
-  // 1. Evaluar columnas de ubicación de ClickUp (`List`, `Folder`, `Space`, `Sprints`)
-  if (Array.isArray(locationSamples) && locationSamples.length > 0) {
-    const freqByKey = new Map()
+  // --------------------------------------------------------------------------
+  // PRIORIDAD 1: Nombre del archivo CSV
+  // Si file.name contiene explícitamente un producto, gana automáticamente.
+  // --------------------------------------------------------------------------
+  if (fileName) {
+    const fileWithoutExt = String(fileName).replace(/\.csv$/i, '')
+    const fromFileProduct = matchProductSquadKeyFromText(fileWithoutExt, registry)
+    if (fromFileProduct) {
+      detectedKey = fromFileProduct
+      detectedSource = 'FILE_NAME'
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // PRIORIDAD 2: Producto por encima de QA en Folder, List, Space y Lists
+  // Mapea 'QA - App Web' -> 'App Web', 'QA - Backend' -> 'Backend Core', etc.
+  // Ignora terminantemente 'Shared with me' y 'hidden'.
+  // --------------------------------------------------------------------------
+  if (!detectedKey && Array.isArray(locationSamples) && locationSamples.length > 0) {
+    const freqByProductKey = new Map()
     for (const sample of locationSamples) {
-      const k = matchSquadKeyFromText(sample, registry)
-      if (k) {
-        freqByKey.set(k, (freqByKey.get(k) || 0) + 1)
+      if (!sample) continue
+      const normSample = normalizeLooseText(sample).toLowerCase()
+      if (normSample === 'shared with me' || normSample === 'hidden') continue
+
+      const matchedProd = matchProductSquadKeyFromText(sample, registry)
+      if (matchedProd) {
+        freqByProductKey.set(matchedProd, (freqByProductKey.get(matchedProd) || 0) + 1)
       }
     }
-    if (freqByKey.size > 0) {
-      const top = Array.from(freqByKey.entries()).sort((a, b) => b[1] - a[1])[0]
-      if (top?.[0]) {
-        detectedKey = top[0]
+    if (freqByProductKey.size > 0) {
+      const topProd = Array.from(freqByProductKey.entries()).sort((a, b) => b[1] - a[1])[0]
+      if (topProd?.[0]) {
+        detectedKey = topProd[0]
         detectedSource = 'LOCATION_COLUMNS'
       }
     }
   }
 
-  // 2. Evaluar nombre del archivo CSV cargado
-  if (!detectedKey && fileName) {
-    const fileWithoutExt = String(fileName).replace(/\.csv$/i, '')
-    const fromFile = matchSquadKeyFromText(fileWithoutExt, registry)
-    if (fromFile) {
-      detectedKey = fromFile
-      detectedSource = 'FILE_NAME'
-    }
-  }
-
-  // 3. Evaluar mayoría (`>= 60%`) de `Assignee`s registrados en otra Área distinta en `usersStore`
+  // --------------------------------------------------------------------------
+  // PRIORIDAD 2.5: Evaluar mayoría (>= 60%) de Assignees en otra Área
+  // --------------------------------------------------------------------------
   if (
     !detectedKey &&
     cleanCsvAssignees.length > 0 &&
@@ -878,10 +1071,12 @@ export function detectCsvOriginSquad({
       const uNorm = normalizePersonLookupKey(u.name)
       if (!uNorm) continue
       const uKey =
+        matchProductSquadKeyFromText(u.areaName, registry) ||
+        matchProductSquadKeyFromText(areaIdStr, registry) ||
         matchSquadKeyFromText(u.areaName, registry) ||
         matchSquadKeyFromText(areaIdStr, registry) ||
         normalizeLooseText(u.areaName || areaIdStr).toLowerCase()
-      if (uKey) {
+      if (uKey && uKey !== 'qa' && uKey !== 'devops') {
         userSquadByNormName.set(uNorm, uKey)
       }
     }
@@ -903,6 +1098,28 @@ export function detectCsvOriginSquad({
         detectedSource = 'ASSIGNEES_MAJORITY'
         matchedAssigneesCount = count
         break
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // PRIORIDAD 3: QA solo como último recurso
+  // Solo clasifica como QA si ningún producto apareció ni en el nombre del archivo,
+  // ni en Folder/List/Lists, ni en Assignees.
+  // --------------------------------------------------------------------------
+  if (!detectedKey) {
+    if (fileName && matchSquadKeyFromText(fileName, registry) === 'qa') {
+      detectedKey = 'qa'
+      detectedSource = 'FILE_NAME_QA_FALLBACK'
+    } else if (Array.isArray(locationSamples) && locationSamples.length > 0) {
+      const hasQaLocation = locationSamples.some((s) => {
+        const norm = normalizeLooseText(s).toLowerCase()
+        if (norm === 'shared with me' || norm === 'hidden') return false
+        return matchSquadKeyFromText(s, registry) === 'qa'
+      })
+      if (hasQaLocation) {
+        detectedKey = 'qa'
+        detectedSource = 'LOCATION_QA_FALLBACK'
       }
     }
   }
@@ -982,7 +1199,50 @@ function parseShortDateRangeTokens(rawRangeText, referenceYear = new Date().getF
   const numMatch = clean.match(
     /^(\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?)\s*(?:[-–—]|al?)\s*(\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?)$/i
   )
-  if (!numMatch) return { startLabel: '', endLabel: '' }
+  if (!numMatch) {
+    // Caso 3: Cuatro tokens numéricos separados por espacios (ej. "9 21 10 23" de exportaciones ClickUp)
+    const textWithoutSprint = clean.replace(/\bsprint[\s_-]*#?\d+\b/gi, '')
+    const spaceFourMatch = textWithoutSprint.match(
+      /\b(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\b/
+    )
+    if (spaceFourMatch) {
+      const p1 = Number.parseInt(spaceFourMatch[1], 10)
+      const p2 = Number.parseInt(spaceFourMatch[2], 10)
+      const p3 = Number.parseInt(spaceFourMatch[3], 10)
+      const p4 = Number.parseInt(spaceFourMatch[4], 10)
+      let isAmerican = true
+      if (p1 > 12 || p3 > 12) {
+        isAmerican = false
+      } else if (p2 > 12 || p4 > 12) {
+        isAmerican = true
+      }
+      const day1 = isAmerican ? p2 : p1
+      const mon1 = isAmerican ? p1 : p2
+      const day2 = isAmerican ? p4 : p3
+      const mon2 = isAmerican ? p3 : p4
+      if (
+        mon1 >= 1 &&
+        mon1 <= 12 &&
+        mon2 >= 1 &&
+        mon2 <= 12 &&
+        day1 >= 1 &&
+        day1 <= 31 &&
+        day2 >= 1 &&
+        day2 <= 31
+      ) {
+        const d1Str = String(day1).padStart(2, '0')
+        const d2Str = String(day2).padStart(2, '0')
+        return {
+          startLabel: `${d1Str} ${SPANISH_SHORT_MONTHS[mon1 - 1]}`,
+          endLabel: `${d2Str} ${SPANISH_SHORT_MONTHS[mon2 - 1]}`,
+          startIso: `${referenceYear}-${String(mon1).padStart(2, '0')}-${d1Str}`,
+          endIso: `${referenceYear}-${String(mon2).padStart(2, '0')}-${d2Str}`,
+        }
+      }
+    }
+
+    return { startLabel: '', endLabel: '' }
+  }
 
   const parsePair = (raw) => {
     const parts = raw.split(/[/.-]/)
@@ -1090,7 +1350,7 @@ export function buildCanonicalHomologatedSprintName({
     }
   }
 
-  // 2. Resolver etiquetas {DD Mes} - {DD Mes}
+  // 2. Resolver etiquetas {DD Mes} – {DD Mes}
   let startLabel = formatDayMonthSpanish(startIso)
   let endLabel = formatDayMonthSpanish(endIso)
   if ((!startLabel || !endLabel) && rawParenRange) {
@@ -1098,8 +1358,13 @@ export function buildCanonicalHomologatedSprintName({
     startLabel = startLabel || parsedRange.startLabel
     endLabel = endLabel || parsedRange.endLabel
   }
+  if ((!startLabel || !endLabel) && cleanedFile) {
+    const parsedFileRange = parseShortDateRangeTokens(cleanedFile)
+    startLabel = startLabel || parsedFileRange.startLabel
+    endLabel = endLabel || parsedFileRange.endLabel
+  }
   const dateSegment =
-    startLabel && endLabel ? ` (${startLabel} - ${endLabel})` : ''
+    startLabel && endLabel ? ` (${startLabel} – ${endLabel})` : ''
 
   // 3. Extraer número de Sprint `Sprint {N}` y limpiar cualquier alias parcial de equipo
   const sprintNumMatch =
@@ -1108,7 +1373,7 @@ export function buildCanonicalHomologatedSprintName({
 
   if (sprintNumMatch) {
     const sprintNumber = Number.parseInt(sprintNumMatch[1], 10)
-    return `Sprint ${sprintNumber} - ${cleanArea}${dateSegment}${modeSuffix}`
+    return `Sprint ${sprintNumber} – ${cleanArea}${dateSegment}${modeSuffix}`
   }
 
   // Respaldo cuando el ciclo no contiene número explícito de Sprint: limpiar alias parciales del equipo
@@ -2257,11 +2522,14 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     currentSquadName: options.currentSquadName || '',
   })
 
+  const nestedLevelAudit = detectNestedMultiListLevel(safeRows)
+
   return {
     auditedAt: options.auditedAt || new Date().toISOString(),
     fileName: String(options.fileName || '').trim(),
     detectedSprintName: dominantDetectedSprint,
     squadDetection,
+    nestedLevelAudit,
     exportType: headerMeta.exportType,
     exportBadgeLabel:
       headerMeta.exportType === CSV_EXPORT_MODES.ALL_COLUMNS

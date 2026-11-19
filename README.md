@@ -33,8 +33,8 @@ EPIC centraliza la salud operativa, velocidad de entrega, cuellos de botella y t
    - `Aprobado` / `Closed` = **100%**
    - Estados intermedios (`In Progress`, `En Desarrollo`) se ponderan según la definición de flujo del squad.
 
-3. **Aislamiento Estricto de Horas (`Time Logged`) Exclusivo para `App Web`:**
-   El registro y consolidación de horas invertidas es exclusivo de la célula **`App Web`**. En **Backend Core**, **Blockchain** y **App Mobile**, las métricas de horas permanecen 100% ocultas para evitar desinformación derivada de imputaciones asimétricas.
+3. **Aislamiento Estricto de Horas (`Time Logged`) Exclusivo para `App Web` (ID 004):**
+   El cómputo, auditoría y consolidación de horas invertidas opera exclusivamente bajo el motor puro en memoria `appWebHoursConsolidator.js` (sincronizado con `consolidateHierarchyAndAppWebHours` en `CsvIngestionAdapter.js`) para la célula **`App Web`** (`isAppWebSquad === true`). Rige la política de **Cero Doble Conteo**: en ClickUp, la columna `Time Logged` de Épicas y padres refleja únicamente sus horas propias directas, mientras que el subtotal con hijas viene aparte en `Time Logged Rolled Up`; por ello el motor preserva íntegro `Time Logged` propio sin restar subtareas ni sumar `Time Logged Rolled Up`, deduplica por `Task ID` calculando horas netas y carry-over cronológico entre sprints, ordena meses descendentemente (`YYYY-MM`), unifica la barra `Corte del Sprint` con su modal auditor mensual aislado y habilita la comparativa horaria multi-sprint. En **Backend Core**, **Blockchain**, **App Mobile** y **Dinacode / SAE**, todas las métricas, tarjetas, filtros y bloques comparativos de horas permanecen 100% ocultos e inactivados (`effectiveTimeLoggedMinutes = 0`).
 
 4. **Candado `SIN_DATOS_CSV` para Gobernanza y Merge Requests:**
    Si la exportación CSV no contiene columnas de gobernanza (`Aprobador MR`, `Estado MR`), el sistema bloquea cualquier falso positivo (como mostrar *“MR al 100%”*) y emite el estado normativo `SIN_DATOS_CSV` (*“MR sin datos en este corte”*).
@@ -45,8 +45,9 @@ EPIC centraliza la salud operativa, velocidad de entrega, cuellos de botella y t
 6. **Tiempo Real de Construcción Basado en Fechas de Ingeniería:**
    El tiempo de desarrollo se computa exclusivamente a partir de `Start Date` y `Fecha de Fin DES` en días calendario UTC. Se descarta terminantemente `Due Date` como métrica de esfuerzo para evitar distorsiones causadas por fechas límite administrativas.
 
-7. **Detección Cruzada de Squad y Sincronización Bidireccional de Usuarios:**
-   - **Alerta de Squad Cruzado:** Al subir un CSV perteneciente a otra célula (ej. CSV de `App Web` en `Backend Core`), el sistema emite una advertencia roja de alta visibilidad y bloquea la creación hasta confirmación manual explícita.
+7. **Detección Jerárquica de Squad, Alerta Multi-Lista y Sincronización Bidireccional de Usuarios:**
+   - **Jerarquía de Detección de Squad (Tolerante a QA):** Prioriza el nombre explícito del archivo CSV (Prioridad 1) y las listas de producto por encima de `QA` (`QA - App Web` → `App Web`, ignorando `Shared with me` y `hidden`, Prioridad 2), evaluando asignados como apoyo y degradando a `QA` únicamente como último recurso. El bloqueo rojo persiste estricto ante discrepancia real de Squad.
+   - **Alerta Informativa No Bloqueante (ClickUp Multi-Lista):** Detecta filas provenientes de otros espacios o listas (`Space !== Desarrollo de Software`, carpetas `hidden`, listas `QA -` / `Shared with me`) desplegando en la misma fila superior de `<CsvSchemaBadge />` una píldora ámbar compacta no bloqueante (`⚠ Anidado: N/Total · K ruta(s)`) con popover de rutas (`Space › Folder › List`) e ícono explicativo `ⓘ`.
    - **Sincronización 100% de Asignados:** Se registran automáticamente en el Panel de Usuarios todas las personas presentes en `Assignee` (incluyendo dueños de Épicas con historias hijas sin asignar, subtareas y co-asignados) y `Aprobador MR`, asignándoles iniciales neutras sin avatares automáticos ficticios.
 
 ---
@@ -82,8 +83,8 @@ Para facilitar la navegación visual inmediata en VS Code / Cursor, las carpetas
 | └ Subcarpetas | `views`, `components`, `sprints`, `layouts`, `router`, `stores`, `composables`, `charts` | `light-green-400` | `components` | Componentes visuales, gráficos Apache ECharts / ApexCharts y navegación |
 | **Dominio** | `src/domain/` | `purple-500` | `core` | Núcleo del negocio sin dependencias externas (reglas puras, entidades) |
 | └ Subcarpetas | `schema`, `entities`, `models`, `rules`, `recipes`, `constants` | `deep-purple-300` | `core` | Vocabularios de estado ClickUp, políticas de fechas y contratos de entidad |
-| **Aplicación** | `src/application/` | `blue-600` | `app` | Motores de cálculo de KPIs ágiles, casos de uso y pipeline dinámico |
-| └ Subcarpetas | `metrics`, `services`, `useCases`, `dynamic-builder` | `light-blue-400` | `app` | Cálculo de los 7 KPIs Bento, carga de desarrolladores y analítica |
+| **Aplicación** | `src/application/` | `blue-600` | `app` | Motores de cálculo de KPIs ágiles, casos de uso y utilidades |
+| └ Subcarpetas | `metrics`, `utils`, `useCases`, `dynamic-builder` | `light-blue-400` | `app` | Cálculo de los 7 KPIs Bento, sanitización de títulos y analítica |
 | **Estado y Cachés** | `src/state/` | `amber-500` | `store` | Estado reactivo transversal, profiling de esquemas y caché $O(1)$ LRU |
 | **Transversales** | `src/utils/`, `src/infrastructure/workers/`, `functions/`, `scripts/` | `cyan-600` | `utils` / `functions` / `scripts` | Auditor de paridad dual, Web Worker off-thread, Cloud Functions y scripts DEV |
 
@@ -105,6 +106,7 @@ flowchart TB
         PC4["MultiSprintComparisonModal.vue<br/>(Comparativa Multi-Sprint Paralela)"]
         PC5["SprintDeveloperCardsSection.vue<br/>(Fichas Dev + Apoyo Cruzado)"]
         PC6["DynamicCrossMetricBuilder.vue<br/>(Constructor Multidimensional)"]
+        PC7["CsvSchemaBadge.vue<br/>(Cápsula Glassmorphism Tipo CSV)"]
         PST["presentation/stores/<br/>(sprintsStore, usersStore, portfolioStore)"]
     end
 
@@ -121,6 +123,8 @@ flowchart TB
         AC2["CoreAgileMetricsCalculatorPart2.js<br/>(Gobernanza MR, Frenos & Candados)"]
         AC3["bentoSprintAnalytics.js<br/>(7 KPIs Bento + Horas App Web)"]
         AC4["developerWorkload.js<br/>(Carga Dev & Apoyo Cruzado)"]
+        AC5["appWebHoursConsolidator.js<br/>(Horas Netas, Carry-Over & Consolidado Mensual)"]
+        AU1["sprintTitleFormatter.js<br/>(Limpieza de Títulos & Datos Badge CSV)"]
         ADP["DynamicMetricPipeline.js<br/>(Motor de Agregación Multidimensional)"]
     end
 
@@ -275,15 +279,18 @@ metricascorev1/
 │   │   │   ├── DynamicMetricPipeline.js  # Motor funcional O(N) para agregación multidimensional
 │   │   │   └── LocalMetricRecommendationEngine.js # Recomendaciones heurísticas de cruces
 │   │   ├── metrics/
+│   │   │   ├── appWebHoursConsolidator.js# Motor puro de horas netas, carry-over y consolidado mensual
 │   │   │   ├── bentoSprintAnalytics.js   # Generador de datos de los 9 KPIs Bento Grid
 │   │   │   ├── CoreAgileMetricsCalculatorPart1.js # Avance ponderado, listo, valor y tiempo real
 │   │   │   ├── CoreAgileMetricsCalculatorPart2.js # Merge Requests, candados de freno y cuellos
 │   │   │   ├── developerWorkload.js      # Carga individual de trabajo y apoyo cruzado
 │   │   │   └── MetricsEngineOrchestrator.js # Orquestador maestro de cálculo de métricas
-│   │   └── useCases/
-│   │       ├── getPortfolioDataUseCase.js   # Lectura y agregación de portafolios
-│   │       ├── managePortfolioUseCases.js   # Creación, mutación y gestión de squads
-│   │       └── metricUseCases.js            # Persistencia y recuperación de métricas
+│   │   ├── useCases/
+│   │   │   ├── getPortfolioDataUseCase.js   # Lectura y agregación de portafolios
+│   │   │   ├── managePortfolioUseCases.js   # Creación, mutación y gestión de squads
+│   │   │   └── metricUseCases.js            # Persistencia y recuperación de métricas
+│   │   └── utils/
+│   │       └── sprintTitleFormatter.js      # Sanitizador de títulos de Sprint y datos de badge CSV
 │   │
 │   ├── infrastructure/               # CAPA DE INFRAESTRUCTURA (Adaptadores, persistencia y workers)
 │   │   ├── auth/
@@ -293,7 +300,7 @@ metricascorev1/
 │   │   ├── csv/
 │   │   │   ├── csvAdapter.js                # Utilitarios de soporte CSV
 │   │   │   ├── CsvIngestionAdapter.js       # Parseo PapaParse tolerante y normalización
-│   │   │   ├── csvIngestionValidator.js     # Validador pre-ingesta y alerta de squad cruzado
+│   │   │   ├── csvIngestionValidator.js     # Validador pre-ingesta, jerarquía Squad y auditoría multi-lista
 │   │   │   └── DynamicSchemaProfiler.js     # Perfilador dinámico de tipos y columnas
 │   │   ├── firebase/
 │   │   │   ├── config.js                    # Inicialización diferida (lazy) de Firestore y Auth
@@ -345,6 +352,7 @@ metricascorev1/
 │   │       ├── AreaModal.vue                    # Modal de creación y edición de áreas
 │   │       ├── AreaTeamModal.vue                # Modal de gestión de equipo por área
 │   │       ├── BaseProtectionConfirmModal.vue   # Modal de confirmación para acciones críticas
+│   │       ├── CsvSchemaBadge.vue               # Cápsula visual dark glassmorphism para tipo CSV
 │   │       ├── DynamicCrossMetricBuilder.vue    # Constructor visual multidimensional
 │   │       ├── EnvironmentSafetyBadge.vue       # Insignia de entorno activo (DEV/PROD)
 │   │       ├── EpicCopilotAgent.vue             # Copiloto Agile EPIC: Voz, ondas Stitch y chat
@@ -659,6 +667,25 @@ interface SprintDocument {
 * **Entradas:** Tareas del Sprint indexadas por `Parent ID` y `Assignee`.
 * **Salidas:** Alimenta las tarjetas interactivas de `SprintDeveloperCardsSection.vue`.
 
+#### [src/application/metrics/appWebHoursConsolidator.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/application/metrics/appWebHoursConsolidator.js)
+* **Qué hace:** Motor matemático puro en memoria para el cómputo, deduplicación y auditoría de horas invertidas exclusivo para **App Web (ID 004)**. Implementa las siguientes capacidades troncales:
+  1. **Regla Cero Doble Conteo y Horas Propias Directas sin Resta Padre-Hijo (Mejora 06B):** `extractTaskOwnTimeLoggedMs` retorna directamente `parseRawOwnTimeLoggedMs(row)` sobre `Time Logged`, descartando `Time Logged Rolled Up` de épicas contenedoras y **sin restar subtareas a tareas padre** (respetando la semántica real de ClickUp donde `Time Logged` ya excluye subtareas). Formatea uniformemente los minutos a 2 dígitos (`formatHoursMinutesPadded`, `formatMsAsHoursMinutes` → `42h 02m`, `51h 04m`).
+  2. **Horas Netas y Carry-Over por Sprint (Mejora 02):** Deduplica por `Task ID` y evalúa el historial cronológico de sprints previos (`prior.endDate < current.startDate`), computando $\text{Horas Netas} = \max(0, \text{actual} - \text{previo})$ y $\text{Carry-Over} = \min(\text{actual}, \text{previo})$.
+  3. **Consolidado Mensual Descendente sin Tareas Repetidas (Mejora 01 + 06B):** `consolidateAppWebMonthlyHours` agrupa Sprints por mes calendario (`YYYY-MM`), deduplica rígidamente por `Task ID` reteniendo el corte más reciente/máximo, calcula deltas netos frente a meses precedentes y ordena los meses de **más reciente a más antiguo** (`latestMonthKey` primero, p. ej. `2026-11` antes que `2026-10`).
+  4. **Fix de Doble Corte CSV del Mismo Sprint y Etiqueta de Período (Mejora 06 + 06B):** Identifica la firma del período (`resolveSprintPeriodSignature`). Si se cargan ambos cortes del mismo sprint (`Visibles` + `Todas las Columnas`), **no se restan entre sí**, conservando cada uno sus horas reales íntegras y deduplicándose en agregados mensuales o multi-sprint. `formatSprintPeriodBadgeLabel` genera la etiqueta oficial fija del ciclo (`09 Nov – 20 Nov 2026`).
+  5. **Rango Real de Fechas Cubierto (`coveredDateRange`):** Determina el intervalo real cubierto por los sprints del mes (`coveredStartDate` a `coveredEndDate`), cantidad de sprints quincenales únicos (`uniqueSprintPeriodsCount`) y semanas estimadas (`coveredWeeksApprox`), generando cabeceras como `"Noviembre 2026 · 09 Nov – 20 Nov (1 sprint · 2 semanas)"`.
+  6. **Consolidación Horaria Multi-Sprint (`consolidateAppWebMultiSprintComparison`):** Agrega múltiples ciclos seleccionados deduplicando cortes gemelos del mismo período, calculando total neto consolidado, promedio por ciclo, delta neto con signo y coma decimal (`formatSignedMinutesAsHoursMinutes`, `formatSignedPctComma`), Carry-Over total y matriz comparativa por desarrollador.
+  7. **Candado Inviolable de Squad (`isAppWebContext`):** Valida `code === '004'` o `app-web`, bloqueando al 100% cualquier cálculo en Backend Core, Blockchain, App Mobile y SAE.
+* **Entradas:** Lista de Sprints de App Web o tareas individuales del sprint activo, metadatos del squad, `schemaStore` e identificador opcional de exclusión (`isDeveloperExcludedFromSprint`).
+* **Salidas:** Estructuras de horas netas, carry-over, desglose por desarrollador, metadatos mensuales ordenados descendentemente y consolidación multi-sprint consumidos por `ProductSprintsView.vue`, `SprintBentoKpiDashboard.vue`, `SprintDeveloperCardsSection.vue` y `MultiSprintComparisonModal.vue`.
+
+#### [src/application/utils/sprintTitleFormatter.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/application/utils/sprintTitleFormatter.js)
+* **Qué hace:** Helper puro transversal encargado de limpiar automáticamente títulos redundantes y resolver metadatos del badge CSV para los 5 squads:
+  - `formatCleanSprintTitle(rawTitle, hasDateRangeBadge)`: remueve sufijos de modo CSV (`— SOLO COLUMNAS VISIBLES`, `- TODAS LAS COLUMNAS`, etc.) y paréntesis de fechas duplicadas (`(09 Nov – 20 Nov)`, `(09/11 – 20/11)`) cuando ya existe un badge oficial de fechas, conservando índices de desambiguación como `(2)`.
+  - `resolveSprintCsvBadgeData(options)`: resuelve unificadamente tipo de exportación, conteo de campos y etiqueta con separador `·` (`TODAS LAS COLUMNAS · 46 campos` vs `SOLO COLUMNAS VISIBLES · 17 campos`).
+* **Entradas:** Nombre crudo del sprint, objeto sprint, auditoría de ingesta o props directas.
+* **Salidas:** Título normalizado y objeto descriptor para `CsvSchemaBadge.vue`, vistas y modales.
+
 #### [src/application/dynamic-builder/DynamicMetricPipeline.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/application/dynamic-builder/DynamicMetricPipeline.js)
 * **Qué hace:** Motor de procesamiento funcional $O(N)$ para construir métricas dinámicas personalizadas sobre cualquier columna del CSV (agrupación, filtrado, agregación por recuento, suma o promedio).
 * **Entradas:** Tareas crudas y receta de métrica `CustomMetricRecipe.js`.
@@ -669,14 +696,19 @@ interface SprintDocument {
 ### 6.3. Capa de Infraestructura (`src/infrastructure/`)
 
 #### [src/infrastructure/csv/csvIngestionValidator.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/infrastructure/csv/csvIngestionValidator.js)
-* **Qué hace:** Validador pre-ingesta que se ejecuta antes de procesar el archivo. Revisa columnas obligatorias, estructura de datos y compara la célula detectada en el CSV contra el squad activo para generar alertas de célula cruzada.
-* **Entradas:** Archivo CSV crudo (`File` o `string`) y metadatos del Portafolio receptor.
-* **Salidas:** Diagnóstico estructurado que alimenta a `SprintModal.vue` y al validador por lote de `ProductSprintsView.vue`.
+* **Qué hace:** Validador pre-ingesta ejecutado antes de consolidar el sprint. Evalúa columnas obligatorias, genera la auditoría de esquema y ejecuta:
+  - `detectCsvOriginSquad`: aplica jerarquía estricta (Prioridad 1 nombre de archivo -> Prioridad 2 producto sobre `QA` en `Folder`/`List`/`Space`/`Lists` ignorando `Shared with me` y `hidden` -> Prioridad 2.5 mayoría de `Assignee`s -> Prioridad 3 fallback `QA`), manteniendo el bloqueo rojo ante discrepancia real de Squad.
+  - `detectNestedMultiListLevel`: audita filas anidadas en ClickUp provenientes de otros espacios o listas (`Space !== Desarrollo de Software`, `Folder === hidden` o `List` iniciando por `QA -` / `Shared with me`) construyendo rutas jerárquicas (`routePath`: `Space › Folder › List`) dentro de `sourceBreakdown` para el popover no bloqueante de rutas de origen.
+* **Entradas:** Archivo CSV crudo (`File` o `string`), filas normalizadas y metadatos del Portafolio receptor.
+* **Salidas:** Diagnóstico estructurado con `squadDetection` y `nestedLevelAudit` que alimenta a `SprintModal.vue` y `ProductSprintsView.vue`.
 
 #### [src/infrastructure/csv/CsvIngestionAdapter.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/infrastructure/csv/CsvIngestionAdapter.js)
-* **Qué hace:** Adaptador maestro de parseo (PapaParse tolerante). Detecta automáticamente el formato (`SOLO COLUMNAS VISIBLES` vs `TODAS LAS COLUMNAS`), limpia espacios, normaliza nombres de columnas y genera la colección canónica de tareas.
-* **Entradas:** Contenido del archivo CSV.
-* **Salidas:** Entrega el dataset normalizado a `sprintsStore.js` y `useSchemaCatalogStore.js`.
+* **Qué hace:** Adaptador maestro de parseo, limpieza y enriquecimiento (PapaParse tolerante). Detecta automáticamente el formato (`SOLO COLUMNAS VISIBLES` vs `TODAS LAS COLUMNAS`), normaliza columnas/asignados y ejecuta `consolidateHierarchyAndAppWebHours(enrichedRows, options)` en $O(N)$:
+  - Resuelve jerarquía padre/hija (`Parent Name`, `Parent URL`, `moduleName`) e identifica `incongruentTasks` (`DATA_INCONCLUSA`).
+  - En **App Web (ID 004)** (`isWebHoursEnabled`), asigna `timeLoggedMinutes` (propio directo), preserva `timeLoggedRolledUpMinutes` aparte y calcula `effectiveTimeLoggedMinutes = Math.round(directMin * 100) / 100` directamente sobre `Time Logged`, **sin restar horas de subtareas hijas a Épicas/padres** ni hacer fallback a `Rolled Up` (corrigiendo pérdidas artificiales como `-10h 28m`). En los otros 4 squads fija las propiedades horarias en `0`.
+  - Soporta fusión semanal incremental (`reconcileAndMergeWeeklyCsvRows`) preservando metadatos históricos (`tags`, `Parent ID`, `Date Created`) al combinar cortes completos y cortes visibles.
+* **Entradas:** Contenido del archivo CSV y opciones de contexto de Squad (`productId`, `squadId`, `squadName`).
+* **Salidas:** Entrega el dataset normalizado y auditado (`allRows`, `officialSprintRows`, `incongruentTasks`) a `sprintsStore.js` y `useSchemaCatalogStore.js`.
 
 #### [src/infrastructure/firebase/FirestorePortfolioRepository.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/infrastructure/firebase/FirestorePortfolioRepository.js)
 * **Qué hace:** Repositorio seguro para la persistencia en Google Cloud Firestore. Gestiona la inicialización diferida (`resolveFirestoreDb`), compresión automática de payloads de sprints y transacciones de borrado seguro.
@@ -712,9 +744,14 @@ interface SprintDocument {
 ### 6.5. Capa de Presentación (`src/presentation/`)
 
 #### [src/presentation/views/ProductSprintsView.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/ProductSprintsView.vue)
-* **Qué hace:** Vista principal del ciclo de Sprints de cada Squad. Admite la carga y procesamiento de múltiples CSVs en lote (2, 4 o más simultáneos), mantiene la permanencia en la pantalla actual tras crear o editar (sin redirecciones forzadas), audita paridad y gestiona la selección múltiple para comparativa directa con `Comparar Sprints (N)` sin controles redundantes.
-* **Entradas:** `sprintsStore.js`, `portfolioStore.js`.
-* **Salidas:** Lista interactiva de Sprints, modales de creación, edición, veredicto y comparador multi-sprint.
+* **Qué hace:** Vista principal del ciclo de Sprints de cada Squad. Admite la carga y procesamiento de múltiples CSVs en lote (2, 4 o más simultáneos), renderiza tarjetas alineadas con títulos sanitizados (`formatCleanSprintTitle`) y la cápsula unificada `<CsvSchemaBadge>`, mantiene la permanencia en la pantalla actual tras crear o editar (sin redirecciones forzadas), audita paridad y gestiona la selección múltiple para comparativa directa con `Comparar Sprints (N)`. En **App Web (ID 004)**, incorpora la **Barra de Consolidado Mensual de Horas** deduplicada por `Task ID` con meses ordenados estrictamente de forma descendente (`sortedConsolidatedMonths`: p. ej. `Noviembre 2026` primero y `Octubre 2026` después) y preselección automática del mes más reciente disponible (`hasManualConsolidatedMonthSelection`), visualización del rango real de fechas cubierto (`09 Nov – 20 Nov · 1 sprint · 2 semanas`), píldoras de horas netas por colaborador y el modal auditor mensual interactivo.
+* **Entradas:** `sprintsStore.js`, `portfolioStore.js`, `appWebHoursConsolidator.js`, `sprintTitleFormatter.js`.
+* **Salidas:** Lista interactiva de Sprints, modales de creación, edición, veredicto, comparador multi-sprint y modal auditor mensual de horas.
+
+#### [src/presentation/views/SprintMetricsView.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/SprintMetricsView.vue)
+* **Qué hace:** Vista analítica integral del Sprint activo con módulos reorganizables por Drag & Drop (`⠿`). Presenta la cabecera ejecutiva (`Dashboard Ejecutivo de Rendimiento y Salud de Sprint`) con insignia `<CsvSchemaBadge>`, título limpio en breadcrumb mediante `formatCleanSprintTitle`, botón de conciliación semanal viernes a viernes y orquestación completa de `SprintBentoKpiDashboard.vue`, `SprintDeveloperCardsSection.vue`, `SprintTraceabilityTableSection.vue` y `SprintIngestionAuditSection.vue`.
+* **Entradas:** `sprintsStore.js`, `schemaStore`, `usersStore.js`, `sprintTitleFormatter.js`.
+* **Salidas:** Tablero interactivo de KPIs, fichas de desarrolladores, matriz de trazabilidad y auditoría de esquema CSV.
 
 #### [src/presentation/components/EpicCopilotAgent.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/EpicCopilotAgent.vue)
 * **Qué hace:** Asistente Ejecutivo Multi-Sprint con locución y narración hablada (`Web Speech Synthesis`). Ofrece un diagnóstico estructurado en 3 puntos clave (Avance y Ritmo, Cuellos de Botella y Calidad, Plan de Mejoras) con texto dinámico progresivo sincronizado palabra por palabra con el compás de la voz, visualizador dinámico de ondas de neón Stitch (`#00F5FF` Cyan y `#A3E635` Lima), avatar 3D con intercambio suave de video (`idle.mp4` / `talking.mp4`), desplegables de narrativa persistente por tarjeta, chat ejecutivo con scroll independiente y exportación a informe PDF.
@@ -722,9 +759,9 @@ interface SprintDocument {
 * **Salidas:** Modal panorámico ejecutivo interactivo, locución sintetizada, chat contextual y reporte en PDF.
 
 #### [src/presentation/components/MultiSprintComparisonModal.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/MultiSprintComparisonModal.vue)
-* **Qué hace:** Modal panorámico de comparativa Multi-Sprint que permite evaluar 2 o más sprints en paralelo dentro del mismo squad. Contrasta métricas troncales, tiempos de ciclo, volumen de bugs, desgloses de rendimiento y provee botón de lanzamiento directo al Copiloto Agile EPIC para una lectura ejecutiva automatizada.
-* **Entradas:** Sprints seleccionados en `ProductSprintsView.vue`.
-* **Salidas:** Matriz visual de contraste multi-ciclo con gráficas y puente hacia el Copiloto EPIC.
+* **Qué hace:** Modal panorámico de comparativa Multi-Sprint que permite evaluar 2 o más sprints en paralelo dentro del mismo squad. Contrasta los 7 KPIs Core, tiempos de ciclo, volumen de bugs, gráficos (`Barras`, `Área`, `Torta`) y provee botón de lanzamiento directo al Copiloto Agile EPIC. En **App Web (ID 004)** (`isCurrentSquadWeb && webMultiSprintHours.isAppWeb`), integra métricas horarias vía `consolidateAppWebMultiSprintComparison`: 5.ª tarjeta KPI superior (`HORAS NETAS CONSOLIDADAS`), 3.ª agrupación gráfica (`Por Horas Invertidas (Time Logged)` con distribución por desarrollador en Torta), fila destacada `Horas Netas Invertidas (Time Logged)` en la comparativa lado a lado (con pill de Carry-Over descontado) y subtabla colapsable `Horas por Desarrollador Lado a Lado` (`isWebDevHoursTableOpen`), manteniendo los otros 4 squads con las 4 tarjetas y 7 KPIs originales.
+* **Entradas:** Sprints seleccionados en `ProductSprintsView.vue`, `useSchemaCatalogStore`, `usersStore`, `appWebHoursConsolidator.js`.
+* **Salidas:** Matriz visual de contraste multi-ciclo con gráficas ECharts/SVG y puente hacia el Copiloto EPIC.
 
 #### [src/presentation/components/Sidebar.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/Sidebar.vue)
 * **Qué hace:** Barra lateral principal con microinteracciones de resplandor glow de neón en `:hover` (`#22D3EE` / `#A3E635`) para todos sus ítems (`Portafolios`, `Usuarios`, `Áreas`, `Refrescar Caché DEV`, `Usuarios Registrados`), acceso protegido por PIN de 4 dígitos con keypad virtual para la administración de usuarios registrados, y disparador de purga DEV.
@@ -736,8 +773,15 @@ interface SprintDocument {
 * **Entradas:** Firebase Auth y Firestore (`users`).
 * **Salidas:** Tabla interactiva de usuarios, estados de cuenta y opciones de desvinculación segura.
 
+#### [src/presentation/components/CsvSchemaBadge.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/CsvSchemaBadge.vue)
+* **Qué hace:** Cápsula unificada bajo tema oscuro glassmorphism (`#0B0F19` / `#111827`) para identificar visualmente el esquema del CSV en tarjetas de Sprint, cabecera analítica de `SprintMetricsView.vue`, modal de pre-ingesta `SprintModal.vue` y laboratorio `SprintParityLabModal.vue`:
+  - **Todas las Columnas (`TODAS LAS COLUMNAS · N campos`):** Cristal cian (`bg-cyan-500/12 border border-cyan-400/50 text-cyan-100`).
+  - **Solo Columnas Visibles (`SOLO COLUMNAS VISIBLES · N campos`):** Cristal slate/blanco (`bg-white/10 border border-slate-300/50 text-slate-100`).
+* **Entradas:** Objeto `sprint`, `audit`, o props directas (`exportType`, `columnCount`, `label`, `size`).
+* **Salidas:** Píldora legible con icono `<FileSpreadsheet />` y separador limpio `·`.
+
 #### [src/presentation/components/SprintModal.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/SprintModal.vue)
-* **Qué hace:** Modal de creación y edición de Sprints. Contiene la zona drag-and-drop de archivos CSV con soporte de selección múltiple, ejecuta el validador pre-ingesta, muestra el banner rojo ante discrepancia de Squad y homologa automáticamente la nomenclatura del Sprint (`Sprint {N} - {Área} ({Fechas})`).
+* **Qué hace:** Modal de creación y edición de Sprints. Contiene la zona drag-and-drop de archivos CSV con soporte de selección múltiple, ejecuta el validador pre-ingesta (`detectCsvOriginSquad` + `detectNestedMultiListLevel`), muestra el banner rojo ante discrepancia de Squad, alinea en una fila única `<CsvSchemaBadge>` junto a la píldora compacta no bloqueante (`⚠ Anidado: N/Total · K ruta(s)`) con dos zonas interactivas mutuamente excluyentes (popover minimalista de rutas `Space › Folder › List` vía `toggleNestedRoutesPopover` e ícono circular `ⓘ` para tooltip explicativo `nestedTooltipState`), y autogenera títulos limpios sin sufijos de exportación CSV mediante `formatCleanSprintTitle`.
 * **Entradas:** Archivo CSV del usuario y Squad seleccionado.
 * **Salidas:** Dispara la creación del Sprint hacia `sprintsStore.js`.
 
@@ -746,20 +790,31 @@ interface SprintDocument {
 * **Entradas:** Objeto `verdictSummary` generado por `sprintParityComparator.js`.
 * **Salidas:** Presentación visual al usuario con botón para profundizar en la matriz detallada.
 
+#### [src/presentation/components/SprintParityLabModal.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/SprintParityLabModal.vue)
+* **Qué hace:** Laboratorio exhaustivo de paridad dual dividido en dos paneles (`PARTE 1 · LADO IZQUIERDO` vs `PARTE 2 · LADO DERECHO`) para contrastar cortes CSV (`Solo Columnas Visibles` vs `Todas las Columnas`) o cualquier par de Sprints dentro del squad. Integra `<CsvSchemaBadge>`, títulos limpios (`formatCleanSprintTitle`), delta de filas y exportación del reporte técnico en Markdown.
+* **Entradas:** `schemaStore`, `sprintParityComparator.js`, `sprintTitleFormatter.js`.
+* **Salidas:** Comparación fila a fila de KPIs y discrepancias, junto con informe descargable `.md`.
+
 #### [src/presentation/components/sprints/SprintBentoKpiDashboard.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/sprints/SprintBentoKpiDashboard.vue)
 * **Qué hace:** Tablero ejecutivo Bento Grid modular con los indicadores analíticos (`KPI 01` al `KPI 09`) del Sprint:
   - `KPI 01`: Avance General Ponderado.
   - `KPI 02`: Listo para Entregar + En Proceso de Cierre.
   - `KPI 03`: Dificultad del Trabajo y Tiempos de Espera.
-  - `KPI 04`: Frenos y Bloqueos Operativos / Horas Invertidas (`App Web`).
+  - `KPI 04`: Frenos y Bloqueos Operativos / Horas Invertidas (`App Web`): Muestra la barra unificada de **Horas Reales Invertidas** con Horas Netas deduplicadas al minuto y pastilla informativa de **`Carry-Over: Xh Ym`** (horas previas ya registradas).
   - `KPI 05`: Tiempos de Espera y Dificultad por Complejidad.
   - `KPI 06`: Estado del Trabajo en el Flujo (Área suave por estado ClickUp y reescalado dinámico).
   - `KPI 07`: Tipos de Tareas (Historias, Tareas Técnicas, Errores).
-  - `KPI 08`: Ritmo por Persona (Avance ponderado, sparklines, arrastre `⠿` e integración de "Sin Responsable").
+  - `KPI 08`: Ritmo por Persona: Sincronizado en tiempo real con las horas netas deduplicadas por desarrollador (sin doble conteo de carry-over), sparklines, arrastre `⠿` e integración de "Sin Responsable".
   - `KPI 09`: Errores y Calidad de Entrega (Tasa de fallos y resolución con apoyo cruzado).
+  - **Barra de Filtro `Corte del Sprint` y Modal Auditor Mensual (Mejora 06B):** Reemplaza el selector de meses cruzados por la píldora fija del período oficial del Sprint (`sprintPeriodCutLabel`, p. ej. `Corte del Sprint · 09 Nov – 20 Nov 2026`), filtro opcional `Desde` — `Hasta` con restablecimiento al universo completo del ciclo, y botón cian `#00D4FF` a la derecha (`Ver Consolidado Mensual ({Mes})`) que abre el modal auditor mensual aislado mediante `<Teleport to="body">` (`isMonthlyConsolidationModalOpen`).
   - **Botón Flotante Fijo (FAB):** Despliegue Speed Dial con la Mascota 3D de Epic, alternador de formatos (`Torta`, `Barras`, `Área`), filtros de vista y auto-reset al formato predeterminado.
-* **Entradas:** `bentoSprintAnalytics.js` y `sprintsStore.js`.
-* **Salidas:** Interfaz gráfica reactiva con curvas de brillo SVG, gráficos ECharts/ApexCharts y temas ejecutivos.
+* **Entradas:** `bentoSprintAnalytics.js`, `sprintsStore.js`, `appWebHoursConsolidator.js`.
+* **Salidas:** Interfaz gráfica reactiva con curvas de brillo SVG, gráficos ECharts/ApexCharts, modales de auditoría y temas ejecutivos.
+
+#### [src/presentation/components/sprints/SprintDeveloperCardsSection.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/sprints/SprintDeveloperCardsSection.vue)
+* **Qué hace:** Fichas individuales de desarrolladores con desglose de entregables, puntos, porcentaje de avance, tasa de bugs y detección de apoyo cruzado. En **App Web**, sincroniza las **horas netas deduplicadas** por colaborador y por tarea al minuto exacto contra la barra de horas y el KPI 08, e incorpora el **fix visual de reloj único** (renderiza un solo glifo Lucide `<Clock />` eliminando el emoji duplicado).
+* **Entradas:** Tareas del Sprint, desglose de carga `developerWorkload.js` y consolidación neta de `appWebHoursConsolidator.js`.
+* **Salidas:** Cuadrícula de tarjetas ejecutivas interactivas por desarrollador con modal de tareas asignadas.
 
 ---
 
@@ -838,15 +893,136 @@ Todos los accesos y botones de la barra lateral (`Sidebar.vue`) cuentan con efec
 En `ProductSprintsView.vue`, la barra de selección flotante fue simplificada:
 - Se removió el botón redundante de apertura, concentrando la acción de comparar en el botón superior destacado `Comparar Sprints (N)`.
 - Se conservó la acción de deselección inmediata `Limpiar selección`.
-- El modal comparativo multi-sprint permite evaluar en paralelo el progreso, los cuellos de botella y la estabilidad de entregables de múltiples sprints del squad de forma simultánea.
+- El modal comparativo multi-sprint (`MultiSprintComparisonModal.vue`) permite evaluar en paralelo el progreso, los cuellos de botella y la estabilidad de entregables de múltiples sprints del squad de forma simultánea; en **App Web (ID 004)** añade además el bloque horario comparativo descrito en la [Sección 8.7](#87-integración-horaria-en-comparativa-multi-sprint-exclusivo-app-web--mejora-06b).
+
+### 7.9. Limpieza Transversal de Títulos y Cápsula Unificada `CsvSchemaBadge.vue`
+Para eliminar ruido visual en todos los portafolios (**Backend Core**, **Blockchain**, **App Mobile**, **App Web** y **Dinacode / SAE**):
+- **Sanitización Automática (`sprintTitleFormatter.js`):** La función pura `formatCleanSprintTitle` remueve sufijos redundantes de exportación CSV (`— SOLO COLUMNAS VISIBLES`, `- TODAS LAS COLUMNAS`) y rangos de fechas entre paréntesis cuando el componente ya renderiza el badge oficial (`📅 DD/MM/YYYY — DD/MM/YYYY`), conservando marcadores válidos como `(2)` o `(Corte 2)` y respetando sin alteración los documentos previos en Firestore.
+- **Cápsula Visual `CsvSchemaBadge.vue`:** Estandariza la identificación de archivos CSV en tarjetas (`ProductSprintsView.vue`), cabecera analítica (`SprintMetricsView.vue`), validación/lote (`SprintModal.vue`) y paridad (`SprintParityLabModal.vue`) mediante estilo cristal oscuro (`TODAS LAS COLUMNAS · 46 campos` en cian sutil y `SOLO COLUMNAS VISIBLES · 17 campos` en slate/blanco), icono `<FileSpreadsheet />` y separador limpio `·`.
+
+### 7.10. Jerarquía de Detección de Squad e Ingesta Multi-Lista ClickUp
+Con el fin de evitar falsos bloqueos cuando los bugs de un sprint se alojan en carpetas o listas compartidas de QA en ClickUp:
+- **Jerarquía de Precedencia (`detectCsvOriginSquad`):** Prioridad 1 por nombre explícito del archivo CSV; Prioridad 2 por lista de producto encima de `QA` (`QA - App Web` → `App Web`, `QA - App Móvil` → `App Mobile`, `QA - Backend` → `Backend Core`, `QA - Blockchain` → `Blockchain`, omitiendo `Shared with me` y `hidden`); Prioridad 2.5 por mayoría de `Assignee`s; y `QA` únicamente como último recurso. El candado bloqueante rojo permanece estricto ante discrepancia real entre squads.
+- **Fila Única de Badges + Píldora Compacta "Anidado" con Popover de Rutas e Ícono `ⓘ` (`SprintModal.vue`):**
+  - **Alineación Limpia:** La píldora ámbar se renderiza junto a `<CsvSchemaBadge />` en la misma fila superior sin saltos forzados ni líneas amarillas redundantes debajo de la tarjeta.
+  - **Zona Interactiva Izquierda (`toggleNestedRoutesPopover`):** Presenta `⚠ Anidado: N/Total · K ruta(s)` (`text-xs`, fondo ámbar oscuro Epic) y despliega al hacer clic un popover minimalista (`nestedRoutesPopoverState`, `<Teleport to="body">`) con el conteo por ruta jerárquica `Space › Folder › List` extraída de `sourceBreakdown`.
+  - **Zona Interactiva Derecha (`ⓘ` + `nestedTooltipState`):** Botón circular separado para explicar el origen del aviso (*¿Qué significa este aviso?*), con exclusión mutua respecto al popover de rutas y cierre limpio ante clic externo, scroll o tecla `Escape`, manteniendo la ingesta 100% no bloqueante.
 
 ---
 
-## 8. Optimizaciones de Rendimiento: Optimistic UI a 0ms de Latencia Percibida
+## 8. Motor de Horas Exclusivo para App Web (Deduplicación por Task ID, Carry-Over, Consolidado Mensual y Fix Doble Corte)
+
+Para satisfacer la necesidad de imputación y auditoría horaria de la célula **App Web (ID 004)** sin distorsionar las métricas del resto de los equipos de ingeniería, EPIC implementa un motor puro de cálculo en memoria (`src/application/metrics/appWebHoursConsolidator.js`). Este motor opera bajo una estricta política de **Cero Doble Conteo**, resolviendo deduplicación de tareas, transferencias entre sprints (Carry-Over), consolidación mensual y compatibilidad con dobles cortes CSV.
+
+### 8.1. Candado Inviolable de Squad (`isAppWebContext`)
+
+> [!IMPORTANT]
+> Toda la lógica, componentes visuales, filtros y modales de horas aplican **únicamente** cuando el proyecto activo es **App Web (ID 004)** (`isAppWebSquad === true`).
+> En **Backend Core**, **Blockchain**, **App Mobile** y **Dinacode / SAE**, las horas permanecen 100% inactivadas y ocultas para evitar desinformación por imputaciones asimétricas.
+
+El evaluador `isAppWebContext(context)` verifica:
+* Identificador o código de squad (`code === '004'`, `id === 'app-web'`, `productId === 'app-web'`).
+* Nombre normalizado (`name` que incluya `"app web"` o `"web"`).
+* Rechazo categórico de contextos pertenecientes a `mobile`, `backend`, `blockchain` o `sae`.
+
+---
+
+### 8.2. Reglas Base: Cero Doble Conteo y Horas Propias Directas sin Resta Padre-Hijo ni Rollup (Fix 06B)
+
+1. **Horas Propias Directas sin Resta Padre-Hijo ni `Time Logged Rolled Up`:**
+   En las exportaciones CSV de ClickUp, la columna `Time Logged` de una Épica o tarea padre contiene **exclusivamente** su tiempo propio directo (no incluye el tiempo de sus subtareas), mientras que el acumulado jerárquico viene separado en `Time Logged Rolled Up`.
+   - Para eliminar pérdidas artificiales (como el descuento de `-10h 28m` observado al restar la subtarea `17tnjrapk9t` a la Épica `17tnjrapk53`, donde `Time Logged = 31h 34m` y `Rolled Up = 42h 02m`), **tanto el extractor del motor (`extractTaskOwnTimeLoggedMs` en `appWebHoursConsolidator.js`) como el normalizador del parser (`consolidateHierarchyAndAppWebHours` en `CsvIngestionAdapter.js`)** preservan íntegramente `Time Logged` directo sin restar hijos y descartando terminantemente `Time Logged Rolled Up` en las sumas.
+   - Con ello, casos reales como Sprint 6 conservan el desglose exacto (`Adriana Alfonzo 42h 02m`, `Carlos González 51h 04m`, `Ludwins Robles 31h 46m`, Total **`124h 52m`**, listas finales `82h 38m` / `66,2%`).
+2. **Formateo Uniforme de Minutos a Dos Dígitos (`Xh YYm`):**
+   `formatHoursMinutesPadded` y `formatMsAsHoursMinutes` normalizan la presentación visual en barras, tarjetas, modales y comparativas (`42h 02m`, `51h 04m`, `84h 05m`, `115h 08m`).
+3. **Orden Cronológico Invariante:**
+   Los sprints de App Web se ordenan temporalmente según su fecha de cierre (`endDate`), con fallback a fecha de inicio (`startDate`) o marca de creación (`createdAt`).
+
+---
+
+### 8.3. Nivel Sprint: Horas Netas y Carry-Over Deduplicado (Mejora 02)
+
+Cuando una tarea se extiende a lo largo de varios sprints o se arrastra como deuda técnica (Carry-Over), ClickUp exporta el tiempo acumulado histórico total de la tarea. Para reflejar el esfuerzo real realizado dentro del Sprint activo:
+
+* **Ecuación de Horas Netas del Sprint:**
+  $$\text{netMs} = \max(0, \text{currentSprintMs} - \text{previousSprintMs})$$
+* **Ecuación de Horas de Arrastre (Carry-Over):**
+  $$\text{carryOverMs} = \min(\text{currentSprintMs}, \text{previousSprintMs})$$
+* **Deduplicación interna por `Task ID`:** Si un mismo `Task ID` aparece repetido dentro del mismo dataset de un sprint (ej. cortes duplicados o subidas mixtas), el motor unifica las filas mediante `Math.max` antes de agregarlas al total.
+* **Sincronización al Minuto en 3 Bloques UI:**
+  1. **Barra "Horas Reales Invertidas en el Sprint":** Muestra `Total registrado: Xh Ym` correspondiente a las **Horas Netas** del sprint, y añade la pastilla informativa interactiva **`Carry-Over: Xh Ym`** con tooltip explicativo.
+  2. **KPI 08 ("Ritmo por Persona"):** Sincroniza al minuto las horas netas deduplicadas por cada colaborador.
+  3. **Tarjetas de Desarrolladores (`SprintDeveloperCardsSection.vue`):** Presenta las horas netas individuales por desarrollador y por tarea, garantizando que la suma cuadre exactamente con la barra principal.
+
+---
+
+### 8.4. Nivel Mensual: Consolidación Descendente sin Tareas Repetidas (Mejora 01 + 06B)
+
+El consolidado mensual agrupa los Sprints por mes calendario (`YYYY-MM`, ej. `2026-11` → `Noviembre 2026`):
+
+* **Deduplicación Estricta por `Task ID`:** Si una tarea aparece en múltiples sprints del mismo mes (por quincenas consecutivas o por cargar ambos cortes del mismo sprint), **se cuenta exactamente una sola vez**. El motor conserva la entrada del sprint más reciente del mes (o el valor máximo de horas en empate).
+* **Deltas contra Meses Precedentes:** Si la tarea ya registraba horas en meses anteriores (`prevMonthMaxMs`), las horas imputadas al mes activo corresponden exclusivamente al delta:
+  $$\text{monthlyNetMs} = \max(0, \text{currentMonthMs} - \text{prevMonthMaxMs})$$
+* **Orden Descendente Estricto y Preselección del Mes Más Reciente:** `consolidateAppWebMonthlyHours` ordena `months` de más reciente a más antiguo (`b.monthKey.localeCompare(a.monthKey)`) y expone `latestMonthKey`. En `ProductSprintsView.vue`, `sortedConsolidatedMonths` y `hasManualConsolidatedMonthSelection` preseleccionan automáticamente el ciclo mensual más reciente con sprints cargados (ej. `Noviembre 2026 · 124h 52m` antes que `Octubre 2026 · 191h 37m`).
+* **Salida Analítica Mensual:**
+  * `totalNetHoursMs` y `formattedHours` (`Xh Ym`).
+  * `uniqueTasksWithHours`: tareas únicas con tiempo registrado.
+  * `omittedDuplicateTaskCount`: volumen de instancias duplicadas neutralizadas.
+  * `sprintsIncludedCount`: cantidad de sprints que aportaron datos al mes.
+  * `byDeveloper`: desglose deduplicado por colaborador (`name`, `netHoursMs`, `formattedHours`, `uniqueTasksCount`, `sharePercent`).
+
+---
+
+### 8.5. Fix de Doble Corte CSV, Rango Real de Fechas y Simplificación de `Corte Web` (Mejora 06 + 06B)
+
+#### A) Solución al Bug del `0` en Doble Corte (`Visibles` + `Todas las Columnas`)
+* **Problema identificado:** Al cargar ambas exportaciones del mismo sprint quincenal (`09/11/2026 – 20/11/2026`), un ordenamiento cronológico ciego colocaba un corte después del otro, restando sus horas idénticas (`0h 0m`) y dejando en cero las horas del segundo sprint y sus tarjetas.
+* **Firma de Período y Salto Preventivo:**
+  El consolidador incorpora `resolveSprintPeriodSignature(sprint)` y la política `shouldSkipAsSameOrNonPriorPeriod(priorSprint, targetSprint)`:
+  - Dos cortes que comparten el mismo rango de fechas (`startDate` y `endDate`) pertenecen al **mismo período de sprint**.
+  - Al calcular las horas netas de un sprint, **únicamente se restan sprints cuyos períodos hayan cerrado estrictamente antes del inicio del sprint evaluado** (`priorEndDate < targetStartDate`).
+  - **Resultado:** Tanto el corte de `Solo Columnas Visibles` como el de `Todas las Columnas` conservan íntegramente sus horas reales (ej. **`124h 52m`** en Sprint 6) en Total Registrado, Promedio por tarea, Horas en listas y Tarjetas de Desarrolladores, mientras que los agregados mensuales y multi-sprint los unifican en una sola suma limpia sin duplicar horas.
+
+#### B) Rango Real de Fechas Cubierto (`coveredDateRange`)
+* En lugar de asumir un mes completo artificial de 30 días, el motor analiza las fechas extremas reales entre los sprints únicos del mes:
+  * `coveredStartDate`: Fecha mínima de inicio (ej. `09 Nov 2026`).
+  * `coveredEndDate`: Fecha máxima de fin (ej. `20 Nov 2026`).
+  * `uniqueSprintPeriodsCount`: Períodos quincenales únicos (sin contar duplicados técnicos).
+  * `coveredWeeksApprox`: Semanas estimadas cubiertas ($\max(1, \text{round}(\Delta\text{días} / 7))$).
+  * `fullMonthHeaderLabel`: Etiqueta legible generada automáticamente:
+    - Con 1 Sprint quincenal: **`Noviembre 2026 · 09 Nov – 20 Nov (1 sprint · 2 semanas)`**
+    - Con 2 Sprints del mes: **`Noviembre 2026 · 09 Nov – 04 Dic (2 sprints · 4 semanas)`**
+
+#### C) Simplificación de `Corte Web` a `Corte del Sprint` y Modal Auditor Mensual Aislado (Mejora 06B)
+* Para erradicar meses heredados o cruzados dentro de la vista individual de un Sprint (como ver meses de otro ciclo en un `<select>`), `SprintBentoKpiDashboard.vue` reemplaza el selector desplegable de meses en la barra superior por:
+  - **Píldora Fija del Período Oficial del Sprint:** Generada por `formatSprintPeriodBadgeLabel` (`Corte del Sprint · 09 Nov – 20 Nov 2026` / `21 Sep – 23 Oct 2026`).
+  - **Filtro Opcional por Rango Dentro del Ciclo (`Desde` — `Hasta`):** Permite acotar manualmente fechas internas y restablecer rápidamente al 100% de las tareas del Sprint deduplicadas por `Task ID`.
+  - **Botón Cian `#00D4FF` (`Ver Consolidado Mensual ({Mes})`):** Lanza un modal auditor mensual independiente montado en `<Teleport to="body">` (`isMonthlyConsolidationModalOpen`), con selector ordenado descendentemente, búsqueda de tareas y cierre accesible con `Escape`.
+
+---
+
+### 8.6. Fix Visual en Tarjetas de Desarrolladores (Reloj Único)
+
+En `SprintDeveloperCardsSection.vue`, se eliminó el emoji redundante `⏱` que se renderizaba junto al componente `<Clock />` de Lucide, asegurando que cada tarjeta de desarrollador presente **un solo icono limpio de reloj** junto a sus horas imputadas.
+
+---
+
+### 8.7. Integración Horaria en Comparativa Multi-Sprint (Exclusivo App Web · Mejora 06B)
+
+`consolidateAppWebMultiSprintComparison` (`appWebHoursConsolidator.js`) alimenta el modo exclusivo de horas dentro de `MultiSprintComparisonModal.vue`, bloqueado estrictamente mediante `isCurrentSquadWeb && webMultiSprintHours.isAppWeb` (sin alterar las 4 tarjetas ni los 7 KPIs del resto de los squads):
+
+1. **Deduplicación de Períodos Gemelos:** Si el usuario selecciona cortes equivalentes del mismo ciclo (ej. `Visibles` + `Todas las Columnas` del mismo período), el total consolidado no duplica horas y conserva el monto único del período (`124h 52m`).
+2. **5.ª Tarjeta KPI Ejecutiva (`HORAS NETAS CONSOLIDADAS`):** La cuadrícula superior se expande a 5 columnas (`md:grid-cols-5`) mostrando el total neto consolidado en `#00D4FF` (ej. Sprint 4 `191h 37m` + Sprint 6 `124h 52m` → **`316h 29m`**), media por ciclo (**`158h 14m / ciclo`**) y variación con signo y coma decimal (**`Δ -34,8%`**).
+3. **3.ª Agrupación Gráfica (`Por Horas Invertidas (Time Logged)`):** Habilita en **Barras / Área** la serie comparativa por Sprint y en **Torta** la distribución acumulada por desarrollador con tooltip exacto en `Xh Ym`.
+4. **Fila Destacada y Subtabla Lado a Lado por Desarrollador:** Añade en `Comparativa Lado a Lado` la fila `Horas Netas Invertidas (Time Logged)` (con badge opcional `Carry-Over descontado: Xh Ym` y delta neto `-66h 45m · -34,8%`) junto a la subtabla desplegable `Horas por Desarrollador Lado a Lado` (`isWebDevHoursTableOpen`, ej. `Ludwins Robles 84h 05m → 31h 46m | Total 115h 51m`, `Carlos González 64h 04m → 51h 04m | Total 115h 08m`, `Adriana Alfonzo 43h 28m → 42h 02m | Total 85h 30m`).
+
+---
+
+## 9. Optimizaciones de Rendimiento: Optimistic UI a 0ms de Latencia Percibida
 
 Para erradicar cualquier congelamiento, bloqueo o latencia de red al operar en la nube sobre Firebase (`https://metricasv3-d6c3a.web.app`), la plataforma incorpora una arquitectura integral de **Optimistic UI (0ms en interfaz)** en todos los flujos de creación, modificación, reordenamiento y eliminación de Sprints:
 
-### 8.1. Principios del Modelo Optimista en EPIC
+### 9.1. Principios del Modelo Optimista en EPIC
 
 ```
 [ACCIÓN DEL USUARIO] ────► [MUTACIÓN EN MEMORIA + Pinia + localStorage] (0ms)
@@ -876,9 +1052,9 @@ Para erradicar cualquier congelamiento, bloqueo o latencia de red al operar en l
 
 ---
 
-## 9. Operación Local, Panel PowerShell y Despliegue en Firebase
+## 10. Operación Local, Panel PowerShell y Despliegue en Firebase
 
-### 9.1. Parámetros del Entorno Oficial Activo
+### 10.1. Parámetros del Entorno Oficial Activo
 
 * **Proyecto Firebase:** `metricasv3-d6c3a`
 * **Hosting URL:** [`https://metricasv3-d6c3a.web.app`](https://metricasv3-d6c3a.web.app)
@@ -886,7 +1062,7 @@ Para erradicar cualquier congelamiento, bloqueo o latencia de red al operar en l
 * **Node.js:** Versión `>= 18.0.0` (recomendado `>= 20.0.0`).
 * **NPM:** `>= 9.0.0`.
 
-### 9.2. Panel Interactivo de Control en PowerShell (Opciones 1 a 6)
+### 10.2. Panel Interactivo de Control en PowerShell (Opciones 1 a 6)
 
 Para estandarizar el ciclo de desarrollo, pruebas y despliegue dentro del equipo de ingeniería, se utiliza el menú de operaciones en PowerShell:
 
@@ -935,7 +1111,7 @@ Para estandarizar el ciclo de desarrollo, pruebas y despliegue dentro del equipo
   # Actualiza el árbol local asegurando paridad con los últimos commits del equipo
   ```
 
-### 9.3. Procedimiento del Reset Maestro: `Refrescar Caché DEV`
+### 10.3. Procedimiento del Reset Maestro: `Refrescar Caché DEV`
 
 Para sanitizar el entorno de desarrollo y eliminar cualquier inconsistencia de datos generada durante pruebas de ingesta:
 
@@ -952,7 +1128,7 @@ Para sanitizar el entorno de desarrollo y eliminar cualquier inconsistencia de d
 
 ---
 
-## 10. Convenciones de Desarrollo y Buenas Prácticas
+## 11. Convenciones de Desarrollo y Buenas Prácticas
 
 - **Cero Morados:** La paleta ejecutiva de la aplicación prohíbe terminantemente tonalidades moradas o violetas (`indigo`, `violet`, `purple`) en componentes de métricas o fondos, reservando los acentos exclusivamente para verde lima (`#BEF264`) y cian (`#22D3EE`).
 - **Inmutabilidad del Dominio:** Los archivos en `src/domain/` jamás deben importar módulos de `src/presentation/` o `src/infrastructure/`.

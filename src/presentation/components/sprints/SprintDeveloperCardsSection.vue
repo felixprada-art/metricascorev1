@@ -42,9 +42,10 @@ import {
 } from 'lucide-vue-next'
 import {
   isEpicMilestoneTask,
-  hasExitedDevelopmentStatus
+  hasExitedDevelopmentStatus,
+  PR_APPROVED_GOVERNANCE_NOTE
 } from '../../../domain/schema/clickupStatusVocabulary.js'
-import { enrichRowsWithHierarchy } from '../../../domain/schema/taskHierarchy.js'
+import { enrichRowsWithHierarchy, normalizeTaskId } from '../../../domain/schema/taskHierarchy.js'
 import {
   calculateConstructionDays,
   parseClickUpDate,
@@ -67,10 +68,7 @@ import {
 } from '../../../application/metrics/developerWorkload.js'
 import {
   capitalizePersonName,
-  isTimeLoggedActiveForContext,
   parseClickUpTimeLoggedMinutes,
-  buildParentChildHoursIndex,
-  resolveConsolidatedTaskMinutes,
   formatMinutesAsHoursMinutes,
   evaluateHomologatedStatus,
   classifyHumanizedTaskType,
@@ -79,6 +77,12 @@ import {
 } from '../../../application/metrics/bentoSprintAnalytics.js'
 import { extractAppVersions } from '../../../infrastructure/csv/CsvIngestionAdapter.js'
 import { useUsersStore } from '../../stores/usersStore.js'
+import { useSprintsStore } from '../../stores/sprintsStore.js'
+import { useSchemaCatalogStore } from '../../../state/useSchemaCatalogStore.js'
+import {
+  isAppWebContext,
+  consolidateAppWebSprintHours
+} from '../../../application/metrics/appWebHoursConsolidator.js'
 import {
   computeUserInitials,
   normalizePersonName,
@@ -127,6 +131,8 @@ const props = defineProps({
 })
 
 const usersStore = useUsersStore()
+const sprintsStore = useSprintsStore()
+const schemaStore = useSchemaCatalogStore()
 
 const selectedDev = ref(null)
 const modalSearch = ref('')
@@ -158,16 +164,39 @@ function cancelUnlinkDev() {
 
 const effectiveSprintKey = computed(() => props.sprintName || props.sprintId || '')
 
-// Exclusivamente activo para App Web (cero referencias a horas en Backend, Blockchain y App Mobile)
+// Exclusivamente activo para App Web ID 004 (cero referencias a horas en Backend, Blockchain, App Mobile y SAE)
 const isTimeLoggedMode = computed(() => {
-  if (typeof props.isWebSquad === 'boolean') {
-    return props.isWebSquad
+  if (props.productId || (props.squadLabel && props.squadLabel !== 'Squad')) {
+    return isAppWebContext({
+      productId: props.productId,
+      squadId: props.productId,
+      squadName: props.squadLabel
+    })
   }
-  return isTimeLoggedActiveForContext({
-    squadName: props.squadLabel,
-    productId: props.productId,
+  return Boolean(props.isWebSquad)
+})
+
+// Motor único en memoria para Horas Netas deduplicadas por Task ID (Mejora 02)
+const appWebSprintHours = computed(() => {
+  if (!isTimeLoggedMode.value) {
+    return consolidateAppWebSprintHours({
+      rows: [],
+      productId: props.productId,
+      squadName: props.squadLabel
+    })
+  }
+  const resolvedSprintId = props.sprintId || schemaStore.activeSprintId || ''
+  const allProductSprints = sprintsStore.getSprintsByProduct(props.productId)
+  return consolidateAppWebSprintHours({
+    rows: Array.isArray(props.rows) ? props.rows : [],
+    sprintId: resolvedSprintId,
     sprintName: props.sprintName,
-    rows: props.rows
+    productId: props.productId,
+    squadName: props.squadLabel,
+    allProductSprints,
+    schemaStore,
+    isDeveloperExcluded: (name) =>
+      usersStore.isDeveloperExcludedFromSprint(name, effectiveSprintKey.value, resolvedSprintId)
   })
 })
 
@@ -208,6 +237,144 @@ const excludedDevelopersList = computed(() => {
 })
 
 const LEGACY_ORDER_KEY_PREFIX = 'epic_workload_cards_order_v'
+const PREV_DEV_CARD_ORDER_PREFIX = 'metricas_dev_card_order_'
+const DEV_CARD_ORDER_PREFIX = 'metricasv2_dev_order_'
+
+const workloadChartMode = ref(isTimeLoggedMode.value ? 'hours' : 'pct')
+
+watch(
+  () => [props.productId, props.sprintId, props.sprintName, isTimeLoggedMode.value],
+  () => {
+    workloadChartMode.value = isTimeLoggedMode.value ? 'hours' : 'pct'
+  },
+  { immediate: true }
+)
+
+const devCardOrderStorageKey = computed(() => {
+  const cleanProd = String(
+    props.productId || normalizePersonName(props.squadLabel) || 'default'
+  ).trim()
+  return `${DEV_CARD_ORDER_PREFIX}${cleanProd}`
+})
+
+const prevDevCardOrderStorageKey = computed(() => {
+  const cleanProd = String(
+    props.productId || normalizePersonName(props.squadLabel) || 'default'
+  ).trim()
+  return `${PREV_DEV_CARD_ORDER_PREFIX}${cleanProd}`
+})
+
+const customDevCardOrder = ref([])
+const draggedIndex = ref(null)
+const draggedDevKey = ref(null)
+const dragOverIndex = ref(null)
+let suppressCardClickUntil = 0
+
+function loadCustomDevCardOrder() {
+  if (typeof localStorage === 'undefined') return
+  try {
+    const raw =
+      localStorage.getItem(devCardOrderStorageKey.value) ||
+      localStorage.getItem(prevDevCardOrderStorageKey.value)
+    if (!raw) {
+      customDevCardOrder.value = []
+      return
+    }
+    const parsed = JSON.parse(raw)
+    customDevCardOrder.value = Array.isArray(parsed)
+      ? parsed.map((k) => String(k || '').trim()).filter(Boolean)
+      : []
+  } catch {
+    customDevCardOrder.value = []
+  }
+}
+
+function saveCustomDevCardOrder(nextOrder) {
+  customDevCardOrder.value = nextOrder
+  if (typeof localStorage === 'undefined') return
+  try {
+    if (nextOrder.length > 0) {
+      localStorage.setItem(devCardOrderStorageKey.value, JSON.stringify(nextOrder))
+    } else {
+      localStorage.removeItem(devCardOrderStorageKey.value)
+      localStorage.removeItem(prevDevCardOrderStorageKey.value)
+    }
+  } catch {}
+}
+
+function resetCustomDevCardOrder() {
+  saveCustomDevCardOrder([])
+}
+
+watch(
+  () => [devCardOrderStorageKey.value, props.sprintId, props.sprintName],
+  () => loadCustomDevCardOrder(),
+  { immediate: true }
+)
+
+function onDevDragStart(index, devKey, event) {
+  if (event?.target?.closest?.('[data-no-drag]')) {
+    event.preventDefault()
+    return
+  }
+  draggedIndex.value = index
+  draggedDevKey.value = devKey || null
+  dragOverIndex.value = null
+  if (event?.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    try {
+      event.dataTransfer.setData('text/plain', String(devKey || index))
+    } catch {}
+  }
+}
+
+function onDevDragOver(index, event) {
+  if (event?.dataTransfer) {
+    event.dataTransfer.dropEffect = 'move'
+  }
+  if (draggedIndex.value === null || draggedIndex.value === index) return
+  dragOverIndex.value = index
+}
+
+function onDevDrop(targetIndex) {
+  let fromIdx = draggedIndex.value
+  const sourceKey = draggedDevKey.value
+  draggedIndex.value = null
+  draggedDevKey.value = null
+  dragOverIndex.value = null
+  suppressCardClickUntil = Date.now() + 220
+
+  const currentIds = developers.value.map((d) => d.id).filter(Boolean)
+  if ((fromIdx === null || fromIdx < 0) && sourceKey) {
+    fromIdx = currentIds.indexOf(sourceKey)
+  }
+  if (
+    fromIdx === null ||
+    fromIdx < 0 ||
+    targetIndex < 0 ||
+    targetIndex >= currentIds.length ||
+    fromIdx === targetIndex
+  ) {
+    return
+  }
+
+  const reordered = [...currentIds]
+  const [moved] = reordered.splice(fromIdx, 1)
+  reordered.splice(targetIndex, 0, moved)
+  saveCustomDevCardOrder(reordered)
+}
+
+function onDevDragEnd() {
+  draggedIndex.value = null
+  draggedDevKey.value = null
+  dragOverIndex.value = null
+  suppressCardClickUntil = Date.now() + 180
+}
+
+function handleDevCardClick(dev) {
+  if (Date.now() < suppressCardClickUntil) return
+  openDevModal(dev)
+}
 
 function purgeLegacyOrderKeys() {
   try {
@@ -236,11 +403,19 @@ onMounted(() => {
   if (typeof document !== 'undefined') {
     document.addEventListener('keydown', handleEscapeKey)
   }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('dragend', onDevDragEnd)
+    window.addEventListener('drop', onDevDragEnd)
+  }
 })
 
 onBeforeUnmount(() => {
   if (typeof document !== 'undefined') {
     document.removeEventListener('keydown', handleEscapeKey)
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('dragend', onDevDragEnd)
+    window.removeEventListener('drop', onDevDragEnd)
   }
 })
 
@@ -287,13 +462,21 @@ function resolveTaskFlowState(rawStatus) {
   }
 
   if (canonical === 'listo para qa' || canonical === 'en qa') {
+    const isEnQa = /^(?:en\s+qa|qa|in\s+qa|pruebas|en\s+pruebas|testing|validacion|certificacion)$/i.test(
+      String(rawStatus || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim()
+    )
     return {
-      key: 'listo_para_qa',
+      key: isEnQa ? 'en_qa' : 'listo_para_qa',
       canonical: 'listo para qa',
-      label: 'Listo para QA',
-      upperLabel: 'LISTO PARA QA',
+      label: isEnQa ? 'En QA' : 'Listo para QA',
+      upperLabel: isEnQa ? 'EN QA' : 'LISTO PARA QA',
       progressPct: 90,
       isApproved: false,
+      isQaStage: true,
+      isPrApproved: false,
       hasCheck: false,
       color: '#14B8A6',
       textClass: 'text-teal-400',
@@ -311,10 +494,13 @@ function resolveTaskFlowState(rawStatus) {
       upperLabel: 'PR APROBADO',
       progressPct: 70,
       isApproved: false,
+      isQaStage: false,
+      isPrApproved: true,
+      governanceTip: PR_APPROVED_GOVERNANCE_NOTE,
       hasCheck: false,
-      color: '#00E5FF',
-      textClass: 'text-cyan-400',
-      badgeClass: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300',
+      color: '#38BDF8',
+      textClass: 'text-sky-400',
+      badgeClass: 'border-sky-500/40 bg-sky-500/10 text-sky-300',
       iconBox: '🟦',
       iconType: 'box'
     }
@@ -464,8 +650,6 @@ const processedData = computed(() => {
     targetSprintName: props.sprintName
   })
 
-  // Índice universal padre/hijas para nombres, URLs y consolidación de horas sin doble conteo
-  const hoursIndex = buildParentChildHoursIndex(rawUniverseRows)
   const rowByTaskId = new Map()
   const childrenByParentId = new Map()
 
@@ -677,60 +861,21 @@ const processedData = computed(() => {
         cycleDurations.push(cycleDays)
       }
 
-      // Consolidación universal de horas en App Web sin pérdida ni doble conteo
+      // Consolidación universal de horas netas deduplicadas en App Web (sin Rollup ni doble conteo)
       let taskMinutes = 0
       let hoursBrokenDownInChildren = false
+      let taskHoursFormatted = null
       if (isTimeLoggedMode.value) {
-        const ownRawMinutes =
-          parseClickUpTimeLoggedMinutes(r['Time Logged']) ||
-          parseClickUpTimeLoggedMinutes(r['Time Logged Rolled Up'])
-
-        taskMinutes = resolveConsolidatedTaskMinutes(r, hoursIndex)
-
-        if (ownRawMinutes > 0 && taskMinutes === 0 && childCountInCsv > 0) {
-          hoursBrokenDownInChildren = true
-        }
-
-        // Si esta subtarea tiene 0h pero su tarea/épica padre está sin asignar y concentra las horas,
-        // heredar la fracción correspondiente sin duplicar horas.
-        if (taskMinutes === 0 && parentId && parentRow) {
-          const parentAssignees = splitAssignees(
-            parentRow['Assignee'] || parentRow.assignee || parentRow['Personas asignadas']
-          )
-          const parentIsUnassigned =
-            parentAssignees.length === 0 ||
-            (parentAssignees.length === 1 && parentAssignees[0] === 'Sin asignar')
-          const parentMins = hoursIndex?.parentMinutesById?.get(parentId) || 0
-          const siblingsSum =
-            hoursIndex?.childrenMinutesByParentId?.get(parentId) ??
-            hoursIndex?.childMinutesSumByParent?.get(parentId) ??
-            0
-
-          if (parentIsUnassigned && parentMins > 0 && siblingsSum === 0) {
-            const assignedSiblings = (childrenByParentId.get(parentId) || []).filter((sib) => {
-              const sa = splitAssignees(sib['Assignee'] || sib.assignee || '')
-              return !(sa.length === 0 || (sa.length === 1 && sa[0] === 'Sin asignar'))
-            })
-            if (assignedSiblings.length > 0) {
-              taskMinutes = parentMins / assignedSiblings.length
-            }
+        const normTid = normalizeTaskId(taskId)
+        const netTaskEntry = normTid ? appWebSprintHours.value.byTaskIdMap.get(normTid) : null
+        taskMinutes = netTaskEntry ? netTaskEntry.netMinutes : 0
+        taskHoursFormatted = netTaskEntry ? netTaskEntry.formattedNetHours : '0h 0m'
+        if (taskMinutes === 0 && childCountInCsv > 0 && (!netTaskEntry || netTaskEntry.carryOverMs === 0)) {
+          const ownDirectMinutes = parseClickUpTimeLoggedMinutes(r['Time Logged'])
+          if (ownDirectMinutes > 0) {
+            hoursBrokenDownInChildren = true
           }
         }
-
-        // Acreditar al total del desarrollador respetando co-asignación de ejecutores
-        const rowAssignees = splitAssignees(r['Assignee'] || r.assignee || r['Personas asignadas'])
-        const rawApproverCell =
-          r['Aprobador MR (users)'] || r['Aprobador MR'] || r['Aprobador'] || r.approver || ''
-        const rowApprovers = splitAssignees(rawApproverCell)
-          .map((a) => normalizePersonName(a))
-          .filter((a) => a && a !== 'sin asignar')
-        const activeExecutors =
-          rowAssignees.length > 1
-            ? rowAssignees.filter((a) => !rowApprovers.includes(normalizePersonName(a)))
-            : rowAssignees
-        const shareDivisor = Math.max(1, activeExecutors.filter((a) => a && a !== 'Sin asignar').length)
-
-        devTotalMinutes += isUnassigned ? taskMinutes : taskMinutes / shareDivisor
       }
 
       const complexityRaw = String(
@@ -769,7 +914,7 @@ const processedData = computed(() => {
         taskMinutes,
         hoursBrokenDownInChildren,
         taskHoursFormatted: isTimeLoggedMode.value
-          ? formatMinutesAsHoursMinutes(taskMinutes)
+          ? taskHoursFormatted || formatMinutesAsHoursMinutes(taskMinutes)
           : null,
         clickupUrl: buildDirectClickUpUrl(taskId)
       }
@@ -838,6 +983,7 @@ const processedData = computed(() => {
     const canonicalOrder = [
       'aprobado',
       'listo_para_qa',
+      'en_qa',
       'pr_aprobado',
       'en_revision',
       'en_progreso',
@@ -856,11 +1002,23 @@ const processedData = computed(() => {
         pct: totalDeliverables > 0 ? Math.round((st.count / totalDeliverables) * 100) : 0
       }))
 
+    const prApprovedCount = stateCounter.get('pr_aprobado')?.count || 0
+
     const userEntity = bucket.userEntity || null
     const avatar = String(userEntity?.avatar || userEntity?.avatarUrl || '').trim()
     const avatarUrl = avatar
     const role = userEntity?.role || ''
     const areaName = userEntity?.areaName || ''
+
+    const netDevEntry = isTimeLoggedMode.value
+      ? isUnassigned
+        ? appWebSprintHours.value.byDeveloperMap.get('__unassigned__')
+        : appWebSprintHours.value.byDeveloperMap.get(normalizePersonName(rawBucketName)) ||
+          appWebSprintHours.value.byDeveloperMap.get(normalizePersonName(displayName))
+      : null
+    const reconciledDevMinutes = isTimeLoggedMode.value
+      ? netDevEntry?.netMinutes ?? 0
+      : devTotalMinutes
 
     return {
       id: rawBucketName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
@@ -876,6 +1034,7 @@ const processedData = computed(() => {
       initials: getInitials(displayName),
       sinTerminarCount: enCursoCount,
       terminadoCount: aprobadasCount,
+      prApprovedCount,
       totalDeliverables,
       totalPoints: scoringSumPct,
       percentage,
@@ -885,9 +1044,9 @@ const processedData = computed(() => {
       taskCount,
       epicCount: enrichedEpics.length,
       avgDays,
-      totalMinutes: devTotalMinutes,
+      totalMinutes: reconciledDevMinutes,
       totalHoursFormatted: isTimeLoggedMode.value
-        ? formatMinutesAsHoursMinutes(devTotalMinutes)
+        ? netDevEntry?.formattedHours || '0h 0m'
         : null,
       activeStates,
       deliverables: enrichedDeliverables,
@@ -929,20 +1088,55 @@ const processedData = computed(() => {
     }))
   )
 
-  const baseList = sortedList.map((d) => ({
-    ...d,
-    totalTasks: d.totalDeliverables,
-    workloadSharePct: d.isUnassigned
-      ? 0
-      : computeWorkloadSharePct(d.totalDeliverables, totalTeamAssignedTasks),
-    workloadBarFillPct: d.isUnassigned
-      ? 0
-      : computeWorkloadBarFillPct(d.totalDeliverables, maxDeveloperTasks)
-  }))
+  const assignedOnly = sortedList.filter((d) => !d.isUnassigned)
+  const totalTeamMinutes = assignedOnly.reduce(
+    (acc, d) => acc + Math.max(0, Number(d.totalMinutes || 0)),
+    0
+  )
+  const maxDeveloperMinutes = Math.max(
+    1,
+    ...assignedOnly.map((d) => Math.max(0, Number(d.totalMinutes || 0)))
+  )
+
+  const baseList = sortedList.map((d) => {
+    const mins = Math.max(0, Number(d.totalMinutes || 0))
+    const hoursSharePct =
+      !d.isUnassigned && totalTeamMinutes > 0
+        ? Math.round((mins / totalTeamMinutes) * 1000) / 10
+        : 0
+    const hoursBarFillPct =
+      !d.isUnassigned && totalTeamMinutes > 0
+        ? mins > 0
+          ? Math.min(100, Math.max(14, Math.round((mins / maxDeveloperMinutes) * 100)))
+          : 0
+        : 0
+    const paddedHours =
+      isTimeLoggedMode.value
+        ? mins > 0
+          ? `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, '0')}m`
+          : '0h 00m'
+        : null
+
+    return {
+      ...d,
+      totalTasks: d.totalDeliverables,
+      hoursSharePct,
+      hoursBarFillPct,
+      hoursFormattedPadded: paddedHours,
+      workloadSharePct: d.isUnassigned
+        ? 0
+        : computeWorkloadSharePct(d.totalDeliverables, totalTeamAssignedTasks),
+      workloadBarFillPct: d.isUnassigned
+        ? 0
+        : computeWorkloadBarFillPct(d.totalDeliverables, maxDeveloperTasks)
+    }
+  })
 
   return {
     developers: baseList,
     maxDeveloperTasks,
+    maxDeveloperMinutes,
+    totalTeamMinutes,
     totalTeamAssignedTasks,
     chartDevelopers: baseList,
     maxDeliverables,
@@ -951,20 +1145,54 @@ const processedData = computed(() => {
   }
 })
 
-const developers = computed(() => processedData.value.developers)
+const developers = computed(() => {
+  const base = processedData.value.developers || []
+  const order = customDevCardOrder.value
+  if (!order.length || base.length <= 1) return base
+  const rankMap = new Map(order.map((id, idx) => [id, idx]))
+  return [...base].sort((a, b) => {
+    const hasA = rankMap.has(a.id)
+    const hasB = rankMap.has(b.id)
+    if (hasA && hasB) return rankMap.get(a.id) - rankMap.get(b.id)
+    if (hasA) return -1
+    if (hasB) return 1
+    return 0
+  })
+})
 const maxDeveloperTasks = computed(() => processedData.value.maxDeveloperTasks || 1)
+const maxDeveloperMinutes = computed(() => processedData.value.maxDeveloperMinutes || 1)
 
 function isAlertDev(dev) {
   return isUnassignedAlert({ isUnassigned: dev?.isUnassigned, total: dev?.totalDeliverables })
 }
 
 function barHeightPct(dev) {
+  if (isTimeLoggedMode.value && workloadChartMode.value === 'hours' && !isAlertDev(dev)) {
+    const mins = Math.max(0, Number(dev?.totalMinutes || 0))
+    if (mins <= 0) return 14
+    return Math.min(100, Math.max(22, Math.round((mins / maxDeveloperMinutes.value) * 100)))
+  }
   return resolveBarHeightPct(
     { isUnassigned: dev?.isUnassigned, total: dev?.totalDeliverables },
     maxDeveloperTasks.value
   )
 }
-const chartDevelopers = computed(() => processedData.value.chartDevelopers)
+
+function barFillPct(dev) {
+  if (isTimeLoggedMode.value && workloadChartMode.value === 'hours' && !isAlertDev(dev)) {
+    return dev?.hoursBarFillPct || 0
+  }
+  return dev?.workloadBarFillPct || 0
+}
+
+function shortFirstName(name) {
+  const clean = String(name || '').trim()
+  if (!clean || clean === 'Sin responsable') return 'Sin resp.'
+  const parts = clean.split(/\s+/)
+  return parts.length > 1 ? `${parts[0]} ${parts[1][0]}.` : parts[0]
+}
+
+const chartDevelopers = computed(() => developers.value)
 
 function openDevModal(dev, preFilter = null) {
   selectedDev.value = dev
@@ -1116,7 +1344,17 @@ const modalFilteredDeliverables = computed(() => {
         </div>
       </div>
 
-      <div class="flex items-center gap-2 text-xs font-kpi text-slate-300 shrink-0">
+      <div class="flex items-center gap-2 text-xs font-kpi text-slate-300 shrink-0 flex-wrap">
+        <button
+          v-if="customDevCardOrder.length > 0"
+          type="button"
+          class="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-cyan-400/35 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 font-semibold transition"
+          title="Restablecer orden automático de tarjetas"
+          @click="resetCustomDevCardOrder"
+        >
+          <RotateCcw class="h-3 w-3" />
+          <span>Restablecer orden</span>
+        </button>
         <button
           v-if="excludedDevelopersList.length > 0"
           type="button"
@@ -1138,27 +1376,79 @@ const modalFilteredDeliverables = computed(() => {
       Sin desarrolladores vinculados a este Sprint. Asigna usuarios desde el módulo de Usuarios o sube el CSV del Sprint para calcular la Carga de Trabajo por Desarrollador.
     </div>
 
-    <!-- GRID DE TARJETAS -->
-    <div v-else class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-      <!-- TARJETA 1 (TOP-LEFT): GRÁFICO "Carga de trabajo" -->
+    <!-- LAYOUT EN 2 BLOQUES DE ANCHO COMPLETO: 1) GRÁFICO ARRIBA (100%) + 2) TARJETAS ABAJO -->
+    <div v-else class="space-y-4 w-full">
+      <!-- BLOQUE 1 (100% ANCHO): GRÁFICO "Distribución de Carga Operativa por Desarrollador" -->
       <article
-        class="relative hover:z-30 col-span-1 sm:col-span-2 md:col-span-3 lg:col-span-4 xl:col-span-4 bg-[#111827] border border-white/[0.08] rounded-2xl p-6 shadow-xl flex flex-col justify-between transition hover:bg-[#151e30] select-none min-h-[300px]"
+        class="relative hover:z-30 w-full bg-[#111827] border border-white/[0.08] rounded-2xl p-5 sm:p-6 shadow-xl flex flex-col justify-between gap-3 transition hover:bg-[#151e30] select-none"
       >
         <div>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h4 class="text-lg font-bold text-white tracking-tight">
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <h4 class="text-base sm:text-lg font-bold text-white tracking-tight">
               Distribución de Carga Operativa por Desarrollador
             </h4>
-            <span class="text-xs font-semibold px-3 py-1 rounded-xl border border-white/[0.06] bg-[#182235] text-emerald-300">
+
+            <!-- Selector exclusivo App Web: [ Horas | % Tareas | Cant. ] con Horas predeterminado -->
+            <div
+              v-if="isTimeLoggedMode"
+              class="inline-flex items-center rounded-xl border border-white/[0.08] bg-[#182235] p-0.5 text-xs font-semibold shrink-0"
+              @click.stop
+            >
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg px-3 py-1 transition"
+                :class="
+                  workloadChartMode === 'hours'
+                    ? 'bg-cyan-400 text-slate-950 font-bold'
+                    : 'text-slate-300 hover:text-white'
+                "
+                @click.stop="workloadChartMode = 'hours'"
+              >
+                Horas
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg px-3 py-1 transition"
+                :class="
+                  workloadChartMode === 'pct'
+                    ? 'bg-cyan-400 text-slate-950 font-bold'
+                    : 'text-slate-300 hover:text-white'
+                "
+                @click.stop="workloadChartMode = 'pct'"
+              >
+                % Tareas
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg px-3 py-1 transition"
+                :class="
+                  workloadChartMode === 'count'
+                    ? 'bg-cyan-400 text-slate-950 font-bold'
+                    : 'text-slate-300 hover:text-white'
+                "
+                @click.stop="workloadChartMode = 'count'"
+              >
+                Cant.
+              </button>
+            </div>
+            <span
+              v-else
+              class="text-xs font-semibold px-3 py-1 rounded-xl border border-white/[0.06] bg-[#182235] text-emerald-300"
+            >
               % Participación sobre Equipo
             </span>
           </div>
           <p class="text-xs text-slate-400 leading-relaxed mt-1">
-            Porcentaje de entregables asignados que concentra cada desarrollador, aislando las tareas sin responsable.
+            <template v-if="isTimeLoggedMode && workloadChartMode === 'hours'">
+              Horas propias invertidas (<code class="font-mono text-cyan-300">Time Logged</code> sin Rollup) y peso porcentual de cada integrante en el equipo.
+            </template>
+            <template v-else>
+              Porcentaje de entregables asignados que concentra cada desarrollador, aislando las tareas sin responsable.
+            </template>
           </p>
         </div>
 
-        <div class="flex-1 flex items-stretch justify-between sm:justify-around gap-2 sm:gap-3 h-60 sm:h-64 pt-1 pb-2 px-2 sm:px-4">
+        <div class="flex items-stretch justify-around gap-3 sm:gap-5 h-44 sm:h-48 pt-2 pb-1 px-2 sm:px-6">
           <div
             v-for="dev in (chartDevelopers || [])"
             :key="`bar-${dev?.id || Math.random()}`"
@@ -1166,38 +1456,58 @@ const modalFilteredDeliverables = computed(() => {
             tabindex="0"
             @click="openDevModal(dev)"
             @keydown.enter="openDevModal(dev)"
-            class="flex flex-col items-center h-full gap-2 cursor-pointer group/bar relative hover:z-30 flex-1"
-            :class="isAlertDev(dev) ? 'max-w-[92px] ml-1 border-l border-dashed border-white/[0.15] pl-4' : 'max-w-[56px]'"
+            class="flex flex-col items-center h-full gap-1.5 cursor-pointer group/bar relative hover:z-30 flex-1"
+            :class="isAlertDev(dev) ? 'max-w-[104px] ml-1 border-l border-dashed border-white/[0.15] pl-4' : 'max-w-[96px]'"
           >
-            <div class="relative flex-1 w-full min-h-0 mt-10">
+            <div class="relative flex-1 w-full min-h-0 mt-9">
               <div
                 v-if="isAlertDev(dev)"
                 class="absolute left-1/2 -translate-x-1/2 flex flex-col items-center leading-none whitespace-nowrap select-none"
                 :style="{ bottom: `calc(${barHeightPct(dev)}% + 6px)` }"
               >
                 <span
-                  class="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#182235] px-2 py-1 text-xs sm:text-sm font-bold font-kpi text-amber-300"
+                  class="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#182235] px-2 py-1 text-xs font-bold font-kpi text-amber-300"
                 >
                   <AlertTriangle class="h-3.5 w-3.5" />
-                  {{ dev.totalDeliverables }}
+                  <template v-if="isTimeLoggedMode && workloadChartMode === 'hours'">
+                    {{ dev.hoursFormattedPadded || '0h 00m' }}
+                  </template>
+                  <template v-else>
+                    {{ dev.totalDeliverables }}
+                  </template>
                 </span>
               </div>
 
               <div
                 v-else
-                class="absolute left-1/2 -translate-x-1/2 flex flex-col items-center leading-none whitespace-nowrap select-none"
-                :style="{ bottom: `calc(${barHeightPct(dev)}% + 6px)` }"
+                class="absolute left-1/2 -translate-x-1/2 flex flex-col items-center leading-tight whitespace-nowrap select-none"
+                :style="{ bottom: `calc(${barHeightPct(dev)}% + 5px)` }"
               >
-                <span
-                  class="text-xs font-kpi font-bold transition-colors"
-                  :class="(dev?.workloadSharePct || 0) > 0 ? 'text-cyan-300 group-hover/bar:text-cyan-200' : 'text-slate-500'"
-                >
-                  {{ dev?.workloadSharePct || 0 }}%
-                </span>
+                <template v-if="isTimeLoggedMode && workloadChartMode === 'hours'">
+                  <span class="text-[11px] sm:text-xs font-kpi font-bold text-cyan-300 group-hover/bar:text-cyan-200 tabular-nums">
+                    {{ dev.hoursFormattedPadded || dev.totalHoursFormatted || '0h 00m' }}
+                  </span>
+                  <span class="text-[10px] font-kpi text-slate-300 tabular-nums">
+                    {{ String(dev.hoursSharePct || 0).replace('.', ',') }}%
+                  </span>
+                </template>
+                <template v-else-if="isTimeLoggedMode && workloadChartMode === 'count'">
+                  <span class="text-xs font-kpi font-bold text-cyan-300 tabular-nums">
+                    {{ dev.totalDeliverables }} {{ dev.totalDeliverables === 1 ? 'tarea' : 'tareas' }}
+                  </span>
+                </template>
+                <template v-else>
+                  <span
+                    class="text-xs font-kpi font-bold transition-colors tabular-nums"
+                    :class="(dev?.workloadSharePct || 0) > 0 ? 'text-cyan-300 group-hover/bar:text-cyan-200' : 'text-slate-500'"
+                  >
+                    {{ dev?.workloadSharePct || 0 }}%
+                  </span>
+                </template>
               </div>
 
               <div
-                class="absolute bottom-0 left-1/2 -translate-x-1/2 w-3 sm:w-4 rounded-full overflow-hidden flex flex-col justify-end transition-all duration-500 group-hover/bar:ring-2"
+                class="absolute bottom-0 left-1/2 -translate-x-1/2 w-4 sm:w-5 rounded-full overflow-hidden flex flex-col justify-end transition-all duration-500 group-hover/bar:ring-2"
                 :class="
                   isAlertDev(dev)
                     ? 'bg-amber-500/20 border border-dashed border-amber-400/60 group-hover/bar:ring-amber-400/50'
@@ -1208,29 +1518,35 @@ const modalFilteredDeliverables = computed(() => {
                 <div
                   v-if="!isAlertDev(dev)"
                   class="w-full bg-gradient-to-t from-cyan-500 to-emerald-400 rounded-full transition-all duration-500"
-                  :style="{ height: `${dev.workloadBarFillPct}%` }"
+                  :style="{ height: `${barFillPct(dev)}%` }"
                 />
               </div>
             </div>
 
-            <div
-              class="h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold font-kpi border shrink-0 transition-transform duration-200 group-hover/bar:scale-110 relative overflow-hidden"
-              :class="
-                isAlertDev(dev)
-                  ? 'bg-[#182235] border-amber-400/60 text-amber-300'
-                  : dev.avatarColor
-              "
-            >
-              <AlertTriangle v-if="isAlertDev(dev)" class="h-4 w-4" />
-              <img
-                v-else-if="dev.avatarUrl"
-                :src="dev.avatarUrl"
-                :alt="dev.name"
-                class="absolute inset-0 h-full w-full object-cover"
-                @error="$event.target.style.display = 'none'"
-              />
-              <Users v-else-if="dev.isUnassigned" class="h-3.5 w-3.5 text-slate-300" />
-              <span v-else>{{ dev.initials }}</span>
+            <div class="flex flex-col items-center gap-1 shrink-0">
+              <div
+                class="h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold font-kpi border shrink-0 transition-transform duration-200 group-hover/bar:scale-110 relative overflow-hidden"
+                :class="
+                  isAlertDev(dev)
+                    ? 'bg-[#182235] border-amber-400/60 text-amber-300'
+                    : dev.avatarColor
+                "
+              >
+                <AlertTriangle v-if="isAlertDev(dev)" class="h-4 w-4" />
+                <img
+                  v-else-if="dev.avatarUrl"
+                  :src="dev.avatarUrl"
+                  :alt="dev.name"
+                  draggable="false"
+                  class="absolute inset-0 h-full w-full object-cover pointer-events-none"
+                  @error="$event.target.style.display = 'none'"
+                />
+                <Users v-else-if="dev.isUnassigned" class="h-3.5 w-3.5 text-slate-300" />
+                <span v-else>{{ dev.initials }}</span>
+              </div>
+              <span class="text-[11px] font-medium text-slate-300 truncate max-w-[92px]">
+                {{ shortFirstName(dev.name) }}
+              </span>
             </div>
 
             <div
@@ -1261,7 +1577,7 @@ const modalFilteredDeliverables = computed(() => {
               </div>
               <div v-if="isTimeLoggedMode" class="flex justify-between text-xs py-0.5">
                 <span class="text-cyan-300">⏱ Horas invertidas:</span>
-                <span class="text-cyan-300 font-bold font-kpi">{{ dev.totalHoursFormatted }}</span>
+                <span class="text-cyan-300 font-bold font-kpi">{{ dev.totalHoursFormatted }} ({{ String(dev.hoursSharePct || 0).replace('.', ',') }}%)</span>
               </div>
               <div class="flex justify-between text-xs py-0.5 border-t border-white/[0.08] mt-1 pt-1">
                 <span class="text-lime-300 font-semibold">Avance Ponderado:</span>
@@ -1272,290 +1588,357 @@ const modalFilteredDeliverables = computed(() => {
         </div>
 
         <div class="flex flex-wrap items-center justify-between text-xs text-slate-400 border-t border-white/[0.08] pt-3 mt-auto gap-2">
-          <div class="flex items-center gap-4">
+          <div class="flex items-center gap-4 flex-wrap">
             <span class="flex items-center gap-2 text-cyan-300 font-semibold">
-              <span class="h-2.5 w-2.5 rounded-full bg-gradient-to-t from-cyan-500 to-emerald-400" /> % de Carga sobre el Equipo
+              <span class="h-2.5 w-2.5 rounded-full bg-gradient-to-t from-cyan-500 to-emerald-400" />
+              {{
+                isTimeLoggedMode && workloadChartMode === 'hours'
+                  ? 'Horas Propias y % sobre el Equipo'
+                  : '% de Carga sobre el Equipo'
+              }}
             </span>
             <span class="flex items-center gap-2 text-slate-300">
               <span class="h-2.5 w-2.5 rounded-full bg-[#182235] border border-white/10" /> Capacidad Máxima de Referencia
             </span>
           </div>
           <span class="text-xs text-slate-400 hidden sm:inline">
-            Clic en cualquier columna para auditar sus tareas
+            Clic en cualquier columna para auditar sus tareas · Arrastra las tarjetas de abajo para reordenar
           </span>
         </div>
       </article>
 
-      <!-- TARJETAS INDIVIDUALES POR DESARROLLADOR -->
-      <article
-        v-for="dev in (developers || [])"
-        :key="dev?.id"
-        role="button"
-        tabindex="0"
-        @click="openDevModal(dev)"
-        @keydown.enter="openDevModal(dev)"
-        class="group relative hover:z-30 bg-[#111827] border border-white/[0.08] rounded-2xl p-5 shadow-xl flex flex-col justify-between transition-all duration-200 hover:bg-[#151e30] cursor-pointer select-none"
-        :class="isAlertDev(dev) ? 'border-l-4 border-l-amber-400' : ''"
+      <!-- BLOQUE 2 (GRILLA DEDICADA DE ANCHO COMPLETO): TARJETAS POR DESARROLLADOR CON DRAG & DROP -->
+      <div
+        class="w-full"
+        style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; width: 100%;"
       >
-        <div>
-          <div class="flex items-start justify-between gap-2 mb-3">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <div
-                class="h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold font-kpi border shrink-0 relative overflow-hidden"
-                :class="isAlertDev(dev) ? 'text-amber-300 bg-[#182235] border-white/[0.08]' : dev?.avatarColor"
-              >
-                <AlertTriangle v-if="isAlertDev(dev)" class="h-4 w-4" />
-                <img
-                  v-else-if="dev?.avatarUrl"
-                  :src="dev.avatarUrl"
-                  :alt="dev?.name"
-                  class="absolute inset-0 h-full w-full object-cover"
-                  @error="$event.target.style.display = 'none'"
-                />
-                <Users v-else-if="dev?.isUnassigned" class="h-4 w-4 text-slate-300" />
-                <span v-else>{{ dev?.initials }}</span>
-              </div>
-              <div class="min-w-0">
-                <div class="flex items-center gap-1.5 flex-wrap">
-                  <h4 class="text-base font-bold text-white tracking-tight truncate group-hover:text-cyan-300 transition-colors">
-                    {{ dev?.name }}
-                  </h4>
-                  <span
-                    v-if="isAlertDev(dev)"
-                    class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium border border-white/[0.06] bg-[#182235] text-amber-300 shrink-0"
-                  >
-                    <AlertTriangle class="h-3 w-3" />
-                    Sin asignar
-                  </span>
-                  <span
-                    v-if="dev?.isApprover"
-                    class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium border border-white/[0.06] bg-[#182235] text-amber-300 shrink-0"
-                  >
-                    ★ Aprobador
-                  </span>
-                </div>
-                <p class="text-xs font-kpi text-slate-300 truncate mt-0.5">
-                  {{ dev?.huCount || 0 }} Hist. · {{ dev?.epicMilestoneCount || 0 }} Ép. · {{ dev?.taskCount || 0 }} Tareas · {{ dev?.bugCount || 0 }} Bugs
-                </p>
-                <!-- Regla exclusiva de horas en App Web -->
-                <p
-                  v-if="isTimeLoggedMode && dev?.totalHoursFormatted"
-                  class="text-xs font-kpi font-bold text-cyan-300 mt-1 inline-flex items-center gap-1"
+        <article
+          v-for="(dev, index) in (developers || [])"
+          :key="dev?.id"
+          role="button"
+          tabindex="0"
+          draggable="true"
+          @dragstart="onDevDragStart(index, dev?.id, $event)"
+          @dragover.prevent="onDevDragOver(index, $event)"
+          @dragenter.prevent="onDevDragOver(index, $event)"
+          @drop.prevent="onDevDrop(index)"
+          @dragend="onDevDragEnd"
+          @click="handleDevCardClick(dev)"
+          @keydown.enter="openDevModal(dev)"
+          class="group relative hover:z-30 bg-[#111827] border rounded-2xl p-5 shadow-xl flex flex-col justify-between transition-all duration-200 hover:bg-[#151e30] cursor-pointer select-none"
+          :class="[
+            isAlertDev(dev) ? 'border-l-4 border-l-amber-400' : '',
+            draggedIndex === index
+              ? 'opacity-50 scale-[0.985] border-cyan-400/60'
+              : dragOverIndex === index && draggedIndex !== null && draggedIndex !== index
+                ? 'border-[#00D4FF] ring-2 ring-[#A3E635]/60 bg-[#162238] shadow-[0_0_24px_rgba(0,212,255,0.28)]'
+                : 'border-white/[0.08]'
+          ]"
+        >
+          <div>
+            <!-- Encabezado con nombre completo sin cortes + subtítulo de tipos envolvente -->
+            <div class="flex items-start justify-between gap-2.5 mb-3">
+              <div class="flex items-start gap-2.5 flex-1 min-w-0">
+                <span
+                  class="mt-1 inline-flex items-center justify-center rounded-md px-1 py-0.5 font-mono text-xs leading-none tracking-tighter text-slate-500 hover:text-cyan-300 hover:bg-white/[0.06] cursor-grab active:cursor-grabbing transition-colors shrink-0"
+                  title="Arrastrar para reordenar tarjeta"
+                  aria-label="Arrastrar para reordenar tarjeta"
                 >
-                  <Clock class="h-3.5 w-3.5 shrink-0" />
-                  <span>⏱ {{ dev.totalHoursFormatted }}</span>
-                </p>
-              </div>
-            </div>
-
-            <div class="flex items-center gap-1.5 shrink-0 opacity-70 group-hover:opacity-100 transition-opacity">
-              <button
-                type="button"
-                class="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition cursor-pointer"
-                :title="dev?.isUnassigned ? 'Desvincular tareas sin responsable del Sprint' : 'Desvincular del Sprint'"
-                @click.stop="promptUnlinkDev(dev)"
-              >
-                <Trash2 class="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <div class="relative flex items-center justify-between py-3 border-y border-white/[0.06] my-3">
-            <div class="text-left">
-              <div class="text-2xl font-bold font-kpi text-white leading-tight">
-                {{ dev?.sinTerminarCount || 0 }}
-              </div>
-              <div class="text-xs text-slate-400">
-                En curso / Pend.
-              </div>
-            </div>
-
-            <div class="text-left">
-              <div class="text-2xl font-bold font-kpi text-lime-400 leading-tight">
-                {{ dev?.terminadoCount || 0 }}
-              </div>
-              <div class="text-xs text-slate-400">
-                Aprobadas
-              </div>
-            </div>
-
-            <div class="flex items-center justify-center h-14 w-14 shrink-0 group/donut cursor-pointer">
-              <div class="relative flex items-center justify-center h-14 w-14">
-                <svg class="h-14 w-14 -rotate-90" viewBox="0 0 54 54">
-                  <circle cx="27" cy="27" r="21" stroke="#182235" stroke-width="4.5" fill="none" />
-                  <circle
-                    cx="27"
-                    cy="27"
-                    r="21"
-                    stroke="#22d3ee"
-                    stroke-width="4.5"
-                    fill="none"
-                    stroke-linecap="round"
-                    stroke-dasharray="131.95"
-                    :stroke-dashoffset="131.95 - ((dev?.percentage || 0) / 100) * 131.95"
-                    class="transition-all duration-700"
-                  />
-                </svg>
-                <span class="absolute text-xs font-kpi font-bold text-white group-hover/donut:text-cyan-300 transition-colors">
-                  {{ dev?.percentage || 0 }}%
+                  ⋮⋮
                 </span>
+                <div
+                  class="h-9 w-9 rounded-full flex items-center justify-center text-xs font-bold font-kpi border shrink-0 relative overflow-hidden mt-0.5"
+                  :class="isAlertDev(dev) ? 'text-amber-300 bg-[#182235] border-white/[0.08]' : dev?.avatarColor"
+                >
+                  <AlertTriangle v-if="isAlertDev(dev)" class="h-4 w-4" />
+                  <img
+                    v-else-if="dev?.avatarUrl"
+                    :src="dev.avatarUrl"
+                    :alt="dev?.name"
+                    draggable="false"
+                    class="absolute inset-0 h-full w-full object-cover pointer-events-none"
+                    @error="$event.target.style.display = 'none'"
+                  />
+                  <Users v-else-if="dev?.isUnassigned" class="h-4 w-4 text-slate-300" />
+                  <span v-else>{{ dev?.initials }}</span>
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <h4 class="text-[0.98rem] sm:text-[1.03rem] font-bold leading-[1.25] text-white tracking-tight break-words group-hover:text-cyan-300 transition-colors">
+                      {{ dev?.name }}
+                    </h4>
+                    <span
+                      v-if="isAlertDev(dev)"
+                      class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border border-white/[0.06] bg-[#182235] text-amber-300 shrink-0"
+                    >
+                      <AlertTriangle class="h-3 w-3" />
+                      Sin asignar
+                    </span>
+                    <span
+                      v-if="dev?.isApprover"
+                      class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border border-white/[0.06] bg-[#182235] text-amber-300 shrink-0"
+                    >
+                      ★ Aprobador
+                    </span>
+                  </div>
+                  <p class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[0.76rem] leading-snug font-kpi text-slate-300 mt-1">
+                    <span>{{ dev?.huCount || 0 }} Hist.</span>
+                    <span class="text-slate-500">·</span>
+                    <span>{{ dev?.epicMilestoneCount || 0 }} Ép.</span>
+                    <span class="text-slate-500">·</span>
+                    <span>{{ dev?.taskCount || 0 }} Téc.</span>
+                    <span class="text-slate-500">·</span>
+                    <span>{{ dev?.bugCount || 0 }} Bugs</span>
+                  </p>
+                  <!-- Regla exclusiva de horas en App Web -->
+                  <p
+                    v-if="isTimeLoggedMode && dev?.totalHoursFormatted"
+                    class="text-xs font-kpi font-bold text-[#00D4FF] mt-1 inline-flex items-center gap-1"
+                  >
+                    <Clock class="h-3.5 w-3.5 shrink-0" />
+                    <span>{{ dev.totalHoursFormatted }}</span>
+                  </p>
+                </div>
               </div>
 
-              <div
-                class="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover/donut:flex flex-col z-50 w-64 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left"
-              >
-                <div class="flex items-center justify-between border-b border-white/[0.08] pb-1.5 mb-2">
-                  <span class="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
-                    <span class="h-2 w-2 rounded-full bg-cyan-400" />
-                    Escala Oficial Ponderada
-                  </span>
-                  <span class="text-xs font-kpi text-cyan-300 font-bold px-2 py-0.5 rounded bg-[#182235]">
+              <div class="flex items-center shrink-0 opacity-75 group-hover:opacity-100 transition-opacity">
+                <button
+                  type="button"
+                  data-no-drag="true"
+                  class="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition cursor-pointer"
+                  :title="dev?.isUnassigned ? 'Desvincular tareas sin responsable del Sprint' : 'Desvincular del Sprint'"
+                  @click.stop="promptUnlinkDev(dev)"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <!-- Contadores alineados y respirables en una fila limpia + Anillo % -->
+            <div class="relative flex items-center justify-between gap-3 py-3 border-y border-white/[0.06] my-3">
+              <div class="flex items-center gap-4 min-w-0 flex-1">
+                <div class="text-left shrink-0">
+                  <div class="text-2xl font-bold font-kpi text-white leading-none tabular-nums">
+                    {{ dev?.sinTerminarCount || 0 }}
+                  </div>
+                  <div class="mt-1 text-[11px] font-medium text-slate-400 whitespace-nowrap">
+                    En curso / Pend.
+                  </div>
+                </div>
+
+                <div class="text-left border-l border-white/[0.08] pl-4 shrink-0">
+                  <div class="text-2xl font-bold font-kpi text-lime-400 leading-none tabular-nums">
+                    {{ dev?.terminadoCount || 0 }}
+                  </div>
+                  <div class="mt-1 text-[11px] font-medium text-slate-400 whitespace-nowrap">
+                    Aprobadas
+                  </div>
+                </div>
+              </div>
+
+              <div class="flex items-center justify-center h-14 w-14 shrink-0 group/donut cursor-pointer">
+                <div class="relative flex items-center justify-center h-14 w-14">
+                  <svg class="h-14 w-14 -rotate-90" viewBox="0 0 54 54">
+                    <circle cx="27" cy="27" r="21" stroke="#182235" stroke-width="4.5" fill="none" />
+                    <circle
+                      cx="27"
+                      cy="27"
+                      r="21"
+                      stroke="#22d3ee"
+                      stroke-width="4.5"
+                      fill="none"
+                      stroke-linecap="round"
+                      stroke-dasharray="131.95"
+                      :stroke-dashoffset="131.95 - ((dev?.percentage || 0) / 100) * 131.95"
+                      class="transition-all duration-700"
+                    />
+                  </svg>
+                  <span class="absolute text-xs font-kpi font-bold text-white group-hover/donut:text-cyan-300 transition-colors">
                     {{ dev?.percentage || 0 }}%
                   </span>
                 </div>
 
-                <div v-if="dev?.activeStates && dev.activeStates.length > 0" class="space-y-1 text-[11px] font-kpi">
-                  <div
-                    v-for="st in dev.activeStates"
-                    :key="`tip-${st.key}`"
-                    class="flex items-center justify-between gap-2 text-slate-200"
-                  >
-                    <span class="flex items-center gap-1.5 truncate">
-                      <span class="h-1.5 w-1.5 rounded-full shrink-0" :style="{ backgroundColor: st.color }" />
-                      <span class="truncate">{{ st.count }} {{ st.label }} × {{ st.progressPct }}%</span>
+                <div
+                  class="pointer-events-none absolute bottom-full right-0 mb-2 hidden group-hover/donut:flex flex-col z-50 w-64 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left"
+                >
+                  <div class="flex items-center justify-between border-b border-white/[0.08] pb-1.5 mb-2">
+                    <span class="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                      <span class="h-2 w-2 rounded-full bg-cyan-400" />
+                      Escala Oficial Ponderada
                     </span>
-                    <span class="font-bold text-white shrink-0">= {{ st.points }}%</span>
+                    <span class="text-xs font-kpi text-cyan-300 font-bold px-2 py-0.5 rounded bg-[#182235]">
+                      {{ dev?.percentage || 0 }}%
+                    </span>
                   </div>
 
-                  <div class="pt-1.5 mt-1.5 border-t border-white/[0.08] flex items-center justify-between gap-1 text-[11px] whitespace-nowrap">
-                    <strong class="text-slate-300">Total:</strong>
-                    <strong class="text-cyan-300">
-                      {{ dev.totalPoints }}% acum. / {{ dev.totalDeliverables }} {{ dev.totalDeliverables === 1 ? 'tarea' : 'tareas' }} = {{ dev.percentage }}%
-                    </strong>
+                  <div v-if="dev?.activeStates && dev.activeStates.length > 0" class="space-y-1 text-[11px] font-kpi">
+                    <div
+                      v-for="st in dev.activeStates"
+                      :key="`tip-${st.key}`"
+                      class="flex items-center justify-between gap-2 text-slate-200"
+                    >
+                      <span class="flex items-center gap-1.5 truncate">
+                        <span class="h-1.5 w-1.5 rounded-full shrink-0" :style="{ backgroundColor: st.color }" />
+                        <span class="truncate">{{ st.count }} {{ st.label }} × {{ st.progressPct }}%</span>
+                      </span>
+                      <span class="font-bold text-white shrink-0">= {{ st.points }}%</span>
+                    </div>
+
+                    <div class="pt-1.5 mt-1.5 border-t border-white/[0.08] flex items-center justify-between gap-1 text-[11px] whitespace-nowrap">
+                      <strong class="text-slate-300">Total:</strong>
+                      <strong class="text-cyan-300">
+                        {{ dev.totalPoints }}% acum. / {{ dev.totalDeliverables }} {{ dev.totalDeliverables === 1 ? 'tarea' : 'tareas' }} = {{ dev.percentage }}%
+                      </strong>
+                    </div>
                   </div>
+                  <p v-else class="text-[11px] font-kpi text-slate-400">
+                    Total: 0% acum. / 0 tareas = 0%
+                  </p>
+
+                  <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] text-slate-400 leading-snug">
+                    Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Bloq./Rech.
+                  </p>
+                  <p class="mt-1 text-[10px] text-amber-300/90 leading-snug">
+                    ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                  </p>
                 </div>
-                <p v-else class="text-[11px] font-kpi text-slate-400">
-                  Total: 0% acum. / 0 tareas = 0%
-                </p>
-
-                <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] text-slate-400 leading-snug">
-                  Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Bloq./Rech.
-                </p>
               </div>
             </div>
-          </div>
 
-          <div class="h-2 w-full rounded-full bg-[#182235] overflow-hidden flex my-3">
-            <div
-              v-for="st in (dev?.activeStates || [])"
-              :key="st?.key"
-              class="h-full transition-all duration-300"
-              :style="{ width: `${st?.pct || 0}%`, backgroundColor: st?.color }"
-              :title="`${st?.label}: ${st?.count} (${st?.pct}%)`"
-            />
-          </div>
-
-          <!-- Filas de estado clicables para abrir el modal pre-filtrado en ese estado -->
-          <div class="space-y-1 pt-1 text-xs">
-            <button
-              v-for="st in (dev?.activeStates || [])"
-              :key="`list-${st?.key}`"
-              type="button"
-              class="w-full flex items-center justify-between rounded-lg px-2 py-1 -mx-1 text-slate-200 hover:text-white hover:bg-[#182235] transition-colors cursor-pointer text-left"
-              :title="`Filtrar ${st?.label} (${st?.count}) en el modal`"
-              @click.stop="openDevModal(dev, { status: st?.label })"
-            >
-              <div class="flex items-center gap-2 truncate">
-                <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: st?.color }" />
-                <span class="truncate font-medium">
-                  {{ st?.label }} {{ st?.hasCheck ? '✓' : '' }}
-                </span>
-              </div>
-              <span class="font-bold font-kpi text-white shrink-0">
-                {{ st?.count || 0 }}
-              </span>
-            </button>
-
-            <button
-              v-if="(dev?.bugCount || 0) > 0"
-              type="button"
-              class="w-full flex items-center justify-between rounded-lg px-2 py-1 -mx-1 text-rose-300 hover:text-rose-200 hover:bg-[#182235] transition-colors cursor-pointer text-left"
-              title="Filtrar Bug / Error en el modal"
-              @click.stop="openDevModal(dev, { type: 'Bug / Error' })"
-            >
-              <div class="flex items-center gap-2 truncate">
-                <span class="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
-                <span class="truncate font-medium">Bug / Error</span>
-              </div>
-              <span class="font-bold font-kpi text-rose-300 shrink-0">
-                {{ dev?.bugCount || 0 }}
-              </span>
-            </button>
-
-            <div
-              v-if="(dev?.epicCount || 0) > 0"
-              class="pt-2 mt-1.5 border-t border-white/[0.06] flex items-center justify-between text-xs text-amber-300 font-medium"
-            >
-              <span class="flex items-center gap-1.5 truncate">Épicas con subtareas:</span>
-              <span class="font-bold font-kpi shrink-0">{{ dev.epicCount }}</span>
-            </div>
-          </div>
-
-          <div v-if="(dev?.incongruentCount || 0) > 0" class="mt-3 pt-2.5 border-t border-white/[0.06]">
-            <button
-              type="button"
-              @click.stop="toggleDevIncongruences(dev.name)"
-              class="w-full flex items-center justify-between px-3 py-2 rounded-xl border border-white/[0.06] bg-[#182235] hover:bg-[#1f2b42] text-amber-300 text-xs font-semibold transition-all cursor-pointer"
-            >
-              <div class="flex items-center gap-1.5 truncate">
-                <AlertTriangle class="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                <span class="truncate">{{ dev.incongruentCount }} fuera de ciclo</span>
-              </div>
-              <ChevronDown
-                class="h-4 w-4 shrink-0 transition-transform duration-200 text-amber-400"
-                :class="{ 'rotate-180': openDevIncongruences[dev.name] }"
-              />
-            </button>
-
-            <div v-show="openDevIncongruences[dev.name]" class="mt-2 space-y-1.5 max-h-48 overflow-y-auto pr-1">
+            <div class="h-2 w-full rounded-full bg-[#182235] overflow-hidden flex my-3">
               <div
-                v-for="incTask in (dev?.incongruentTasks || [])"
-                :key="incTask['Task ID'] || incTask.taskId || incTask.id"
-                class="p-2.5 rounded-xl bg-[#182235]/90 border border-white/[0.05] text-xs hover:bg-[#1f2b42] transition-colors"
-                @click.stop
+                v-for="st in (dev?.activeStates || [])"
+                :key="st?.key"
+                class="h-full transition-all duration-300"
+                :style="{ width: `${st?.pct || 0}%`, backgroundColor: st?.color }"
+                :title="st?.governanceTip ? `${st.label}: ${st.count} (${st.pct}%) — ${st.governanceTip}` : `${st?.label}: ${st?.count} (${st?.pct}%)`"
+              />
+            </div>
+
+            <!-- Filas de estado clicables para abrir el modal pre-filtrado en ese estado -->
+            <div class="space-y-1 pt-1 text-xs">
+              <button
+                v-for="st in (dev?.activeStates || [])"
+                :key="`list-${st?.key}`"
+                type="button"
+                class="w-full flex items-center justify-between rounded-lg px-2 py-1 -mx-1 text-slate-200 hover:text-white hover:bg-[#182235] transition-colors cursor-pointer text-left"
+                :title="st?.governanceTip ? `${st.governanceTip} (Clic para filtrar)` : `Filtrar ${st?.label} (${st?.count}) en el modal`"
+                @click.stop="openDevModal(dev, { status: st?.label })"
               >
-                <div class="flex items-center justify-between gap-1 flex-wrap">
-                  <a
-                    :href="buildDirectClickUpUrl(incTask['Task ID'] || incTask.taskId)"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="font-kpi text-xs text-cyan-300 hover:underline flex items-center gap-1"
-                    @click.stop
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: st?.color }" />
+                  <span class="truncate font-medium">
+                    {{ st?.label }} {{ st?.hasCheck ? '✓' : '' }}
+                  </span>
+                  <span
+                    v-if="st?.key === 'pr_aprobado'"
+                    class="text-[10px] font-mono text-amber-300 shrink-0"
+                    :title="PR_APPROVED_GOVERNANCE_NOTE"
                   >
-                    #{{ incTask['Task ID'] || incTask.taskId || 'ID' }}
-                    <ExternalLink class="h-3 w-3" />
-                  </a>
-                  <span class="px-2 py-0.5 rounded-md text-xs font-semibold border border-white/[0.06] bg-[#111827] text-amber-300">
-                    {{ incTask.incongruenceLabel || 'Inconclusa' }}
+                    ⓘ
                   </span>
                 </div>
-                <div class="font-medium text-slate-200 truncate mt-1" :title="incTask['Task Name'] || incTask.name">
-                  {{ incTask['Task Name'] || incTask.name || 'Sin título' }}
+                <span class="font-bold font-kpi text-white shrink-0">
+                  {{ st?.count || 0 }}
+                </span>
+              </button>
+
+              <!-- Alerta ámbar interna legible completa (sin truncarse en '(pen...') -->
+              <button
+                v-if="(dev?.prApprovedCount || 0) > 0"
+                type="button"
+                class="mt-1.5 w-full flex items-start justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1.5 text-[11px] leading-snug font-semibold text-amber-200 transition cursor-pointer text-left"
+                :title="PR_APPROVED_GOVERNANCE_NOTE"
+                @click.stop="openDevModal(dev, { status: 'PR Aprobado' })"
+              >
+                <span class="whitespace-normal break-words flex-1">
+                  ⚠️ {{ dev.prApprovedCount }} {{ dev.prApprovedCount === 1 ? 'tarea' : 'tareas' }} en PR Aprobado (pend. pasar a QA)
+                </span>
+                <span class="font-kpi text-amber-300 shrink-0 mt-0.5">↗</span>
+              </button>
+
+              <button
+                v-if="(dev?.bugCount || 0) > 0"
+                type="button"
+                class="w-full flex items-center justify-between rounded-lg px-2 py-1 -mx-1 text-rose-300 hover:text-rose-200 hover:bg-[#182235] transition-colors cursor-pointer text-left"
+                title="Filtrar Bug / Error en el modal"
+                @click.stop="openDevModal(dev, { type: 'Bug / Error' })"
+              >
+                <div class="flex items-center gap-2 truncate">
+                  <span class="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                  <span class="truncate font-medium">Bug / Error</span>
                 </div>
-                <div class="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1" :title="incTask.clickupPath">
-                  <Folder class="h-3 w-3 shrink-0 text-slate-500" />
-                  <span class="truncate">{{ incTask.clickupPath || 'ClickUp' }}</span>
+                <span class="font-bold font-kpi text-rose-300 shrink-0">
+                  {{ dev?.bugCount || 0 }}
+                </span>
+              </button>
+
+              <div
+                v-if="(dev?.epicCount || 0) > 0"
+                class="pt-2 mt-1.5 border-t border-white/[0.06] flex items-center justify-between text-xs text-amber-300 font-medium"
+              >
+                <span class="flex items-center gap-1.5 truncate">Épicas con subtareas:</span>
+                <span class="font-bold font-kpi shrink-0">{{ dev.epicCount }}</span>
+              </div>
+            </div>
+
+            <div v-if="(dev?.incongruentCount || 0) > 0" class="mt-3 pt-2.5 border-t border-white/[0.06]">
+              <button
+                type="button"
+                @click.stop="toggleDevIncongruences(dev.name)"
+                class="w-full flex items-center justify-between px-3 py-2 rounded-xl border border-white/[0.06] bg-[#182235] hover:bg-[#1f2b42] text-amber-300 text-xs font-semibold transition-all cursor-pointer"
+              >
+                <div class="flex items-center gap-1.5 truncate">
+                  <AlertTriangle class="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                  <span class="truncate">{{ dev.incongruentCount }} fuera de ciclo</span>
+                </div>
+                <ChevronDown
+                  class="h-4 w-4 shrink-0 transition-transform duration-200 text-amber-400"
+                  :class="{ 'rotate-180': openDevIncongruences[dev.name] }"
+                />
+              </button>
+
+              <div v-show="openDevIncongruences[dev.name]" class="mt-2 space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                <div
+                  v-for="incTask in (dev?.incongruentTasks || [])"
+                  :key="incTask['Task ID'] || incTask.taskId || incTask.id"
+                  class="p-2.5 rounded-xl bg-[#182235]/90 border border-white/[0.05] text-xs hover:bg-[#1f2b42] transition-colors"
+                  @click.stop
+                >
+                  <div class="flex items-center justify-between gap-1 flex-wrap">
+                    <a
+                      :href="buildDirectClickUpUrl(incTask['Task ID'] || incTask.taskId)"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      draggable="false"
+                      class="font-kpi text-xs text-cyan-300 hover:underline flex items-center gap-1"
+                      @click.stop
+                    >
+                      #{{ incTask['Task ID'] || incTask.taskId || 'ID' }}
+                      <ExternalLink class="h-3 w-3" />
+                    </a>
+                    <span class="px-2 py-0.5 rounded-md text-xs font-semibold border border-white/[0.06] bg-[#111827] text-amber-300">
+                      {{ incTask.incongruenceLabel || 'Inconclusa' }}
+                    </span>
+                  </div>
+                  <div class="font-medium text-slate-200 truncate mt-1" :title="incTask['Task Name'] || incTask.name">
+                    {{ incTask['Task Name'] || incTask.name || 'Sin título' }}
+                  </div>
+                  <div class="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1" :title="incTask.clickupPath">
+                    <Folder class="h-3 w-3 shrink-0 text-slate-500" />
+                    <span class="truncate">{{ incTask.clickupPath || 'ClickUp' }}</span>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <div class="mt-3 pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-xs font-medium text-slate-400">
-          <span>Auditar <strong class="font-kpi text-slate-200">{{ dev?.totalDeliverables || 0 }}</strong> tareas</span>
-          <span class="text-cyan-300 group-hover:translate-x-0.5 transition-transform">↗</span>
-        </div>
-      </article>
+          <div class="mt-3 pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-xs font-medium text-slate-400">
+            <span>Auditar <strong class="font-kpi text-slate-200">{{ dev?.totalDeliverables || 0 }}</strong> tareas</span>
+            <span class="text-cyan-300 group-hover:translate-x-0.5 transition-transform">↗</span>
+          </div>
+        </article>
+      </div>
     </div>
 
     <!-- ====================================================================== -->
