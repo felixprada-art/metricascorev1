@@ -48,7 +48,7 @@ EPIC centraliza la salud operativa, velocidad de entrega, cuellos de botella y t
 7. **Detección Jerárquica de Squad, Alerta Multi-Lista y Sincronización Bidireccional de Usuarios:**
    - **Jerarquía de Detección de Squad (Tolerante a QA):** Prioriza el nombre explícito del archivo CSV (Prioridad 1) y las listas de producto por encima de `QA` (`QA - App Web` → `App Web`, ignorando `Shared with me` y `hidden`, Prioridad 2), evaluando asignados como apoyo y degradando a `QA` únicamente como último recurso. El bloqueo rojo persiste estricto ante discrepancia real de Squad.
    - **Alerta Informativa No Bloqueante (ClickUp Multi-Lista):** Detecta filas provenientes de otros espacios o listas (`Space !== Desarrollo de Software`, carpetas `hidden`, listas `QA -` / `Shared with me`) desplegando en la misma fila superior de `<CsvSchemaBadge />` una píldora ámbar compacta no bloqueante (`⚠ Anidado: N/Total · K ruta(s)`) con popover de rutas (`Space › Folder › List`) e ícono explicativo `ⓘ`.
-   - **Sincronización 100% de Asignados:** Se registran automáticamente en el Panel de Usuarios todas las personas presentes en `Assignee` (incluyendo dueños de Épicas con historias hijas sin asignar, subtareas y co-asignados) y `Aprobador MR`, asignándoles iniciales neutras sin avatares automáticos ficticios.
+   - **Aislamiento Estricto CSV-Only y Sincronización Fiel de Asignados:** Los desarrolladores y métricas individuales en cada Sprint se construyen al 100% desde la columna `Assignee` real del CSV (sin heredar asignados sintéticos `assigneeInherited` desde padres/épicas, sin mezclar registros de otros stores/seeds, excluyendo al `Aprobador MR` como ejecutor en tareas co-asignadas y omitiendo Épicas contenedoras sin trabajo ni horas propias). En el Panel de Usuarios se registran únicamente los colaboradores reales descubiertos en el CSV con iniciales neutras sin avatares automáticos ficticios.
 
 ---
 
@@ -147,7 +147,7 @@ flowchart TB
 
     subgraph TRANSVERSAL["TRANSVERSALES (Capa Cian: Auditoría & Serverless)"]
         UT1["sprintParityComparator.js<br/>(Comparador Dual Δ = 0 & Sprints Gemelos)"]
-        SF1["systemFlush.js<br/>(Refrescar Caché DEV: Purga Total)"]
+        SF1["systemFlush.js<br/>(Limpiar Caché & Purgar Data)"]
         CF1["functions/index.js<br/>(Cloud Function deleteCorporateAuthUser)"]
     end
 
@@ -231,7 +231,8 @@ metricascorev1/
 ├── firebase.json                     # Reglas de enrutamiento SPA y hosting de Firebase
 ├── firestore.rules                   # Reglas de seguridad y control de acceso en Firestore
 ├── index.html                        # Punto de entrada HTML5 y viewport de la app
-├── package.json                      # Manifiesto de dependencias npm y scripts de build
+├── iniciar.ps1                       # Script PowerShell de inicio rápido (git pull, npm install, vite)
+├── package.json                      # Manifiesto de dependencias npm y scripts de build/purga
 ├── vite.config.js                    # Configuración de compilación Vite (Vue, alias, proxy)
 │
 ├── functions/                        # Cloud Functions de Firebase (Backend Serverless)
@@ -241,6 +242,12 @@ metricascorev1/
 ├── public/                           # Recursos multimedia y estáticos públicos
 │   ├── idle.mp4                      # Video de la mascota en reposo (respiración continua)
 │   └── talking.mp4                   # Video de la mascota hablando en locución activa
+│
+├── scripts/                          # Scripts CLI de inspección, auditoría y purga en Firestore
+│   ├── analyze-backend-sprints.mjs   # Análisis de consistencia de sprints del squad Backend
+│   ├── firestoreCleanup.mjs          # Limpieza controlada de documentos en Cloud Firestore
+│   ├── inspect-backend-sprints.mjs   # Inspección diagnóstica de sprints almacenados
+│   └── purge-production-data.mjs     # Purga selectiva en producción (--dry-run / --execute)
 │
 ├── src/                              # Código fuente principal de la aplicación
 │   ├── App.vue                       # Componente raíz y contenedor de enrutamiento
@@ -338,7 +345,7 @@ metricascorev1/
 │   │   │   ├── sprintsStore.js       # Store reactivo maestro de Sprints (shallowRef)
 │   │   │   └── usersStore.js         # Store de colaboradores y sincronización desde CSV
 │   │   ├── utils/
-│   │   │   └── systemFlush.js        # Módulo maestro para refrescar caché DEV (purga total)
+│   │   │   └── systemFlush.js        # Limpiar Caché (no destructivo) y Purgar Data (reset total)
 │   │   ├── views/
 │   │   │   ├── CorporateAuthView.vue # Vista de inicio de sesión corporativo (@epicapp.io)
 │   │   │   ├── DashboardView.vue     # Vista general y catálogo de Portafolios / Squads
@@ -371,9 +378,9 @@ metricascorev1/
 │   │       ├── SprintParityVerdictModal.vue     # Modal de veredicto rápido Δ = 0
 │   │       └── sprints/
 │   │           ├── CsvAuditMatrixView.vue             # Matriz de consistencia de columnas CSV
-│   │           ├── SprintBentoKpiDashboard.vue        # Dashboard Bento Grid con los 9 KPIs
+│   │           ├── SprintBentoKpiDashboard.vue        # Dashboard Bento Grid (KPI 01-09) y DnD 60fps
 │   │           ├── SprintChartsDropdownSection.vue    # Selector de gráficos interactivos
-│   │           ├── SprintDeveloperCardsSection.vue    # Fichas individuales de desarrolladores
+│   │           ├── SprintDeveloperCardsSection.vue    # Gráfica de carga + tarjetas Dev con DnD 60fps
 │   │           ├── SprintDistributionsSection.vue     # Desglose de tipos de tarea y complejidad
 │   │           ├── SprintDynamicMetricsBuilderTab.vue # Pestaña para cruces dinámicos
 │   │           ├── SprintIngestionAuditSection.vue    # Diagnóstico de higiene del archivo
@@ -542,7 +549,7 @@ interface SquadDocument {
 * **Mecanismo de Auto-Siembra Inmortal (Self-Healing Seeding):**
   - **Problema de origen:** En entornos limpios de Firebase (`metricasv3-d6c3a`) o inmediatamente después de ejecutar un *Flush Data*, la colección en Firestore se encontraba vacía (`snapshot.empty`), lo que provocaba que el listener devolviera `[]` y borrara visualmente los 5 proyectos.
   - **Garantía Inmortal en `FirestorePortfolioRepository.js`:** Si al invocar `getPortfolioProjects()` o inicializar el listener reactivo `subscribeToPortfolioProjects()` la colección arroja 0 documentos, **está terminantemente prohibido retornar `[]`**. El repositorio siembra de inmediato los 5 proyectos base en Firestore mediante un `writeBatch`, los respalda en `localStorage` y los devuelve instantáneamente a la interfaz reactiva.
-  - **Protección en `systemFlush.js`:** Durante el proceso de vaciado y sanitización de datos de prueba (`Refrescar Caché DEV`), se purgan sprints y tareas, pero se re-siembran de forma atómica y obligatoria los 5 proyectos base, garantizando que el portafolio jamás quede desierto.
+  - **Protección en `systemFlush.js`:** Durante el proceso de purga maestra (`Purgar Data` / `executeMasterSystemFlush`), se eliminan sprints, tareas, usuarios y roles, pero se re-siembran de forma atómica y obligatoria los 5 proyectos base en `squads` y las áreas semilla vacías, garantizando que el portafolio jamás quede desierto.
 
 ---
 
@@ -713,7 +720,7 @@ interface SprintDocument {
 #### [src/infrastructure/firebase/FirestorePortfolioRepository.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/infrastructure/firebase/FirestorePortfolioRepository.js)
 * **Qué hace:** Repositorio seguro para la persistencia en Google Cloud Firestore. Gestiona la inicialización diferida (`resolveFirestoreDb`), compresión automática de payloads de sprints y transacciones de borrado seguro.
 * **Entradas:** Entidades de Portafolio, Sprint y Usuario.
-* **Salidas:** Comunicación asíncrona bidireccional con colecciones Firestore (`portfolios`, `sprints`, `users`).
+* **Salidas:** Comunicación asíncrona bidireccional con colecciones Firestore (`squads`, `areas`, `sprints`, `users`, `epic_users_registry`, `user_roles`).
 
 #### [src/infrastructure/workers/MetricsEngine.worker.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/infrastructure/workers/MetricsEngine.worker.js)
 * **Qué hace:** Web Worker expuesto a través de `Comlink` que traslada todo el procesamiento matemático pesado fuera del hilo principal del navegador, garantizando 60 FPS en la interfaz durante cargas masivas de datos.
@@ -730,9 +737,9 @@ interface SprintDocument {
 * **Salidas:** Alimenta a `ProductSprintsView.vue`, `SprintMetricsView.vue` y modales de comparación.
 
 #### [src/presentation/stores/usersStore.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/stores/usersStore.js)
-* **Qué hace:** Administra los usuarios y colaboradores de los squads. Ejecuta la sincronización bidireccional obligatoria desde el CSV, garantiza iniciales neutras sin avatares automáticos, vincula áreas y preserva ediciones manuales.
-* **Entradas:** Tareas del CSV subido y documentos de usuarios en Firestore.
-* **Salidas:** Alimenta a `UsersView.vue`, filtros de personas en métricas y tarjetas de desarrolladores.
+* **Qué hace:** Administra los usuarios reales, roles y exclusiones por Sprint sin semillas mock/demo ni mezclas artificiales. Ejecuta la sincronización estricta desde la columna `Assignee` real del CSV (ignorando `assigneeInherited`, excluyendo al `Aprobador MR` en tareas co-asignadas y omitiendo Épicas contenedoras sin horas propias), garantiza iniciales neutras sin avatares automáticos, vincula áreas y gestiona la desvinculación/reincorporación individual por Sprint (`excludeDeveloperFromSprint`, `includeDeveloperInSprint`).
+* **Entradas:** Tareas reales del CSV subido y documentos de usuarios en Firestore.
+* **Salidas:** Alimenta a `UsersView.vue`, gestión de desvinculados en `SprintDeveloperCardsSection.vue` y filtros de personas.
 
 #### [src/state/useSchemaCatalogStore.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/state/useSchemaCatalogStore.js)
 * **Qué hace:** Almacena el perfilado dinámico de los esquemas CSV cargados: lista de columnas, tipos inferidos (fecha, número, texto, categoría) y valores únicos para el Constructor Dinámico de Métricas.
@@ -759,14 +766,14 @@ interface SprintDocument {
 * **Salidas:** Modal panorámico ejecutivo interactivo, locución sintetizada, chat contextual y reporte en PDF.
 
 #### [src/presentation/components/MultiSprintComparisonModal.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/MultiSprintComparisonModal.vue)
-* **Qué hace:** Modal panorámico de comparativa Multi-Sprint que permite evaluar 2 o más sprints en paralelo dentro del mismo squad. Contrasta los 7 KPIs Core, tiempos de ciclo, volumen de bugs, gráficos (`Barras`, `Área`, `Torta`) y provee botón de lanzamiento directo al Copiloto Agile EPIC. En **App Web (ID 004)** (`isCurrentSquadWeb && webMultiSprintHours.isAppWeb`), integra métricas horarias vía `consolidateAppWebMultiSprintComparison`: 5.ª tarjeta KPI superior (`HORAS NETAS CONSOLIDADAS`), 3.ª agrupación gráfica (`Por Horas Invertidas (Time Logged)` con distribución por desarrollador en Torta), fila destacada `Horas Netas Invertidas (Time Logged)` en la comparativa lado a lado (con pill de Carry-Over descontado) y subtabla colapsable `Horas por Desarrollador Lado a Lado` (`isWebDevHoursTableOpen`), manteniendo los otros 4 squads con las 4 tarjetas y 7 KPIs originales.
+* **Qué hace:** Modal panorámico de comparativa Multi-Sprint que permite evaluar 2 o más sprints en paralelo dentro del mismo squad. Contrasta los 7 KPIs Core, tiempos de ciclo, volumen de bugs, gráficos (`Barras`, `Área`, `Torta` con shell `.donut-chart-shell` de `overflow: visible` para evitar recortes), tooltips ejecutivos flotantes inmunes a overflow mediante `<Teleport to="body">` (`execHoverTip` + `PR_APPROVED_EXEC_TOOLTIP`) y botón de lanzamiento directo al Copiloto Agile EPIC. En **App Web (ID 004)** (`isCurrentSquadWeb && webMultiSprintHours.isAppWeb`), integra métricas horarias vía `consolidateAppWebMultiSprintComparison`: 5.ª tarjeta KPI superior (`HORAS NETAS CONSOLIDADAS`), 3.ª agrupación gráfica (`Por Horas Invertidas (Time Logged)` con distribución por desarrollador en Torta), fila destacada `Horas Netas Invertidas (Time Logged)` en la comparativa lado a lado (con pill de Carry-Over descontado) y subtabla colapsable `Horas por Desarrollador Lado a Lado` (`isWebDevHoursTableOpen`), manteniendo los otros 4 squads con las 4 tarjetas y 7 KPIs originales.
 * **Entradas:** Sprints seleccionados en `ProductSprintsView.vue`, `useSchemaCatalogStore`, `usersStore`, `appWebHoursConsolidator.js`.
 * **Salidas:** Matriz visual de contraste multi-ciclo con gráficas ECharts/SVG y puente hacia el Copiloto EPIC.
 
 #### [src/presentation/components/Sidebar.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/Sidebar.vue)
-* **Qué hace:** Barra lateral principal con microinteracciones de resplandor glow de neón en `:hover` (`#22D3EE` / `#A3E635`) para todos sus ítems (`Portafolios`, `Usuarios`, `Áreas`, `Refrescar Caché DEV`, `Usuarios Registrados`), acceso protegido por PIN de 4 dígitos con keypad virtual para la administración de usuarios registrados, y disparador de purga DEV.
-* **Entradas:** `portfolioStore.js`, `useAuthStore.js`, rutas activas.
-* **Salidas:** Enrutamiento principal, modales administrativos y activación de microinteracciones visuales.
+* **Qué hace:** Barra lateral principal con microinteracciones de resplandor glow de neón en `:hover` (`#22D3EE` / `#A3E635`) para sus accesos (`Portafolios`, `Usuarios`, `Áreas`, `Usuarios Registrados`), acceso protegido por PIN de 4 dígitos con keypad virtual, y dos acciones diferenciadas de mantenimiento: **`Limpiar Caché`** (botón cian no destructivo que limpia solo la caché del navegador y rehidrata desde Firestore) y el botón rojo **`Purgar Data`** (acción destructiva con modal de confirmación para borrar Sprints, usuarios y roles en Firestore y memoria local).
+* **Entradas:** `portfolioStore.js`, `useAuthStore.js`, `systemFlush.js`, rutas activas.
+* **Salidas:** Enrutamiento principal, modales administrativos, limpieza de caché local y purga controlada de datos.
 
 #### [src/presentation/views/RegisteredUsersView.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/views/RegisteredUsersView.vue)
 * **Qué hace:** Vista protegida para la auditoría, inspección y gestión de credenciales y roles de los usuarios registrados en Firebase Authentication pertenecientes a la organización.
@@ -804,17 +811,20 @@ interface SprintDocument {
   - `KPI 05`: Tiempos de Espera y Dificultad por Complejidad.
   - `KPI 06`: Estado del Trabajo en el Flujo (Área suave por estado ClickUp y reescalado dinámico).
   - `KPI 07`: Tipos de Tareas (Historias, Tareas Técnicas, Errores).
-  - `KPI 08`: Ritmo por Persona: Sincronizado en tiempo real con las horas netas deduplicadas por desarrollador (sin doble conteo de carry-over), sparklines, arrastre `⠿` e integración de "Sin Responsable".
+  - `KPI 08`: Ritmo por Persona: Sincronizado en tiempo real con las horas netas deduplicadas por desarrollador (sin doble conteo de carry-over), selector de unidades (`Horas` predeterminado en `App Web`, `%`, `Cant.`, `Días`), leyenda de pesos oficiales (`Progreso 25% · Rev. 50% · PR 70% · QA 90%`), sparklines SVG, Drag & Drop físico a 60 FPS (`⋮⋮`) habilitado para todos los integrantes e inclusive `Sin asignar` (`__unassigned__`), y sub-panel ejecutivo `RESUMEN OPERATIVO DEL SQUAD` (grilla 2×2 cuando hay `<= 3` filas).
   - `KPI 09`: Errores y Calidad de Entrega (Tasa de fallos y resolución con apoyo cruzado).
+  - **Drag & Drop Físico en Paneles Bento (`startBentoPointerDnd`):** Clon flotante a 60 FPS (`requestAnimationFrame`), hueco punteado (`.epic-dnd-placeholder`), transiciones FLIP (`epic-dnd`) y persistencia de paneles en `localStorage` (`metricasv2_bento_panels_*`).
   - **Barra de Filtro `Corte del Sprint` y Modal Auditor Mensual (Mejora 06B):** Reemplaza el selector de meses cruzados por la píldora fija del período oficial del Sprint (`sprintPeriodCutLabel`, p. ej. `Corte del Sprint · 09 Nov – 20 Nov 2026`), filtro opcional `Desde` — `Hasta` con restablecimiento al universo completo del ciclo, y botón cian `#00D4FF` a la derecha (`Ver Consolidado Mensual ({Mes})`) que abre el modal auditor mensual aislado mediante `<Teleport to="body">` (`isMonthlyConsolidationModalOpen`).
   - **Botón Flotante Fijo (FAB):** Despliegue Speed Dial con la Mascota 3D de Epic, alternador de formatos (`Torta`, `Barras`, `Área`), filtros de vista y auto-reset al formato predeterminado.
 * **Entradas:** `bentoSprintAnalytics.js`, `sprintsStore.js`, `appWebHoursConsolidator.js`.
 * **Salidas:** Interfaz gráfica reactiva con curvas de brillo SVG, gráficos ECharts/ApexCharts, modales de auditoría y temas ejecutivos.
 
 #### [src/presentation/components/sprints/SprintDeveloperCardsSection.vue](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/components/sprints/SprintDeveloperCardsSection.vue)
-* **Qué hace:** Fichas individuales de desarrolladores con desglose de entregables, puntos, porcentaje de avance, tasa de bugs y detección de apoyo cruzado. En **App Web**, sincroniza las **horas netas deduplicadas** por colaborador y por tarea al minuto exacto contra la barra de horas y el KPI 08, e incorpora el **fix visual de reloj único** (renderiza un solo glifo Lucide `<Clock />` eliminando el emoji duplicado).
-* **Entradas:** Tareas del Sprint, desglose de carga `developerWorkload.js` y consolidación neta de `appWebHoursConsolidator.js`.
-* **Salidas:** Cuadrícula de tarjetas ejecutivas interactivas por desarrollador con modal de tareas asignadas.
+* **Qué hace:** Sección de `Carga Operativa y Avance Individual por Desarrollador` en grilla de 5 columnas (`bento-five-col-grid`) construida 100% desde la columna `Assignee` real del CSV (`distributeRowsToDevelopers`, cero mezcla con otros stores). Integra:
+  1. **Panel "Distribución de Carga Operativa"** (span dinámico de 2, 3 o 4 columnas): cápsulas verticales de `175px` con línea de `Equilibrio ideal · {X}%`, columna ámbar separada para `Sin asignar`, toggle `[Horas | %]` en **App Web** y sub-panel **`DIAGNÓSTICO DE BALANCE`** (*Pico de Concentración*, *Promedio Asignado* y *Bolsa Sin Asignar*).
+  2. **Tarjetas Uniformes con Drag & Drop Físico (60 FPS + FLIP):** Tirador de 6 puntos (`.dev-card-drag-grip`) habilitado en **todas** las tarjetas incluyendo **`Sin asignar`**, con clon flotante, hueco punteado, persistencia por Squad (`metricasv2_dev_order_*`), botón `Restablecer orden`, avatar con badge `★ Aprobador MR`, desglose de tipos (`Hist.`, `Ép.`, `Tar.`, `Bug`/`Bugs`), horas propias (`App Web`, reloj Lucide único `<Clock />`), desvinculación/reincorporación por Sprint (`Trash2` + modal `integrantes desvinculados`), dona de avance ponderado, filas de estado clicables y desplegable `fuera de ciclo`.
+* **Entradas:** Tareas reales del Sprint, desglose `developerWorkload.js` y consolidación neta de `appWebHoursConsolidator.js`.
+* **Salidas:** Gráfica de balance operativo, cuadrícula reordenable de tarjetas por desarrollador (incluyendo `Sin asignar`) y modal auditor de tareas asignadas.
 
 ---
 
@@ -826,9 +836,11 @@ interface SprintDocument {
 * **Salidas:** Alimenta a `SprintParityVerdictModal.vue` y `SprintParityLabModal.vue`.
 
 #### [src/presentation/utils/systemFlush.js](file:///c:/Users/Felix%20Prada/Downloads/metricascorev1/src/presentation/utils/systemFlush.js)
-* **Qué hace:** Módulo maestro del reset administrativo **`Refrescar Caché DEV`**. Detiene suscripciones en tiempo real, purga el 100% de usuarios y sprints en Firestore, vacía IndexedDB, `localStorage` y `sessionStorage`, y restablece limpiamente los 5 Portafolios base con 0 sprints y 0 usuarios (preservando únicamente la sesión `admin@epicapp.io`).
-* **Entradas:** Invocado desde el botón de flush en `Sidebar.vue` o `UsersView.vue`.
-* **Salidas:** Reinicio atómico del estado del entorno DEV.
+* **Qué hace:** Módulo maestro de mantenimiento y saneamiento desde `Sidebar.vue`:
+  - `executeBrowserCacheOnlyFlush` (**`Limpiar Caché`**): Purga únicamente cachés locales del navegador (`localStorage`, `sessionStorage`, cachés en memoria y worker) y rehidrata los datos desde Cloud Firestore sin eliminar registros remotos.
+  - `executeMasterSystemFlush` (**`Purgar Data`**): Detiene suscripciones en tiempo real, purga en lotes (`writeBatch`) las colecciones `sprints` (y subcolecciones `tasks`, `rows`, `items`), `users`, `epic_users_registry`, `user_roles`, esquemas y métricas dinámicas en Firestore, vacía IndexedDB/`localStorage`/`sessionStorage`, y re-siembra limpiamente los 5 Portafolios base en `squads` y las 6 `areas` base vacías (preservando únicamente la sesión `admin@epicapp.io`).
+* **Entradas:** Invocado desde los botones **`Limpiar Caché`** o **`Purgar Data`** en `Sidebar.vue` (y acciones administrativas en `UsersView.vue`).
+* **Salidas:** Rehidratación limpia local o reinicio atómico completo en Firestore y navegador.
 
 ---
 
@@ -868,9 +880,9 @@ Se sustituyó la jerga técnica o ambigua por terminología transparente y direc
 - **Reescalado Dinámico por Filtros:** Al desmarcar cualquier estado en la lista lateral (por ejemplo, omitir tareas masivas en `Por Hacer`), el eje vertical (Y) se reescala automáticamente en tiempo real al valor máximo de los estados visibles.
 
 ### 7.5. Optimización de KPI 08 (Ritmo por Persona)
-- **Fichas Compactas en Una Sola Línea:** Distribución optimizada (`72%` barra segmentada / `28%` sparkline) con los contadores de estado y promedio de días (`0d prom.`) compactados en una única línea horizontal continua sin saltos de renglón (`whitespace-nowrap`).
-- **Desacoplamiento de Arrastre y Auditoría:** Arrastrar desde `⠿` reordena la posición del integrante; hacer clic sobre la tarjeta abre inmediatamente la **Auditoría de tareas asignadas**.
-- **Integración de "Sin Responsable":** Inclusión nativa de la tarjeta `⚠️ Sin responsable` dentro de la lista de desarrolladores con barra de progreso, sparkline y clic de auditoría, indicando de forma explícita que no altera el promedio del equipo.
+- **Fichas Compactas en Una Sola Línea:** Distribución optimizada (`72%` barra segmentada / `28%` sparkline) con los contadores de estado y promedio de días (`0d prom.`) compactados en una única línea horizontal continua sin saltos de renglón (`whitespace-nowrap`), además de selector de unidades (`Horas` predeterminado en `App Web`, `%`, `Cant.`, `Días`) y leyenda de pesos (`Progreso 25% · Rev. 50% · PR 70% · QA 90%`).
+- **Desacoplamiento de Arrastre Físico (60 FPS) y Auditoría:** Arrastrar desde el tirador `⋮⋮` genera un clon flotante (`Floating Ghost` con `requestAnimationFrame`) y reordena libremente la posición de cualquier integrante —incluyendo la tarjeta **`Sin asignar` / `Sin responsable`**— mediante intercambio de punto medio y animación FLIP; hacer clic sobre la tarjeta abre inmediatamente la **Auditoría de tareas asignadas**.
+- **Integración de "Sin asignar" y Sub-Panel Ejecutivo:** Inclusión nativa de la tarjeta ámbar `⚠️ Sin asignar` con barra segmentada, sparkline, tirador drag & drop y clic de auditoría, además del sub-panel **`RESUMEN OPERATIVO DEL SQUAD`** (grilla 2×2 con Avance Equipo, Volumen/Horas Netas, En Revisión/PR/QA y Ciclo Medio) cuando hay hasta 3 filas visibles.
 
 ### 7.6. Copiloto Agile EPIC: Asistente Ejecutivo con Locución Sincronizada y Ondas Stitch
 El Copiloto Agile EPIC (`EpicCopilotAgent.vue`) constituye el centro multimodal de diagnóstico inteligente del sistema:
@@ -907,6 +919,12 @@ Con el fin de evitar falsos bloqueos cuando los bugs de un sprint se alojan en c
   - **Alineación Limpia:** La píldora ámbar se renderiza junto a `<CsvSchemaBadge />` en la misma fila superior sin saltos forzados ni líneas amarillas redundantes debajo de la tarjeta.
   - **Zona Interactiva Izquierda (`toggleNestedRoutesPopover`):** Presenta `⚠ Anidado: N/Total · K ruta(s)` (`text-xs`, fondo ámbar oscuro Epic) y despliega al hacer clic un popover minimalista (`nestedRoutesPopoverState`, `<Teleport to="body">`) con el conteo por ruta jerárquica `Space › Folder › List` extraída de `sourceBreakdown`.
   - **Zona Interactiva Derecha (`ⓘ` + `nestedTooltipState`):** Botón circular separado para explicar el origen del aviso (*¿Qué significa este aviso?*), con exclusión mutua respecto al popover de rutas y cierre limpio ante clic externo, scroll o tecla `Escape`, manteniendo la ingesta 100% no bloqueante.
+
+### 7.11. Carga Operativa por Desarrollador, Aislamiento CSV-Only y Drag & Drop Completo (Incluido `Sin asignar`)
+- **Gráfica Integrada de Distribución de Carga (`SprintDeveloperCardsSection.vue`):** En la grilla de 5 columnas (`bento-five-col-grid`), la primera tarjeta se adapta automáticamente en 2, 3 o 4 columnas (`workloadChartColSpan`), mostrando tubos verticales de `175px` con línea punteada `Equilibrio ideal · {X}%`, columna ámbar separada para `Sin asignar`, toggle `[Horas | % Participación]` en **App Web** y el sub-panel **`DIAGNÓSTICO DE BALANCE`** (*Pico de Concentración*, *Promedio Asignado* y *Bolsa Sin Asignar*).
+- **Fidelidad Estricta de Asignados (CSV-Only):** Las tarjetas se construyen exclusivamente desde la columna `Assignee` real del CSV (`distributeRowsToDevelopers`), sin heredar `assigneeInherited` desde tareas padre/épicas, sin mezclar usuarios de otros stores/seeds, excluyendo al `Aprobador MR` como ejecutor en tareas co-asignadas y omitiendo Épicas contenedoras sin horas propias.
+- **Drag & Drop Físico 60 FPS en Todas las Tarjetas (Incluida `Sin asignar`):** Todas las tarjetas de la grilla —incluida **`Sin asignar`**— incorporan el tirador de 6 puntos (`.dev-card-drag-grip`) a la izquierda del avatar para reordenar libremente con clon flotante (`Floating Ghost` vía `requestAnimationFrame`), hueco punteado (`.epic-dnd-placeholder`), transición FLIP, cancelación con `Escape`, persistencia en `localStorage` (`metricasv2_dev_order_*`) y botón **`Restablecer orden`** para volver al ordenamiento automático (con `Sin asignar` al final).
+- **Tooltips Inmunes a Overflow en Comparativa Multi-Sprint (`MultiSprintComparisonModal.vue`):** Los avisos ejecutivos (como `PR_APPROVED_EXEC_TOOLTIP`) se montan mediante `<Teleport to="body">` (`execHoverTip`) y las donas usan `.donut-chart-shell` (`overflow: visible !important`) para evitar recortes en contenedores con scroll horizontal.
 
 ---
 
@@ -1103,28 +1121,31 @@ Para estandarizar el ciclo de desarrollo, pruebas y despliegue dentro del equipo
 * **[Opción 5] Mantenimiento y Purga de Caché / Firestore:**
   ```bash
   npm run firestore:cleanup
-  # Ejecuta scripts/firestoreCleanup.mjs en modo auditoría (o con --execute para purga)
+  # Ejecuta scripts/firestoreCleanup.mjs en modo auditoría (o firestore:cleanup:execute para purga)
+  npm run purge:prod:dry
+  # Previsualiza purga en producción vía scripts/purge-production-data.mjs (o npm run purge:prod para ejecutar)
   ```
-* **[Opción 6] Sincronizar Rama de Desarrollo:**
+* **[Opción 6] Sincronizar Rama de Desarrollo / Inicio Rápido:**
   ```bash
   git pull origin desarrollo
   # Actualiza el árbol local asegurando paridad con los últimos commits del equipo
+  # También disponible el arranque asistido en PowerShell: .\iniciar.ps1
   ```
 
-### 10.3. Procedimiento del Reset Maestro: `Refrescar Caché DEV`
+### 10.3. Mantenimiento en Barra Lateral: `Limpiar Caché` vs `Purgar Data`
 
-Para sanitizar el entorno de desarrollo y eliminar cualquier inconsistencia de datos generada durante pruebas de ingesta:
+Para distinguir entre recarga limpia desde la nube y borrado total de datos de prueba:
 
-1. Abrir la barra lateral izquierda (**Sidebar**) o acceder al **Panel de Usuarios**.
-2. Hacer clic en el botón con ícono de refresco: **`Refrescar Caché DEV`**.
-3. Confirmar en el modal de advertencia con PIN maestro (`123456`).
-4. El sistema ejecuta:
-   - Cancelación de todos los listeners `onSnapshot` activos en Firestore.
-   - Purgado atómico en lote (`writeBatch`) de las colecciones `sprints` y `users`.
-   - Limpieza completa de `localStorage` (`epic_v1_*`), `sessionStorage` e `IndexedDB`.
-   - **Re-siembra automática inmediata** de los 5 Portafolios semilla inmortales (`Backend Core`, `Blockchain`, `App Mobile`, `App Web`, `Dinacode`).
-   - Registro de la marca anti-reinyección temporal `flushed_at`.
-   - Recarga limpia y transparente de la aplicación.
+1. **`Limpiar Caché` (botón cian, no destructivo):**
+   - Invoca `executeBrowserCacheOnlyFlush` (`systemFlush.js`).
+   - Limpia únicamente `localStorage`, `sessionStorage`, worker y cachés volátiles del navegador, y vuelve a hidratar los datos desde Cloud Firestore sin eliminar nada de la base de datos.
+2. **`Purgar Data` (botón rojo, acción destructiva confirmada en modal):**
+   - Invoca `executeMasterSystemFlush` tras confirmar en el modal de advertencia de `Sidebar.vue`.
+   - Detiene los listeners `onSnapshot` activos en Firestore.
+   - Purga en lotes (`writeBatch`) las colecciones `sprints` (incluyendo subcolecciones `tasks`, `rows`, `items`), `users`, `epic_users_registry`, `user_roles`, esquemas y métricas dinámicas.
+   - Limpia `localStorage` (`epic_v1_*`), `sessionStorage` e `IndexedDB`.
+   - **Re-siembra automáticamente** los 5 Portafolios semilla inmortales en `squads` (`Backend Core`, `Blockchain`, `App Mobile`, `App Web`, `Dinacode`) y las 6 `areas` base vacías (preservando la sesión `admin@epicapp.io`).
+   - Registra las marcas anti-reinyección `epic_v1_sprints_flushed_at` / `epic_v1_users_flushed_at` y recarga limpiamente la aplicación.
 
 ---
 

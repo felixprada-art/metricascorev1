@@ -536,12 +536,7 @@ function onBentoPointerMove(event) {
     if (!targetRow) return
 
     const targetKey = targetRow.getAttribute('data-dnd-id')
-    if (
-      !targetKey ||
-      targetKey === activeBentoDndId ||
-      activeBentoDndId === '__unassigned__' ||
-      targetKey === '__unassigned__'
-    ) {
+    if (!targetKey || targetKey === activeBentoDndId) {
       return
     }
 
@@ -2314,11 +2309,14 @@ const orderedKpi08Developers = computed(() => {
 
   const rankMap = new Map(order.map((k, idx) => [k, idx]))
   return [...ranked].sort((a, b) => {
+    const hasA = rankMap.has(a.key)
+    const hasB = rankMap.has(b.key)
+    if (hasA && hasB) return rankMap.get(a.key) - rankMap.get(b.key)
     if (Boolean(a.isUnassignedCard) !== Boolean(b.isUnassignedCard)) {
       return a.isUnassignedCard ? 1 : -1
     }
-    const ra = rankMap.has(a.key) ? rankMap.get(a.key) : Number.MAX_SAFE_INTEGER
-    const rb = rankMap.has(b.key) ? rankMap.get(b.key) : Number.MAX_SAFE_INTEGER
+    const ra = hasA ? rankMap.get(a.key) : Number.MAX_SAFE_INTEGER
+    const rb = hasB ? rankMap.get(b.key) : Number.MAX_SAFE_INTEGER
     return ra - rb
   })
 })

@@ -435,8 +435,6 @@ function onDevPointerMove(event) {
 
   const targetId = targetCard.getAttribute('data-dnd-id')
   if (!targetId || targetId === activeId) return
-  const targetDev = developers.value.find((d) => d.id === targetId)
-  if (targetDev?.isUnassigned) return
 
   const placeholderEl = document.querySelector(
     `[data-dev-dnd-scope="cards"] [data-dnd-id="${activeId}"]`
@@ -465,8 +463,6 @@ function onDevHandlePointerDown(_index, devId, event) {
   if (event?.button !== undefined && event.button !== 0) return
   if (event?.target?.closest?.('[data-no-drag]')) return
   if (!devId || developers.value.length <= 1 || typeof document === 'undefined') return
-  const sourceDev = developers.value.find((d) => d.id === devId)
-  if (sourceDev?.isUnassigned) return
 
   removeFloatingGhostImmediate()
   cleanupDevPointerListeners()
@@ -1342,12 +1338,12 @@ const developers = computed(() => {
   }
   const rankMap = new Map(order.map((id, idx) => [id, idx]))
   return [...base].sort((a, b) => {
-    if (Boolean(a.isUnassigned) !== Boolean(b.isUnassigned)) {
-      return a.isUnassigned ? 1 : -1
-    }
     const hasA = rankMap.has(a.id)
     const hasB = rankMap.has(b.id)
     if (hasA && hasB) return rankMap.get(a.id) - rankMap.get(b.id)
+    if (Boolean(a.isUnassigned) !== Boolean(b.isUnassigned)) {
+      return a.isUnassigned ? 1 : -1
+    }
     if (hasA) return -1
     if (hasB) return 1
     return 0
@@ -2207,11 +2203,10 @@ const modalFilteredDeliverables = computed(() => {
             class="dev-card-header flex items-center justify-between gap-2.5 mb-3"
             :class="isTimeLoggedMode ? 'min-h-[64px]' : 'min-h-[44px]'"
           >
-            <!-- Izquierda: [⋮⋮ sutil (oculto en Sin asignar)] + [Avatar con ★ Aprobador superpuesto] + [Nombre completo y conteos > 0] -->
+            <!-- Izquierda: [⋮⋮ sutil] + [Avatar con ★ Aprobador superpuesto] + [Nombre completo y conteos > 0] -->
             <div class="flex items-center gap-2.5 flex-1 min-w-0">
               <div class="inline-flex items-center shrink-0">
                 <span
-                  v-if="!dev?.isUnassigned"
                   data-dev-drag-handle="true"
                   class="dev-card-drag-grip"
                   title="Arrastra desde aquí para mover la tarjeta"
