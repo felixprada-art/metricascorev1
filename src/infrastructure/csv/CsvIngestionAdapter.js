@@ -223,7 +223,106 @@ export const INTERNAL_SYNTHETIC_ROW_FIELDS = Object.freeze([
   'incongruenceType',
   'incongruenceLabel',
   'clickupPath',
+  'webHuContext',
+  'webLatestComment',
+  'webCommentCount',
 ])
+
+/**
+ * Tope calibrado de caracteres por campo documental exclusivo de App Web
+ * para preservar contexto y comentarios completos sin comprometer la compresión LZW.
+ */
+const MAX_WEB_AUDIT_TEXT_CHARS = 4000
+
+/**
+ * Limpia y acota un texto libre de ClickUp (`Task Content` / `Latest Comment`)
+ * devolviendo `''` si está vacío o es un marcador nulo (`[]`, `{}`, `null`, `0`).
+ *
+ * @param {unknown} rawVal
+ * @param {'context'|'comment'} [kind='context']
+ * @returns {string}
+ */
+function cleanBoundedWebAuditText(rawVal, kind = 'context') {
+  if (rawVal === null || rawVal === undefined) return ''
+
+  if (Array.isArray(rawVal)) {
+    const parts = rawVal
+      .map((entry) => {
+        if (!entry) return ''
+        if (typeof entry === 'object') {
+          const txt =
+            entry.comment_text ??
+            entry.text ??
+            entry.content ??
+            entry.comment ??
+            entry.body ??
+            ''
+          const usr =
+            entry.user?.username ??
+            entry.user?.name ??
+            entry.author ??
+            ''
+          const cleanTxt = String(txt ?? '').trim()
+          if (!cleanTxt) return ''
+          return usr ? `[${usr}]: ${cleanTxt}` : cleanTxt
+        }
+        return String(entry).trim()
+      })
+      .filter((s) => s && !/^(?:\[\]|\{\}|null|undefined|n\/a|-|—)$/i.test(s))
+    if (parts.length === 0) return ''
+    const joined = parts.map((p) => (parts.length > 1 ? `• ${p}` : p)).join('\n')
+    return joined.length > MAX_WEB_AUDIT_TEXT_CHARS
+      ? `${joined.slice(0, MAX_WEB_AUDIT_TEXT_CHARS).trim()}\n[...continúa en ClickUp]`
+      : joined
+  }
+
+  let str = String(rawVal).trim()
+  if (!str) return ''
+
+  // En columnas de comentarios, un entero aislado ('0', '2', '5') es conteo, no texto
+  if (kind === 'comment' && /^\d+$/.test(str)) {
+    return ''
+  }
+
+  const compactToken = str.replace(/[\[\]{}"'\s]/g, '').toLowerCase()
+  if (
+    !compactToken ||
+    compactToken === 'null' ||
+    compactToken === 'undefined' ||
+    compactToken === 'n/a' ||
+    compactToken === 'na' ||
+    compactToken === 'none'
+  ) {
+    return ''
+  }
+
+  if ((str.startsWith('[') && str.endsWith(']')) || (str.startsWith('{') && str.endsWith('}'))) {
+    try {
+      const parsed = JSON.parse(str)
+      if (Array.isArray(parsed)) return cleanBoundedWebAuditText(parsed, kind)
+      if (parsed && typeof parsed === 'object') return cleanBoundedWebAuditText([parsed], kind)
+    } catch {
+      str = str.replace(/^\[+|\]+$/g, '').trim()
+    }
+  }
+
+  const normalized = str
+    .replace(/\r\n|\r/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .join('\n')
+    .trim()
+
+  if (!normalized || /^(?:\[\]|\{\}|null|undefined|n\/a|-|—)$/i.test(normalized)) {
+    return ''
+  }
+
+  return normalized.length > MAX_WEB_AUDIT_TEXT_CHARS
+    ? `${normalized.slice(0, MAX_WEB_AUDIT_TEXT_CHARS).trim()}\n[...continúa en ClickUp]`
+    : normalized
+}
 
 // ============================================================================
 // 2. UTILIDADES DE SANITIZACIÓN DE TEXTO, ENLACES, RESPONSABLES Y MÓDULOS
@@ -761,6 +860,86 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
   sanitizedRow.versionLabel =
     versionInfo.versionLabel || rawRow.versionLabel || sanitizedRow.appVersions[0] || null
   sanitizedRow.platform = extractTaskPlatform(sanitizedRow) || rawRow.platform || null
+
+  // EXCLUSIVO APP WEB: Preservar resumen limpio y acotado (<= 4000 chars) de Contexto HU y Comentarios
+  // únicamente para el exportador Excel de App Web, antes de podar las columnas crudas pesadas.
+  const inferredRowSquadFamily = !hasExplicitSquadOption
+    ? resolveSquadFamilyFromText(
+        sanitizedRow['Sprints'] ||
+          sanitizedRow['List'] ||
+          sanitizedRow['Folder'] ||
+          sanitizedRow['Space'] ||
+          ''
+      )
+    : ''
+  const shouldPreserveWebAuditFields = hasExplicitSquadOption
+    ? allowWebHours
+    : Boolean(
+        rawRow.webHuContext ||
+          rawRow.webLatestComment ||
+          rawRow.webCommentCount ||
+          inferredRowSquadFamily === 'web' ||
+          sanitizedRow['Time Logged'] !== undefined
+      )
+
+  if (shouldPreserveWebAuditFields) {
+    let rawContextVal = ''
+    let rawLatestCommentVal = ''
+    let detectedCommentCount = Number(rawRow.webCommentCount) > 0 ? Number(rawRow.webCommentCount) : 0
+
+    for (const [k, v] of Object.entries(sanitizedRow)) {
+      if (v === undefined || v === null || v === '') continue
+      const lk = k.trim().toLowerCase()
+      if (
+        !rawContextVal &&
+        (lk === 'task content' ||
+          lk === 'task description' ||
+          lk === 'content' ||
+          lk === 'description')
+      ) {
+        rawContextVal = v
+      } else if (lk === 'latest comment' || lk === 'comment') {
+        if (!rawLatestCommentVal) rawLatestCommentVal = v
+      } else if (lk === 'comments' || lk === 'comment count' || lk === 'comments count') {
+        const strV = String(v).replace(/[\[\]"'\s]/g, '')
+        if (/^\d+$/.test(strV)) {
+          const parsedCount = Number.parseInt(strV, 10)
+          if (parsedCount > detectedCommentCount) detectedCommentCount = parsedCount
+        } else if (!rawLatestCommentVal) {
+          rawLatestCommentVal = v
+        }
+      }
+    }
+
+    const cleanWebContext =
+      cleanBoundedWebAuditText(rawContextVal, 'context') ||
+      cleanBoundedWebAuditText(rawRow.webHuContext, 'context')
+    const cleanWebComment =
+      cleanBoundedWebAuditText(rawLatestCommentVal, 'comment') ||
+      cleanBoundedWebAuditText(rawRow.webLatestComment, 'comment')
+
+    if (cleanWebContext) {
+      sanitizedRow.webHuContext = cleanWebContext
+    } else {
+      delete sanitizedRow.webHuContext
+    }
+
+    if (cleanWebComment) {
+      sanitizedRow.webLatestComment = cleanWebComment
+    } else {
+      delete sanitizedRow.webLatestComment
+    }
+
+    if (detectedCommentCount > 0) {
+      sanitizedRow.webCommentCount = detectedCommentCount
+    } else {
+      delete sanitizedRow.webCommentCount
+    }
+  } else {
+    delete sanitizedRow.webHuContext
+    delete sanitizedRow.webLatestComment
+    delete sanitizedRow.webCommentCount
+  }
 
   // Podar campos libres pesados para optimizar compresión LZW en Firestore y localStorage
   for (const existingKey of Object.keys(sanitizedRow)) {
@@ -1925,6 +2104,23 @@ export function reconcileAndMergeWeeklyCsvRows(
         (allowedLowerCols.has('tags') && cleanIncoming.platform) ||
         existingTask.platform ||
         null
+
+      // Preservar / actualizar campos documentales ligeros exclusivos de App Web
+      if (cleanIncoming.webHuContext) {
+        mergedTask.webHuContext = cleanIncoming.webHuContext
+      } else if (allowedLowerCols.has('task content') && !cleanIncoming.webHuContext) {
+        delete mergedTask.webHuContext
+      }
+      if (cleanIncoming.webLatestComment) {
+        mergedTask.webLatestComment = cleanIncoming.webLatestComment
+      } else if (allowedLowerCols.has('latest comment') && !cleanIncoming.webLatestComment) {
+        delete mergedTask.webLatestComment
+      }
+      if (Number(cleanIncoming.webCommentCount) > 0) {
+        mergedTask.webCommentCount = cleanIncoming.webCommentCount
+      } else if (allowedLowerCols.has('comments') && !cleanIncoming.webCommentCount) {
+        delete mergedTask.webCommentCount
+      }
 
       mergedTask.clickupUrl =
         cleanIncoming.clickupUrl ||

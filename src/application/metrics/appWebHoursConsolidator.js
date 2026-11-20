@@ -1413,6 +1413,15 @@ export function extractCleanHuContextAndComments(row, netMs = 0) {
 
   const contextCandidates = []
   const commentCandidates = []
+  let totalCommentCount =
+    Number(row.webCommentCount) > 0 ? Math.round(Number(row.webCommentCount)) : 0
+
+  if (row.webHuContext) {
+    contextCandidates.push(row.webHuContext)
+  }
+  if (row.webLatestComment) {
+    commentCandidates.push(row.webLatestComment)
+  }
 
   for (const [rawKey, val] of Object.entries(row)) {
     if (val === undefined || val === null || val === '') continue
@@ -1430,13 +1439,28 @@ export function extractCleanHuContextAndComments(row, netMs = 0) {
     ) {
       contextCandidates.push(val)
     } else if (
+      low === 'comment count' ||
+      low === 'comments count'
+    ) {
+      const cleanDigits = String(val).replace(/[\[\]"'\s]/g, '')
+      if (/^\d+$/.test(cleanDigits)) {
+        totalCommentCount = Math.max(totalCommentCount, Number.parseInt(cleanDigits, 10))
+      }
+    } else if (
       low === 'comments' ||
       low === 'comment' ||
       low === 'latest comment' ||
       low === 'assigned comments' ||
       low === 'comentarios'
     ) {
-      commentCandidates.push(val)
+      const cleanDigits = String(val).replace(/[\[\]"'\s]/g, '')
+      if (/^\d+$/.test(cleanDigits)) {
+        if (low === 'comments' || low === 'comentarios') {
+          totalCommentCount = Math.max(totalCommentCount, Number.parseInt(cleanDigits, 10))
+        }
+      } else {
+        commentCandidates.push(val)
+      }
     }
   }
 
@@ -1448,10 +1472,19 @@ export function extractCleanHuContextAndComments(row, netMs = 0) {
     .filter(Boolean)
 
   const uniqueContextText = Array.from(new Set(cleanedContexts)).join('\n\n').trim()
-  const uniqueCommentsText = Array.from(new Set(cleanedComments)).join('\n\n').trim()
+  const rawUniqueCommentsText = Array.from(new Set(cleanedComments)).join('\n\n').trim()
+
+  let formattedCommentsOutput = ''
+  if (rawUniqueCommentsText && totalCommentCount > 1) {
+    formattedCommentsOutput = `[${totalCommentCount} comentarios en ClickUp — Último registrado]:\n${rawUniqueCommentsText}`
+  } else if (rawUniqueCommentsText) {
+    formattedCommentsOutput = rawUniqueCommentsText
+  } else if (totalCommentCount > 0) {
+    formattedCommentsOutput = `Posee ${totalCommentCount} comentario(s) en ClickUp (con adjunto/imagen; ver hilo en enlace)`
+  }
 
   const hasHuContext = uniqueContextText.length > 0
-  const hasComments = uniqueCommentsText.length > 0
+  const hasComments = formattedCommentsOutput.length > 0
   const hasHours = Number(netMs) > 0
 
   let justificationStatus = 'sin_contexto_sin_horas'
@@ -1475,7 +1508,7 @@ export function extractCleanHuContextAndComments(row, netMs = 0) {
     hasHuContext,
     huContextText: hasHuContext ? uniqueContextText : 'No posee contexto',
     hasComments,
-    commentsText: hasComments ? uniqueCommentsText : 'No posee comentarios',
+    commentsText: hasComments ? formattedCommentsOutput : 'No posee comentarios',
     justificationStatus,
     justificationLabel
   }

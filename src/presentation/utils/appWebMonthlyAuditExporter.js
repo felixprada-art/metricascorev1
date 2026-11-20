@@ -181,6 +181,76 @@ function wrapTextLines(text, maxWidthPt, fontSize, maxLines = 2) {
 }
 
 /**
+ * Divide un texto documental (Contexto HU o Comentarios) respetando saltos de párrafo
+ * explícitos (`\n`) en hasta `maxLines` líneas que caben en `maxWidthPt` dentro del PDF.
+ *
+ * @param {string} text
+ * @param {number} maxWidthPt
+ * @param {number} fontSize
+ * @param {number} [maxLines=10]
+ * @returns {Array<string>}
+ */
+function wrapPdfParagraphLines(text, maxWidthPt, fontSize, maxLines = 10) {
+  const raw = String(text ?? '')
+    .replace(/\r\n|\r/g, '\n')
+    .trim()
+  if (!raw) return ['—']
+
+  const paragraphs = raw
+    .split('\n')
+    .map((p) => p.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+  if (paragraphs.length === 0) return ['—']
+
+  const result = []
+
+  for (let pIdx = 0; pIdx < paragraphs.length; pIdx += 1) {
+    const para = paragraphs[pIdx]
+    const words = para.split(' ')
+    let currentLine = ''
+
+    for (let wIdx = 0; wIdx < words.length; wIdx += 1) {
+      const word = words[wIdx]
+      const candidate = currentLine ? `${currentLine} ${word}` : word
+
+      if (estimateTextWidthPt(candidate, fontSize) <= maxWidthPt) {
+        currentLine = candidate
+      } else if (!currentLine) {
+        result.push(fitTextToWidth(word, maxWidthPt, fontSize))
+        if (result.length >= maxLines) {
+          const hasMore = wIdx < words.length - 1 || pIdx < paragraphs.length - 1
+          if (hasMore) {
+            result[maxLines - 1] = fitTextToWidth(`${result[maxLines - 1]} ...`, maxWidthPt, fontSize)
+          }
+          return result
+        }
+      } else {
+        result.push(currentLine)
+        currentLine = word
+        if (result.length >= maxLines) {
+          const restWords = words.slice(wIdx).join(' ')
+          const prevLast = result[maxLines - 1]
+          result[maxLines - 1] = fitTextToWidth(`${prevLast} ${restWords}`, maxWidthPt, fontSize)
+          return result
+        }
+      }
+    }
+
+    if (currentLine) {
+      result.push(fitTextToWidth(currentLine, maxWidthPt, fontSize))
+      if (result.length >= maxLines) {
+        if (pIdx < paragraphs.length - 1) {
+          result[maxLines - 1] = fitTextToWidth(`${result[maxLines - 1]} ...`, maxWidthPt, fontSize)
+        }
+        return result
+      }
+    }
+  }
+
+  return result.length > 0 ? result : ['—']
+}
+
+/**
  * Escapa caracteres especiales para XML (SpreadsheetML) preservando saltos de línea
  * (`&#10;`) para que Excel renderice múltiples párrafos dentro de celdas con `WrapText`.
  *
@@ -453,10 +523,12 @@ export function exportAppWebMonthlyAuditToExcel({
 
     const rowHeight = estimateExcelRowHeight(cleanName, huContextText, commentsText)
 
+    const hrefAttr = clickupUrl ? ` ss:HRef="${escapeXml(clickupUrl)}"` : ''
+
     rowsXml.push(`
       <Row ss:Height="${rowHeight}">
         <Cell ss:StyleID="sTdCenter"><Data ss:Type="Number">${idx + 1}</Data></Cell>
-        <Cell ss:StyleID="sTdCode"><Data ss:Type="String">${escapeXml(cleanTid)}</Data></Cell>
+        <Cell ss:StyleID="sTdCode"${hrefAttr}><Data ss:Type="String">${escapeXml(cleanTid)}</Data></Cell>
         <Cell ss:StyleID="sTdTextWrap"><Data ss:Type="String">${escapeXml(cleanName)}</Data></Cell>
         <Cell ss:StyleID="sTdText"><Data ss:Type="String">${escapeXml(cleanSprint)}</Data></Cell>
         <Cell ss:StyleID="sTdText"><Data ss:Type="String">${escapeXml(cleanAssignee)}</Data></Cell>
@@ -466,7 +538,7 @@ export function exportAppWebMonthlyAuditToExcel({
         <Cell ss:StyleID="${justificationStyleId}"><Data ss:Type="String">${escapeXml(justificationLabel)}</Data></Cell>
         <Cell ss:StyleID="${hasHuContext ? 'sTdRichContent' : 'sTdNoContext'}"><Data ss:Type="String">${escapeXml(huContextText)}</Data></Cell>
         <Cell ss:StyleID="${hasComments ? 'sTdRichContent' : 'sTdNoContext'}"><Data ss:Type="String">${escapeXml(commentsText)}</Data></Cell>
-        <Cell ss:StyleID="sTdLink"><Data ss:Type="String">${escapeXml(clickupUrl)}</Data></Cell>
+        <Cell ss:StyleID="sTdLink"${hrefAttr}><Data ss:Type="String">${escapeXml(clickupUrl)}</Data></Cell>
       </Row>
     `)
   })
@@ -700,30 +772,68 @@ export function exportAppWebMonthlyAuditToExcel({
 }
 
 /**
- * Compila un arreglo de flujos de contenido de páginas (`Array<string>`) en un
- * archivo binario PDF 1.4 válido (`Uint8Array`) en formato A4 Horizontal.
+ * Escapa paréntesis y barras invertidas para cadenas URI literales en anotaciones PDF.
  *
- * @param {Array<string>} pageStreams
+ * @param {string} uri
+ * @returns {string}
+ */
+function escapePdfUriLiteral(uri) {
+  return String(uri ?? '')
+    .trim()
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)')
+}
+
+/**
+ * Compila un arreglo de páginas (`Array<{ stream: string, links?: Array<{ x: number, y: number, w: number, h: number, url: string }> }>`)
+ * en un archivo binario PDF 1.4 válido (`Uint8Array`) en formato A4 Horizontal con hipervínculos clicables.
+ *
+ * @param {Array<{ stream: string, links?: Array<{ x: number, y: number, w: number, h: number, url: string }> }>} renderedPages
  * @returns {Uint8Array}
  */
-function compileLandscapeA4PdfBinary(pageStreams = []) {
+function compileLandscapeA4PdfBinary(renderedPages = []) {
   const PAGE_W = 841.89
   const PAGE_H = 595.28
   const objects = []
 
   // 1: Catalog, 2: Pages, 3: Font Regular (Helvetica), 4: Font Bold (Helvetica-Bold)
-  const firstPageObjId = 5
+  let nextObjId = 5
   const pageObjIds = []
 
-  for (let idx = 0; idx < pageStreams.length; idx += 1) {
-    const pageObjId = firstPageObjId + idx * 2
-    const contentObjId = pageObjId + 1
+  for (let idx = 0; idx < renderedPages.length; idx += 1) {
+    const pageItem = renderedPages[idx]
+    const streamContent = typeof pageItem === 'string' ? pageItem : pageItem.stream || ''
+    const pageLinks = Array.isArray(pageItem?.links) ? pageItem.links : []
+
+    const pageObjId = nextObjId++
+    const contentObjId = nextObjId++
     pageObjIds.push(pageObjId)
 
-    const streamContent = pageStreams[idx]
+    const annotObjIds = []
+    for (const lnk of pageLinks) {
+      if (!lnk?.url || lnk.url === '#') continue
+      const annotId = nextObjId++
+      annotObjIds.push(annotId)
+      const x1 = Number(lnk.x || 0).toFixed(2)
+      const y1 = Number(lnk.y || 0).toFixed(2)
+      const x2 = Number((lnk.x || 0) + (lnk.w || 0)).toFixed(2)
+      const y2 = Number((lnk.y || 0) + (lnk.h || 0)).toFixed(2)
+      const safeUri = escapePdfUriLiteral(lnk.url)
+      objects.push({
+        id: annotId,
+        body: `<< /Type /Annot /Subtype /Link /Rect [${x1} ${y1} ${x2} ${y2}] /Border [0 0 0] /A << /Type /Action /S /URI /URI (${safeUri}) >> >>`
+      })
+    }
+
+    const annotsClause =
+      annotObjIds.length > 0
+        ? ` /Annots [${annotObjIds.map((id) => `${id} 0 R`).join(' ')}]`
+        : ''
+
     objects.push({
       id: pageObjId,
-      body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObjId} 0 R >>`
+      body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObjId} 0 R${annotsClause} >>`
     })
     objects.push({
       id: contentObjId,
@@ -795,7 +905,8 @@ function compileLandscapeA4PdfBinary(pageStreams = []) {
 
 /**
  * Exporta el listado activo del Consolidado Mensual de Horas de App Web a un
- * archivo PDF (.pdf) descargado directamente en el navegador.
+ * archivo PDF (.pdf) A4 Horizontal con hipervínculos clicables a ClickUp,
+ * semáforo de justificación de horas, Contexto completo de HU y Comentarios.
  *
  * @param {Object} params
  * @param {Object} params.summary - Objeto `activeMonthlySummary`
@@ -817,74 +928,150 @@ export function exportAppWebMonthlyAuditToPdf({
   const totalExportNetMs = safeTasks.reduce((acc, t) => acc + (Number(t?.netMs) || 0), 0)
   const totalExportFormatted = formatMsAsHoursMinutes(totalExportNetMs)
   const tasksWithHoursCount = safeTasks.filter((t) => (Number(t?.netMs) || 0) > 0).length
+  const tasksWithContextCount = safeTasks.filter((t) => Boolean(t?.hasHuContext)).length
+  const tasksWithCommentsCount = safeTasks.filter((t) => Boolean(t?.hasComments)).length
+  const hoursWithoutBackingCount = safeTasks.filter(
+    (t) => (Number(t?.netMs) || 0) > 0 && !t?.hasHuContext && !t?.hasComments
+  ).length
 
   const PAGE_W = 841.89
   const PAGE_H = 595.28
   const MARGIN_X = 28
   const CONTENT_W = PAGE_W - MARGIN_X * 2 // 785.89pt
 
-  // Columnas de la tabla (suman 785.89pt)
+  // Columnas principales de cada fila (suman exactamente 785.89pt)
   const COLS = [
-    { key: 'idx', label: '#', x: MARGIN_X, w: 28, align: 'center' },
-    { key: 'taskId', label: 'TASK ID', x: MARGIN_X + 28, w: 74, align: 'left' },
-    { key: 'taskName', label: 'TAREA / HISTORIA DE USUARIO (HU)', x: MARGIN_X + 102, w: 312, align: 'left' },
-    { key: 'sprint', label: 'SPRINT', x: MARGIN_X + 414, w: 108, align: 'left' },
-    { key: 'assignee', label: 'RESPONSABLE', x: MARGIN_X + 522, w: 118, align: 'left' },
-    { key: 'status', label: 'ESTADO', x: MARGIN_X + 640, w: 78, align: 'left' },
-    { key: 'hours', label: 'HORAS NETAS', x: MARGIN_X + 718, w: 67.89, align: 'right' }
+    { key: 'idx', label: '#', x: MARGIN_X, w: 24, align: 'center' },
+    { key: 'taskId', label: 'TASK ID', x: MARGIN_X + 24, w: 68, align: 'left' },
+    { key: 'taskName', label: 'TAREA / HISTORIA DE USUARIO (HU)', x: MARGIN_X + 92, w: 212, align: 'left' },
+    { key: 'sprint', label: 'SPRINT', x: MARGIN_X + 304, w: 88, align: 'left' },
+    { key: 'assignee', label: 'RESPONSABLE', x: MARGIN_X + 392, w: 96, align: 'left' },
+    { key: 'status', label: 'ESTADO', x: MARGIN_X + 488, w: 68, align: 'left' },
+    { key: 'justification', label: 'RESPALDO HORAS', x: MARGIN_X + 556, w: 114, align: 'left' },
+    { key: 'hours', label: 'HORAS', x: MARGIN_X + 670, w: 56, align: 'right' },
+    { key: 'clickup', label: 'CLICKUP', x: MARGIN_X + 726, w: 59.89, align: 'center' }
   ]
 
-  // Pre-calcular filas con wrap de hasta 2 líneas en el título de la HU
+  const DOC_PANEL_X = MARGIN_X + 24 // Alineado desde TASK ID hasta el borde derecho
+  const DOC_PANEL_W = CONTENT_W - 24 // 761.89pt
+  const DOC_COL_W = (DOC_PANEL_W - 14) / 2 // ~373.9pt por columna documental
+
+  // Pre-calcular cada bloque de HU (fila superior + sub-fila documental de Contexto y Comentarios)
   const preparedRows = safeTasks.map((t, index) => {
+    const hasValidLink = Boolean(t?.taskId && t.taskId !== '—' && t?.clickupUrl && t.clickupUrl !== '#')
     const cleanTid = t?.taskId && t.taskId !== '—' ? `#${t.taskId}` : '—'
-    const nameLines = wrapTextLines(t?.taskName || 'Tarea sin título', COLS[2].w - 12, 8.5, 2)
+    const clickupUrl = hasValidLink ? String(t.clickupUrl) : ''
+    const nameLines = wrapTextLines(t?.taskName || 'Tarea sin título', COLS[2].w - 10, 8.2, 2)
     const cleanSprint = fitTextToWidth(
       formatCleanSprintTitle(t?.sprintName || '') || String(t?.sprintName || '—'),
-      COLS[3].w - 10,
-      8.2
+      COLS[3].w - 8,
+      7.9
     )
     const cleanAssignee = fitTextToWidth(
       t?.assigneesLabel || 'Sin responsable',
-      COLS[4].w - 10,
-      8.2
+      COLS[4].w - 8,
+      7.9
     )
-    const cleanStatus = fitTextToWidth(t?.statusLabel || '—', COLS[5].w - 10, 8.2)
+    const cleanStatus = fitTextToWidth(t?.statusLabel || '—', COLS[5].w - 8, 7.9)
     const formattedHours = String(t?.formattedNetHours || '0h 0m')
     const hasHours = (Number(t?.netMs) || 0) > 0
-    const rowHeight = nameLines.length > 1 ? 26 : 18.5
+
+    const hasHuContext = Boolean(t?.hasHuContext)
+    const huContextText = hasHuContext ? String(t.huContextText || '').trim() : 'No posee contexto'
+    const hasComments = Boolean(t?.hasComments)
+    const commentsText = hasComments ? String(t.commentsText || '').trim() : 'No posee comentarios'
+
+    const justificationStatus =
+      t?.justificationStatus ||
+      (hasHuContext && hasComments
+        ? 'completo'
+        : hasHuContext
+          ? 'solo_contexto'
+          : hasComments
+            ? 'solo_comentarios'
+            : hasHours
+              ? 'sin_respaldo_con_horas'
+              : 'sin_contexto_sin_horas')
+
+    let badgeShortLabel = 'Sin respaldo (0h)'
+    let badgeFillRgb = [0.945, 0.961, 0.976]
+    let badgeBorderRgb = [0.82, 0.86, 0.91]
+    let badgeTextRgb = [0.39, 0.45, 0.55]
+
+    if (justificationStatus === 'completo') {
+      badgeShortLabel = 'Contexto + Coment.'
+      badgeFillRgb = [0.863, 0.988, 0.906]
+      badgeBorderRgb = [0.525, 0.937, 0.675]
+      badgeTextRgb = [0.086, 0.396, 0.204]
+    } else if (justificationStatus === 'solo_contexto') {
+      badgeShortLabel = 'Solo contexto HU'
+      badgeFillRgb = [0.996, 0.976, 0.765]
+      badgeBorderRgb = [0.992, 0.878, 0.278]
+      badgeTextRgb = [0.522, 0.302, 0.055]
+    } else if (justificationStatus === 'solo_comentarios') {
+      badgeShortLabel = 'Solo comentarios'
+      badgeFillRgb = [0.996, 0.976, 0.765]
+      badgeBorderRgb = [0.992, 0.878, 0.278]
+      badgeTextRgb = [0.522, 0.302, 0.055]
+    } else if (justificationStatus === 'sin_respaldo_con_horas') {
+      badgeShortLabel = 'Horas sin respaldo'
+      badgeFillRgb = [0.996, 0.886, 0.886]
+      badgeBorderRgb = [0.988, 0.647, 0.647]
+      badgeTextRgb = [0.6, 0.106, 0.106]
+    }
+
+    const contextLines = wrapPdfParagraphLines(huContextText, DOC_COL_W - 14, 7.5, 10)
+    const commentLines = wrapPdfParagraphLines(commentsText, DOC_COL_W - 14, 7.5, 10)
+    const maxDocLines = Math.max(1, contextLines.length, commentLines.length)
+
+    const topSectionHeight = nameLines.length > 1 ? 26 : 19
+    const docSectionHeight = 13 + maxDocLines * 9.0 + 5
+    const rowHeight = topSectionHeight + docSectionHeight
 
     return {
       idxLabel: String(index + 1),
       cleanTid,
+      clickupUrl,
+      hasValidLink,
       nameLines,
       cleanSprint,
       cleanAssignee,
       cleanStatus,
       formattedHours,
       hasHours,
+      hasHuContext,
+      hasComments,
+      contextLines,
+      commentLines,
+      badgeShortLabel,
+      badgeFillRgb,
+      badgeBorderRgb,
+      badgeTextRgb,
+      topSectionHeight,
+      docSectionHeight,
       rowHeight
     }
   })
 
-  // Paginar dinámicamente según el alto real de cada fila
+  // Paginar dinámicamente reservando espacio para el bloque TOTAL en la última página
   const pages = []
   let cursor = 0
   let pageIndex = 0
 
   while (cursor < preparedRows.length || pageIndex === 0) {
     const isFirstPage = pageIndex === 0
-    const tableTopY = isFirstPage ? PAGE_H - 134 : PAGE_H - 76
-    const minBottomY = 56
-    let availableHeight = tableTopY - 22 - minBottomY
+    const tableTopY = isFirstPage ? PAGE_H - 142 : PAGE_H - 74
+    const minBottomY = 58
+    let availableHeight = tableTopY - 20 - minBottomY
 
     const pageRows = []
     while (cursor < preparedRows.length) {
       const candidate = preparedRows[cursor]
-      if (pageRows.length > 0 && availableHeight < candidate.rowHeight) {
+      if (pageRows.length > 0 && availableHeight < candidate.rowHeight + 4) {
         break
       }
       pageRows.push(candidate)
-      availableHeight -= candidate.rowHeight
+      availableHeight -= candidate.rowHeight + 3
       cursor += 1
     }
 
@@ -899,8 +1086,8 @@ export function exportAppWebMonthlyAuditToPdf({
 
   const totalPages = pages.length
   const badgeText = lockedDeveloper
-    ? `APP WEB · AUDITORÍA INDIVIDUAL DE HORAS — ${lockedDeveloper.name.toUpperCase()}`
-    : 'APP WEB · AUDITORÍA MENSUAL DE HORAS (SIN TAREAS REPETIDAS)'
+    ? `APP WEB · AUDITORÍA INDIVIDUAL DE HORAS Y CONTEXTO HU — ${lockedDeveloper.name.toUpperCase()}`
+    : 'APP WEB · AUDITORÍA MENSUAL DE HORAS Y CONTEXTO DE HUs (SIN TAREAS REPETIDAS)'
   const periodTitle =
     summary.dropdownOptionLabel || summary.fullMonthHeaderLabel || summary.monthLabel || 'Consolidado Mensual'
   const devBreakdownText =
@@ -915,18 +1102,29 @@ export function exportAppWebMonthlyAuditToPdf({
         ? `INTEGRANTE AUDITADO:   ${lockedDeveloper.name} · ${lockedDeveloper.formattedHours} (${lockedDeveloper.formattedSharePercent || '0,0'}% del total mensual)`
         : 'RESUMEN POR INTEGRANTE:   Sin horas registradas en este período'
 
-  const pageStreams = pages.map((page, pIdx) => {
-    const cmds = []
+  const docAuditHeaderLine = `Auditoría Documental:   Con contexto HU: ${tasksWithContextCount}/${safeTasks.length}   ·   Con comentarios: ${tasksWithCommentsCount}/${safeTasks.length}   ·   Horas sin respaldo: ${hoursWithoutBackingCount}`
 
-    const drawRect = (x, y, w, h, fillRgb, strokeRgb = null) => {
+  const renderedPages = pages.map((page, pIdx) => {
+    const cmds = []
+    const pageLinks = []
+
+    const drawRect = (x, y, w, h, fillRgb, strokeRgb = null, lineWidth = 0.6) => {
       cmds.push('q')
       if (fillRgb) cmds.push(`${fillRgb[0]} ${fillRgb[1]} ${fillRgb[2]} rg`)
       if (strokeRgb) {
         cmds.push(`${strokeRgb[0]} ${strokeRgb[1]} ${strokeRgb[2]} RG`)
-        cmds.push('0.6 w')
+        cmds.push(`${lineWidth} w`)
       }
       const op = fillRgb && strokeRgb ? 'B' : fillRgb ? 'f' : 'S'
       cmds.push(`${x.toFixed(2)} ${y.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re ${op}`)
+      cmds.push('Q')
+    }
+
+    const drawLine = (x1, y1, x2, y2, strokeRgb = [0.85, 0.89, 0.94], lineWidth = 0.5) => {
+      cmds.push('q')
+      cmds.push(`${strokeRgb[0]} ${strokeRgb[1]} ${strokeRgb[2]} RG`)
+      cmds.push(`${lineWidth} w`)
+      cmds.push(`${x1.toFixed(2)} ${y1.toFixed(2)} m ${x2.toFixed(2)} ${y2.toFixed(2)} l S`)
       cmds.push('Q')
     }
 
@@ -950,18 +1148,17 @@ export function exportAppWebMonthlyAuditToPdf({
 
     if (page.isFirstPage) {
       // Banner principal oscuro (#0B0F19)
-      const headerBoxY = PAGE_H - 96
-      drawRect(MARGIN_X, headerBoxY, CONTENT_W, 72, [0.043, 0.059, 0.098], [0.12, 0.16, 0.23])
-      // Franja lateral cyan (#00D4FF)
-      drawRect(MARGIN_X, headerBoxY, 4.5, 72, [0.0, 0.831, 1.0])
+      const headerBoxY = PAGE_H - 104
+      drawRect(MARGIN_X, headerBoxY, CONTENT_W, 80, [0.043, 0.059, 0.098], [0.12, 0.16, 0.23])
+      drawRect(MARGIN_X, headerBoxY, 4.5, 80, [0.0, 0.831, 1.0])
 
-      drawText(badgeText, MARGIN_X + 14, PAGE_H - 42, 'F2', 8.5, [0.0, 0.831, 1.0])
+      drawText(badgeText, MARGIN_X + 14, PAGE_H - 40, 'F2', 8.3, [0.0, 0.831, 1.0])
       drawText(
-        fitTextToWidth(periodTitle, CONTENT_W - 220, 13),
+        fitTextToWidth(periodTitle, CONTENT_W - 210, 12.5),
         MARGIN_X + 14,
-        PAGE_H - 61,
+        PAGE_H - 58,
         'F2',
-        13,
+        12.5,
         [1, 1, 1]
       )
 
@@ -969,51 +1166,59 @@ export function exportAppWebMonthlyAuditToPdf({
         searchQuery && searchQuery.trim() ? `   ·   Filtro: "${searchQuery.trim()}"` : ''
       }`
       drawText(
-        fitTextToWidth(statsLine, CONTENT_W - 220, 8.5),
+        fitTextToWidth(statsLine, CONTENT_W - 210, 8.2),
         MARGIN_X + 14,
-        PAGE_H - 78,
-        'F1',
-        8.5,
+        PAGE_H - 74,
+        'F2',
+        8.2,
         [0.639, 0.902, 0.208]
+      )
+      drawText(
+        fitTextToWidth(docAuditHeaderLine, CONTENT_W - 210, 8.0),
+        MARGIN_X + 14,
+        PAGE_H - 89,
+        'F1',
+        8.0,
+        [0.82, 0.88, 0.95]
       )
 
       // Caja derecha con Horas Netas Totales
       const kpiBoxW = 165
       const kpiBoxX = MARGIN_X + CONTENT_W - kpiBoxW - 12
-      drawRect(kpiBoxX, headerBoxY + 11, kpiBoxW, 50, [0.067, 0.094, 0.153], [0.0, 0.831, 1.0])
-      drawText('HORAS NETAS DEL MES', kpiBoxX + 10, headerBoxY + 44, 'F2', 7.5, [0.75, 0.82, 0.9], 'right', kpiBoxW - 20)
-      drawText(totalExportFormatted, kpiBoxX + 10, headerBoxY + 21, 'F2', 16, [0.0, 0.831, 1.0], 'right', kpiBoxW - 20)
+      drawRect(kpiBoxX, headerBoxY + 14, kpiBoxW, 52, [0.067, 0.094, 0.153], [0.0, 0.831, 1.0])
+      drawText('HORAS NETAS DEL MES', kpiBoxX + 10, headerBoxY + 49, 'F2', 7.5, [0.75, 0.82, 0.9], 'right', kpiBoxW - 20)
+      drawText(totalExportFormatted, kpiBoxX + 10, headerBoxY + 23, 'F2', 16, [0.0, 0.831, 1.0], 'right', kpiBoxW - 20)
 
       // Barra de Resumen por Integrante
-      const devBarY = PAGE_H - 122
+      const devBarY = PAGE_H - 130
       drawRect(MARGIN_X, devBarY, CONTENT_W, 20, [0.067, 0.094, 0.153], [0.15, 0.2, 0.3])
       drawText(
-        fitTextToWidth(devBreakdownText, CONTENT_W - 20, 8.2),
+        fitTextToWidth(devBreakdownText, CONTENT_W - 20, 8.1),
         MARGIN_X + 10,
         devBarY + 6.5,
         'F2',
-        8.2,
+        8.1,
         [0.91, 0.94, 0.98]
       )
     } else {
       // Cabecera compacta en páginas siguientes
-      const compactY = PAGE_H - 58
-      drawRect(MARGIN_X, compactY, CONTENT_W, 34, [0.043, 0.059, 0.098], [0.12, 0.16, 0.23])
-      drawRect(MARGIN_X, compactY, 4, 34, [0.0, 0.831, 1.0])
+      const compactY = PAGE_H - 56
+      drawRect(MARGIN_X, compactY, CONTENT_W, 32, [0.043, 0.059, 0.098], [0.12, 0.16, 0.23])
+      drawRect(MARGIN_X, compactY, 4, 32, [0.0, 0.831, 1.0])
       drawText(
-        fitTextToWidth(`${badgeText}  —  ${periodTitle}`, CONTENT_W - 160, 9.5),
+        fitTextToWidth(`${badgeText}  —  ${periodTitle}`, CONTENT_W - 160, 9.2),
         MARGIN_X + 12,
-        compactY + 13,
+        compactY + 12,
         'F2',
-        9.5,
+        9.2,
         [1, 1, 1]
       )
       drawText(
         `Total: ${totalExportFormatted}`,
         MARGIN_X + CONTENT_W - 140,
-        compactY + 13,
+        compactY + 12,
         'F2',
-        9.5,
+        9.2,
         [0.0, 0.831, 1.0],
         'right',
         128
@@ -1026,110 +1231,202 @@ export function exportAppWebMonthlyAuditToPdf({
     for (const col of COLS) {
       drawText(
         col.label,
-        col.x + 5,
+        col.x + 4,
         thY + 6.5,
         'F2',
-        7.8,
+        7.4,
         [0.72, 0.79, 0.88],
         col.align,
-        col.w - 10
+        col.w - 8
       )
     }
 
-    // Filas de la tabla
+    // Bloques de HUs / Tareas (Fila principal + Sub-fila de Contexto y Comentarios)
     let currentY = thY
-    page.rows.forEach((row, rIdx) => {
-      currentY -= row.rowHeight
-      const isEven = rIdx % 2 === 0
-      const bgRgb = isEven ? [0.98, 0.988, 0.996] : [0.945, 0.961, 0.976]
-      drawRect(MARGIN_X, currentY, CONTENT_W, row.rowHeight, bgRgb, [0.86, 0.89, 0.93])
+    page.rows.forEach((row) => {
+      currentY -= 3 // Separación limpia entre tarjetas de HU
+      const blockBottomY = currentY - row.rowHeight
+      const topRowBottomY = currentY - row.topSectionHeight
+
+      // Contenedor completo de la tarea
+      drawRect(MARGIN_X, blockBottomY, CONTENT_W, row.rowHeight, [0.988, 0.992, 0.998], [0.80, 0.85, 0.91], 0.7)
+      // Franja superior de datos tabulares de la tarea
+      drawRect(MARGIN_X, topRowBottomY, CONTENT_W, row.topSectionHeight, [0.945, 0.965, 0.988], [0.82, 0.87, 0.92], 0.5)
 
       const textBaseY =
         row.nameLines.length > 1
-          ? currentY + row.rowHeight - 10.5
-          : currentY + 5.8
+          ? currentY - 10.5
+          : currentY - 12.8
 
-      // #
+      // 1. #
       drawText(
         row.idxLabel,
-        COLS[0].x + 3,
-        textBaseY,
-        'F1',
-        8,
-        [0.35, 0.42, 0.52],
-        'center',
-        COLS[0].w - 6
-      )
-      // Task ID
-      drawText(
-        fitTextToWidth(row.cleanTid, COLS[1].w - 10, 8.2),
-        COLS[1].x + 5,
+        COLS[0].x + 2,
         textBaseY,
         'F2',
-        8.2,
-        [0.01, 0.45, 0.72]
+        7.8,
+        [0.32, 0.39, 0.49],
+        'center',
+        COLS[0].w - 4
       )
-      // Tarea / HU (1 o 2 líneas)
+
+      // 2. Task ID (con hipervínculo clicable a ClickUp)
+      const tidDisplay = fitTextToWidth(row.cleanTid, COLS[1].w - 8, 8.0)
+      drawText(
+        tidDisplay,
+        COLS[1].x + 4,
+        textBaseY,
+        'F2',
+        8.0,
+        row.hasValidLink ? [0.01, 0.42, 0.72] : [0.45, 0.52, 0.6]
+      )
+      if (row.hasValidLink) {
+        const tidW = Math.min(COLS[1].w - 8, estimateTextWidthPt(tidDisplay, 8.0))
+        drawLine(COLS[1].x + 4, textBaseY - 1.4, COLS[1].x + 4 + tidW, textBaseY - 1.4, [0.01, 0.42, 0.72], 0.55)
+        pageLinks.push({
+          x: COLS[1].x + 2,
+          y: topRowBottomY + 2,
+          w: COLS[1].w - 4,
+          h: row.topSectionHeight - 4,
+          url: row.clickupUrl
+        })
+      }
+
+      // 3. Tarea / HU (1 o 2 líneas)
       row.nameLines.forEach((lineStr, lIdx) => {
         drawText(
           lineStr,
-          COLS[2].x + 5,
-          textBaseY - lIdx * 10,
+          COLS[2].x + 4,
+          textBaseY - lIdx * 9.6,
           lIdx === 0 ? 'F2' : 'F1',
-          8.3,
+          8.0,
           [0.06, 0.09, 0.16]
         )
       })
-      // Sprint
-      drawText(row.cleanSprint, COLS[3].x + 5, textBaseY, 'F1', 8.1, [0.22, 0.28, 0.37])
-      // Responsable
-      drawText(row.cleanAssignee, COLS[4].x + 5, textBaseY, 'F1', 8.1, [0.12, 0.16, 0.23])
-      // Estado
-      drawText(row.cleanStatus, COLS[5].x + 5, textBaseY, 'F2', 8, [0.2, 0.27, 0.36])
-      // Horas Netas
+
+      // 4. Sprint
+      drawText(row.cleanSprint, COLS[3].x + 4, textBaseY, 'F1', 7.8, [0.22, 0.28, 0.37])
+
+      // 5. Responsable
+      drawText(row.cleanAssignee, COLS[4].x + 4, textBaseY, 'F1', 7.8, [0.12, 0.16, 0.23])
+
+      // 6. Estado
+      drawText(row.cleanStatus, COLS[5].x + 4, textBaseY, 'F2', 7.7, [0.2, 0.27, 0.36])
+
+      // 7. Píldora Semántica de Respaldo / Justificación de Horas
+      const pillX = COLS[6].x + 3
+      const pillW = COLS[6].w - 6
+      const pillH = 12.5
+      const pillY = topRowBottomY + (row.topSectionHeight - pillH) / 2
+      drawRect(pillX, pillY, pillW, pillH, row.badgeFillRgb, row.badgeBorderRgb, 0.55)
+      drawText(
+        fitTextToWidth(row.badgeShortLabel, pillW - 6, 7.2),
+        pillX + 3,
+        pillY + 3.6,
+        'F2',
+        7.2,
+        row.badgeTextRgb,
+        'center',
+        pillW - 6
+      )
+
+      // 8. Horas Netas
       drawText(
         row.formattedHours,
-        COLS[6].x + 5,
+        COLS[7].x + 4,
         textBaseY,
         'F2',
-        8.5,
-        row.hasHours ? [0.01, 0.45, 0.72] : [0.55, 0.62, 0.7],
+        8.3,
+        row.hasHours ? [0.01, 0.42, 0.72] : [0.55, 0.62, 0.7],
         'right',
-        COLS[6].w - 10
+        COLS[7].w - 8
       )
+
+      // 9. Botón Clicable "Abrir ->" hacia ClickUp
+      if (row.hasValidLink) {
+        const btnX = COLS[8].x + 5
+        const btnW = COLS[8].w - 10
+        const btnH = 13
+        const btnY = topRowBottomY + (row.topSectionHeight - btnH) / 2
+        drawRect(btnX, btnY, btnW, btnH, [0.055, 0.11, 0.19], [0.0, 0.68, 0.92], 0.65)
+        drawText('Abrir ->', btnX + 2, btnY + 3.8, 'F2', 7.2, [0.0, 0.831, 1.0], 'center', btnW - 4)
+        pageLinks.push({
+          x: btnX,
+          y: btnY,
+          w: btnW,
+          h: btnH,
+          url: row.clickupUrl
+        })
+      } else {
+        drawText('—', COLS[8].x + 4, textBaseY, 'F1', 8.0, [0.6, 0.65, 0.72], 'center', COLS[8].w - 8)
+      }
+
+      // Sub-fila Documental: Columna Izquierda = CONTEXTO HU | Columna Derecha = COMENTARIOS CLICKUP
+      const leftDocX = DOC_PANEL_X + 4
+      const dividerX = DOC_PANEL_X + DOC_COL_W + 7
+      const rightDocX = dividerX + 7
+      drawLine(dividerX, blockBottomY + 3, dividerX, topRowBottomY - 3, [0.86, 0.90, 0.94], 0.5)
+
+      const docLabelY = topRowBottomY - 9.5
+      drawText('CONTEXTO / DESCRIPCIÓN DE LA HU:', leftDocX, docLabelY, 'F2', 6.9, [0.25, 0.34, 0.46])
+      drawText('COMENTARIOS EN CLICKUP:', rightDocX, docLabelY, 'F2', 6.9, [0.25, 0.34, 0.46])
+
+      row.contextLines.forEach((cLine, cIdx) => {
+        drawText(
+          cLine,
+          leftDocX,
+          docLabelY - 9.2 - cIdx * 9.0,
+          'F1',
+          7.5,
+          row.hasHuContext ? [0.10, 0.15, 0.23] : [0.55, 0.62, 0.70]
+        )
+      })
+
+      row.commentLines.forEach((mLine, mIdx) => {
+        drawText(
+          mLine,
+          rightDocX,
+          docLabelY - 9.2 - mIdx * 9.0,
+          mIdx === 0 && mLine.startsWith('[') ? 'F2' : 'F1',
+          7.5,
+          row.hasComments ? [0.10, 0.15, 0.23] : [0.55, 0.62, 0.70]
+        )
+      })
+
+      currentY = blockBottomY
     })
 
     // Si es la última página, dibujar fila de TOTAL CONSOLIDADO
     if (pIdx === totalPages - 1) {
-      currentY -= 21
+      currentY -= 24
       drawRect(MARGIN_X, currentY, CONTENT_W, 21, [0.043, 0.059, 0.098], [0.12, 0.16, 0.23])
       drawText(
-        `TOTAL CONSOLIDADO (${safeTasks.length} HUs / tareas únicas validadas)`,
+        `TOTAL CONSOLIDADO (${safeTasks.length} HUs únicas  ·  Con contexto: ${tasksWithContextCount}  ·  Con comentarios: ${tasksWithCommentsCount}  ·  Horas sin respaldo: ${hoursWithoutBackingCount})`,
         MARGIN_X + 10,
         currentY + 6.8,
         'F2',
-        8.8,
+        8.2,
         [1, 1, 1]
       )
       drawText(
         totalExportFormatted,
-        COLS[6].x + 5,
+        COLS[7].x + 2,
         currentY + 6.5,
         'F2',
-        9.8,
+        9.6,
         [0.0, 0.831, 1.0],
         'right',
-        COLS[6].w - 10
+        COLS[7].w + COLS[8].w - 10
       )
     }
 
     // Pie de página
     drawText(
-      'EPIC Technology Developers · Auditoría de Horas App Web (Regla Cero Doble Conteo por Task ID)',
+      'EPIC Technology Developers · Auditoría de Horas y Contexto HU — App Web (Clic en #TaskID o "Abrir ->" para ir a ClickUp)',
       MARGIN_X,
       18,
       'F1',
-      7.5,
+      7.4,
       [0.45, 0.52, 0.6]
     )
     drawText(
@@ -1143,10 +1440,13 @@ export function exportAppWebMonthlyAuditToPdf({
       90
     )
 
-    return cmds.join('\n')
+    return {
+      stream: cmds.join('\n'),
+      links: pageLinks
+    }
   })
 
-  const pdfBytes = compileLandscapeA4PdfBinary(pageStreams)
+  const pdfBytes = compileLandscapeA4PdfBinary(renderedPages)
   const blob = new Blob([pdfBytes], { type: 'application/pdf' })
   const filename = buildExportFilename(summary, lockedDeveloper, 'pdf')
   triggerBrowserDownload(blob, filename)
