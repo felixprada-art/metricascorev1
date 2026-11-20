@@ -18,7 +18,36 @@ EPIC centraliza la salud operativa, velocidad de entrega, cuellos de botella y t
 | **Autenticación Corporativa** | Dominio `@epicapp.io` | Firebase Auth con bypass local 100% en memoria para el backdoor administrativo `admin@epicapp.io`. |
 | **Base de Datos NoSQL** | Google Cloud Firestore | Persistencia en la nube con soporte de sincronización reactiva, auto-siembra y transacciones en lote. |
 
-### Las 7 Reglas de Oro del Sistema
+### Stack Tecnológico y Librerías del Sistema
+
+| Librería / Tecnología | Versión | Qué hace en el sistema |
+| :--- | :---: | :--- |
+| **`vue`** | `^3.5.13` | Framework frontend principal (Vue 3 Composition API `<script setup>`). Construye toda la interfaz reactiva, protege listas grandes de tareas con `shallowRef` y monta modales/tooltips en `<Teleport to="body">`. |
+| **`vue-router`** | `^4.5.0` | Enrutador SPA sin recarga entre Login, Portafolios, Sprints por Producto, Tablero Bento y Panel de Usuarios, con guardianes de sesión corporativa `@epicapp.io`. |
+| **`pinia`** | `^3.0.1` | Gestión global de estado reactivo (stores de Sprints, Portafolios, Áreas, Usuarios, Autenticación, Esquema CSV y Métricas Dinámicas) con soporte de *Optimistic UI* a `0 ms`. |
+| **`tailwindcss`** + **`@tailwindcss/vite`** | `^4.0.9` | Framework CSS *utility-first* (v4) integrado directamente en Vite para todo el diseño oscuro corporativo (`#0B0F17`, acentos `#BEF264` y `#22D3EE`), grillas Bento y tipografía `tabular-nums`. |
+| **`vite`** + **`@vitejs/plugin-vue`** | `^6.2.0` / `^5.2.1` | Servidor de desarrollo instantáneo (ESM + HMR), compilador de componentes `.vue`, empaquetador del Web Worker y generador del build de producción (`/dist`). |
+| **`lucide-vue-next`** | `^1.0.0` | Catálogo de iconografía SVG vectorial ligera (*tree-shakable*) usada en todos los botones, tarjetas KPI, modales, badges y navegación (33 componentes). |
+| **`papaparse`** | `^5.7.0` | Motor de parseo CSV (RFC-4180) para leer exportaciones de ClickUp (*Solo Visibles* y *Todas las Columnas*) soportando cabeceras, BOM UTF-8 y descripciones/comentarios multilínea entrecomillados. |
+| **`comlink`** | `^4.4.2` | Puente RPC para Web Workers (`MetricsEngine.worker.js`). Permite ejecutar la ingesta CSV y el cálculo de los KPIs en segundo plano como promesas normales sin congelar la pantalla. |
+| **`lz-string`** | `^1.5.0` | Compresión LZW (~88% de ahorro). Empaqueta cada Sprint en **UTF-16** para caché instantáneo en `localStorage` y en **Base64** para almacenarlo en Firestore bajo el límite de `1 MiB`. |
+| **`lodash-es`** | `^4.18.1` | Utilidades funcionales modulares con *tree-shaking* para sanitización de filas (`omit` para podar `Due Date`) y operaciones de agregación en el motor de KPIs y constructor dinámico. |
+| **`echarts`** + **`vue-echarts`** | `^6.1.0` / `^8.3.2` | Motor principal de visualización de datos (**Apache ECharts** modular `echarts/core` + wrapper Vue `EpicEChart.vue`). Renderiza gráficas interactivas de Dona, Barras y Área con temas corporativos y resaltado bidireccional. |
+| **`firebase`** (SDK Web v11) | `^11.10.0` | Integración Cloud en cliente: **Auth** (`@epicapp.io`), **Cloud Firestore** (`onSnapshot`, `writeBatch`), invocación de **Cloud Functions** y despliegue en **Firebase Hosting**. |
+| **`firebase-functions`** + **`firebase-admin`** | `^6.1.0` / `^12.7.0` | Backend Serverless (Node.js 20 en `functions/index.js`) con privilegios administrativos para dar de baja cuentas de forma definitiva en Firebase Authentication y Firestore (`deleteCorporateAuthUser`). |
+| **`apexcharts`**, **`vue3-apexcharts`**, **`chart.js`**, **`vue-chartjs`** | `^8.8.2` / `^1.11.3` / `^4.6.1` / `^5.3.4` | Dependencias de gráficas en estado **legado / reserva** en `package.json` (0 imports activos en `src/`; reemplazadas por Apache ECharts + SVG nativo). |
+
+#### APIs Nativas del Navegador y Motores Cero-Dependencias
+
+| Tecnología / Motor Nativo | Qué hace en el sistema |
+| :--- | :--- |
+| **Web Workers API** | Ejecuta fuera del hilo UI el parseo de CSVs y los cálculos analíticos para sostener fluidez a 60 FPS. |
+| **Exportador Nativo Excel (`.xls`) y PDF 1.4** | Genera libros SpreadsheetML UTF-8 y PDFs binarios A4 horizontales con enlaces clicables a ClickUp (`appWebMonthlyAuditExporter.js`, exclusivo App Web) sin librerías pesadas externas. |
+| **Web Speech API (`speechSynthesis`)** | Locución hablada sincronizada palabra por palabra del Copiloto Agile EPIC (`EpicCopilotAgent.vue`). |
+| **SVG Nativo + `requestAnimationFrame` (FLIP)** | Gráficos de tubos de carga, sparklines, ondas *Stitch Neon Waves* y **Drag & Drop físico a 60 FPS** sin librerías DnD externas. |
+| **`localStorage`, `IndexedDB` y `LRUCache(50)`** | Caché multinivel en el navegador para rehidratación instantánea (`0 ms`), orden personalizado de tarjetas y respaldo offline. |
+
+### Reglas Medulares
 
 > [!IMPORTANT]
 > Toda ingesta, cálculo analítico o visualización en la plataforma debe cumplir estrictamente estas 7 reglas invariantes:
