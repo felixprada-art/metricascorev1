@@ -34,6 +34,9 @@ import {
   Loader2,
   Database,
   ShieldCheck,
+  ShieldAlert,
+  Lock,
+  ChevronDown,
   Check,
   Folder
 } from 'lucide-vue-next'
@@ -138,24 +141,111 @@ const wasSavedSuccessfully = ref(false)
 const confirmCrossSquadOverride = ref(false)
 /** Metadatos retenidos de carga cruzada en modo prueba para no contaminar áreas en usersStore */
 const confirmedCrossSquadMeta = ref(null)
+/** Decisión explícita de Regla 7 ante tareas ausentes al actualizar un Sprint existente ('keep_previous' | 'remove_missing') */
+const missingTasksDecision = ref('keep_previous')
+/** Controla el desplegable de detalle de filas corruptas omitidas (Regla 5) en modal individual */
+const showSingleCorruptRowsDetail = ref(false)
 
 const squadMismatchInfo = computed(
   () => pendingPreIngestionReview.value?.audit?.squadDetection || null
 )
 
+const isSingleCsvCorruptBlocked = computed(() =>
+  Boolean(pendingPreIngestionReview.value?.audit?.isCorruptBlocked)
+)
+
 const isCrossSquadBlocked = computed(() =>
-  Boolean(squadMismatchInfo.value?.hasMismatch && !confirmCrossSquadOverride.value)
+  Boolean(
+    !isSingleCsvCorruptBlocked.value &&
+      squadMismatchInfo.value?.hasMismatch &&
+      !confirmCrossSquadOverride.value
+  )
 )
 
 // Estado reactivo para Carga Múltiple en Lote (2 o más archivos CSV simultáneos)
 const pendingBatchPreIngestion = ref([])
+const expandedBatchItemUid = ref('')
+const batchViewMode = ref('cards') // 'cards' | 'matrix'
 const confirmBatchCrossSquadOverride = ref(false)
 const isProcessingBatchCsv = ref(false)
 const batchProgressIndex = ref(0)
 const batchGlobalError = ref('')
 
+const BATCH_COMPARISON_SCHEMA_SECTIONS = Object.freeze([
+  {
+    id: 'identity',
+    title: '1. Identidad y Clasificación',
+    fields: [
+      { key: 'taskId', label: 'Task ID' },
+      { key: 'taskName', label: 'Task Name' },
+      { key: 'taskType', label: 'Task Type / Type' },
+      { key: 'priority', label: 'Priority' }
+    ]
+  },
+  {
+    id: 'agile-structure',
+    title: '2. Estructura y Contexto Ágil',
+    fields: [
+      { key: 'sprints', label: 'Sprints' },
+      { key: 'parentId', label: 'Parent ID' },
+      { key: 'tags', label: 'Tags / Etiquetas' }
+    ]
+  },
+  {
+    id: 'governance',
+    title: '3. Ejecución y Gobernanza',
+    fields: [
+      { key: 'status', label: 'Status' },
+      { key: 'assignee', label: 'Assignee (Desarrolladores)' },
+      { key: 'complexity', label: 'Complejidad' },
+      { key: 'mrApprover', label: 'Aprobador MR' }
+    ]
+  },
+  {
+    id: 'timeline',
+    title: '4. Cronograma y Trazabilidad',
+    fields: [
+      { key: 'startDate', label: 'Start Date' },
+      { key: 'devEndDate', label: 'Fecha de Fin (DES)' },
+      { key: 'dateCreated', label: 'Date Created' },
+      { key: 'dateClosed', label: 'Date Closed' }
+    ]
+  }
+])
+
+function getBatchItemFieldCell(item, fieldKey) {
+  if (!item?.diagnosticModel?.categories) {
+    return {
+      dotClass: 'bg-rose-500',
+      badgeText: 'No incluida',
+      badgeClass: 'text-rose-400 font-semibold',
+      subText: '',
+      softPills: []
+    }
+  }
+  for (const cat of item.diagnosticModel.categories) {
+    const found = (cat.rows || []).find((r) => r.key === fieldKey)
+    if (found) return found
+  }
+  return {
+    dotClass: 'bg-rose-500',
+    badgeText: 'No incluida',
+    badgeClass: 'text-rose-400 font-semibold',
+    subText: '',
+    softPills: []
+  }
+}
+
+const batchCorruptItems = computed(() =>
+  pendingBatchPreIngestion.value.filter((item) => item.isCorruptBlocked)
+)
+
+const batchHealthyItems = computed(() =>
+  pendingBatchPreIngestion.value.filter((item) => !item.isCorruptBlocked)
+)
+
 const batchMismatchedItems = computed(() =>
-  pendingBatchPreIngestion.value.filter((item) => item.hasSquadMismatch)
+  pendingBatchPreIngestion.value.filter((item) => !item.isCorruptBlocked && item.hasSquadMismatch)
 )
 
 const batchMismatchedSquadNames = computed(() =>
@@ -168,9 +258,32 @@ const batchMismatchedSquadNames = computed(() =>
   )
 )
 
+const isBatchCorruptBlocked = computed(() => batchCorruptItems.value.length > 0)
+
 const isBatchCrossSquadBlocked = computed(() =>
   Boolean(batchMismatchedItems.value.length > 0 && !confirmBatchCrossSquadOverride.value)
 )
+
+function toggleBatchItemAccordion(uid) {
+  if (!uid) return
+  expandedBatchItemUid.value = expandedBatchItemUid.value === uid ? '' : uid
+}
+
+/**
+ * Elimina en 1 solo clic todos los archivos corruptos del lote dejando listos los archivos sanos en verde.
+ */
+function removeAllCorruptBatchItems() {
+  if (isProcessingBatchCsv.value) return
+  closeAllNestedOverlays()
+  pendingBatchPreIngestion.value = pendingBatchPreIngestion.value.filter(
+    (item) => !item.isCorruptBlocked
+  )
+  expandedBatchItemUid.value = ''
+  batchGlobalError.value = ''
+  if (pendingBatchPreIngestion.value.length === 0) {
+    cancelBatchCsv()
+  }
+}
 
 /**
  * Expresión regular para descomponer el string exacto de la columna 'Sprints' (#26) de ClickUp.
@@ -310,6 +423,16 @@ function extractExactSprintsColumnString(rawCsvText, fallbackDetected = '') {
         }
       }
       if (bestRaw) return bestRaw
+    }
+
+    // Respaldo regex directo sobre el texto crudo (incluso si Excel aplastó las columnas en 1 solo campo)
+    if (typeof rawCsvText === 'string' && rawCsvText.length > 0) {
+      const inlineSprintMatch = rawCsvText.match(
+        /\[\s*(Sprint\s*#?\s*\d+[^\[\]\r\n]{0,45}?\(\s*\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\s*(?:[-–—]|al?)\s*\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\s*\))\s*\]/i
+      )
+      if (inlineSprintMatch && inlineSprintMatch[1]) {
+        return `[${inlineSprintMatch[1].trim()}]`
+      }
     }
   } catch {
     // Fallback silencioso
@@ -569,12 +692,15 @@ function discardUnsavedDraftDataset() {
   }
   pendingPreIngestionReview.value = null
   pendingBatchPreIngestion.value = []
+  expandedBatchItemUid.value = ''
   confirmBatchCrossSquadOverride.value = false
   isProcessingBatchCsv.value = false
   batchProgressIndex.value = 0
   batchGlobalError.value = ''
   confirmCrossSquadOverride.value = false
   confirmedCrossSquadMeta.value = null
+  missingTasksDecision.value = 'keep_previous'
+  showSingleCorruptRowsDetail.value = false
   stagedSprintName.value = ''
   stagedNameOrigin.value = ''
   stagedNameError.value = ''
@@ -598,12 +724,15 @@ watch(
       uploadedCsvFileName.value = ''
       pendingPreIngestionReview.value = null
       pendingBatchPreIngestion.value = []
+      expandedBatchItemUid.value = ''
       confirmBatchCrossSquadOverride.value = false
       isProcessingBatchCsv.value = false
       batchProgressIndex.value = 0
       batchGlobalError.value = ''
       confirmCrossSquadOverride.value = false
       confirmedCrossSquadMeta.value = null
+      missingTasksDecision.value = 'keep_previous'
+      showSingleCorruptRowsDetail.value = false
       stagedSprintName.value = ''
       stagedNameOrigin.value = ''
       stagedNameError.value = ''
@@ -685,16 +814,30 @@ function formatCompactDevChip(fullName) {
 }
 
 /**
- * Modelo de vista estructurado para el Modal Widescreen Pre-Ingesta (max-w-[1660px], Zero-Scroll, 4 Categorías).
- * Conserva 100% intacto `ingestionAudit` en memoria (incluyendo `detectedHeaders` y `missingCanonicalHeaders`
- * para el comparador A/B) y proyecta únicamente textos legibles y resúmenes ejecutivos sin ruido visual.
+ * Construye el modelo diagnóstico de 4 categorías y cobertura operativa desde un objeto `ingestionAudit`.
+ * Se reutiliza tanto en el Modal Individual Widescreen como dentro del Acordeón Inteligente del Modal de Lote.
+ *
+ * @param {Object|null} audit
+ * @returns {Object|null}
  */
-const preIngestionWidescreenModel = computed(() => {
-  const audit = pendingPreIngestionReview.value?.audit
+function buildPreIngestionDiagnosticModel(audit) {
   if (!audit) return null
 
+  const isCorruptBlocked = Boolean(audit.isCorruptBlocked)
+  const corruptionReport = audit.corruptionReport || null
+  const corruptRowsPurged = audit.corruptRowsPurged || {
+    count: 0,
+    lineNumbers: [],
+    items: []
+  }
+  const duplicateTaskIdsConsolidated = audit.duplicateTaskIdsConsolidated || {
+    count: 0,
+    taskIds: [],
+    items: []
+  }
+
   const isAllColumns = audit.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
-  const validRows = Number(audit.validRowCount || 0)
+  const validRows = isCorruptBlocked ? 0 : Number(audit.validRowCount || 0)
   const rawRows = Number(audit.rawRowCount || 0)
   const rawColumnCount = Number(
     audit.rawColumnCount || audit.detectedHeaders?.length || 0
@@ -753,7 +896,7 @@ const preIngestionWidescreenModel = computed(() => {
     const state = f?.state || COLUMN_AUDIT_STATES.MISSING
     if (state === COLUMN_AUDIT_STATES.MISSING) {
       missingOperationalFields.push(SHORT_BUSINESS_LABELS[key] || f?.label || key)
-    } else {
+    } else if (!isCorruptBlocked) {
       includedOperationalCount += 1
     }
   }
@@ -776,8 +919,21 @@ const preIngestionWidescreenModel = computed(() => {
   ) => {
     const f = fieldMap.get(key)
     const state = f?.state || COLUMN_AUDIT_STATES.MISSING
-    const filled = Number(f?.filledCount || 0)
-    const total = Number(f?.totalRows ?? validRows)
+    const filled = isCorruptBlocked ? 0 : Number(f?.filledCount || 0)
+    const total = Number(f?.totalRows ?? (isCorruptBlocked ? rawRows : validRows))
+
+    if (isCorruptBlocked) {
+      const isMissing = state === COLUMN_AUDIT_STATES.MISSING
+      return {
+        key,
+        label: f?.label || fallbackLabel,
+        dotClass: 'bg-rose-500',
+        badgeText: isMissing ? 'No incluida' : `0/${rawRows}`,
+        badgeClass: 'text-rose-400 font-semibold',
+        subText: isMissing ? 'Ausente en estructura CSV' : 'Bloqueado por corrupción CSV',
+        softPills: []
+      }
+    }
 
     if (customOverride) {
       return {
@@ -830,9 +986,11 @@ const preIngestionWidescreenModel = computed(() => {
   }
 
   // Columna 1: Task Type / Type (línea limpia) & Priority (pastillas suaves máx 3 + +N)
-  const explicitCount = Number(audit.breakdown?.explicitTypeCount || 0)
-  const heuristicCount = Number(audit.breakdown?.heuristicTypeCount || 0)
-  const taskTypeSubText = `${explicitCount} explícitos · ${heuristicCount} heurística`
+  const explicitCount = isCorruptBlocked ? 0 : Number(audit.breakdown?.explicitTypeCount || 0)
+  const heuristicCount = isCorruptBlocked ? 0 : Number(audit.breakdown?.heuristicTypeCount || 0)
+  const taskTypeSubText = isCorruptBlocked
+    ? 'Heurística desactivada en archivo corrupto'
+    : `${explicitCount} explícitos · ${heuristicCount} heurística`
 
   const rawPriorities = Array.isArray(audit.prioritySummary)
     ? audit.prioritySummary
@@ -844,20 +1002,22 @@ const preIngestionWidescreenModel = computed(() => {
         count: null
       }))
 
-  const prioritySoftPills = rawPriorities.map((p) => {
-    const code = String(p.code || '').toUpperCase()
-    return p.count ? `${code} (${p.count})` : code
-  })
+  const prioritySoftPills = isCorruptBlocked
+    ? []
+    : rawPriorities.map((p) => {
+        const code = String(p.code || '').toUpperCase()
+        return p.count ? `${code} (${p.count})` : code
+      })
 
   // Columna 2: Parent ID (línea limpia + nunca rojo si el árbol se resolvió por estructura) & Tags (pastillas suaves máx 3 + +N)
-  const epicsCount = Number(audit.hierarchySummary?.epicsCount || 0)
-  const parentsCount = Number(audit.hierarchySummary?.parentTasksCount || 0)
-  const subtasksCount = Number(audit.hierarchySummary?.subtasksCount || 0)
+  const epicsCount = isCorruptBlocked ? 0 : Number(audit.hierarchySummary?.epicsCount || 0)
+  const parentsCount = isCorruptBlocked ? 0 : Number(audit.hierarchySummary?.parentTasksCount || 0)
+  const subtasksCount = isCorruptBlocked ? 0 : Number(audit.hierarchySummary?.subtasksCount || 0)
   const parentField = fieldMap.get('parentId')
-  const hasStructuralTree = epicsCount + parentsCount + subtasksCount > 0
+  const hasStructuralTree = !isCorruptBlocked && epicsCount + parentsCount + subtasksCount > 0
 
   let parentCustomOverride = null
-  if (parentField?.state !== COLUMN_AUDIT_STATES.WITH_DATA && hasStructuralTree) {
+  if (!isCorruptBlocked && parentField?.state !== COLUMN_AUDIT_STATES.WITH_DATA && hasStructuralTree) {
     const hasLinks = parentsCount > 0 || subtasksCount > 0
     parentCustomOverride = {
       dotClass: hasLinks ? 'bg-cyan-400' : 'bg-amber-400',
@@ -874,14 +1034,16 @@ const preIngestionWidescreenModel = computed(() => {
   const platformsList = Array.isArray(audit.extractedTagsSummary?.platforms)
     ? audit.extractedTagsSummary.platforms
     : []
-  const tagsSoftPills = [...versionsList, ...platformsList]
+  const tagsSoftPills = isCorruptBlocked ? [] : [...versionsList, ...platformsList]
 
   // Columna 3: Status (línea limpia) & Assignee (pastillas suaves máx 3 + +N) & Aprobador MR
-  const uniqueStatuses = Number(
-    audit.statusSummary?.uniqueCount ||
-      (Number(fieldMap.get('status')?.filledCount || 0) > 0 ? 1 : 0)
-  )
-  const unmappedStatuses = Number(audit.statusSummary?.unmappedCount || 0)
+  const uniqueStatuses = isCorruptBlocked
+    ? 0
+    : Number(
+        audit.statusSummary?.uniqueCount ||
+          (Number(fieldMap.get('status')?.filledCount || 0) > 0 ? 1 : 0)
+      )
+  const unmappedStatuses = isCorruptBlocked ? 0 : Number(audit.statusSummary?.unmappedCount || 0)
   const statusSubText =
     uniqueStatuses > 0
       ? unmappedStatuses > 0
@@ -895,14 +1057,16 @@ const preIngestionWidescreenModel = computed(() => {
   const unassignedCount = Number(
     audit.developersSummary?.unassignedDeliverableCount || 0
   )
-  const assigneeSoftPills = devNames.map((name) => formatCompactDevChip(name))
+  const assigneeSoftPills = isCorruptBlocked
+    ? []
+    : devNames.map((name) => formatCompactDevChip(name))
   const assigneeSubText =
-    devNames.length === 0 && unassignedCount > 0
+    !isCorruptBlocked && devNames.length === 0 && unassignedCount > 0
       ? `${unassignedCount} entregables sin asignar`
       : ''
 
   const mrChipsRaw = fieldMap.get('mrApprover')?.chips || []
-  const mrSubText = mrChipsRaw[0]?.label || ''
+  const mrSubText = isCorruptBlocked ? '' : mrChipsRaw[0]?.label || ''
 
   const allWarnings = Array.isArray(audit.preIngestionBullets)
     ? audit.preIngestionBullets
@@ -911,34 +1075,65 @@ const preIngestionWidescreenModel = computed(() => {
   const hiddenWarningsCount = Math.max(0, allWarnings.length - visibleWarnings.length)
 
   return {
+    isCorruptBlocked,
+    corruptionReport,
+    corruptRowsPurged,
+    duplicateTaskIdsConsolidated,
     isAllColumns,
-    formatBadgeLabel: isAllColumns ? 'TODAS LAS COLUMNAS' : 'SOLO COLUMNAS VISIBLES',
+    formatBadgeLabel: isCorruptBlocked
+      ? corruptionReport?.pillLabel || '🔴 Archivo Corrupto'
+      : isAllColumns
+        ? 'TODAS LAS COLUMNAS'
+        : 'SOLO COLUMNAS VISIBLES',
     rawColumnCount,
     includedOperationalCount,
     totalOperationalCount,
     missingOperationalFields,
-    kpis: [
-      {
-        label: 'Filas Leídas',
-        value: `${validRows}/${rawRows}`,
-        accentClass: 'text-white'
-      },
-      {
-        label: 'Bugs',
-        value: String(audit.breakdown?.bugsCount ?? 0),
-        accentClass: 'text-[#FF2E54]'
-      },
-      {
-        label: 'HUs / Tareas',
-        value: String(audit.breakdown?.husAndTasksCount ?? 0),
-        accentClass: 'text-[#22D3EE]'
-      },
-      {
-        label: 'Épicas',
-        value: String(audit.breakdown?.epicsCount ?? 0),
-        accentClass: 'text-[#A3E635]'
-      }
-    ],
+    kpis: isCorruptBlocked
+      ? [
+          {
+            label: 'Tareas Válidas',
+            value: `0/${rawRows}`,
+            accentClass: 'text-rose-400'
+          },
+          {
+            label: 'Bugs',
+            value: '0',
+            accentClass: 'text-slate-600'
+          },
+          {
+            label: 'HUs / Tareas',
+            value: '0',
+            accentClass: 'text-slate-600'
+          },
+          {
+            label: 'Épicas',
+            value: '0',
+            accentClass: 'text-slate-600'
+          }
+        ]
+      : [
+          {
+            label: 'Filas Leídas',
+            value: `${validRows}/${rawRows}`,
+            accentClass: 'text-white'
+          },
+          {
+            label: 'Bugs',
+            value: String(audit.breakdown?.bugsCount ?? 0),
+            accentClass: 'text-[#FF2E54]'
+          },
+          {
+            label: 'HUs / Tareas',
+            value: String(audit.breakdown?.husAndTasksCount ?? 0),
+            accentClass: 'text-[#22D3EE]'
+          },
+          {
+            label: 'Épicas',
+            value: String(audit.breakdown?.epicsCount ?? 0),
+            accentClass: 'text-[#A3E635]'
+          }
+        ],
     categories: [
       {
         id: 'identity',
@@ -991,7 +1186,11 @@ const preIngestionWidescreenModel = computed(() => {
     hiddenWarningsCount,
     previousComparison: audit.previousComparison || null
   }
-})
+}
+
+const preIngestionWidescreenModel = computed(() =>
+  buildPreIngestionDiagnosticModel(pendingPreIngestionReview.value?.audit)
+)
 
 function resolveExistingSprintRowsForComparison() {
   if (
@@ -1047,12 +1246,11 @@ async function stageCsvFileForPreIngestion(file) {
   stagedNameError.value = ''
   confirmCrossSquadOverride.value = false
   confirmedCrossSquadMeta.value = null
+  missingTasksDecision.value = 'keep_previous'
+  showSingleCorruptRowsDetail.value = false
 
   try {
     const rawCsvText = await file.text()
-    if (!rawCsvText || !rawCsvText.trim()) {
-      throw new Error('El archivo CSV seleccionado está vacío.')
-    }
 
     const previousRows = resolveExistingSprintRowsForComparison()
     const knownSquads = [
@@ -1068,10 +1266,10 @@ async function stageCsvFileForPreIngestion(file) {
       currentSquadName: props.projectName
     })
 
-    // Autodetectar Nombre del Sprint y fechas desde columna 'Sprints' (#26) o archivo CSV
+    // Autodetectar Nombre Completo del Sprint y fechas desde columna 'Sprints' (#26) o archivo CSV (incluso si está bloqueado)
     const exactSprintsColumnString = extractExactSprintsColumnString(
       rawCsvText,
-      audit.detectedSprintName
+      audit?.detectedSprintName
     )
     const parsedMeta = parseClickUpSprintMetadata(exactSprintsColumnString, file.name)
     const exportShortSuffix =
@@ -1094,7 +1292,7 @@ async function stageCsvFileForPreIngestion(file) {
     let resolvedModalName = ''
     let originLabel = ''
 
-    if (hasManualNewName && !audit.squadDetection?.hasMismatch) {
+    if (hasManualNewName && !audit.squadDetection?.hasMismatch && !audit?.isCorruptBlocked) {
       resolvedModalName = stripSprintBrackets(currentTypedName)
       originLabel = 'Definido en el formulario'
     } else if (exactSprintsColumnString || parsedMeta?.formattedName || audit.detectedSprintName) {
@@ -1116,7 +1314,9 @@ async function stageCsvFileForPreIngestion(file) {
         props.isNew,
         exportShortSuffix
       )
-      originLabel = "Homologado desde columna 'Sprints'"
+      originLabel = audit?.isCorruptBlocked
+        ? 'Archivo bloqueado por corrupción estructural'
+        : "Homologado desde columna 'Sprints'"
     } else {
       resolvedModalName = buildFallbackSprintName(
         file.name,
@@ -1129,7 +1329,9 @@ async function stageCsvFileForPreIngestion(file) {
         parsedMeta?.endIso || '',
         audit.exportType
       )
-      originLabel = 'Homologado desde el archivo CSV'
+      originLabel = audit?.isCorruptBlocked
+        ? 'Archivo bloqueado por corrupción estructural'
+        : 'Homologado desde el archivo CSV'
     }
 
     fallbackCsvSprintName.value = resolvedModalName
@@ -1198,6 +1400,8 @@ async function acceptPreIngestionAndSaveSprint() {
   if (
     !staged ||
     !staged.rawCsvText ||
+    staged.audit?.isCorruptBlocked ||
+    isSingleCsvCorruptBlocked.value ||
     isProcessingCsv.value ||
     props.isSaving ||
     isCrossSquadBlocked.value
@@ -1224,7 +1428,15 @@ async function acceptPreIngestionAndSaveSprint() {
     return
   }
 
-  const { rawCsvText, fileName, previousRows, audit: preAudit, parsedMeta } = staged
+  const {
+    rawCsvText,
+    fileName,
+    previousRows,
+    audit: preAudit,
+    parsedMeta
+  } = staged
+  const csvTextForWorker = rawCsvText
+
   if (preAudit?.squadDetection?.hasMismatch && confirmCrossSquadOverride.value) {
     confirmedCrossSquadMeta.value = {
       isCrossSquadOverride: true,
@@ -1246,22 +1458,50 @@ async function acceptPreIngestionAndSaveSprint() {
     const isMidSprintFridayUpdate =
       !props.isNew && Array.isArray(previousRows) && previousRows.length > 0
 
+    // REGLA 7: Aplicar decisión explícita del usuario sobre las tareas ausentes en el nuevo CSV
+    let effectivePreviousRows = previousRows
+    let explicitlyRemovedTasksCount = 0
+    if (
+      isMidSprintFridayUpdate &&
+      missingTasksDecision.value === 'remove_missing' &&
+      Array.isArray(preAudit?.previousComparison?.missingPreviousTasks) &&
+      preAudit.previousComparison.missingPreviousTasks.length > 0
+    ) {
+      const missingIdsSet = new Set(
+        preAudit.previousComparison.missingPreviousTasks
+          .map((t) => String(t?.taskId || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+      effectivePreviousRows = previousRows.filter((r) => {
+        const tid = String(r?.['Task ID'] ?? r?.task_id ?? r?.id ?? '')
+          .replace(/^#+/, '')
+          .trim()
+          .toLowerCase()
+        if (tid && missingIdsSet.has(tid)) {
+          explicitlyRemovedTasksCount += 1
+          return false
+        }
+        return true
+      })
+    }
+
     const workerResult = isMidSprintFridayUpdate
-      ? await schemaStore.updateActiveSprintCsvMidSprint(targetId, rawCsvText, {
+      ? await schemaStore.updateActiveSprintCsvMidSprint(targetId, csvTextForWorker, {
           sprintName: cleanChosenName,
           squadId: props.productId || props.projectName,
           squadName: props.projectName,
           productId: props.productId,
-          previousRows,
+          previousRows: effectivePreviousRows,
+          removeMissingPreviousTasks: missingTasksDecision.value === 'remove_missing',
           fileName
         })
-      : await schemaStore.ingestCsvForSprintCreation(rawCsvText, {
+      : await schemaStore.ingestCsvForSprintCreation(csvTextForWorker, {
           sprintId: targetId,
           sprintName: cleanChosenName,
           squadId: props.productId || props.projectName,
           squadName: props.projectName,
           productId: props.productId,
-          previousRows,
+          previousRows: effectivePreviousRows,
           fileName
         })
 
@@ -1271,8 +1511,17 @@ async function acceptPreIngestionAndSaveSprint() {
     }
 
     const effectiveAudit = workerResult.ingestionAudit || preAudit || null
+    const mergedReconciliationAudit = workerResult.reconciliationAudit
+      ? {
+          ...workerResult.reconciliationAudit,
+          removedTasksCount:
+            explicitlyRemovedTasksCount ||
+            Number(workerResult.reconciliationAudit.removedTasksCount || 0)
+        }
+      : null
     hydratedCsvBundle.value = {
       ...workerResult,
+      reconciliationAudit: mergedReconciliationAudit,
       ingestionAudit: effectiveAudit
     }
     uploadedCsvFileName.value = fileName
@@ -1360,9 +1609,6 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
     for (let idx = 0; idx < validCsvFiles.length; idx += 1) {
       const file = validCsvFiles[idx]
       const rawCsvText = await file.text()
-      if (!rawCsvText || !rawCsvText.trim()) {
-        throw new Error(`El archivo «${file.name}» está vacío.`)
-      }
 
       const audit = analyzeCsvPreIngestion(rawCsvText, {
         fileName: file.name,
@@ -1373,6 +1619,10 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
         currentSquadName: props.projectName
       })
 
+      const isCorruptBlocked = Boolean(audit?.isCorruptBlocked)
+      const diagnosticModel = buildPreIngestionDiagnosticModel(audit)
+
+      // Extraer siempre nombre completo y fechas del Sprint (incluso en archivos corruptos para identificar qué Sprint falló)
       const exactSprintsColumnString = extractExactSprintsColumnString(
         rawCsvText,
         audit.detectedSprintName
@@ -1383,7 +1633,7 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
         ? 'TODAS LAS COLUMNAS'
         : 'SOLO COLUMNAS VISIBLES'
 
-      const hasSquadMismatch = Boolean(audit.squadDetection?.hasMismatch)
+      const hasSquadMismatch = Boolean(!isCorruptBlocked && audit.squadDetection?.hasMismatch)
       const effectiveAreaForNaming =
         hasSquadMismatch && audit.squadDetection?.detectedSquadName
           ? audit.squadDetection.detectedSquadName
@@ -1407,7 +1657,16 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
         true,
         exportShortSuffix
       )
-      virtualExistingSprints.push({ id: `temp-${idx}`, name: uniqueBatchName })
+      if (!isCorruptBlocked) {
+        virtualExistingSprints.push({ id: `temp-${idx}`, name: uniqueBatchName })
+      }
+
+      const assigneeDiagRow =
+        diagnosticModel?.categories?.[2]?.rows?.find((r) => r.key === 'assignee') || null
+      const statusDiagRow =
+        diagnosticModel?.categories?.[2]?.rows?.find((r) => r.key === 'status') || null
+      const parentDiagRow =
+        diagnosticModel?.categories?.[1]?.rows?.find((r) => r.key === 'parentId') || null
 
       batchItems.push({
         uid: `batch-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1415,19 +1674,36 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
         fileName: file.name,
         rawCsvText,
         audit,
+        diagnosticModel,
+        isCorruptBlocked,
+        corruptionReport: audit?.corruptionReport || null,
+        corruptRowsPurged: audit?.corruptRowsPurged || { count: 0, lineNumbers: [], items: [] },
+        duplicateTaskIdsConsolidated: audit?.duplicateTaskIdsConsolidated || {
+          count: 0,
+          taskIds: [],
+          items: []
+        },
+        developerPills: isCorruptBlocked ? [] : assigneeDiagRow?.softPills || [],
+        statusSubText: isCorruptBlocked ? '' : statusDiagRow?.subText || '',
+        hierarchySubText: isCorruptBlocked ? '' : parentDiagRow?.subText || '',
+        missingOperationalFields: isCorruptBlocked
+          ? []
+          : diagnosticModel?.missingOperationalFields || [],
         parsedMeta,
-        nestedLevelAudit: audit?.nestedLevelAudit || null,
+        nestedLevelAudit: isCorruptBlocked ? null : audit?.nestedLevelAudit || null,
         sprintName: uniqueBatchName,
         detectedRawSprintName: canonicalTitle,
         nameError: '',
         isAllColumns,
-        formatBadgeLabel: exportShortSuffix,
+        formatBadgeLabel: isCorruptBlocked
+          ? audit?.corruptionReport?.pillLabel || '🔴 Archivo Corrupto'
+          : exportShortSuffix,
         rawColumnCount: Number(audit.rawColumnCount || audit.detectedHeaders?.length || 0),
-        validRows: Number(audit.validRowCount || 0),
+        validRows: isCorruptBlocked ? 0 : Number(audit.validRowCount || 0),
         rawRows: Number(audit.rawRowCount || 0),
-        husAndTasksCount: Number(audit.breakdown?.husAndTasksCount ?? 0),
-        bugsCount: Number(audit.breakdown?.bugsCount ?? 0),
-        epicsCount: Number(audit.breakdown?.epicsCount ?? 0),
+        husAndTasksCount: isCorruptBlocked ? 0 : Number(audit.breakdown?.husAndTasksCount ?? 0),
+        bugsCount: isCorruptBlocked ? 0 : Number(audit.breakdown?.bugsCount ?? 0),
+        epicsCount: isCorruptBlocked ? 0 : Number(audit.breakdown?.epicsCount ?? 0),
         startIso: parsedMeta?.startIso || formData.value.startDate || todayIso.value,
         endIso: parsedMeta?.endIso || formData.value.endDate || defaultEndIso,
         hasSquadMismatch,
@@ -1437,8 +1713,12 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
     }
 
     pendingBatchPreIngestion.value = batchItems
+    batchViewMode.value = 'cards'
+    expandedBatchItemUid.value = ''
   } catch (err) {
     pendingBatchPreIngestion.value = []
+    batchViewMode.value = 'cards'
+    expandedBatchItemUid.value = ''
     csvUploadError.value =
       err?.message || 'Error al validar uno de los archivos CSV del lote.'
   } finally {
@@ -1456,12 +1736,18 @@ function removeBatchCsvItem(uid) {
   if (nestedRoutesPopoverState.value.key === uid) {
     closeNestedRoutesPopover()
   }
+  const wasExpanded = expandedBatchItemUid.value === uid
   pendingBatchPreIngestion.value = pendingBatchPreIngestion.value.filter(
     (item) => item.uid !== uid
   )
   batchGlobalError.value = ''
   if (pendingBatchPreIngestion.value.length === 0) {
     cancelBatchCsv()
+    return
+  }
+  if (wasExpanded) {
+    const nextCorrupt = pendingBatchPreIngestion.value.find((item) => item.isCorruptBlocked)
+    expandedBatchItemUid.value = nextCorrupt ? nextCorrupt.uid : ''
   }
 }
 
@@ -1469,6 +1755,8 @@ function cancelBatchCsv() {
   if (isProcessingBatchCsv.value) return
   closeAllNestedOverlays()
   pendingBatchPreIngestion.value = []
+  batchViewMode.value = 'cards'
+  expandedBatchItemUid.value = ''
   confirmBatchCrossSquadOverride.value = false
   batchProgressIndex.value = 0
   batchGlobalError.value = ''
@@ -1492,6 +1780,7 @@ async function acceptBatchPreIngestionAndSaveAll() {
     items.length === 0 ||
     isProcessingBatchCsv.value ||
     props.isSaving ||
+    isBatchCorruptBlocked.value ||
     isBatchCrossSquadBlocked.value
   ) {
     return
@@ -2154,7 +2443,7 @@ function submitSprintForm(openSprintImmediately = false) {
       ? csvBundle.processedAt || new Date().toISOString()
       : props.modelValue?.lastCsvUpdatedAt || null,
     lastReconciliationSummary: csvBundle?.reconciliationAudit
-      ? `Corte actualizado: ${Number(csvBundle.reconciliationAudit.statusChangedCount || 0)} tareas cambiaron de estado, ${Number(csvBundle.reconciliationAudit.newTasksAddedCount || 0)} tareas nuevas agregadas (metadatos previos preservados)`
+      ? `Corte actualizado: ${Number(csvBundle.reconciliationAudit.statusChangedCount || 0)} tareas cambiaron de estado, ${Number(csvBundle.reconciliationAudit.newTasksAddedCount || 0)} tareas nuevas agregadas${Number(csvBundle.reconciliationAudit.removedTasksCount || 0) > 0 ? `, ${Number(csvBundle.reconciliationAudit.removedTasksCount)} tareas ausentes eliminadas` : ' (metadatos previos preservados)'}`
       : props.modelValue?.lastReconciliationSummary || null,
     prunedRows: hasCsv && Array.isArray(csvBundle.prunedRows) ? csvBundle.prunedRows : null,
     isCrossSquadOverride: Boolean(confirmedCrossSquadMeta.value?.isCrossSquadOverride),
@@ -2545,7 +2834,12 @@ function handleDelete() {
       @mousedown.self="cancelStagedCsv"
     >
       <div
-        class="relative w-[96vw] max-w-[1660px] min-h-[80vh] max-h-[94vh] p-5 xl:p-7 flex flex-col justify-between gap-4 rounded-2xl overflow-y-auto border border-slate-800 bg-[#090d16] shadow-[0_0_80px_rgba(0,0,0,0.95)] text-white"
+        class="relative w-[96vw] max-w-[1660px] min-h-[80vh] max-h-[94vh] p-5 xl:p-7 flex flex-col justify-between gap-4 rounded-2xl overflow-y-auto border bg-[#090d16] shadow-[0_0_80px_rgba(0,0,0,0.95)] text-white"
+        :class="
+          preIngestionWidescreenModel.isCorruptBlocked
+            ? 'border-2 border-rose-500/85 shadow-[0_0_80px_rgba(244,63,94,0.28)]'
+            : 'border-slate-800'
+        "
         role="dialog"
         aria-modal="true"
       >
@@ -2555,9 +2849,15 @@ function handleDelete() {
         <div class="grid grid-cols-12 items-center gap-6 shrink-0">
           <!-- Izquierda (col-span-6): Título, Badges legibles, Fechas e Input Amplio de Sprint -->
           <div class="col-span-12 lg:col-span-6 space-y-3 min-w-0">
-            <div class="flex items-center gap-3 flex-wrap">
+            <div class="flex items-center gap-2.5 flex-wrap">
               <h3 class="inline-flex items-center gap-2.5 text-xl xl:text-2xl font-bold text-white tracking-tight">
-                <ShieldCheck class="h-6 w-6 shrink-0 text-[#22D3EE]" />
+                <span
+                  v-if="preIngestionWidescreenModel.isCorruptBlocked"
+                  class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rose-500/80 bg-rose-500/20 text-rose-400 font-mono text-sm font-black shadow-[0_0_14px_rgba(244,63,94,0.35)]"
+                >
+                  ✕
+                </span>
+                <ShieldCheck v-else class="h-6 w-6 shrink-0 text-[#22D3EE]" />
                 <span>Validador Pre-Ingesta CSV</span>
               </h3>
 
@@ -2565,14 +2865,47 @@ function handleDelete() {
                 {{ projectName }}
               </span>
 
+              <!-- Pill Rojo Carmesí con la causa exacta cuando el archivo está corrupto -->
+              <span
+                v-if="preIngestionWidescreenModel.isCorruptBlocked"
+                class="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/80 bg-rose-500/20 px-3 py-1 text-xs font-mono font-bold text-rose-200 shadow-[0_0_16px_rgba(244,63,94,0.3)]"
+              >
+                <span>{{ preIngestionWidescreenModel.corruptionReport?.pillLabel || '🔴 Archivo CSV Corrupto' }}</span>
+                <span class="text-rose-300/80">· {{ preIngestionWidescreenModel.rawColumnCount }} campos</span>
+              </span>
+
               <CsvSchemaBadge
+                v-else
                 :export-type="preIngestionWidescreenModel.isAllColumns ? 'all_columns' : 'visible_columns'"
                 :column-count="preIngestionWidescreenModel.rawColumnCount"
               />
 
+              <!-- Pastilla Ámbar Desplegable: Purga Quirúrgica de Filas Corruptas (Regla 5) -->
+              <button
+                v-if="!preIngestionWidescreenModel.isCorruptBlocked && preIngestionWidescreenModel.corruptRowsPurged?.count > 0"
+                type="button"
+                class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-amber-400/55 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1 text-xs font-semibold text-amber-200 transition"
+                @click="showSingleCorruptRowsDetail = !showSingleCorruptRowsDetail"
+              >
+                <span>
+                  ⚠ {{ preIngestionWidescreenModel.corruptRowsPurged.count }}
+                  {{ preIngestionWidescreenModel.corruptRowsPurged.count === 1 ? 'fila corrupta omitida' : 'filas corruptas omitidas' }}
+                  (líneas {{ preIngestionWidescreenModel.corruptRowsPurged.lineNumbers.slice(0, 4).map((n) => `#${n}`).join(', ') }}{{ preIngestionWidescreenModel.corruptRowsPurged.lineNumbers.length > 4 ? '…' : '' }})
+                </span>
+                <span class="text-[10px]">{{ showSingleCorruptRowsDetail ? '▴' : '▾' }}</span>
+              </button>
+
+              <!-- Pastilla Ámbar: Deduplicación de Task ID repetidos (Regla 6) -->
+              <span
+                v-if="!preIngestionWidescreenModel.isCorruptBlocked && preIngestionWidescreenModel.duplicateTaskIdsConsolidated?.count > 0"
+                class="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-200"
+              >
+                ⚠ {{ preIngestionWidescreenModel.duplicateTaskIdsConsolidated.count }} Task ID duplicados consolidados
+              </span>
+
               <!-- Badge Informativo No Bloqueante: Anidado de otro nivel (2 zonas interactivas) -->
               <span
-                v-if="pendingPreIngestionReview.nestedLevelAudit?.hasNestedRows"
+                v-if="!preIngestionWidescreenModel.isCorruptBlocked && pendingPreIngestionReview.nestedLevelAudit?.hasNestedRows"
                 class="inline-flex items-center rounded-md border border-amber-500/40 bg-amber-500/10 text-xs font-semibold text-amber-200 select-none shrink-0"
               >
                 <button
@@ -2610,7 +2943,7 @@ function handleDelete() {
               </span>
 
               <span
-                v-if="pendingPreIngestionReview.stagedStartIso || pendingPreIngestionReview.stagedEndIso"
+                v-if="!preIngestionWidescreenModel.isCorruptBlocked && (pendingPreIngestionReview.stagedStartIso || pendingPreIngestionReview.stagedEndIso)"
                 class="inline-flex items-center gap-1.5 text-sm text-slate-300 font-medium"
               >
                 <Calendar class="h-4 w-4 text-[#A3E635]" />
@@ -2620,25 +2953,25 @@ function handleDelete() {
               </span>
             </div>
 
-            <!-- Input amplio y cómodo de Nombre del Sprint -->
+            <!-- Campo de Nombre del Sprint Homologado (Solo Lectura / No Editable) -->
             <div class="space-y-1.5">
               <div class="flex items-center gap-3">
                 <label class="text-xs xl:text-sm font-semibold uppercase tracking-wider text-slate-300 shrink-0">
-                  Nombre del Sprint <span class="text-[#A3E635]">*</span>
+                  Nombre del Sprint
                 </label>
                 <input
-                  v-model="stagedSprintName"
+                  :value="stagedSprintName"
                   type="text"
-                  :disabled="isProcessingCsv"
-                  placeholder="Ingresa o edita el nombre del Sprint..."
-                  class="flex-1 min-w-0 h-11 rounded-xl border bg-slate-950 px-4 text-base font-medium text-white placeholder-slate-500 transition focus:outline-none focus:ring-2"
+                  readonly
+                  tabindex="-1"
+                  class="flex-1 min-w-0 h-11 rounded-xl border bg-slate-950/90 px-4 text-base font-semibold text-white cursor-default select-all focus:outline-none"
                   :class="
-                    stagedNameError
-                      ? 'border-rose-500 focus:border-rose-500 focus:ring-rose-500/35'
-                      : 'border-slate-700/90 focus:border-[#22D3EE] focus:ring-[#22D3EE]/30'
+                    preIngestionWidescreenModel.isCorruptBlocked
+                      ? 'border-rose-500/60 text-rose-200/90'
+                      : stagedNameError
+                        ? 'border-rose-500'
+                        : 'border-slate-700/90'
                   "
-                  @input="stagedNameError = ''"
-                  @keydown.enter.prevent="acceptPreIngestionAndSaveSprint"
                 />
               </div>
 
@@ -2658,7 +2991,12 @@ function handleDelete() {
               <div
                 v-for="kpi in preIngestionWidescreenModel.kpis"
                 :key="kpi.label"
-                class="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-1.5"
+                class="p-3.5 rounded-xl bg-slate-900/90 border flex flex-col justify-between gap-1.5"
+                :class="
+                  preIngestionWidescreenModel.isCorruptBlocked && kpi.label === 'Tareas Válidas'
+                    ? 'border-rose-500/60 bg-rose-950/25'
+                    : 'border-slate-800'
+                "
               >
                 <span class="text-xs xl:text-sm font-medium text-slate-300 leading-snug">
                   {{ kpi.label }}
@@ -2685,10 +3023,111 @@ function handleDelete() {
         </div>
 
         <!-- ================================================================ -->
-        <!-- 1.B BANNER DE ADVERTENCIA Y CONFIRMACIÓN ANTE CSV DE OTRO SQUAD   -->
+        <!-- 1.A BANNER ROJO DE BLOQUEO ANTE DATA CORRUPTA (REGLAS 1 A 4)     -->
         <!-- ================================================================ -->
         <div
-          v-if="squadMismatchInfo?.hasMismatch"
+          v-if="preIngestionWidescreenModel.isCorruptBlocked && preIngestionWidescreenModel.corruptionReport"
+          class="shrink-0 rounded-xl border-2 border-rose-500/85 bg-rose-950/35 px-4 py-3.5 shadow-[0_0_28px_rgba(244,63,94,0.28)] space-y-2"
+        >
+          <div class="flex items-start gap-3">
+            <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rose-500/70 bg-rose-500/20 text-rose-300 font-mono font-black">
+              ✕
+            </div>
+            <div class="space-y-1 min-w-0">
+              <p class="text-sm sm:text-base font-bold text-rose-200 leading-snug">
+                {{ preIngestionWidescreenModel.corruptionReport.title }}
+              </p>
+              <p class="text-xs sm:text-sm text-rose-100/90 leading-relaxed">
+                {{ preIngestionWidescreenModel.corruptionReport.explanation }}
+              </p>
+              <p class="text-xs text-amber-200/95 font-medium pt-0.5">
+                💡 Cómo corregirlo: {{ preIngestionWidescreenModel.corruptionReport.howToFix }}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Desplegable de Detalle de Filas Corruptas Omitidas Quirúrgicamente (Regla 5) -->
+        <div
+          v-if="!preIngestionWidescreenModel.isCorruptBlocked && showSingleCorruptRowsDetail && preIngestionWidescreenModel.corruptRowsPurged?.items?.length > 0"
+          class="shrink-0 rounded-xl border border-amber-400/50 bg-amber-950/25 px-4 py-3 space-y-2"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold uppercase tracking-wider text-amber-300">
+              Purga Quirúrgica: Filas Corruptas o Desplazadas Omitidas ({{ preIngestionWidescreenModel.corruptRowsPurged.count }})
+            </span>
+            <button
+              type="button"
+              class="cursor-pointer text-xs text-slate-300 hover:text-white"
+              @click="showSingleCorruptRowsDetail = false"
+            >
+              Ocultar ▴
+            </button>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-28 overflow-y-auto pr-1">
+            <div
+              v-for="cRow in preIngestionWidescreenModel.corruptRowsPurged.items.slice(0, 12)"
+              :key="`corrupt-row-${cRow.lineNumber}`"
+              class="rounded-lg border border-amber-500/25 bg-slate-950/80 px-3 py-1.5 text-xs font-mono text-slate-200 flex items-center justify-between gap-2"
+            >
+              <span class="text-amber-300 font-bold shrink-0">Línea #{{ cRow.lineNumber }}</span>
+              <span class="truncate text-slate-300" :title="cRow.reason">{{ cRow.reason }}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- ================================================================ -->
+        <!-- 1.B BANNER AZUL/CIAN DE DECISIÓN EXPLÍCITA ANTE TAREAS AUSENTES (REGLA 7) -->
+        <!-- ================================================================ -->
+        <div
+          v-if="!preIngestionWidescreenModel.isCorruptBlocked && preIngestionWidescreenModel.previousComparison?.missingPreviousTasksCount > 0"
+          class="shrink-0 rounded-xl border border-[#22D3EE]/55 bg-[#0b1626]/95 px-4 py-3 shadow-[0_0_24px_rgba(34,211,238,0.16)] flex flex-col xl:flex-row xl:items-center justify-between gap-3"
+        >
+          <div class="space-y-1 min-w-0">
+            <p class="text-xs sm:text-sm font-bold text-[#22D3EE]">
+              🔵 Detectamos {{ preIngestionWidescreenModel.previousComparison.missingPreviousTasksCount }}
+              {{ preIngestionWidescreenModel.previousComparison.missingPreviousTasksCount === 1 ? 'tarea anterior que no viene' : 'tareas anteriores que no vienen' }}
+              en este nuevo CSV
+            </p>
+            <p class="text-xs text-slate-300">
+              Elige si fue un corte parcial/filtro (conservar tareas previas) o una eliminación intencional (reemplazar lista):
+            </p>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              class="cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition"
+              :class="
+                missingTasksDecision === 'keep_previous'
+                  ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-white shadow-[0_0_14px_rgba(34,211,238,0.3)]'
+                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+              "
+              @click="missingTasksDecision = 'keep_previous'"
+            >
+              ✓ Mantener {{ preIngestionWidescreenModel.previousComparison.missingPreviousTasksCount }} tareas anteriores (Corte parcial / Seguro)
+            </button>
+
+            <button
+              type="button"
+              class="cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition"
+              :class="
+                missingTasksDecision === 'remove_missing'
+                  ? 'border-amber-400 bg-amber-500/20 text-amber-200 shadow-[0_0_14px_rgba(251,191,36,0.28)]'
+                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+              "
+              @click="missingTasksDecision = 'remove_missing'"
+            >
+              🗑 Eliminar las {{ preIngestionWidescreenModel.previousComparison.missingPreviousTasksCount }} tareas ausentes (Reemplazar lista)
+            </button>
+          </div>
+        </div>
+
+        <!-- ================================================================ -->
+        <!-- 1.C BANNER DE ADVERTENCIA Y CONFIRMACIÓN ANTE CSV DE OTRO SQUAD   -->
+        <!-- ================================================================ -->
+        <div
+          v-if="!preIngestionWidescreenModel.isCorruptBlocked && squadMismatchInfo?.hasMismatch"
           class="shrink-0 rounded-xl border-2 border-rose-500/85 bg-rose-500/15 px-4 py-3 shadow-[0_0_28px_rgba(244,63,94,0.28)] flex flex-col xl:flex-row xl:items-center justify-between gap-3"
         >
           <div class="flex items-start sm:items-center gap-3 min-w-0">
@@ -2902,24 +3341,34 @@ function handleDelete() {
 
             <button
               type="button"
-              :disabled="isProcessingCsv || isSaving || isCrossSquadBlocked"
+              :disabled="isProcessingCsv || isSaving || isCrossSquadBlocked || preIngestionWidescreenModel.isCorruptBlocked"
               :title="
-                isCrossSquadBlocked
-                  ? 'Marca la casilla de confirmación en el aviso superior para continuar en modo prueba'
-                  : undefined
+                preIngestionWidescreenModel.isCorruptBlocked
+                  ? 'El archivo CSV está corrupto o incompleto y no puede ingresarse al sistema'
+                  : isCrossSquadBlocked
+                    ? 'Marca la casilla de confirmación en el aviso superior para continuar en modo prueba'
+                    : undefined
               "
-              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#A3E635] px-5 py-2.5 text-sm font-semibold text-black shadow-[0_0_22px_rgba(163,230,53,0.35)] hover:bg-[#bef264] active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
+              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:shadow-none"
+              :class="
+                preIngestionWidescreenModel.isCorruptBlocked
+                  ? 'border border-rose-500/60 bg-rose-950/40 text-rose-200 opacity-90'
+                  : 'bg-[#A3E635] text-black shadow-[0_0_22px_rgba(163,230,53,0.35)] hover:bg-[#bef264] active:scale-95 disabled:opacity-40'
+              "
               @click="acceptPreIngestionAndSaveSprint"
             >
               <Loader2 v-if="isProcessingCsv || isSaving" class="h-4 w-4 animate-spin text-black" />
+              <Lock v-else-if="preIngestionWidescreenModel.isCorruptBlocked" class="h-4 w-4 text-rose-400" />
               <Check v-else class="h-4 w-4 stroke-[2.8] text-black" />
               <span>
                 {{
-                  isProcessingCsv || isSaving
-                    ? 'Procesando y Guardando Sprint...'
-                    : isNew
-                      ? 'Aceptar y Crear Sprint'
-                      : 'Aceptar y Actualizar Sprint'
+                  preIngestionWidescreenModel.isCorruptBlocked
+                    ? '🔒 Archivo inválido — No se puede crear'
+                    : isProcessingCsv || isSaving
+                      ? 'Procesando y Guardando Sprint...'
+                      : isNew
+                        ? 'Aceptar y Crear Sprint'
+                        : 'Aceptar y Actualizar Sprint'
                 }}
               </span>
             </button>
@@ -2930,53 +3379,128 @@ function handleDelete() {
   </Teleport>
 
   <!-- ====================================================================== -->
-  <!-- MODAL DE VALIDACIÓN DE LOTE CSV (`2, 4+ archivos listos`)              -->
+  <!-- MODAL DE VALIDACIÓN DE LOTE CSV (TARJETAS FIJAS SEMÁFORO VERDE / ROJO) -->
   <!-- ====================================================================== -->
   <Teleport to="body">
     <div
       v-if="open && pendingBatchPreIngestion.length > 0"
-      class="fixed inset-0 z-[70] flex items-center justify-center p-4 xl:p-6 bg-black/85 backdrop-blur-md animate-fade-in"
+      class="fixed inset-0 z-[70] flex items-center justify-center p-3 xl:p-5 bg-black/85 backdrop-blur-md animate-fade-in"
       @mousedown.self="cancelBatchCsv"
     >
       <div
-        class="relative w-[96vw] max-w-6xl max-h-[92vh] p-5 sm:p-7 flex flex-col gap-4 rounded-2xl border border-slate-800 bg-[#090d16] shadow-[0_0_80px_rgba(0,0,0,0.95)] text-white"
+        class="relative w-[96vw] max-w-[1440px] max-h-[92vh] p-5 sm:p-6 flex flex-col gap-4 rounded-2xl border bg-[#090d16] shadow-[0_0_80px_rgba(0,0,0,0.95)] text-white"
+        :class="
+          isBatchCorruptBlocked
+            ? 'border-rose-500/75 shadow-[0_0_70px_rgba(244,63,94,0.2)]'
+            : 'border-emerald-500/45 shadow-[0_0_60px_rgba(16,185,129,0.12)]'
+        "
         role="dialog"
         aria-modal="true"
       >
-        <!-- 1. Cabecera del Modal de Lote -->
+        <!-- 1. Cabecera Fija del Modal de Lote con Semáforo Claro y Switch de Comparativa -->
         <div class="flex items-start justify-between gap-4 border-b border-slate-800 pb-4 shrink-0">
           <div class="space-y-1.5 min-w-0">
-            <div class="flex items-center gap-3 flex-wrap">
+            <div class="flex items-center gap-2.5 flex-wrap">
               <h3 class="inline-flex items-center gap-2.5 text-lg sm:text-xl font-bold text-white tracking-tight">
-                <ShieldCheck class="h-6 w-6 shrink-0 text-[#22D3EE]" />
-                <span>
-                  Validación de Lote CSV ({{ pendingBatchPreIngestion.length }}
-                  {{ pendingBatchPreIngestion.length === 1 ? 'archivo listo' : 'archivos listos' }})
+                <span
+                  v-if="isBatchCorruptBlocked"
+                  class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rose-500/80 bg-rose-500/20 text-rose-400 font-mono text-sm font-black"
+                >
+                  !
                 </span>
+                <ShieldCheck v-else class="h-6 w-6 shrink-0 text-emerald-400" />
+                <span>Validación de Lote CSV</span>
               </h3>
 
               <span class="rounded-lg border border-[#A3E635]/40 bg-[#A3E635]/15 text-xs sm:text-sm px-3 py-0.5 font-semibold text-[#A3E635]">
                 {{ projectName }}
               </span>
+
+              <!-- Contador Píldora: Archivos Sanos Listos -->
+              <span
+                v-if="batchHealthyItems.length > 0"
+                class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-bold text-emerald-300"
+              >
+                <span class="h-2 w-2 rounded-full bg-emerald-400" />
+                <span>
+                  {{ batchHealthyItems.length }}
+                  {{ batchHealthyItems.length === 1 ? 'Sprint válido' : 'Sprints válidos' }}
+                </span>
+              </span>
+
+              <!-- Contador Píldora: Archivos Corruptos Bloqueados -->
+              <span
+                v-if="batchCorruptItems.length > 0"
+                class="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/70 bg-rose-500/20 px-2.5 py-0.5 text-xs font-bold text-rose-200"
+              >
+                <span class="h-2 w-2 rounded-full bg-rose-500" />
+                <span>
+                  {{ batchCorruptItems.length }}
+                  {{ batchCorruptItems.length === 1 ? 'archivo corrupto' : 'archivos corruptos' }}
+                </span>
+              </span>
             </div>
 
-            <p class="text-xs text-slate-400">
-              Revisa o ajusta los nombres homologados de cada Sprint antes de crearlos en un solo golpe.
+            <p class="text-xs text-slate-300">
+              {{
+                isBatchCorruptBlocked
+                  ? 'Se detectaron archivos con corrupción estructural: quítalos para continuar con los Sprints válidos.'
+                  : 'Revisa los datos clave, nombres homologados y fechas de cada Sprint antes de crearlos en un solo paso.'
+              }}
             </p>
           </div>
 
-          <button
-            type="button"
-            :disabled="isProcessingBatchCsv"
-            class="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-40"
-            title="Cerrar validación de lote"
-            @click="cancelBatchCsv"
-          >
-            <X class="h-4.5 w-4.5" />
-          </button>
+          <div class="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            <!-- Conmutador Intuitivo: Tarjetas del Lote <-> Comparar los 15 Campos -->
+            <button
+              type="button"
+              :disabled="isProcessingBatchCsv"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition disabled:opacity-40"
+              :class="
+                batchViewMode === 'matrix'
+                  ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[#22D3EE] shadow-[0_0_16px_rgba(34,211,238,0.28)]'
+                  : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-[#22D3EE]/60 hover:text-white'
+              "
+              @click="batchViewMode = batchViewMode === 'cards' ? 'matrix' : 'cards'"
+            >
+              <Database class="h-3.5 w-3.5 text-[#22D3EE]" />
+              <span>
+                {{
+                  batchViewMode === 'cards'
+                    ? `Comparar los 15 Campos (${pendingBatchPreIngestion.length})`
+                    : `← Volver a Tarjetas (${pendingBatchPreIngestion.length})`
+                }}
+              </span>
+            </button>
+
+            <!-- Acción rápida en 1 clic si hay mezcla de archivos sanos y corruptos -->
+            <button
+              v-if="batchCorruptItems.length > 0 && batchHealthyItems.length > 0"
+              type="button"
+              :disabled="isProcessingBatchCsv"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-400/70 bg-rose-600/90 hover:bg-rose-500 px-3.5 py-2 text-xs font-bold text-white shadow-[0_0_16px_rgba(244,63,94,0.35)] transition disabled:opacity-40"
+              @click="removeAllCorruptBatchItems"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+              <span>
+                Quitar {{ batchCorruptItems.length }}
+                {{ batchCorruptItems.length === 1 ? 'corrupto' : 'corruptos' }} en 1 clic
+              </span>
+            </button>
+
+            <button
+              type="button"
+              :disabled="isProcessingBatchCsv"
+              class="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-40"
+              title="Cerrar validación de lote"
+              @click="cancelBatchCsv"
+            >
+              <X class="h-4.5 w-4.5" />
+            </button>
+          </div>
         </div>
 
-        <!-- 2. Banner Rojo de Advertencia si algún archivo pertenece a otro Squad -->
+        <!-- 2. Banner Rojo de Advertencia si algún archivo sano pertenece a otro Squad -->
         <div
           v-if="batchMismatchedItems.length > 0"
           class="shrink-0 rounded-xl border-2 border-rose-500/85 bg-rose-500/15 px-4 py-3 shadow-[0_0_28px_rgba(244,63,94,0.28)] flex flex-col xl:flex-row xl:items-center justify-between gap-3"
@@ -3025,46 +3549,110 @@ function handleDelete() {
           <span>{{ batchGlobalError }}</span>
         </div>
 
-        <!-- 3. Lista Compacta de Tarjetas / Filas Resumen por Archivo CSV -->
+        <!-- 3.A VISTA TARJETAS FIJAS SEMÁFORO (Con Resumen de Datos en 1 Línea) -->
         <div
+          v-if="batchViewMode === 'cards'"
           class="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1"
           @scroll="closeAllNestedOverlays"
         >
           <div
             v-for="(item, idx) in pendingBatchPreIngestion"
             :key="item.uid"
-            class="rounded-xl border bg-slate-900/70 p-3.5 sm:p-4 transition-all space-y-2.5"
+            class="rounded-xl border-l-4 border p-3.5 sm:p-4 transition-all space-y-2.5"
             :class="
-              item.hasSquadMismatch
-                ? 'border-rose-500/50'
-                : 'border-slate-800 hover:border-slate-700'
+              item.isCorruptBlocked
+                ? 'border-l-rose-500 border-rose-500/80 bg-rose-950/20 shadow-[0_0_22px_rgba(244,63,94,0.16)]'
+                : item.hasSquadMismatch
+                  ? 'border-l-amber-400 border-amber-500/50 bg-slate-900/75'
+                  : 'border-l-emerald-400 border-emerald-500/45 bg-emerald-950/[0.12] hover:border-emerald-400/70'
             "
           >
-            <!-- Fila Superior Única: Índice, Archivo, Badge CSV, Píldora Anidado, Contadores Rápidos y Quitar -->
-            <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-2">
-              <div class="flex items-center gap-2 flex-wrap xl:flex-nowrap min-w-0">
-                <span class="inline-flex h-6 min-w-[24px] items-center justify-center rounded-md bg-[#22D3EE]/15 border border-[#22D3EE]/40 px-1.5 font-mono text-xs font-bold text-[#22D3EE] shrink-0">
-                  #{{ idx + 1 }}
-                </span>
-
+            <!-- Fila 1: Semáforo (#1 ✓ LISTO vs #1 ✕ CORRUPTO), Esquema, Campos Clave, Fechas Completas y Conteos -->
+            <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+              <div class="flex items-center gap-2 flex-wrap min-w-0">
+                <!-- Badge Semáforo -->
                 <span
-                  class="text-xs font-mono text-slate-300 truncate max-w-[160px] 2xl:max-w-[200px]"
-                  :title="item.fileName"
+                  v-if="item.isCorruptBlocked"
+                  class="inline-flex h-6 items-center gap-1 rounded-md bg-rose-500/25 border border-rose-500 px-2 font-mono text-xs font-extrabold text-rose-200 shrink-0 shadow-[0_0_10px_rgba(244,63,94,0.3)]"
                 >
-                  {{ item.fileName }}
+                  <span>#{{ idx + 1 }}</span>
+                  <span>✕ CORRUPTO</span>
+                </span>
+                <span
+                  v-else
+                  class="inline-flex h-6 items-center gap-1 rounded-md bg-emerald-500/20 border border-emerald-400/60 px-2 font-mono text-xs font-extrabold text-emerald-300 shrink-0 shadow-[0_0_10px_rgba(16,185,129,0.2)]"
+                >
+                  <span>#{{ idx + 1 }}</span>
+                  <span>✓ LISTO</span>
                 </span>
 
-                <!-- Badge de Formato CSV -->
+                <!-- Pill de Tipo de Esquema (sano) o Pill Rojo con Causa de Corrupción -->
+                <span
+                  v-if="item.isCorruptBlocked"
+                  class="inline-flex items-center gap-1 rounded-md border border-rose-500/80 bg-rose-500/20 px-2.5 py-0.5 text-[11px] font-mono font-bold text-rose-200 shrink-0"
+                >
+                  <span>{{ item.corruptionReport?.pillLabel || '🔴 Archivo Corrupto' }}</span>
+                  <span class="text-rose-300/80">· {{ item.rawColumnCount }} {{ item.rawColumnCount === 1 ? 'campo' : 'campos' }}</span>
+                </span>
                 <CsvSchemaBadge
+                  v-else
                   :audit="item.audit"
                   :export-type="item.audit?.exportType || item.formatBadgeLabel"
                   :column-count="item.rawColumnCount"
                   size="sm"
                 />
 
+                <!-- Indicador Clicable de Cobertura de Campos Clave (abre la comparativa de 15 campos) -->
+                <button
+                  v-if="item.diagnosticModel"
+                  type="button"
+                  title="Clic para comparar los 15 campos clave de todos los Sprints"
+                  class="cursor-pointer inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold shrink-0 transition hover:brightness-125"
+                  :class="
+                    item.isCorruptBlocked
+                      ? 'border-rose-500/50 bg-rose-950/60 text-rose-300'
+                      : item.diagnosticModel.missingOperationalFields.length === 0
+                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                        : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                  "
+                  @click="batchViewMode = 'matrix'"
+                >
+                  <span>{{ item.diagnosticModel.includedOperationalCount }}/{{ item.diagnosticModel.totalOperationalCount }} campos clave</span>
+                </button>
+
+                <!-- Píldora de Rango de Fechas Completo del Sprint (DD/MM/YYYY — DD/MM/YYYY) -->
+                <span
+                  v-if="item.startIso || item.endIso"
+                  class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-xs font-mono font-semibold shrink-0"
+                  :class="
+                    item.isCorruptBlocked
+                      ? 'border-rose-500/35 bg-rose-950/40 text-rose-200/90'
+                      : 'border-emerald-500/35 bg-slate-950/85 text-emerald-200'
+                  "
+                >
+                  <Calendar class="h-3.5 w-3.5 shrink-0" :class="item.isCorruptBlocked ? 'text-rose-400' : 'text-emerald-400'" />
+                  <span>{{ formatToDisplay(item.startIso) }} — {{ formatToDisplay(item.endIso) }}</span>
+                </span>
+
+                <!-- Pastilla Ámbar: Filas Corruptas Omitidas (Regla 5) -->
+                <span
+                  v-if="!item.isCorruptBlocked && item.corruptRowsPurged?.count > 0"
+                  class="inline-flex items-center rounded-md border border-amber-400/55 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-200 shrink-0"
+                >
+                  ⚠ {{ item.corruptRowsPurged.count }} filas corruptas omitidas (líneas {{ item.corruptRowsPurged.lineNumbers.slice(0, 3).map((n) => `#${n}`).join(', ') }})
+                </span>
+
+                <!-- Pastilla Ámbar: Task ID Duplicados Consolidados (Regla 6) -->
+                <span
+                  v-if="!item.isCorruptBlocked && item.duplicateTaskIdsConsolidated?.count > 0"
+                  class="inline-flex items-center rounded-md border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-200 shrink-0"
+                >
+                  ⚠ {{ item.duplicateTaskIdsConsolidated.count }} Task ID duplicados consolidados
+                </span>
+
                 <!-- Píldora Compacta No Bloqueante: Anidado con 2 Zonas Interactivas -->
                 <span
-                  v-if="item.nestedLevelAudit?.hasNestedRows"
+                  v-if="!item.isCorruptBlocked && item.nestedLevelAudit?.hasNestedRows"
                   class="inline-flex items-center rounded-md border border-amber-500/40 bg-amber-500/10 text-xs font-semibold text-amber-200 select-none shrink-0"
                 >
                   <button
@@ -3103,32 +3691,45 @@ function handleDelete() {
 
                 <!-- Indicador si pertenece a otro Squad -->
                 <span
-                  v-if="item.hasSquadMismatch"
+                  v-if="!item.isCorruptBlocked && item.hasSquadMismatch"
                   class="inline-flex items-center gap-1 rounded-md border border-rose-500/60 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-300 shrink-0"
                 >
                   Squad detectado: {{ item.detectedSquadName }}
                 </span>
               </div>
 
-              <!-- Contadores Rápidos + Botón Quitar -->
+              <!-- Pastillas de Métricas Reales + Botón Quitar -->
               <div class="flex items-center gap-1.5 flex-wrap sm:flex-nowrap justify-end shrink-0">
-                <span class="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-200 whitespace-nowrap">
-                  Filas: <strong class="text-white">{{ item.validRows }}/{{ item.rawRows }}</strong>
+                <span
+                  class="rounded-lg border px-2.5 py-1 font-mono text-[11px] whitespace-nowrap"
+                  :class="
+                    item.isCorruptBlocked
+                      ? 'border-rose-500/60 bg-rose-950/60 text-rose-300'
+                      : 'border-emerald-500/40 bg-slate-950 text-emerald-200'
+                  "
+                >
+                  Válidas: <strong :class="item.isCorruptBlocked ? 'text-rose-400' : 'text-emerald-300'">{{ item.validRows }}/{{ item.rawRows }}</strong>
                 </span>
                 <span class="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-200 whitespace-nowrap">
-                  HUs/Tareas: <strong class="text-[#22D3EE]">{{ item.husAndTasksCount }}</strong>
+                  HUs/Tareas: <strong :class="item.isCorruptBlocked ? 'text-slate-600' : 'text-[#22D3EE]'">{{ item.husAndTasksCount }}</strong>
                 </span>
                 <span class="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-200 whitespace-nowrap">
-                  Bugs: <strong class="text-[#FF2E54]">{{ item.bugsCount }}</strong>
+                  Bugs: <strong :class="item.isCorruptBlocked ? 'text-slate-600' : 'text-[#FF2E54]'">{{ item.bugsCount }}</strong>
                 </span>
                 <span class="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-200 whitespace-nowrap">
-                  Épicas: <strong class="text-[#A3E635]">{{ item.epicsCount }}</strong>
+                  Épicas: <strong :class="item.isCorruptBlocked ? 'text-slate-600' : 'text-[#A3E635]'">{{ item.epicsCount }}</strong>
                 </span>
 
+                <!-- Botón Quitar -->
                 <button
                   type="button"
                   :disabled="isProcessingBatchCsv"
-                  class="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25 hover:text-white disabled:opacity-40 shrink-0"
+                  class="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-40 shrink-0"
+                  :class="
+                    item.isCorruptBlocked
+                      ? 'border-rose-400 bg-rose-600 text-white shadow-[0_0_16px_rgba(244,63,94,0.45)] hover:bg-rose-500'
+                      : 'border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/25 hover:text-white'
+                  "
                   title="Quitar este archivo de la cola"
                   @click="removeBatchCsvItem(item.uid)"
                 >
@@ -3138,40 +3739,261 @@ function handleDelete() {
               </div>
             </div>
 
-            <!-- Fila Inferior: Input Editable del Nombre Homologado del Sprint -->
-            <div class="space-y-1">
-              <div class="flex items-center gap-2.5">
-                <label class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 shrink-0">
-                  Nombre Sprint:
-                </label>
-                <input
-                  v-model="item.sprintName"
-                  type="text"
-                  :disabled="isProcessingBatchCsv"
-                  placeholder="Nombre del Sprint..."
-                  class="flex-1 min-w-0 h-9 rounded-lg border bg-slate-950 px-3 text-xs sm:text-sm font-medium text-white placeholder-slate-500 transition focus:outline-none focus:ring-1"
-                  :class="
-                    item.nameError
-                      ? 'border-rose-500 focus:border-rose-500 focus:ring-rose-500/35'
-                      : 'border-slate-700/90 focus:border-[#22D3EE] focus:ring-[#22D3EE]/30'
-                  "
-                  @input="item.nameError = ''"
-                />
+            <!-- Fila 2: Nombre Completo del Sprint (Solo Lectura / No Editable) + Nombre de Archivo Completo Legible -->
+            <div class="space-y-1.5">
+              <div class="flex flex-col lg:flex-row lg:items-center gap-2">
+                <div class="flex items-center gap-2.5 flex-1 min-w-0">
+                  <label
+                    class="text-[11px] font-bold uppercase tracking-wider shrink-0"
+                    :class="item.isCorruptBlocked ? 'text-rose-300' : 'text-emerald-300'"
+                  >
+                    Nombre Sprint:
+                  </label>
+                  <input
+                    :value="item.sprintName"
+                    type="text"
+                    readonly
+                    tabindex="-1"
+                    class="flex-1 min-w-0 h-9 rounded-lg border bg-slate-950/90 px-3 text-xs sm:text-sm font-semibold text-white cursor-default select-all focus:outline-none"
+                    :class="
+                      item.isCorruptBlocked
+                        ? 'border-rose-500/50 text-rose-200/90'
+                        : item.nameError
+                          ? 'border-rose-500'
+                          : 'border-emerald-500/45'
+                    "
+                  />
+                </div>
+
+                <!-- Nombre del archivo CSV origen completo sin truncado agresivo -->
+                <div
+                  class="inline-flex items-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/70 px-2.5 py-1.5 text-[11px] font-mono text-slate-300 lg:max-w-[380px] xl:max-w-[460px] truncate shrink-0"
+                  :title="item.fileName"
+                >
+                  <FileSpreadsheet class="h-3.5 w-3.5 shrink-0" :class="item.isCorruptBlocked ? 'text-rose-400' : 'text-emerald-400'" />
+                  <span class="truncate">{{ item.fileName }}</span>
+                </div>
               </div>
-              <p v-if="item.nameError" class="text-[11px] font-semibold text-rose-400 pl-24">
+
+              <p v-if="item.nameError" class="text-[11px] font-semibold text-rose-400 pl-28">
                 {{ item.nameError }}
               </p>
+
+              <!-- Fila 3 (Archivos Válidos): Resumen de Datos en 1 sola línea limpia (Desarrolladores, Estados, Jerarquía y Campos) -->
+              <div
+                v-if="!item.isCorruptBlocked"
+                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/20 bg-slate-950/65 px-3 py-1.5 text-xs"
+              >
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+                  <!-- Desarrolladores -->
+                  <span class="inline-flex items-center gap-1.5 text-slate-300">
+                    <strong class="text-emerald-300 font-semibold">Desarrolladores:</strong>
+                    <template v-if="item.developerPills && item.developerPills.length > 0">
+                      <span
+                        v-for="(devPill, dIdx) in item.developerPills"
+                        :key="`${item.uid}-dev-${dIdx}`"
+                        class="rounded bg-slate-800/90 px-1.5 py-0.5 text-[11px] font-medium text-slate-100"
+                      >
+                        {{ devPill }}
+                      </span>
+                    </template>
+                    <span v-else class="text-slate-400">Sin asignados explícitos</span>
+                  </span>
+
+                  <span v-if="item.statusSubText" class="text-slate-600">·</span>
+                  <span v-if="item.statusSubText" class="text-slate-300">
+                    {{ item.statusSubText }}
+                  </span>
+
+                  <span v-if="item.hierarchySubText" class="text-slate-600">·</span>
+                  <span v-if="item.hierarchySubText" class="text-slate-400">
+                    {{ item.hierarchySubText }}
+                  </span>
+                </div>
+
+                <!-- Estado de los 15 campos o campos ausentes + acceso rápido a comparativa -->
+                <div class="flex items-center gap-2 shrink-0">
+                  <span
+                    v-if="!item.missingOperationalFields || item.missingOperationalFields.length === 0"
+                    class="text-[11px] font-semibold text-emerald-300"
+                  >
+                    ✓ 15/15 campos completos
+                  </span>
+                  <span
+                    v-else
+                    class="text-[11px] font-medium text-amber-200 truncate max-w-[320px]"
+                    :title="`No incluye: ${item.missingOperationalFields.join(', ')}`"
+                  >
+                    ⚠ Sin: {{ item.missingOperationalFields.slice(0, 3).join(', ') }}{{ item.missingOperationalFields.length > 3 ? ` (+${item.missingOperationalFields.length - 3})` : '' }}
+                  </span>
+
+                  <button
+                    type="button"
+                    class="cursor-pointer text-[11px] font-semibold text-[#22D3EE] hover:underline"
+                    @click="batchViewMode = 'matrix'"
+                  >
+                    Ver campos →
+                  </button>
+                </div>
+              </div>
+
+              <!-- Fila 3 (Archivos Corruptos): Cintilla Fija Compacta de Causa y Solución -->
+              <div
+                v-else-if="item.corruptionReport"
+                class="rounded-lg border border-rose-500/60 bg-rose-950/55 px-3 py-2 text-xs leading-relaxed flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+              >
+                <p class="text-rose-100 font-medium">
+                  <strong class="text-rose-300 font-bold">✕ {{ item.corruptionReport.title }}:</strong>
+                  {{ item.corruptionReport.explanation }}
+                </p>
+                <span class="text-[11px] text-amber-200 font-semibold shrink-0">
+                  💡 Re-exporta desde ClickUp sin guardar en Excel o pulsa «Quitar»
+                </span>
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- 4. Pie de Acciones del Lote -->
+        <!-- 3.B VISTA TABLA COMPARATIVA DE LOS 15 CAMPOS LADO A LADO -->
+        <div
+          v-else
+          class="flex-1 min-h-0 overflow-auto rounded-xl border border-slate-800 bg-slate-950/80"
+        >
+          <table class="w-full border-collapse text-left text-xs">
+            <thead class="sticky top-0 z-20 bg-[#0b101b] border-b border-slate-800 shadow-md">
+              <tr>
+                <th class="p-3 font-bold uppercase tracking-wider text-slate-300 w-52 min-w-[190px] border-r border-slate-800/80">
+                  Campo Operativo (15)
+                </th>
+                <th
+                  v-for="(item, idx) in pendingBatchPreIngestion"
+                  :key="`col-head-${item.uid}`"
+                  class="p-3 min-w-[230px] border-r border-slate-800/60 last:border-r-0 align-top"
+                  :class="item.isCorruptBlocked ? 'bg-rose-950/30' : 'bg-emerald-950/15'"
+                >
+                  <div class="space-y-1.5">
+                    <div class="flex items-center justify-between gap-2">
+                      <span
+                        class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] font-bold"
+                        :class="
+                          item.isCorruptBlocked
+                            ? 'bg-rose-500/25 border border-rose-500 text-rose-200'
+                            : 'bg-emerald-500/20 border border-emerald-400/60 text-emerald-300'
+                        "
+                      >
+                        #{{ idx + 1 }} {{ item.isCorruptBlocked ? '✕ CORRUPTO' : '✓ LISTO' }}
+                      </span>
+
+                      <button
+                        type="button"
+                        :disabled="isProcessingBatchCsv"
+                        class="cursor-pointer inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/30 px-2 py-0.5 text-[10px] font-semibold text-rose-200 transition"
+                        @click="removeBatchCsvItem(item.uid)"
+                      >
+                        <Trash2 class="h-3 w-3" />
+                        <span>Quitar</span>
+                      </button>
+                    </div>
+
+                    <p class="text-xs sm:text-sm font-bold text-white leading-snug">
+                      {{ item.sprintName }}
+                    </p>
+
+                    <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                      <span
+                        v-if="item.startIso || item.endIso"
+                        class="text-slate-300"
+                      >
+                        {{ formatToDisplay(item.startIso) }} — {{ formatToDisplay(item.endIso) }}
+                      </span>
+                      <span class="text-slate-600">·</span>
+                      <span :class="item.isCorruptBlocked ? 'text-rose-300 font-bold' : 'text-emerald-300 font-bold'">
+                        {{ item.diagnosticModel?.includedOperationalCount || 0 }}/15 campos
+                      </span>
+                      <span class="text-slate-600">·</span>
+                      <span :class="item.isCorruptBlocked ? 'text-rose-400 font-bold' : 'text-white'">
+                        Válidas: {{ item.validRows }}/{{ item.rawRows }}
+                      </span>
+                    </div>
+                  </div>
+                </th>
+              </tr>
+            </thead>
+
+            <tbody class="divide-y divide-slate-800/70">
+              <template v-for="section in BATCH_COMPARISON_SCHEMA_SECTIONS" :key="section.id">
+                <tr class="bg-slate-900/90">
+                  <td
+                    :colspan="pendingBatchPreIngestion.length + 1"
+                    class="px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-[#22D3EE]"
+                  >
+                    {{ section.title }}
+                  </td>
+                </tr>
+
+                <tr
+                  v-for="field in section.fields"
+                  :key="`${section.id}-${field.key}`"
+                  class="hover:bg-slate-900/40 transition-colors"
+                >
+                  <td class="px-3 py-2 font-semibold text-slate-200 border-r border-slate-800/80 whitespace-nowrap">
+                    {{ field.label }}
+                  </td>
+
+                  <td
+                    v-for="item in pendingBatchPreIngestion"
+                    :key="`${item.uid}-cell-${field.key}`"
+                    class="px-3 py-2 border-r border-slate-800/50 last:border-r-0 align-top"
+                    :class="item.isCorruptBlocked ? 'bg-rose-950/10' : ''"
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="inline-flex items-center gap-1.5">
+                        <span
+                          class="h-2 w-2 rounded-full shrink-0"
+                          :class="getBatchItemFieldCell(item, field.key).dotClass"
+                        />
+                        <span
+                          class="font-mono text-xs"
+                          :class="getBatchItemFieldCell(item, field.key).badgeClass"
+                        >
+                          {{ getBatchItemFieldCell(item, field.key).badgeText }}
+                        </span>
+                      </span>
+
+                      <span
+                        v-if="!item.isCorruptBlocked && getBatchItemFieldCell(item, field.key).subText"
+                        class="text-[11px] text-slate-400 truncate max-w-[160px]"
+                      >
+                        {{ getBatchItemFieldCell(item, field.key).subText }}
+                      </span>
+                    </div>
+
+                    <div
+                      v-if="!item.isCorruptBlocked && getBatchItemFieldCell(item, field.key).softPills?.length > 0"
+                      class="mt-1 flex flex-wrap gap-1"
+                    >
+                      <span
+                        v-for="(pill, pIdx) in getBatchItemFieldCell(item, field.key).softPills"
+                        :key="`${item.uid}-${field.key}-p-${pIdx}`"
+                        class="rounded bg-slate-800/85 px-1.5 py-0.5 text-[10px] font-medium text-slate-200"
+                      >
+                        {{ pill }}
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 4. Pie Fijo de Acciones del Lote con Recuperación Inmediata -->
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-800 pt-4 shrink-0">
           <p class="text-xs text-slate-400">
             Al confirmar, permanecerás en la lista de Sprints de <strong class="text-slate-200">{{ projectName }}</strong> con todos los cortes hidratados.
           </p>
 
-          <div class="flex flex-wrap items-center justify-end gap-3 shrink-0">
+          <div class="flex flex-wrap items-center justify-end gap-2.5 shrink-0">
             <button
               type="button"
               :disabled="isProcessingBatchCsv || isSaving"
@@ -3182,23 +4004,48 @@ function handleDelete() {
             </button>
 
             <button
+              v-if="isBatchCorruptBlocked && batchHealthyItems.length > 0"
               type="button"
-              :disabled="isProcessingBatchCsv || isSaving || isBatchCrossSquadBlocked"
+              :disabled="isProcessingBatchCsv || isSaving"
+              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-400 bg-rose-600 hover:bg-rose-500 px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-[0_0_18px_rgba(244,63,94,0.35)] transition"
+              @click="removeAllCorruptBatchItems"
+            >
+              <Trash2 class="h-4 w-4" />
+              <span>
+                Quitar {{ batchCorruptItems.length }}
+                {{ batchCorruptItems.length === 1 ? 'corrupto' : 'corruptos' }} y dejar {{ batchHealthyItems.length }}
+                {{ batchHealthyItems.length === 1 ? 'válido' : 'válidos' }}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              :disabled="isProcessingBatchCsv || isSaving || isBatchCorruptBlocked || isBatchCrossSquadBlocked"
               :title="
-                isBatchCrossSquadBlocked
-                  ? 'Marca la casilla de confirmación en el aviso superior para continuar'
-                  : undefined
+                isBatchCorruptBlocked
+                  ? `Quita ${batchCorruptItems.length} archivo(s) corrupto(s) de la lista para habilitar la creación`
+                  : isBatchCrossSquadBlocked
+                    ? 'Marca la casilla de confirmación en el aviso superior para continuar'
+                    : undefined
               "
-              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#A3E635] px-5 py-2.5 text-xs sm:text-sm font-bold text-black shadow-[0_0_22px_rgba(163,230,53,0.35)] hover:bg-[#bef264] active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
+              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-xs sm:text-sm font-bold transition disabled:cursor-not-allowed disabled:shadow-none"
+              :class="
+                isBatchCorruptBlocked
+                  ? 'border border-rose-500/60 bg-rose-950/40 text-rose-200 opacity-90'
+                  : 'bg-[#A3E635] text-black shadow-[0_0_22px_rgba(163,230,53,0.35)] hover:bg-[#bef264] active:scale-95 disabled:opacity-40'
+              "
               @click="acceptBatchPreIngestionAndSaveAll"
             >
               <Loader2 v-if="isProcessingBatchCsv || isSaving" class="h-4 w-4 animate-spin text-black" />
+              <Lock v-else-if="isBatchCorruptBlocked" class="h-4 w-4 text-rose-400" />
               <Check v-else class="h-4 w-4 stroke-[2.8] text-black" />
               <span>
                 {{
-                  isProcessingBatchCsv
-                    ? `Creando Sprints (${batchProgressIndex}/${pendingBatchPreIngestion.length})...`
-                    : `Aceptar y Crear ${pendingBatchPreIngestion.length} ${pendingBatchPreIngestion.length === 1 ? 'Sprint' : 'Sprints'}`
+                  isBatchCorruptBlocked
+                    ? `🔒 Quita ${batchCorruptItems.length} ${batchCorruptItems.length === 1 ? 'archivo corrupto' : 'archivos corruptos'} para continuar`
+                    : isProcessingBatchCsv
+                      ? `Creando Sprints (${batchProgressIndex}/${pendingBatchPreIngestion.length})...`
+                      : `Aceptar y Crear ${pendingBatchPreIngestion.length} ${pendingBatchPreIngestion.length === 1 ? 'Sprint' : 'Sprints'}`
                 }}
               </span>
             </button>

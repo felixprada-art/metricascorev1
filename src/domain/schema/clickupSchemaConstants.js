@@ -450,13 +450,13 @@ export function isAppWebSquad(squadOrContext) {
   const rawCandidates =
     typeof squadOrContext === 'object'
       ? [
-          squadOrContext.squadId,
-          squadOrContext.squadName,
-          squadOrContext.productId,
-          squadOrContext.projectName,
-          squadOrContext.squad,
-          squadOrContext.name,
-        ]
+        squadOrContext.squadId,
+        squadOrContext.squadName,
+        squadOrContext.productId,
+        squadOrContext.projectName,
+        squadOrContext.squad,
+        squadOrContext.name,
+      ]
       : [squadOrContext]
 
   for (const candidate of rawCandidates) {
@@ -636,10 +636,10 @@ export function categorizeColumn(columnName, options = {}) {
       typeof options === 'string'
         ? options.trim().length > 0
         : Boolean(
-            options &&
-              typeof options === 'object' &&
-              (options.squadName || options.productId || options.squad)
-          )
+          options &&
+          typeof options === 'object' &&
+          (options.squadName || options.productId || options.squad)
+        )
 
     if (hasExplicitSquad && !isAppWebSquad(options)) {
       return null
@@ -963,17 +963,177 @@ export function extractSprintNameFromClickUpRows(rows) {
 }
 
 // ============================================================================
-// 6. VALIDACIÓN ESTRUCTURAL DE INTEGRIDAD CSV
+// 6. VALIDACIÓN ESTRUCTURAL DE INTEGRIDAD CSV Y CÓDIGOS DE DATA CORRUPTA
 // ============================================================================
 
 /**
- * Valida la integridad estructural de un resultado de parseo CSV.
- * Regla de Dominio:
- *   - Rechaza únicamente entradas nulas, corruptas, sin cabeceras o con 0 filas de datos.
- *   - Tolera al 100% celdas vacías, exportaciones parciales (`SOLO_VISIBLES`) y
- *     columnas personalizadas nuevas agregadas durante el Sprint.
+ * Códigos canónicos del Mapeador Universal de Errores y Data Corrupta en CSV
+ * (aplicables de forma transversal a todos los Portafolios / Squads).
+ */
+export const CSV_CORRUPTION_CODES = Object.freeze({
+  CORRUPT_COLLAPSED_COLUMNS: 'CORRUPT_COLLAPSED_COLUMNS',
+  CORRUPT_SHIFTED_COLUMNS: 'CORRUPT_SHIFTED_COLUMNS',
+  CORRUPT_MISSING_CORE_HEADERS: 'CORRUPT_MISSING_CORE_HEADERS',
+  CORRUPT_BROKEN_QUOTES_OR_EOF: 'CORRUPT_BROKEN_QUOTES_OR_EOF',
+  CORRUPT_EMPTY_VALID_TASKS: 'CORRUPT_EMPTY_VALID_TASKS',
+  ROW_CORRUPT_SHIFTED: 'ROW_CORRUPT_SHIFTED',
+  ROW_DUPLICATE_TASK_ID: 'ROW_DUPLICATE_TASK_ID',
+  PARTIAL_UPDATE_MISSING_TASKS: 'PARTIAL_UPDATE_MISSING_TASKS',
+})
+
+const CORE_TASK_ID_HEADER_ALIASES = new Set([
+  'task id',
+  'task_id',
+  'taskid',
+  'custom id',
+  'custom_id',
+  'id',
+])
+
+const CORE_TASK_NAME_HEADER_ALIASES = new Set([
+  'task name',
+  'task_name',
+  'taskname',
+  'name',
+  'nombre',
+  'nombre de tarea',
+  'titulo',
+])
+
+const CORE_STATUS_HEADER_ALIASES = new Set([
+  'status',
+  'estado',
+  'status type',
+])
+
+/**
+ * Normaliza un nombre de cabecera para validación estructural del ADN mínimo de ClickUp.
  *
- * @param {Object} parsedResult - Objeto devuelto por el motor de parseo CSV (ej. PapaParse)
+ * @param {unknown} rawHeader
+ * @returns {string}
+ */
+function normalizeStructuralHeaderKey(rawHeader) {
+  return String(rawHeader ?? '')
+    .replace(/^[\uFEFF\u200B-\u200D"']+|["'\uFEFF\u200B-\u200D]+$/g, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * Verifica si un valor de `'Task ID'` posee el formato estructural de un identificador
+ * real de ClickUp (alfanumérico corto o Custom ID tipo `EPIC-123`, sin espacios de prosa,
+ * saltos de línea ni fragmentos de comentarios desplazados).
+ *
+ * @param {unknown} rawTaskId
+ * @returns {boolean}
+ */
+export function isValidClickUpTaskIdFormat(rawTaskId) {
+  if (rawTaskId === null || rawTaskId === undefined) return false
+  const clean = String(rawTaskId)
+    .replace(/^#+/, '')
+    .trim()
+  if (!clean || clean.length < 2 || clean.length > 38) return false
+  const low = clean.toLowerCase()
+  if (
+    low === 'null' ||
+    low === 'undefined' ||
+    low === 'n/a' ||
+    low === 'na' ||
+    low === 'none' ||
+    low === 'true' ||
+    low === 'false'
+  ) {
+    return false
+  }
+  // Un Task ID o Custom ID jamás contiene saltos de línea, URLs ni múltiples palabras separadas por espacio
+  if (/[\r\n\t]/.test(clean) || /^https?:\/\//i.test(clean)) return false
+  if (/\s/.test(clean)) {
+    // Permitir únicamente prefijo corto de Custom ID tipo "EPIC 123" o "HU 04", nunca frases
+    if (!/^[A-Za-z]{2,10}\s*[-#]?\s*\d{1,8}$/.test(clean)) {
+      return false
+    }
+  }
+  return /^[A-Za-z0-9][A-Za-z0-9_.\-#:\s]{0,36}[A-Za-z0-9]$/.test(clean)
+}
+
+/**
+ * Evalúa la presencia del ADN mínimo obligatorio de ClickUp (`Task ID`, `Task Name`, `Status`)
+ * y detecta si las columnas vienen colapsadas en 1 solo campo o si la fila 1 de títulos fue borrada.
+ *
+ * @param {Array<string>} columns
+ * @returns {{
+ *   hasTaskId: boolean,
+ *   hasTaskName: boolean,
+ *   hasStatus: boolean,
+ *   missingCoreHeaders: string[],
+ *   isCollapsedSingleColumn: boolean,
+ *   looksLikeHeaderRowDeleted: boolean
+ * }}
+ */
+export function inspectCoreClickUpColumns(columns = []) {
+  const safeCols = Array.isArray(columns) ? columns : []
+  const normCols = safeCols.map(normalizeStructuralHeaderKey).filter(Boolean)
+  const normSet = new Set(normCols)
+
+  const hasTaskId = Array.from(CORE_TASK_ID_HEADER_ALIASES).some((a) => normSet.has(a))
+  const hasTaskName = Array.from(CORE_TASK_NAME_HEADER_ALIASES).some((a) => normSet.has(a))
+  const hasStatus = Array.from(CORE_STATUS_HEADER_ALIASES).some((a) => normSet.has(a))
+
+  const missingCoreHeaders = []
+  if (!hasTaskId) missingCoreHeaders.push('Task ID')
+  if (!hasTaskName) missingCoreHeaders.push('Task Name')
+  if (!hasStatus) missingCoreHeaders.push('Status')
+
+  const firstRaw = String(safeCols[0] ?? '').trim()
+  const firstNorm = normCols[0] || ''
+  const embeddedSeparatorsCount = (firstRaw.match(/[,;\t]/g) || []).length
+  const containsEmbeddedCoreNames =
+    /\btask\s*id\b/i.test(firstRaw) ||
+    /\btask\s*name\b/i.test(firstRaw) ||
+    /\bstatus\b/i.test(firstRaw) ||
+    /\bassignee\b/i.test(firstRaw)
+
+  const isCollapsedSingleColumn =
+    (safeCols.length === 1 && (embeddedSeparatorsCount >= 2 || containsEmbeddedCoreNames || missingCoreHeaders.length > 0)) ||
+    (safeCols.length <= 2 && embeddedSeparatorsCount >= 3 && containsEmbeddedCoreNames)
+
+  // Detectar si borraron por accidente la fila 1 de títulos y una fila de datos pasó a ser cabecera
+  const looksLikeHeaderRowDeleted =
+    !isCollapsedSingleColumn &&
+    missingCoreHeaders.length >= 2 &&
+    safeCols.length >= 4 &&
+    (isValidClickUpTaskIdFormat(firstRaw) ||
+      normCols.some(
+        (c) =>
+          Object.prototype.hasOwnProperty.call(OFFICIAL_STATUS_PROGRESS_SCALE, c) ||
+          /^\d{4}-\d{2}-\d{2}/.test(c) ||
+          /\bsprint\s*\d+/i.test(c)
+      ))
+
+  return {
+    hasTaskId,
+    hasTaskName,
+    hasStatus,
+    missingCoreHeaders,
+    isCollapsedSingleColumn,
+    looksLikeHeaderRowDeleted,
+  }
+}
+
+/**
+ * Valida la integridad estructural de un resultado de parseo CSV aplicando las reglas
+ * bloqueantes del Mapeador Universal de Data Corrupta:
+ *   - Regla 1 (`CORRUPT_COLLAPSED_COLUMNS`): Columnas aplastadas en 1 solo campo (guardado Excel).
+ *   - Regla 2 (`CORRUPT_MISSING_CORE_HEADERS`): Falta de cualquiera de las 3 columnas base
+ *     obligatorias (`Task ID`, `Task Name`, `Status`) o fila 1 de títulos destruida.
+ *   - Regla 3 (`CORRUPT_BROKEN_QUOTES_OR_EOF`): Comillas multilínea abiertas (`Quotes` /
+ *     `MissingQuotes`) o corte abrupto de descarga al final del archivo (EOF).
+ *   - Regla 4 (`CORRUPT_EMPTY_VALID_TASKS`): Archivo sin filas de datos.
+ *
+ * @param {Object} parsedResult - Objeto devuelto por el motor de parseo CSV (PapaParse)
  * @param {Array<Object>} [parsedResult.data] - Filas parseadas
  * @param {Object} [parsedResult.meta] - Metadatos del archivo y campos detectados
  * @param {Array<Object>} [parsedResult.errors] - Errores reportados por el parser
@@ -982,6 +1142,9 @@ export function extractSprintNameFromClickUpRows(rows) {
  *   rowCount: number,
  *   columns: string[],
  *   exportVariant: 'SOLO_VISIBLES'|'TODAS_LAS_COLUMNAS'|null,
+ *   corruptionCode: string | null,
+ *   corruptLineNumber: number | null,
+ *   missingCoreHeaders: string[],
  *   error: string | null
  * }}
  */
@@ -992,32 +1155,32 @@ export function validateCsvIntegrity(parsedResult) {
       rowCount: 0,
       columns: [],
       exportVariant: null,
+      corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_EMPTY_VALID_TASKS,
+      corruptLineNumber: null,
+      missingCoreHeaders: ['Task ID', 'Task Name', 'Status'],
       error: 'Estructura CSV inválida o nula.',
     }
   }
 
-  const rows = Array.isArray(parsedResult.data)
-    ? parsedResult.data.filter((row) => row && typeof row === 'object' && !Array.isArray(row))
-    : []
-
-  if (rows.length === 0) {
-    return {
-      isValid: false,
-      rowCount: 0,
-      columns: [],
-      exportVariant: null,
-      error: 'El archivo CSV está vacío o no contiene registros válidos.',
-    }
-  }
-
-  // Verificar si el archivo está corrupto a nivel de delimitadores/comillas sin cerrar que impidan leer claves
   const rawColumns = Array.isArray(parsedResult.meta?.fields)
     ? parsedResult.meta.fields
-    : Object.keys(rows[0] || {})
+    : Array.isArray(parsedResult.data) && parsedResult.data[0] && typeof parsedResult.data[0] === 'object'
+      ? Object.keys(parsedResult.data[0])
+      : []
+
+  // Detectar cabeceras fantasma vacías o renombradas automáticamente por PapaParse (_1, _2) por comas sueltas de Excel
+  const phantomHeaderCount = rawColumns.filter((col) => {
+    const clean = String(col ?? '').replace(/^\uFEFF/, '').trim()
+    return !clean || /^_\d+$/.test(clean) || /^unnamed:\s*\d+$/i.test(clean)
+  }).length
 
   const columns = rawColumns
     .map((col) => String(col ?? '').replace(/^\uFEFF/, '').trim())
     .filter(Boolean)
+
+  const rows = Array.isArray(parsedResult.data)
+    ? parsedResult.data.filter((row) => row && typeof row === 'object' && !Array.isArray(row))
+    : []
 
   if (columns.length === 0) {
     return {
@@ -1025,23 +1188,147 @@ export function validateCsvIntegrity(parsedResult) {
       rowCount: 0,
       columns: [],
       exportVariant: null,
-      error: 'No se detectaron cabeceras válidas en el archivo CSV.',
+      corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_MISSING_CORE_HEADERS,
+      corruptLineNumber: 1,
+      missingCoreHeaders: ['Task ID', 'Task Name', 'Status'],
+      error: 'No se detectaron cabeceras válidas en la fila 1 del archivo CSV.',
     }
   }
 
-  const fatalQuoteError = Array.isArray(parsedResult.errors)
-    ? parsedResult.errors.find(
-        (err) => err?.type === 'Quotes' && err?.code === 'MissingQuotes' && rows.length <= 1
-      )
+  const coreCheck = inspectCoreClickUpColumns(columns)
+
+  // REGLA 1: Columnas aplastadas en 1 solo campo por guardado en Excel en español (Bloqueo estricto sin auto-rescate)
+  if (columns.length <= 1 || coreCheck.isCollapsedSingleColumn) {
+    return {
+      isValid: false,
+      rowCount: rows.length,
+      columns,
+      exportVariant: null,
+      corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_COLLAPSED_COLUMNS,
+      corruptLineNumber: 1,
+      missingCoreHeaders: coreCheck.missingCoreHeaders,
+      error:
+        'Columnas aplastadas en 1 solo campo (típico al abrir, borrar filas y guardar en Excel en español). El archivo perdió sus delimitadores originales de ClickUp.',
+    }
+  }
+
+  // Detectar cabeceras fantasma o exceso de errores FieldMismatch (>= 20% de las filas o >= 2 filas en Sprints pequeños)
+  const fieldMismatchErrors = Array.isArray(parsedResult.errors)
+    ? parsedResult.errors.filter((err) => err?.type === 'FieldMismatch')
+    : []
+  const distinctMismatchRows = new Set(
+    fieldMismatchErrors.map((err) => (typeof err?.row === 'number' ? err.row : -1)).filter((r) => r >= 0)
+  )
+  const rowsWithParsedExtra = rows.filter(
+    (r) => Array.isArray(r?.__parsed_extra) && r.__parsed_extra.length > 0
+  ).length
+  const totalShiftedRowSignals = Math.max(distinctMismatchRows.size, rowsWithParsedExtra)
+  const shiftedSignalRatio = rows.length > 0 ? totalShiftedRowSignals / rows.length : 0
+
+  if (
+    phantomHeaderCount > 0 ||
+    (totalShiftedRowSignals > 0 &&
+      (shiftedSignalRatio >= 0.2 || (rows.length <= 12 && totalShiftedRowSignals >= 2)))
+  ) {
+    const firstMismatchErr = fieldMismatchErrors[0]
+    const firstLine = typeof firstMismatchErr?.row === 'number' ? firstMismatchErr.row + 2 : 1
+    return {
+      isValid: false,
+      rowCount: rows.length,
+      columns,
+      exportVariant: null,
+      corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_SHIFTED_COLUMNS,
+      corruptLineNumber: firstLine,
+      missingCoreHeaders: coreCheck.missingCoreHeaders,
+      error:
+        'Estructura CSV desalineada: las columnas están desplazadas horizontalmente (posible edición o guardado en Excel que rompió comas o saltos de línea en Task Content).',
+    }
+  }
+
+  // REGLA 3: Comillas multilínea sin cerrar (corte de internet o edición manual truncada)
+  const quoteError = Array.isArray(parsedResult.errors)
+    ? parsedResult.errors.find((err) => err?.type === 'Quotes')
     : null
 
-  if (fatalQuoteError) {
+  if (quoteError) {
+    const lineNum = typeof quoteError.row === 'number' ? quoteError.row + 2 : 1
+    return {
+      isValid: false,
+      rowCount: rows.length,
+      columns,
+      exportVariant: null,
+      corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_BROKEN_QUOTES_OR_EOF,
+      corruptLineNumber: lineNum,
+      missingCoreHeaders: coreCheck.missingCoreHeaders,
+      error: `Descarga incompleta o estructura CSV rota cerca de la línea #${lineNum} (comillas multilínea sin cerrar por posible corte de internet o edición manual truncada).`,
+    }
+  }
+
+  // REGLA 2: Falta del ADN mínimo obligatorio (Task ID, Task Name o Status) o fila 1 destruida
+  if (coreCheck.missingCoreHeaders.length > 0) {
+    const msg = coreCheck.looksLikeHeaderRowDeleted
+      ? 'La fila 1 de títulos del CSV fue eliminada o reemplazada por datos de una tarea. El archivo debe conservar la cabecera original de ClickUp (Task ID, Task Name, Status).'
+      : `Faltan columnas estructurales obligatorias del ADN de ClickUp: ${coreCheck.missingCoreHeaders.join(', ')}. Sin ellas no es posible identificar ni clasificar tareas reales.`
+    return {
+      isValid: false,
+      rowCount: rows.length,
+      columns,
+      exportVariant: null,
+      corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_MISSING_CORE_HEADERS,
+      corruptLineNumber: 1,
+      missingCoreHeaders: coreCheck.missingCoreHeaders,
+      error: msg,
+    }
+  }
+
+  // REGLA 4: Archivo con cabeceras pero 0 filas de tareas
+  if (rows.length === 0) {
     return {
       isValid: false,
       rowCount: 0,
       columns,
       exportVariant: null,
-      error: `Archivo CSV corrupto (comillas sin cerrar): ${fatalQuoteError.message || 'formato inválido'}.`,
+      corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_EMPTY_VALID_TASKS,
+      corruptLineNumber: null,
+      missingCoreHeaders: [],
+      error: 'El archivo CSV conserva las cabeceras pero contiene 0 filas de tareas.',
+    }
+  }
+
+  // REGLA 3 (EOF Truncation): Última fila truncada abruptamente con TooFewFields y sin Task Name o Status
+  if (Array.isArray(parsedResult.errors) && rows.length > 0) {
+    const lastRowIdx = rows.length - 1
+    const eofTooFewError = parsedResult.errors.find(
+      (err) =>
+        err?.type === 'FieldMismatch' &&
+        err?.code === 'TooFewFields' &&
+        err?.row === lastRowIdx
+    )
+    if (eofTooFewError) {
+      const lastRow = rows[lastRowIdx] || {}
+      const hasLastStatus = Object.entries(lastRow).some(
+        ([k, v]) =>
+          CORE_STATUS_HEADER_ALIASES.has(normalizeStructuralHeaderKey(k)) &&
+          String(v ?? '').trim() !== ''
+      )
+      const hasLastName = Object.entries(lastRow).some(
+        ([k, v]) =>
+          CORE_TASK_NAME_HEADER_ALIASES.has(normalizeStructuralHeaderKey(k)) &&
+          String(v ?? '').trim() !== ''
+      )
+      if (!hasLastStatus || !hasLastName) {
+        const lineNum = lastRowIdx + 2
+        return {
+          isValid: false,
+          rowCount: rows.length,
+          columns,
+          exportVariant: null,
+          corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_BROKEN_QUOTES_OR_EOF,
+          corruptLineNumber: lineNum,
+          missingCoreHeaders: [],
+          error: `Descarga incompleta o estructura CSV rota cerca de la línea #${lineNum} (la última fila quedó truncada a mitad de descarga o edición manual).`,
+        }
+      }
     }
   }
 
@@ -1060,6 +1347,9 @@ export function validateCsvIntegrity(parsedResult) {
     rowCount: rows.length,
     columns,
     exportVariant,
+    corruptionCode: null,
+    corruptLineNumber: null,
+    missingCoreHeaders: [],
     error: null,
   }
 }

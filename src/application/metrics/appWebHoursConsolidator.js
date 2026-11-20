@@ -483,9 +483,7 @@ export function resolveSprintRows(sprint, options = {}) {
       row.incongruenceType !== 'TAREA_ARCHIVADA'
   )
 
-  return validRows.length > 0
-    ? validRows
-    : rawRows.filter((row) => row && typeof row === 'object')
+  return validRows
 }
 
 /**

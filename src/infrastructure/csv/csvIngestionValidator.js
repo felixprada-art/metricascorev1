@@ -23,8 +23,11 @@ import Papa from 'papaparse'
 import {
   CLICKUP_ACTIVE_COLUMNS,
   CLICKUP_BASE_COLUMNS,
+  CSV_CORRUPTION_CODES,
   EXCLUDED_DOMAIN_COLUMNS,
   validateCsvIntegrity,
+  inspectCoreClickUpColumns,
+  isValidClickUpTaskIdFormat,
   extractSprintNameFromClickUpRows,
   normalizeClickUpVocabularyKey,
   extractRawTaskType,
@@ -46,6 +49,8 @@ import {
   injectSprintIntoEmptyRows,
   buildClickUpTaskUrl,
 } from './CsvIngestionAdapter.js'
+
+export { CSV_CORRUPTION_CODES }
 
 /**
  * Modos de exportación reconocidos en archivos CSV provenientes de ClickUp.
@@ -77,12 +82,14 @@ export const INGESTION_HEALTH_STATUS = Object.freeze({
   OPTIMAL: 'OPTIMAL',
   WARNING: 'WARNING',
   RISK: 'RISK',
+  CORRUPT_BLOCKED: 'CORRUPT_BLOCKED',
 })
 
 export const INGESTION_HEALTH_LABELS = Object.freeze({
   [INGESTION_HEALTH_STATUS.OPTIMAL]: 'Óptimo',
   [INGESTION_HEALTH_STATUS.WARNING]: 'Con Advertencias de Proyección',
   [INGESTION_HEALTH_STATUS.RISK]: 'Riesgo de Pérdida de Campos',
+  [INGESTION_HEALTH_STATUS.CORRUPT_BLOCKED]: 'Archivo Corrupto · Bloqueado',
 })
 
 /**
@@ -96,6 +103,9 @@ export const TASK_ANOMALY_CODES = Object.freeze({
   MISSING_VERSION: 'MISSING_VERSION',
   MISSING_CYCLE_DATES: 'MISSING_CYCLE_DATES',
   IDENTITY_MISSING: 'IDENTITY_MISSING',
+  ROW_CORRUPT_SHIFTED: 'ROW_CORRUPT_SHIFTED',
+  ROW_DUPLICATE_TASK_ID: 'ROW_DUPLICATE_TASK_ID',
+  PARTIAL_UPDATE_MISSING_TASKS: 'PARTIAL_UPDATE_MISSING_TASKS',
 })
 
 /**
@@ -1574,6 +1584,9 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     [TASK_ANOMALY_CODES.MISSING_VERSION]: 0,
     [TASK_ANOMALY_CODES.MISSING_CYCLE_DATES]: 0,
     [TASK_ANOMALY_CODES.IDENTITY_MISSING]: 0,
+    [TASK_ANOMALY_CODES.ROW_CORRUPT_SHIFTED]: Number(options.corruptRowsPurged?.count || 0),
+    [TASK_ANOMALY_CODES.ROW_DUPLICATE_TASK_ID]: Number(options.duplicateTaskIdsConsolidated?.count || 0),
+    [TASK_ANOMALY_CODES.PARTIAL_UPDATE_MISSING_TASKS]: 0,
   }
 
   const taskAnomalies = []
@@ -2467,6 +2480,41 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
       )
     }
 
+    // REGLA 7: Detectar cuántos Task ID previos desaparecieron en el nuevo CSV
+    const currentTaskIdSet = new Set()
+    for (const r of safeRows) {
+      if (!r || typeof r !== 'object') continue
+      const tid = extractRowTaskId(r)
+      if (tid) currentTaskIdSet.add(tid.toLowerCase())
+    }
+
+    const missingPreviousTasks = []
+    const seenPrevTaskIds = new Set()
+    if (Array.isArray(options.previousRows)) {
+      for (const prevRow of options.previousRows) {
+        if (!prevRow || typeof prevRow !== 'object') continue
+        const prevTid = extractRowTaskId(prevRow)
+        if (!prevTid) continue
+        const lowPrevTid = prevTid.toLowerCase()
+        if (seenPrevTaskIds.has(lowPrevTid)) continue
+        seenPrevTaskIds.add(lowPrevTid)
+        if (!currentTaskIdSet.has(lowPrevTid)) {
+          missingPreviousTasks.push({
+            taskId: prevTid,
+            taskName: String(prevRow['Task Name'] ?? prevRow.task_name ?? 'Tarea sin título').trim(),
+            status: String(prevRow['Status'] ?? prevRow.status ?? 'Sin estado').trim(),
+            assignee:
+              prevRow.primaryAssignee ||
+              extractRowAssignee(prevRow, false) ||
+              'Sin responsable',
+          })
+        }
+      }
+    }
+
+    anomalyCounts[TASK_ANOMALY_CODES.PARTIAL_UPDATE_MISSING_TASKS] =
+      missingPreviousTasks.length
+
     previousComparison = {
       hasPrevious: true,
       prevTasksCount: prevSummary.tasksCount,
@@ -2477,15 +2525,58 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
       newBugsCount: typeSummary.bugsCount,
       tasksDelta: validRowCount - prevSummary.tasksCount,
       bugsDelta: typeSummary.bugsCount - prevSummary.bugsCount,
+      missingPreviousTasksCount: missingPreviousTasks.length,
+      missingPreviousTasks: missingPreviousTasks.slice(0, 60),
       summaryText: `Antes: ${prevSummary.tasksCount} tareas (${prevSummary.bugsCount} Bugs) → Nuevo CSV: ${validRowCount} tareas (${typeSummary.bugsCount} Bugs)`,
       regressionAlerts,
     }
   }
 
+  const corruptRowsPurged = options.corruptRowsPurged || {
+    count: 0,
+    lineNumbers: [],
+    items: [],
+  }
+  const duplicateTaskIdsConsolidated = options.duplicateTaskIdsConsolidated || {
+    count: 0,
+    taskIds: [],
+    items: [],
+  }
+
   // Construir lista concisa de viñetas de proyección de KPIs
   const preIngestionBullets = []
 
-  if (discardedRowCount > 0) {
+  if (corruptRowsPurged.count > 0) {
+    const sampleLines = corruptRowsPurged.lineNumbers
+      .slice(0, 6)
+      .map((n) => `#${n}`)
+      .join(', ')
+    const moreSuffix =
+      corruptRowsPurged.lineNumbers.length > 6
+        ? ` y +${corruptRowsPurged.lineNumbers.length - 6} más`
+        : ''
+    preIngestionBullets.push(
+      `⚠️ Purga Quirúrgica: ${corruptRowsPurged.count} fila(s) corrupta(s) o desplazada(s) omitida(s) (líneas ${sampleLines}${moreSuffix}) — Excluidas al 100% de KPIs y conteos.`
+    )
+  }
+
+  if (duplicateTaskIdsConsolidated.count > 0) {
+    const sampleIds = duplicateTaskIdsConsolidated.taskIds
+      .slice(0, 4)
+      .map((id) => `#${id}`)
+      .join(', ')
+    preIngestionBullets.push(
+      `⚠️ Deduplicación: ${duplicateTaskIdsConsolidated.count} fila(s) con Task ID repetido (${sampleIds}) fueron consolidadas en 1 sola instancia para no inflar horas ni KPIs.`
+    )
+  }
+
+  if (previousComparison?.missingPreviousTasksCount > 0) {
+    preIngestionBullets.push(
+      `🔵 Se detectaron ${previousComparison.missingPreviousTasksCount} tarea(s) menos respecto a la versión guardada del Sprint. Selecciona en el aviso superior si deseas mantenerlas (corte parcial) o eliminarlas.`
+    )
+  }
+
+  if (discardedRowCount > 0 && corruptRowsPurged.count === 0 && duplicateTaskIdsConsolidated.count === 0) {
     preIngestionBullets.push(
       `${discardedRowCount} fila(s) en blanco o sin datos útiles fueron descartadas (${validRowCount}/${rawRowCount} válidas)`
     )
@@ -2537,13 +2628,14 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
   let healthStatus = INGESTION_HEALTH_STATUS.OPTIMAL
   if (
     regressionAlerts.length > 0 ||
-    discardedRowCount > 0 ||
     missingTaskIdCount > 0 ||
     missingTaskNameCount > 0 ||
     statusState !== COLUMN_AUDIT_STATES.WITH_DATA
   ) {
     healthStatus = INGESTION_HEALTH_STATUS.RISK
   } else if (
+    corruptRowsPurged.count > 0 ||
+    duplicateTaskIdsConsolidated.count > 0 ||
     missingOrEmptyColumns.length > 0 ||
     heuristicTypeCount > 0 ||
     unmappedStatusCount > 0 ||
@@ -2585,6 +2677,11 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     detectedSprintName: dominantDetectedSprint,
     squadDetection,
     nestedLevelAudit,
+    isCorruptBlocked: false,
+    corruptionCode: null,
+    corruptionReport: null,
+    corruptRowsPurged,
+    duplicateTaskIdsConsolidated,
     exportType: headerMeta.exportType,
     exportBadgeLabel:
       headerMeta.exportType === CSV_EXPORT_MODES.ALL_COLUMNS
@@ -2634,11 +2731,725 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     },
     columnChecks,
     missingOrEmptyColumns,
-    columnAlertsCount: missingOrEmptyColumns.length + regressionAlerts.length,
+    columnAlertsCount:
+      missingOrEmptyColumns.length +
+      regressionAlerts.length +
+      (corruptRowsPurged.count > 0 ? 1 : 0) +
+      (duplicateTaskIdsConsolidated.count > 0 ? 1 : 0),
     previousComparison,
     preIngestionBullets,
     anomalyCounts,
     taskAnomalies,
+  }
+}
+
+// ============================================================================
+// 7. MOTOR DE DETECCIÓN DE COMILLAS ROTAS, CORRIMIENTO POST-TASK CONTENT Y BLOQUEO
+// ============================================================================
+
+const VALID_CLICKUP_PRIORITY_TOKENS = new Set([
+  'urgent',
+  'high',
+  'normal',
+  'low',
+  'urgente',
+  'alta',
+  'media',
+  'baja',
+  'none',
+  'null',
+  'sin prioridad',
+  'n/a',
+  'na',
+  '1',
+  '2',
+  '3',
+  '4',
+  'p1',
+  'p2',
+  'p3',
+  'p4',
+  'critical',
+  'critica',
+  'crítica',
+  'medium',
+  'minor',
+  'blocker',
+])
+
+const RESERVED_PRIORITY_OR_STATUS_IN_ASSIGNEE = new Set([
+  'urgent',
+  'high',
+  'normal',
+  'low',
+  'urgente',
+  'alta',
+  'media',
+  'baja',
+  '1',
+  '2',
+  '3',
+  '4',
+  'p1',
+  'p2',
+  'p3',
+  'p4',
+  'aprobado',
+  'listo para qa',
+  'en qa',
+  'pr aprobado',
+  'mr aprobado',
+  'en revision',
+  'en progreso',
+  'por hacer',
+  'pausado',
+  'bloqueado',
+  'rechazado',
+  'closed',
+  'open',
+  'in progress',
+  'in review',
+  'ready for qa',
+  'complete',
+  'completed',
+  'to do',
+  'todo',
+  'backlog',
+  'true',
+  'false',
+])
+
+const ANCHOR_DATE_COLUMNS = Object.freeze([
+  'Start Date',
+  'Start Date Text',
+  'Date Created',
+  'Date Created Text',
+  'Date Closed',
+  'Date Closed Text',
+  'Date Updated',
+  'Date Updated Text',
+  'Date Done',
+  'Date Done Text',
+  'Due Date',
+  'Due Date Text',
+  'Fecha de Fin (DES) (date)',
+  'Fecha de Fin (DES)',
+])
+
+const ANCHOR_TIME_COLUMNS = Object.freeze([
+  'Time Logged',
+  'Time Logged Rolled Up',
+  'Time Estimated',
+  'Time Estimated Text',
+  'Time Estimate',
+  'Time Spent',
+  'Time Spent Text',
+])
+
+function isMeaningfulNonEmptyCell(rawVal) {
+  if (rawVal === null || rawVal === undefined) return false
+  const clean = String(rawVal).replace(/[\[\]{}"']/g, '').trim()
+  if (!clean) return false
+  const low = clean.toLowerCase()
+  if (
+    low === 'null' ||
+    low === 'undefined' ||
+    low === 'none' ||
+    low === 'n/a' ||
+    low === 'na' ||
+    clean.replace(/[-—–_.\s]/g, '') === ''
+  ) {
+    return false
+  }
+  return true
+}
+
+function isValidClickUpDateCellValue(rawVal) {
+  if (!isMeaningfulNonEmptyCell(rawVal)) return true
+  const clean = String(rawVal).replace(/[\[\]{}"']/g, '').trim()
+  if (clean.length > 95 || /[\r\n]/.test(clean)) return false
+  const low = clean.toLowerCase()
+  if (
+    VALID_CLICKUP_PRIORITY_TOKENS.has(low) ||
+    RESERVED_PRIORITY_OR_STATUS_IN_ASSIGNEE.has(low)
+  ) {
+    return false
+  }
+  // Timestamp numérico (epoch s / ms)
+  if (/^\d{9,16}(?:\.\d+)?$/.test(clean)) return true
+  // Fecha ISO o numérica con separadores (YYYY-MM-DD, DD/MM/YYYY, MM/DD/YYYY)
+  if (/^\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}/.test(clean)) return true
+  // Toda fecha válida contiene al menos un dígito de día/año y un máximo de 12 tokens (ej. "Monday, September 14th 2026, 9:54:12 am -04:00")
+  if (!/\d/.test(clean)) return false
+  const words = clean.split(/\s+/).filter(Boolean)
+  if (words.length > 12) return false
+  // Rechazar frases narrativas con signos de puntuación de prosa o URLs
+  if (/[;!?]/.test(clean) || /^https?:\/\//i.test(clean)) return false
+  // Formato textual de ClickUp en inglés/español (contiene mes nominal, año 19xx/20xx u hora HH:MM)
+  const hasDateSignature =
+    /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|ene|abr|ago|dic|january|february|march|april|june|july|august|september|october|november|december|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b/i.test(
+      clean
+    ) ||
+    /\b(?:19|20)\d{2}\b/.test(clean) ||
+    /\b\d{1,2}:\d{2}\b/.test(clean)
+  return hasDateSignature
+}
+
+function isValidClickUpTimeCellValue(rawVal) {
+  if (!isMeaningfulNonEmptyCell(rawVal)) return true
+  const clean = String(rawVal).replace(/[\[\]{}"']/g, '').trim()
+  if (!clean || clean === '0') return true
+  if (clean.length > 60 || /[\r\n]/.test(clean)) return false
+  // Número puro (ms o horas decimales)
+  if (/^\d+(?:\.\d+)?$/.test(clean)) return true
+  // Formato HH:MM o HH:MM:SS
+  if (/^\d{1,5}:\d{1,2}(?::\d{1,2})?$/.test(clean)) return true
+  // Formato de unidades ClickUp: "31h 34m", "2d 4h", "45 mins", "1.5 hrs", "14h 31m 10s"
+  if (
+    /^(?:\d+(?:\.\d+)?\s*(?:w|wk|wks|week|weeks|d|day|days|día|dias|días|h|hr|hrs|hour|hours|hora|horas|m|min|mins|minute|minutes|minuto|minutos|s|sec|secs|second|seconds|ms)\s*(?:,|and|y)?\s*)+$/i.test(
+      clean
+    )
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Detecta si el texto crudo de un archivo CSV tiene comillas dobles desbalanceadas
+ * (corte abrupto de red / timeout a mitad de un campo multilínea o edición truncada).
+ *
+ * @param {string} rawText
+ * @returns {{ hasUnclosedQuote: boolean, openedAtLine: number | null }}
+ */
+export function detectUnclosedMultilineQuotes(rawText) {
+  const text = String(rawText ?? '')
+  if (!text) return { hasUnclosedQuote: false, openedAtLine: null }
+
+  let inQuotes = false
+  let currentLine = 1
+  let quoteOpenLine = 1
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '\n') {
+      currentLine += 1
+      continue
+    }
+    if (ch === '"') {
+      if (inQuotes && text[i + 1] === '"') {
+        i += 1
+        continue
+      }
+      inQuotes = !inQuotes
+      if (inQuotes) {
+        quoteOpenLine = currentLine
+      }
+    }
+  }
+
+  return {
+    hasUnclosedQuote: inQuotes,
+    openedAtLine: inQuotes ? quoteOpenLine : null,
+  }
+}
+
+/**
+ * REGLA 5 + DETECCIÓN DE CORRIMIENTO HORIZONTAL POST-`Task Content`:
+ * Evalúa si una fila individual dentro de un CSV presenta:
+ *   1. Error `FieldMismatch` (`TooManyFields` o `TooFewFields`) o columnas extra (`__parsed_extra`).
+ *   2. `Task ID`, `Task Name` o `Status` ausentes o con formato corrupto/desplazado.
+ *   3. `Priority` con párrafos o valores ajenos al catálogo de prioridades de ClickUp (> 20 chars o prosa).
+ *   4. `Assignee` contaminado con valores de `Priority` (ej. `"High"`, `"Urgent"`, `"Normal"`, `"Low"`),
+ *      valores de `Status`, timestamps numéricos o párrafos corridos desde `Task Content`.
+ *   5. Columnas de Fecha (`Start Date`, `Date Created`, `Date Closed`, `Due Date`, `Fecha de Fin (DES)`)
+ *      con texto libre en lugar de fechas o timestamps.
+ *   6. Columnas de Tiempo (`Time Logged`, `Time Estimated`) con texto narrativo o nombres en lugar de duración/ms.
+ *
+ * @param {Object} rawRow
+ * @param {Object} cleanRow
+ * @param {number} lineNumber - Número de línea física aproximada en el CSV (1-based)
+ * @param {Array<Object>} [rowErrors=[]] - Errores reportados por PapaParse para esta fila
+ * @returns {{
+ *   isCorruptRow: boolean,
+ *   isHorizontalShift: boolean,
+ *   lineNumber: number,
+ *   code: string,
+ *   reason: string,
+ *   rawTaskIdPreview: string,
+ *   rawTaskNamePreview: string,
+ *   rawStatusPreview: string
+ * }}
+ */
+export function evaluateRowStructuralCorruption(
+  rawRow,
+  cleanRow,
+  lineNumber = 2,
+  rowErrors = []
+) {
+  const rawTaskId = String(
+    cleanRow?.['Task ID'] ??
+      rawRow?.['Task ID'] ??
+      rawRow?.['task_id'] ??
+      rawRow?.['Custom ID'] ??
+      ''
+  ).trim()
+  const rawTaskName = String(
+    cleanRow?.['Task Name'] ??
+      rawRow?.['Task Name'] ??
+      rawRow?.['task_name'] ??
+      rawRow?.['Name'] ??
+      ''
+  ).trim()
+  const rawStatus = String(
+    cleanRow?.['Status'] ??
+      rawRow?.['Status'] ??
+      rawRow?.['status'] ??
+      rawRow?.['Estado'] ??
+      ''
+  ).trim()
+
+  const preview = {
+    lineNumber,
+    isHorizontalShift: false,
+    code: CSV_CORRUPTION_CODES.ROW_CORRUPT_SHIFTED,
+    rawTaskIdPreview: rawTaskId.slice(0, 42) || 'Vacío',
+    rawTaskNamePreview: rawTaskName.slice(0, 60) || 'Vacío',
+    rawStatusPreview: rawStatus.slice(0, 36) || 'Vacío',
+  }
+
+  // 1. Verificar FieldMismatch (TooManyFields o TooFewFields) o __parsed_extra
+  const fieldMismatchErr = Array.isArray(rowErrors)
+    ? rowErrors.find((e) => e?.type === 'FieldMismatch')
+    : null
+  const hasParsedExtra =
+    Array.isArray(rawRow?.__parsed_extra) && rawRow.__parsed_extra.length > 0
+
+  if (fieldMismatchErr || hasParsedExtra) {
+    return {
+      ...preview,
+      isCorruptRow: true,
+      isHorizontalShift: true,
+      reason:
+        fieldMismatchErr?.code === 'TooFewFields'
+          ? 'Fila con menos columnas que la cabecera (TooFewFields / fila truncada)'
+          : 'Columnas desplazadas horizontalmente por exceso de delimitadores (TooManyFields)',
+    }
+  }
+
+  // 2. Validar ADN base: Task ID, Task Name y Status
+  if (!rawTaskId) {
+    return {
+      ...preview,
+      isCorruptRow: true,
+      reason: 'Fila sin Task ID (identificador eliminado o línea partida)',
+    }
+  }
+
+  if (!isValidClickUpTaskIdFormat(rawTaskId)) {
+    return {
+      ...preview,
+      isCorruptRow: true,
+      isHorizontalShift: true,
+      reason: `Task ID inválido o texto desplazado desde otra columna ("${rawTaskId.slice(0, 32)}")`,
+    }
+  }
+
+  if (!rawTaskName) {
+    return {
+      ...preview,
+      isCorruptRow: true,
+      reason: 'Fila sin Task Name (nombre de tarea vacío o truncado)',
+    }
+  }
+
+  if (!rawStatus) {
+    return {
+      ...preview,
+      isCorruptRow: true,
+      reason: 'Fila sin Status (estado vacío o columnas corridas)',
+    }
+  }
+
+  if (
+    rawStatus.length > 42 ||
+    /^https?:\/\//i.test(rawStatus) ||
+    /^\d{4}-\d{2}-\d{2}/.test(rawStatus)
+  ) {
+    return {
+      ...preview,
+      isCorruptRow: true,
+      isHorizontalShift: true,
+      reason: `Columna Status desplazada con valor ajeno ("${rawStatus.slice(0, 30)}")`,
+    }
+  }
+
+  // 3. Validación semántica de Priority (ancla posterior a Task Content)
+  const rawPriorityCell =
+    rawRow?.['Priority'] ?? rawRow?.['Prioridad'] ?? cleanRow?.['Priority'] ?? ''
+  if (isMeaningfulNonEmptyCell(rawPriorityCell)) {
+    const cleanPrio = String(rawPriorityCell)
+      .replace(/[\[\]{}"']/g, '')
+      .trim()
+    const normPrio = cleanPrio
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+    if (cleanPrio.length > 20 || !VALID_CLICKUP_PRIORITY_TOKENS.has(normPrio)) {
+      return {
+        ...preview,
+        isCorruptRow: true,
+        isHorizontalShift: true,
+        reason: `Columna Priority contiene texto desplazado desde Task Content ("${cleanPrio.slice(0, 34)}")`,
+      }
+    }
+  }
+
+  // 4. Validación semántica de Assignee (ancla posterior a Task Content: jamás puede ser "High", Status, fecha o párrafo)
+  const rawAssigneeCell =
+    rawRow?.['Assignee'] ??
+    rawRow?.['Assignees'] ??
+    rawRow?.['Personas asignadas'] ??
+    ''
+  if (isMeaningfulNonEmptyCell(rawAssigneeCell)) {
+    const rawAssigneeStr = String(rawAssigneeCell).trim()
+    const isBracketedList =
+      rawAssigneeStr.startsWith('[') && rawAssigneeStr.endsWith(']')
+
+    if (!isBracketedList && rawAssigneeStr.length > 120) {
+      return {
+        ...preview,
+        isCorruptRow: true,
+        isHorizontalShift: true,
+        reason: `Columna Assignee contiene un párrafo desplazado ("${rawAssigneeStr.slice(0, 36)}...")`,
+      }
+    }
+
+    const strippedAssignee = rawAssigneeStr.replace(/[\[\]{}"']/g, '').trim()
+    const segments = strippedAssignee
+      .split(/[,;|]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+
+    for (const seg of segments) {
+      const normSeg = seg
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim()
+
+      if (!normSeg || normSeg === 'unassigned' || normSeg === 'sin asignar' || normSeg === 'sin responsable') {
+        continue
+      }
+
+      if (
+        VALID_CLICKUP_PRIORITY_TOKENS.has(normSeg) ||
+        RESERVED_PRIORITY_OR_STATUS_IN_ASSIGNEE.has(normSeg)
+      ) {
+        return {
+          ...preview,
+          isCorruptRow: true,
+          isHorizontalShift: true,
+          reason: `Columna Assignee contaminada con valor desplazado de Priority/Status ("${seg}")`,
+        }
+      }
+
+      if (
+        /^\d+(?:\.\d+)?$/.test(normSeg) ||
+        /^\d{4}-\d{2}-\d{2}/.test(normSeg) ||
+        /^https?:\/\//i.test(normSeg) ||
+        seg.length > 60
+      ) {
+        return {
+          ...preview,
+          isCorruptRow: true,
+          isHorizontalShift: true,
+          reason: `Columna Assignee contiene dato desplazado no válido como persona ("${seg.slice(0, 32)}")`,
+        }
+      }
+    }
+  }
+
+  // 5. Validación semántica de Columnas de Fecha (Start Date, Date Created, Date Closed, Due Date, Fecha de Fin DES)
+  if (rawRow && typeof rawRow === 'object') {
+    for (const dateCol of ANCHOR_DATE_COLUMNS) {
+      if (
+        Object.prototype.hasOwnProperty.call(rawRow, dateCol) &&
+        !isValidClickUpDateCellValue(rawRow[dateCol])
+      ) {
+        const badVal = String(rawRow[dateCol] ?? '').trim().slice(0, 32)
+        return {
+          ...preview,
+          isCorruptRow: true,
+          isHorizontalShift: true,
+          reason: `Columna de fecha «${dateCol}» contiene texto desplazado ("${badVal}")`,
+        }
+      }
+    }
+
+    // 6. Validación semántica de Columnas de Tiempo (Time Logged, Time Estimated, etc.)
+    for (const timeCol of ANCHOR_TIME_COLUMNS) {
+      if (
+        Object.prototype.hasOwnProperty.call(rawRow, timeCol) &&
+        !isValidClickUpTimeCellValue(rawRow[timeCol])
+      ) {
+        const badVal = String(rawRow[timeCol] ?? '').trim().slice(0, 32)
+        return {
+          ...preview,
+          isCorruptRow: true,
+          isHorizontalShift: true,
+          reason: `Columna de tiempo «${timeCol}» contiene texto desplazado ("${badVal}")`,
+        }
+      }
+    }
+  }
+
+  return {
+    ...preview,
+    isCorruptRow: false,
+    isHorizontalShift: false,
+    reason: '',
+  }
+}
+
+/**
+ * REGLA 6 (Deduplicación de Task ID repetidos en el mismo CSV):
+ * Fusiona en memoria una fila duplicada con la primera instancia válida del mismo `Task ID`
+ * preservando campos con contenido y el mayor `Time Logged` sin duplicar la tarea.
+ *
+ * @param {Object} targetRow - Primera instancia conservada en memoria
+ * @param {Object} duplicateRow - Instancia duplicada encontrada más abajo en el CSV
+ * @returns {Object} Fila consolidada
+ */
+export function mergeDuplicateTaskRowInMemory(targetRow, duplicateRow) {
+  if (!targetRow || typeof targetRow !== 'object') return duplicateRow
+  if (!duplicateRow || typeof duplicateRow !== 'object') return targetRow
+
+  for (const [key, val] of Object.entries(duplicateRow)) {
+    if (val === undefined || val === null || val === '') continue
+    if (Array.isArray(val) && val.length === 0) continue
+
+    const existingVal = targetRow[key]
+    const isExistingEmpty =
+      existingVal === undefined ||
+      existingVal === null ||
+      existingVal === '' ||
+      (Array.isArray(existingVal) && existingVal.length === 0)
+
+    if (isExistingEmpty) {
+      targetRow[key] = val
+    }
+  }
+
+  return targetRow
+}
+
+/**
+ * Construye un reporte estructurado `ingestionAudit` en estado `🔴 Bloqueante`
+ * (`isCorruptBlocked: true`) cuando el archivo CSV viola las Reglas 1, 2, 3, 4 o presenta
+ * contaminación estructural por corrimiento horizontal de columnas (>= 20% de las filas).
+ * Desactiva al 100% cualquier heurística de tipos para que jamás se muestren
+ * conteos falsos de HUs, Bugs o Épicas en un archivo corrupto.
+ *
+ * @param {Object} params
+ * @returns {Object}
+ */
+function buildBlockedCorruptIngestionAudit({
+  corruptionCode,
+  rawColumns = [],
+  rawRowCount = 0,
+  corruptLineNumber = null,
+  missingCoreHeaders = [],
+  errorMessage = '',
+  fileName = '',
+  corruptRowsPurged = null,
+  options = {},
+}) {
+  const headerMeta = inspectCsvHeaderMetadata(rawColumns, null)
+
+  let pillLabel = '🔴 Archivo CSV Corrupto'
+  let title = 'Estructura CSV corrupta o incompatible con ClickUp'
+  let explanation =
+    errorMessage ||
+    'El archivo CSV fue manipulado o guardado con un formato que destruyó las columnas base de ClickUp.'
+  let howToFix =
+    'Exporta nuevamente el CSV desde ClickUp (Vista de Lista → Export → CSV) sin modificar su estructura de columnas.'
+
+  if (corruptionCode === CSV_CORRUPTION_CODES.CORRUPT_COLLAPSED_COLUMNS) {
+    pillLabel = '🔴 Columnas Aplastadas (Excel)'
+    title = 'Columnas colapsadas en 1 solo campo (Guardado corrupto en Excel)'
+    explanation =
+      errorMessage ||
+      'Al abrir, borrar filas y guardar el CSV en Excel en español, las columnas quedaron encerradas dentro de 1 sola celda entrecomillada ("Task ID,Task Name,Status,...") o se destruyeron sus delimitadores originales.'
+    howToFix =
+      'Vuelve a descargar el CSV original desde ClickUp sin abrirlo ni guardarlo en Excel. Si necesitas borrar filas manualmente, edítalo en Google Sheets o en un editor de texto UTF-8 (VS Code) respetando las comillas multilínea.'
+  } else if (corruptionCode === CSV_CORRUPTION_CODES.CORRUPT_SHIFTED_COLUMNS) {
+    pillLabel = '🔴 Columnas Desplazadas (Excel)'
+    title =
+      'Estructura CSV desalineada: las columnas están desplazadas horizontalmente (posible edición o guardado en Excel)'
+    explanation =
+      errorMessage ||
+      'El archivo sufrió un corrimiento horizontal de columnas después de Task Content (por ejemplo: texto de descripción corrido hacia Priority o valores como "High" caídos en Assignee).'
+    howToFix =
+      'No abras ni guardes el CSV directamente en Excel en español, ya que rompe los saltos de línea y comas internas de Task Content desplazando el resto de columnas hacia la derecha. Re-exporta el CSV limpio desde ClickUp.'
+  } else if (corruptionCode === CSV_CORRUPTION_CODES.CORRUPT_MISSING_CORE_HEADERS) {
+    const missingStr =
+      missingCoreHeaders.length > 0
+        ? missingCoreHeaders.join(', ')
+        : 'Task ID, Task Name, Status'
+    pillLabel = `🔴 Falta ADN (${missingStr})`
+    title = `Faltan columnas estructurales obligatorias: ${missingStr}`
+    explanation =
+      errorMessage ||
+      `El archivo no contiene el ADN mínimo de ClickUp (${missingStr}) o la fila 1 de títulos fue eliminada al editar el archivo.`
+    howToFix =
+      'Asegúrate de conservar intacta la fila 1 de encabezados del CSV exportado por ClickUp incluyendo siempre Task ID, Task Name y Status.'
+  } else if (corruptionCode === CSV_CORRUPTION_CODES.CORRUPT_BROKEN_QUOTES_OR_EOF) {
+    const lineTag = corruptLineNumber ? `Línea #${corruptLineNumber}` : 'Final de archivo'
+    pillLabel = `🔴 Estructura Rota (${lineTag})`
+    title = `Descarga incompleta o estructura CSV rota cerca de la ${lineTag.toLowerCase()}`
+    explanation =
+      errorMessage ||
+      `Descarga incompleta o estructura CSV rota cerca de la ${lineTag.toLowerCase()} (posible corte de internet o edición manual truncada que dejó comillas abiertas o una fila cortada).`
+    howToFix =
+      'Verifica tu conexión y descarga nuevamente el CSV completo desde ClickUp, o revisa que al borrar filas a mano no hayas cortado a la mitad una descripción o comentario entrecomillado.'
+  } else if (corruptionCode === CSV_CORRUPTION_CODES.CORRUPT_EMPTY_VALID_TASKS) {
+    pillLabel = '🔴 Sprint Fantasma (0 tareas válidas)'
+    title = 'Archivo sin tareas válidas utilizables (0 registros oficiales)'
+    explanation =
+      errorMessage ||
+      'El archivo CSV no contiene ninguna tarea con Task ID, Task Name y Status válidos (todas las filas están vacías, desplazadas o inconclusas).'
+    howToFix =
+      'Verifica que el filtro de exportación en ClickUp tenga tareas activas y que las filas de datos no hayan sido borradas o desplazadas.'
+  }
+
+  const buildBlockedFieldEntry = (key, label, canonicalHeader, isPresent) => ({
+    key,
+    label,
+    canonicalHeader,
+    state: isPresent ? COLUMN_AUDIT_STATES.EMPTY : COLUMN_AUDIT_STATES.MISSING,
+    statusBadge: isPresent
+      ? `🟡 Sin filas válidas 0/${rawRowCount}`
+      : '🔴 Columna no incluida en este CSV',
+    filledCount: 0,
+    totalRows: rawRowCount,
+    occupancyLabel: `0/${rawRowCount} filas válidas`,
+    occupancyPct: 0,
+    metaNote: 'Bloqueado hasta corregir estructura del CSV',
+    chips: [],
+  })
+
+  const fieldInventory = [
+    buildBlockedFieldEntry('taskId', 'Task ID', 'Task ID', headerMeta.presentKeys.taskId),
+    buildBlockedFieldEntry('taskName', 'Task Name', 'Task Name', headerMeta.presentKeys.taskName),
+    buildBlockedFieldEntry('taskType', 'Task Type / Type', 'Task Type', headerMeta.presentKeys.taskType),
+    buildBlockedFieldEntry('status', 'Status', 'Status', headerMeta.presentKeys.status),
+    buildBlockedFieldEntry('assignee', 'Assignee', 'Assignee', headerMeta.presentKeys.assignee),
+    buildBlockedFieldEntry('tags', 'Tags / Etiquetas', 'tags', headerMeta.presentKeys.tags),
+    buildBlockedFieldEntry('sprints', 'Sprints', 'Sprints', headerMeta.presentKeys.sprints),
+    buildBlockedFieldEntry('parentId', 'Parent ID', 'Parent ID', headerMeta.presentKeys.parentId),
+    buildBlockedFieldEntry('complexity', 'Complejidad', 'Complejidad (drop down)', headerMeta.presentKeys.complexity),
+    buildBlockedFieldEntry('priority', 'Priority', 'Priority', headerMeta.presentKeys.priority),
+    buildBlockedFieldEntry('mrApprover', 'Aprobador MR', 'Aprobador MR (users)', headerMeta.presentKeys.mrApprover),
+    buildBlockedFieldEntry('startDate', 'Start Date', 'Start Date', headerMeta.presentKeys.startDate),
+    buildBlockedFieldEntry('devEndDate', 'Fecha de Fin (DES)', 'Fecha de Fin (DES) (date)', headerMeta.presentKeys.devEndDate),
+    buildBlockedFieldEntry('dateCreated', 'Date Created', 'Date Created', headerMeta.presentKeys.dateCreated),
+    buildBlockedFieldEntry('dateClosed', 'Date Closed', 'Date Closed', headerMeta.presentKeys.dateClosed),
+  ]
+
+  const squadDetection = detectCsvOriginSquad({
+    fileName: fileName || options.fileName || '',
+    locationSamples: [],
+    csvAssigneeNames: [],
+    existingUsers: options.existingUsers || [],
+    knownSquads: options.knownSquads || [],
+    currentSquadId: options.currentSquadId || '',
+    currentSquadName: options.currentSquadName || '',
+  })
+
+  return {
+    auditedAt: new Date().toISOString(),
+    fileName: String(fileName || options.fileName || '').trim(),
+    detectedSprintName: '',
+    squadDetection,
+    nestedLevelAudit: {
+      hasNestedRows: false,
+      nestedRowsCount: 0,
+      totalRows: 0,
+      sourceBreakdown: [],
+      badgeLabel: '',
+      detailLabel: '',
+    },
+    isCorruptBlocked: true,
+    corruptionCode,
+    corruptionReport: {
+      isBlocked: true,
+      code: corruptionCode,
+      severity: 'CRITICAL',
+      pillLabel,
+      title,
+      explanation,
+      howToFix,
+      corruptLineNumber,
+      missingCoreHeaders,
+    },
+    corruptRowsPurged: corruptRowsPurged || { count: 0, lineNumbers: [], items: [] },
+    duplicateTaskIdsConsolidated: { count: 0, taskIds: [], items: [] },
+    exportType: headerMeta.exportType,
+    exportBadgeLabel: pillLabel,
+    sprintCardBadgeText: `${pillLabel} • ${headerMeta.rawColumnCount} campos`,
+    rawColumnCount: headerMeta.rawColumnCount,
+    canonicalTotalCount: headerMeta.canonicalTotalCount,
+    canonicalMatchedCount: headerMeta.canonicalMatchedCount,
+    detectedHeaders: headerMeta.detectedHeaders,
+    missingCanonicalHeaders: headerMeta.missingCanonicalHeaders,
+    rawRowCount,
+    validRowCount: 0,
+    discardedRowCount: rawRowCount,
+    missingTaskIdCount: rawRowCount,
+    missingTaskNameCount: rawRowCount,
+    healthStatus: INGESTION_HEALTH_STATUS.CORRUPT_BLOCKED,
+    healthLabel: INGESTION_HEALTH_LABELS[INGESTION_HEALTH_STATUS.CORRUPT_BLOCKED],
+    headerMeta,
+    extractedTagsSummary: { versions: [], platforms: [], rowsWithTagsCount: 0, bugsWithVersionCount: 0 },
+    developersSummary: { uniqueCount: 0, names: [], unassignedDeliverableCount: 0 },
+    hierarchySummary: { epicsCount: 0, parentTasksCount: 0, subtasksCount: 0, rowsWithParentIdCount: 0 },
+    statusSummary: { uniqueCount: 0, mappedCount: 0, unmappedCount: 0 },
+    prioritySummary: [],
+    fieldInventory,
+    breakdown: {
+      totalRows: 0,
+      bugsCount: 0,
+      husAndTasksCount: 0,
+      userStoriesCount: 0,
+      tasksCount: 0,
+      epicsCount: 0,
+      explicitTypeCount: 0,
+      heuristicTypeCount: 0,
+    },
+    columnChecks: [],
+    missingOrEmptyColumns: [],
+    columnAlertsCount: 1,
+    previousComparison: null,
+    preIngestionBullets: [
+      `⚠️ ${title}: ${explanation}`,
+      `💡 Cómo solucionarlo: ${howToFix}`,
+    ],
+    anomalyCounts: {
+      totalTasksWithAnomalies: rawRowCount,
+      [TASK_ANOMALY_CODES.FOREIGN_SQUAD_INFILTRATION]: 0,
+      [TASK_ANOMALY_CODES.HEURISTIC_TYPE]: 0,
+      [TASK_ANOMALY_CODES.UNASSIGNED]: 0,
+      [TASK_ANOMALY_CODES.UNMAPPED_STATUS]: 0,
+      [TASK_ANOMALY_CODES.MISSING_VERSION]: 0,
+      [TASK_ANOMALY_CODES.MISSING_CYCLE_DATES]: 0,
+      [TASK_ANOMALY_CODES.IDENTITY_MISSING]: rawRowCount,
+      [TASK_ANOMALY_CODES.ROW_CORRUPT_SHIFTED]: Number(corruptRowsPurged?.count || 0),
+      [TASK_ANOMALY_CODES.ROW_DUPLICATE_TASK_ID]: 0,
+      [TASK_ANOMALY_CODES.PARTIAL_UPDATE_MISSING_TASKS]: 0,
+    },
+    taskAnomalies: [],
   }
 }
 
@@ -2647,15 +3458,30 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
  * ANTES de confirmar su hidratación en `useSchemaCatalogStore` o guardar el Sprint.
  * No muta ningún store, caché global ni estado persistido.
  *
+ * Evalúa las 7 Reglas del Mapeador Universal de Errores y Data Corrupta:
+ *   - Regla 1: Bloqueo directo de columnas aplastadas o desplazadas por Excel en español (sin auto-rescate).
+ *   - Regla 2: Falta del ADN mínimo (`Task ID`, `Task Name`, `Status`) o fila 1 borrada.
+ *   - Regla 3: Corte abrupto por timeout de internet o comillas multilínea sin cerrar.
+ *   - Regla 4: Sprint fantasma (`0` tareas válidas).
+ *   - Regla 5: Purga quirúrgica de filas puntuales desplazadas (`ROW_CORRUPT_SHIFTED`) y bloqueo total si >= 20% de las filas están corridas.
+ *   - Regla 6: Deduplicación en memoria de `Task ID` repetidos (`ROW_DUPLICATE_TASK_ID`).
+ *   - Regla 7: Detección de tareas ausentes al actualizar un Sprint existente.
+ *
  * @param {string} rawCsvText - Contenido de texto crudo del archivo CSV
  * @param {Object} [options={}]
  * @returns {Object} Objeto `ingestionAudit` completo listo para renderizar en el Modal
- * @throws {Error} Si el archivo CSV está vacío o corrupto según `validateCsvIntegrity`
  */
 export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
   const trimmedInput = String(rawCsvText ?? '').replace(/^\uFEFF/, '').trim()
   if (!trimmedInput) {
-    throw new Error('El archivo CSV está vacío o no contiene registros válidos.')
+    return buildBlockedCorruptIngestionAudit({
+      corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_EMPTY_VALID_TASKS,
+      rawColumns: [],
+      rawRowCount: 0,
+      errorMessage: 'El archivo CSV seleccionado está completamente vacío (0 bytes / 0 líneas).',
+      fileName: options.fileName,
+      options,
+    })
   }
 
   const parsedResult = Papa.parse(trimmedInput, {
@@ -2665,26 +3491,81 @@ export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
   })
 
   const integrity = validateCsvIntegrity(parsedResult)
+
+  // REGLA 1: Bloqueo directo estricto si las columnas vienen aplastadas en 1 solo campo o con 0/15 campos clave
+  if (
+    !integrity.isValid &&
+    integrity.corruptionCode === CSV_CORRUPTION_CODES.CORRUPT_COLLAPSED_COLUMNS
+  ) {
+    const rawDataLen = Array.isArray(parsedResult?.data) ? parsedResult.data.length : 0
+    return buildBlockedCorruptIngestionAudit({
+      corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_COLLAPSED_COLUMNS,
+      rawColumns: integrity.columns || [],
+      rawRowCount: rawDataLen,
+      corruptLineNumber: 1,
+      missingCoreHeaders: integrity.missingCoreHeaders || [],
+      errorMessage: integrity.error,
+      fileName: options.fileName,
+      options,
+    })
+  }
+
+  // REGLA 3: Verificar comillas dobles sin cerrar que indiquen descarga cortada a mitad de comentario
+  const quoteScan = detectUnclosedMultilineQuotes(trimmedInput)
+  if (quoteScan.hasUnclosedQuote) {
+    const rawDataLen = Array.isArray(parsedResult?.data) ? parsedResult.data.length : 0
+    return buildBlockedCorruptIngestionAudit({
+      corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_BROKEN_QUOTES_OR_EOF,
+      rawColumns: integrity.columns || [],
+      rawRowCount: rawDataLen,
+      corruptLineNumber: quoteScan.openedAtLine || 1,
+      errorMessage: `Descarga incompleta o estructura CSV rota cerca de la línea #${quoteScan.openedAtLine || 1} (comillas multilínea abiertas sin cerrar por posible corte de internet o edición manual truncada).`,
+      fileName: options.fileName,
+      options,
+    })
+  }
+
+  // Si falla Regla 1 (Shifted), Regla 2, Regla 3 o tiene 0 filas en validateCsvIntegrity, devolver auditoría bloqueada
   if (!integrity.isValid) {
-    throw new Error(
-      integrity.error || 'El archivo CSV proporcionado es inválido o corrupto.'
-    )
+    const rawDataLen = Array.isArray(parsedResult?.data) ? parsedResult.data.length : 0
+    return buildBlockedCorruptIngestionAudit({
+      corruptionCode:
+        integrity.corruptionCode || CSV_CORRUPTION_CODES.CORRUPT_MISSING_CORE_HEADERS,
+      rawColumns: integrity.columns || [],
+      rawRowCount: rawDataLen,
+      corruptLineNumber: integrity.corruptLineNumber || 1,
+      missingCoreHeaders: integrity.missingCoreHeaders || [],
+      errorMessage: integrity.error,
+      fileName: options.fileName,
+      options,
+    })
   }
 
   const rawData = Array.isArray(parsedResult.data) ? parsedResult.data : []
+  const errorsByRowIndex = new Map()
+  if (Array.isArray(parsedResult.errors)) {
+    for (const err of parsedResult.errors) {
+      if (typeof err?.row === 'number') {
+        if (!errorsByRowIndex.has(err.row)) {
+          errorsByRowIndex.set(err.row, [])
+        }
+        errorsByRowIndex.get(err.row).push(err)
+      }
+    }
+  }
+
   const tempRows = []
   const rawLocationSamples = []
   const locationHeaderRegex = /^(list(\s*name)?|lista|folder(\s*name)?|carpeta|space(\s*name)?|espacio|sprints?)$/i
 
+  const corruptShiftedItems = []
+  const duplicateTaskItems = []
+  const seenTaskIdMap = new Map()
+  let meaningfulRowsEvaluated = 0
+
   for (let i = 0; i < rawData.length; i++) {
     const rawRow = rawData[i]
     if (!rawRow || typeof rawRow !== 'object') continue
-
-    for (const [rawKey, rawVal] of Object.entries(rawRow)) {
-      if (locationHeaderRegex.test(cleanHeaderName(rawKey)) && hasCellData(rawVal)) {
-        rawLocationSamples.push(String(rawVal).replace(/[\[\]]/g, '').trim())
-      }
-    }
 
     const cleanRow = sanitizeAndPruneClickUpRow(rawRow)
     const hasMeaningfulContent = Object.entries(cleanRow).some(
@@ -2696,15 +3577,111 @@ export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
           : val !== '' && val !== null && val !== undefined)
     )
 
-    if (hasMeaningfulContent) {
-      tempRows.push(cleanRow)
+    if (!hasMeaningfulContent) continue
+    meaningfulRowsEvaluated += 1
+
+    const approxLineNumber = i + 2
+    const rowEval = evaluateRowStructuralCorruption(
+      rawRow,
+      cleanRow,
+      approxLineNumber,
+      errorsByRowIndex.get(i) || []
+    )
+
+    // REGLA 5: Purga quirúrgica de fila desplazada o con Priority / Assignee / Fechas / Tiempos / ADN corruptos
+    if (rowEval.isCorruptRow) {
+      corruptShiftedItems.push({
+        lineNumber: approxLineNumber,
+        isHorizontalShift: Boolean(rowEval.isHorizontalShift),
+        rawTaskIdPreview: rowEval.rawTaskIdPreview,
+        rawTaskNamePreview: rowEval.rawTaskNamePreview,
+        rawStatusPreview: rowEval.rawStatusPreview,
+        reason: rowEval.reason,
+      })
+      continue
     }
+
+    // REGLA 6: Deduplicación en memoria de Task ID repetidos en el mismo CSV
+    const normTid = extractRowTaskId(cleanRow)
+    if (normTid) {
+      const lowTid = normTid.toLowerCase()
+      if (seenTaskIdMap.has(lowTid)) {
+        const firstEntry = seenTaskIdMap.get(lowTid)
+        mergeDuplicateTaskRowInMemory(firstEntry.row, cleanRow)
+        duplicateTaskItems.push({
+          taskId: normTid,
+          taskName: String(cleanRow['Task Name'] || firstEntry.row['Task Name'] || '').trim(),
+          firstLineNumber: firstEntry.lineNumber,
+          duplicateLineNumber: approxLineNumber,
+        })
+        continue
+      }
+      seenTaskIdMap.set(lowTid, { row: cleanRow, lineNumber: approxLineNumber })
+    }
+
+    for (const [rawKey, rawVal] of Object.entries(rawRow)) {
+      if (locationHeaderRegex.test(cleanHeaderName(rawKey)) && hasCellData(rawVal)) {
+        rawLocationSamples.push(String(rawVal).replace(/[\[\]]/g, '').trim())
+      }
+    }
+
+    tempRows.push(cleanRow)
   }
 
+  const corruptRowsPurged = {
+    count: corruptShiftedItems.length,
+    lineNumbers: corruptShiftedItems.map((item) => item.lineNumber),
+    items: corruptShiftedItems.slice(0, 60),
+  }
+
+  const duplicateTaskIdsConsolidated = {
+    count: duplicateTaskItems.length,
+    taskIds: Array.from(new Set(duplicateTaskItems.map((item) => item.taskId))),
+    items: duplicateTaskItems.slice(0, 60),
+  }
+
+  // BLOQUEO POR CONTAMINACIÓN ESTRUCTURAL DEL ARCHIVO:
+  // Si >= 20% de las filas leídas (o >= 2 filas en Sprints pequeños <= 10 filas) presentan corrimiento de columnas
+  const totalBaseRows = Math.max(1, meaningfulRowsEvaluated || rawData.length)
+  const corruptRowRatio = corruptShiftedItems.length / totalBaseRows
+  const isMassivelyShifted =
+    corruptShiftedItems.length > 0 &&
+    (corruptRowRatio >= 0.2 || (totalBaseRows <= 10 && corruptShiftedItems.length >= 2))
+
+  if (isMassivelyShifted) {
+    const sampleReasons = corruptShiftedItems
+      .slice(0, 2)
+      .map((item) => `Línea #${item.lineNumber}: ${item.reason}`)
+      .join(' · ')
+    return buildBlockedCorruptIngestionAudit({
+      corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_SHIFTED_COLUMNS,
+      rawColumns: integrity.columns,
+      rawRowCount: rawData.length,
+      corruptLineNumber: corruptShiftedItems[0]?.lineNumber || 2,
+      errorMessage: `Estructura CSV desalineada: ${corruptShiftedItems.length} de ${totalBaseRows} filas (${Math.round(corruptRowRatio * 100)}%) tienen columnas desplazadas horizontalmente post-Task Content (${sampleReasons}).`,
+      fileName: options.fileName,
+      corruptRowsPurged,
+      options,
+    })
+  }
+
+  // REGLA 4: Sprint Fantasma (0 tareas válidas tras purgar filas corruptas)
   if (tempRows.length === 0) {
-    throw new Error(
-      'El archivo CSV no contiene tareas con datos legibles tras la sanitización.'
-    )
+    return buildBlockedCorruptIngestionAudit({
+      corruptionCode:
+        corruptShiftedItems.length > 0
+          ? CSV_CORRUPTION_CODES.CORRUPT_SHIFTED_COLUMNS
+          : CSV_CORRUPTION_CODES.CORRUPT_EMPTY_VALID_TASKS,
+      rawColumns: integrity.columns,
+      rawRowCount: rawData.length,
+      errorMessage:
+        corruptShiftedItems.length > 0
+          ? `Las ${corruptShiftedItems.length} fila(s) del archivo presentan datos desplazados o carecen de Task ID, Task Name y Status válidos (0 tareas utilizables).`
+          : 'El archivo CSV no contiene tareas con datos legibles tras la sanitización (0 tareas válidas).',
+      fileName: options.fileName,
+      corruptRowsPurged,
+      options,
+    })
   }
 
   const injectionResult = injectSprintIntoEmptyRows(tempRows, {
@@ -2723,6 +3700,27 @@ export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
     squadName: options.currentSquadName || options.squadName || '',
   })
 
+  const officialValidRows = hierarchyRows.filter(
+    (r) =>
+      r &&
+      typeof r === 'object' &&
+      r.isOfficialSprintTask !== false &&
+      r.isIncongruent !== true
+  )
+
+  if (officialValidRows.length === 0) {
+    return buildBlockedCorruptIngestionAudit({
+      corruptionCode: CSV_CORRUPTION_CODES.CORRUPT_EMPTY_VALID_TASKS,
+      rawColumns: integrity.columns,
+      rawRowCount: rawData.length,
+      errorMessage:
+        'El 100% de las filas del archivo quedó descartado por identidad incompleta o incongruencia estructural (0 tareas oficiales válidas para el Sprint).',
+      fileName: options.fileName,
+      corruptRowsPurged,
+      options,
+    })
+  }
+
   return buildIngestionAuditFromRows(hierarchyRows, {
     rawColumns: integrity.columns,
     rawRowCount: rawData.length,
@@ -2734,5 +3732,7 @@ export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
     knownSquads: options.knownSquads,
     currentSquadId: options.currentSquadId,
     currentSquadName: options.currentSquadName,
+    corruptRowsPurged,
+    duplicateTaskIdsConsolidated,
   })
 }

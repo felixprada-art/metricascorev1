@@ -35,6 +35,7 @@ import Papa from 'papaparse'
 import { omit } from 'lodash-es'
 import {
   CLICKUP_EXPORT_VARIANTS,
+  CSV_CORRUPTION_CODES,
   EXCLUDED_DOMAIN_COLUMNS,
   EXTENDED_CANONICAL_COLUMNS,
   FIELD_UI_GROUPS,
@@ -64,6 +65,9 @@ import {
   formatSprintCsvBadgeText,
   detectNestedMultiListLevel,
   detectCsvOriginSquad,
+  detectUnclosedMultilineQuotes,
+  evaluateRowStructuralCorruption,
+  mergeDuplicateTaskRowInMemory,
 } from './csvIngestionValidator.js'
 
 export {
@@ -72,6 +76,10 @@ export {
   formatSprintCsvBadgeText,
   detectNestedMultiListLevel,
   detectCsvOriginSquad,
+  detectUnclosedMultilineQuotes,
+  evaluateRowStructuralCorruption,
+  mergeDuplicateTaskRowInMemory,
+  CSV_CORRUPTION_CODES,
 }
 
 /**
@@ -1493,7 +1501,18 @@ export function consolidateHierarchyAndAppWebHours(enrichedRows = [], options = 
 function processParsedCsvResult(parsedResult, options = {}) {
   resetGlobalIngestionState()
 
-  const integrity = validateCsvIntegrity(parsedResult)
+  const effectiveParsedResult = parsedResult
+  const integrity = validateCsvIntegrity(effectiveParsedResult)
+
+  if (typeof options?.rawCsvText === 'string') {
+    const quoteScan = detectUnclosedMultilineQuotes(options.rawCsvText)
+    if (quoteScan.hasUnclosedQuote) {
+      throw new Error(
+        `Descarga incompleta o estructura CSV rota cerca de la línea #${quoteScan.openedAtLine || 1} (comillas multilínea sin cerrar por posible corte de internet o edición manual truncada).`
+      )
+    }
+  }
+
   if (!integrity.isValid) {
     throw new Error(
       integrity.error || 'El archivo CSV proporcionado es inválido o corrupto.'
@@ -1503,10 +1522,26 @@ function processParsedCsvResult(parsedResult, options = {}) {
   const rawHeaders = integrity.columns
   const exportFormat = detectCsvExportFormat(rawHeaders)
 
-  // 1. Poda temprana y sanitización fila a fila O(N)
+  const errorsByRowIndex = new Map()
+  if (Array.isArray(effectiveParsedResult.errors)) {
+    for (const err of effectiveParsedResult.errors) {
+      if (typeof err?.row === 'number') {
+        if (!errorsByRowIndex.has(err.row)) {
+          errorsByRowIndex.set(err.row, [])
+        }
+        errorsByRowIndex.get(err.row).push(err)
+      }
+    }
+  }
+
+  // 1. Poda temprana, purga quirúrgica (Regla 5) y deduplicación por Task ID (Regla 6) fila a fila O(N)
   const prunedRows = []
-  for (let i = 0; i < parsedResult.data.length; i++) {
-    const rawRow = parsedResult.data[i]
+  const corruptShiftedItems = []
+  const duplicateTaskItems = []
+  const seenTaskIdEntryMap = new Map()
+
+  for (let i = 0; i < effectiveParsedResult.data.length; i++) {
+    const rawRow = effectiveParsedResult.data[i]
     if (!rawRow || typeof rawRow !== 'object') continue
 
     const cleanRow = sanitizeAndPruneClickUpRow(rawRow, {
@@ -1524,12 +1559,46 @@ function processParsedCsvResult(parsedResult, options = {}) {
 
     if (!hasMeaningfulContent) continue
 
-    prunedRows.push(cleanRow)
+    const approxLineNumber = i + 2
+    const rowEval = evaluateRowStructuralCorruption(
+      rawRow,
+      cleanRow,
+      approxLineNumber,
+      errorsByRowIndex.get(i) || []
+    )
 
-    const taskId = cleanRow['Task ID'] || ''
-    if (taskId) {
-      globalTaskIdCache.set(String(taskId).trim(), cleanRow)
+    // REGLA 5: Excluir al 100% filas con columnas desplazadas o sin Task ID / Task Name / Status válidos
+    if (rowEval.isCorruptRow) {
+      corruptShiftedItems.push({
+        lineNumber: approxLineNumber,
+        rawTaskIdPreview: rowEval.rawTaskIdPreview,
+        rawTaskNamePreview: rowEval.rawTaskNamePreview,
+        rawStatusPreview: rowEval.rawStatusPreview,
+        reason: rowEval.reason,
+      })
+      continue
     }
+
+    const taskId = String(cleanRow['Task ID'] || '').trim()
+    if (taskId) {
+      const lowTid = taskId.toLowerCase()
+      // REGLA 6: Consolidar en memoria filas repetidas con el mismo Task ID dentro del mismo CSV
+      if (seenTaskIdEntryMap.has(lowTid)) {
+        const existingEntry = seenTaskIdEntryMap.get(lowTid)
+        mergeDuplicateTaskRowInMemory(existingEntry.row, cleanRow)
+        duplicateTaskItems.push({
+          taskId,
+          taskName: String(cleanRow['Task Name'] || existingEntry.row['Task Name'] || '').trim(),
+          firstLineNumber: existingEntry.lineNumber,
+          duplicateLineNumber: approxLineNumber,
+        })
+        continue
+      }
+      seenTaskIdEntryMap.set(lowTid, { row: cleanRow, lineNumber: approxLineNumber })
+      globalTaskIdCache.set(taskId, cleanRow)
+    }
+
+    prunedRows.push(cleanRow)
 
     if (Array.isArray(cleanRow.tags)) {
       for (const tag of cleanRow.tags) {
@@ -1557,9 +1626,26 @@ function processParsedCsvResult(parsedResult, options = {}) {
     }
   }
 
+  // REGLA 1.B / REGLA 5: Bloquear si existe corrimiento horizontal masivo de columnas (ej. guardado dañado en Excel post-Task Content)
+  const totalEvaluatedRows = prunedRows.length + corruptShiftedItems.length
+  const corruptRowRatio =
+    totalEvaluatedRows > 0 ? corruptShiftedItems.length / totalEvaluatedRows : 0
+
+  if (
+    corruptShiftedItems.length > 0 &&
+    (corruptRowRatio >= 0.2 ||
+      (totalEvaluatedRows <= 10 && corruptShiftedItems.length >= 2))
+  ) {
+    const firstShifted = corruptShiftedItems[0]
+    throw new Error(
+      `Se detectó desplazamiento horizontal de columnas en ${corruptShiftedItems.length} de ${totalEvaluatedRows} filas (ej. línea #${firstShifted?.lineNumber || 2}: ${firstShifted?.reason || 'columnas corridas después de Task Content'}). Exporta el CSV original desde ClickUp sin guardarlo en Excel.`
+    )
+  }
+
+  // REGLA 4: Bloquear Sprint Fantasma (0 tareas válidas tras sanitización y purga quirúrgica)
   if (prunedRows.length === 0) {
     throw new Error(
-      'El archivo CSV no contiene tareas con datos legibles tras la sanitización.'
+      'El archivo CSV no contiene tareas válidas utilizables tras descartar filas vacías o corruptas (Sprint Fantasma / 0 tareas válidas).'
     )
   }
 
@@ -1598,6 +1684,14 @@ function processParsedCsvResult(parsedResult, options = {}) {
     squadName: options?.squadName || options?.squad || '',
   })
   const consolidated = consolidateHierarchyAndAppWebHours(hierarchyRows, options)
+
+  // REGLA 4: Exigir al menos 1 tarea oficial válida para el Sprint
+  if (consolidated.officialSprintRows.length === 0) {
+    throw new Error(
+      'El 100% de las filas del archivo quedó descartado por identidad incompleta o incongruencia estructural (0 tareas oficiales válidas).'
+    )
+  }
+
   prunedRows.splice(0, prunedRows.length, ...consolidated.allRows)
 
   // 4. Construir listado limpio de columnas activas (excluyendo 'Due Date' y textos pesados)
@@ -1658,12 +1752,22 @@ function processParsedCsvResult(parsedResult, options = {}) {
   // 5. Generar auditoría ligera de ingesta para el banner superior intacto
   const ingestionAudit = buildIngestionAuditFromRows(prunedRows, {
     rawColumns: rawHeaders,
-    rawRowCount: Array.isArray(parsedResult.data)
-      ? parsedResult.data.length
+    rawRowCount: Array.isArray(effectiveParsedResult.data)
+      ? effectiveParsedResult.data.length
       : prunedRows.length,
     previousRows: options?.previousRows,
     fileName: options?.fileName,
     detectedSprintName,
+    corruptRowsPurged: {
+      count: corruptShiftedItems.length,
+      lineNumbers: corruptShiftedItems.map((item) => item.lineNumber),
+      items: corruptShiftedItems.slice(0, 60),
+    },
+    duplicateTaskIdsConsolidated: {
+      count: duplicateTaskItems.length,
+      taskIds: Array.from(new Set(duplicateTaskItems.map((item) => item.taskId))),
+      items: duplicateTaskItems.slice(0, 60),
+    },
   })
 
   return {
@@ -1834,7 +1938,10 @@ export function parseAndPruneCsv(csvInput, options = {}) {
       throw new Error('El archivo CSV está vacío o no contiene registros válidos.')
     }
     const parsedResult = Papa.parse(trimmedInput, papaConfig)
-    return processParsedCsvResult(parsedResult, options)
+    return processParsedCsvResult(parsedResult, {
+      ...options,
+      rawCsvText: trimmedInput,
+    })
   }
 
   if (typeof Blob !== 'undefined' && csvInput instanceof Blob) {
@@ -2149,9 +2256,19 @@ export function reconcileAndMergeWeeklyCsvRows(
     }
   }
 
-  // 3. Conservar intactas tareas previas cuando el corte del viernes sea un delta parcial
+  // 3. Conservar intactas tareas previas cuando el corte sea parcial, o eliminarlas si se solicitó explícitamente (Regla 7)
+  const shouldRemoveMissingPrevious = Boolean(
+    options.removeMissingPreviousTasks === true ||
+      options.reconciliationMode === 'replace_missing'
+  )
+  let removedTasksCount = 0
+
   for (const prevKey of orderedPreviousKeys) {
     if (!matchedPreviousKeys.has(prevKey)) {
+      if (shouldRemoveMissingPrevious) {
+        removedTasksCount++
+        continue
+      }
       const untouchedPrev = previousMap.get(prevKey)
       resultMap.set(prevKey, {
         ...untouchedPrev,
@@ -2180,6 +2297,7 @@ export function reconcileAndMergeWeeklyCsvRows(
     updatedTasksCount,
     statusChangedCount,
     newTasksAddedCount,
+    removedTasksCount,
   }
 }
 
