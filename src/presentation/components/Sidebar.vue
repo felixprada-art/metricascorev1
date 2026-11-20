@@ -387,12 +387,12 @@ async function confirmSidebarMasterPurge() {
       <!-- Divisor sutil antes de las acciones de Caché y Purga -->
       <div class="my-2 border-t border-white/[0.08]" />
 
-      <!-- Botón 1 — Limpiar Caché (estilo neutro / cyan, rehidrata desde Firestore sin borrar BD) -->
+      <!-- Botón 1 — Limpiar Caché (estilo rojo, rehidrata desde Firestore sin borrar BD) -->
       <button
         type="button"
         :disabled="isCleaningBrowserCache || isFlushingDevCache"
         :title="isSidebarCollapsed ? 'Limpiar Caché (Rehidratar desde Firestore)' : 'Limpia solo localStorage, sessionStorage y caché en memoria, rehidratando desde Cloud Firestore sin borrar datos en la BD'"
-        class="group relative flex cursor-pointer items-center text-xs font-semibold transition-all duration-200 ease-out sm:text-[13px] border border-[#22D3EE]/35 bg-[#22D3EE]/10 text-[#22D3EE] hover:bg-[#22D3EE]/20 hover:border-[#22D3EE]/70 hover:text-white shadow-[0_0_15px_rgba(34,211,238,0.12)] hover:shadow-[0_0_20px_rgba(34,211,238,0.35)] active:scale-95 disabled:opacity-50 disabled:cursor-wait"
+        class="group relative flex cursor-pointer items-center text-xs font-semibold transition-all duration-200 ease-out sm:text-[13px] bg-red-600/20 border border-red-500/60 text-red-400 hover:bg-red-600 hover:text-white shadow-[0_0_15px_rgba(239,68,68,0.16)] hover:shadow-[0_0_24px_rgba(239,68,68,0.45)] active:scale-95 disabled:opacity-50 disabled:cursor-wait"
         :class="[
           isSidebarCollapsed
             ? 'w-full justify-start gap-3 px-3.5 py-2.5 rounded-xl md:mx-auto md:h-11 md:w-11 md:justify-center md:items-center md:px-0 md:gap-0'
@@ -401,12 +401,12 @@ async function confirmSidebarMasterPurge() {
         @click="handleSidebarCleanCache"
       >
         <RefreshCw
-          class="h-4.5 w-4.5 shrink-0 text-[#22D3EE] group-hover:text-white transition-transform duration-300"
+          class="h-4.5 w-4.5 shrink-0 text-red-400 group-hover:text-white transition-transform duration-300"
           :class="{ 'animate-spin': isCleaningBrowserCache }"
         />
 
         <span
-          class="flex-1 truncate text-left whitespace-nowrap font-bold text-[#22D3EE] group-hover:text-white transition-colors duration-200"
+          class="flex-1 truncate text-left whitespace-nowrap font-bold text-red-400 group-hover:text-white transition-colors duration-200"
           :class="isSidebarCollapsed ? 'block md:hidden' : 'block'"
         >
           {{ isCleaningBrowserCache ? 'Limpiando Caché...' : 'Limpiar Caché' }}
@@ -414,7 +414,7 @@ async function confirmSidebarMasterPurge() {
 
         <span
           v-if="isSidebarCollapsed"
-          class="pointer-events-none absolute left-full z-50 ml-3.5 hidden md:block rounded-lg border border-[#22D3EE]/40 bg-[#0B0F17]/95 backdrop-blur-md px-3 py-1.5 text-xs font-medium whitespace-nowrap text-[#22D3EE] opacity-0 shadow-[0_4px_20px_rgba(0,0,0,0.6)] transition-opacity duration-150 group-hover:opacity-100"
+          class="pointer-events-none absolute left-full z-50 ml-3.5 hidden md:block rounded-lg border border-red-500/50 bg-[#0B0F17]/95 backdrop-blur-md px-3 py-1.5 text-xs font-medium whitespace-nowrap text-red-400 opacity-0 shadow-[0_4px_20px_rgba(0,0,0,0.6)] transition-opacity duration-150 group-hover:opacity-100"
         >
           Limpiar Caché (Rehidratar desde Firestore)
         </span>
