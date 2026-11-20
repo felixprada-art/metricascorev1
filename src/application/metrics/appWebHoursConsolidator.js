@@ -1252,6 +1252,236 @@ export function deduplicateRowsByTaskIdForWebCutoff(rows = []) {
 }
 
 /**
+ * Fusiona dos filas del mismo `Task ID` preservando campos documentales ricos
+ * (`Task Content`, `Task Description`, `Comments`, `Assigned Comments`) cuando
+ * en el mismo mes conviven un corte `TODAS_LAS_COLUMNAS` y otro `SOLO_VISIBLES`.
+ *
+ * @param {Object} prevRow
+ * @param {Object} nextRow
+ * @param {boolean} [preferNext=true]
+ * @returns {Object}
+ */
+function mergeTaskRowPreservingRichFields(prevRow, nextRow, preferNext = true) {
+  if (!prevRow || typeof prevRow !== 'object') return nextRow || {}
+  if (!nextRow || typeof nextRow !== 'object') return prevRow || {}
+
+  const primary = preferNext ? nextRow : prevRow
+  const secondary = preferNext ? prevRow : nextRow
+  const merged = { ...secondary, ...primary }
+
+  for (const [k, secVal] of Object.entries(secondary)) {
+    const primVal = primary[k]
+    const primEmpty =
+      primVal === undefined ||
+      primVal === null ||
+      String(primVal).replace(/[\[\]{}"'\s]/g, '') === ''
+    const secEmpty =
+      secVal === undefined ||
+      secVal === null ||
+      String(secVal).replace(/[\[\]{}"'\s]/g, '') === ''
+    if (primEmpty && !secEmpty) {
+      merged[k] = secVal
+    }
+  }
+
+  return merged
+}
+
+/**
+ * Limpia y organiza el texto de contexto (`Task Content` / `Task Description`)
+ * o comentarios (`Comments` / `Assigned Comments`) exportados desde ClickUp.
+ *
+ * @param {unknown} rawValue
+ * @param {'context'|'comments'} [mode='context']
+ * @returns {string} Cadena limpia o `''` si no posee contenido real
+ */
+function sanitizeClickUpRichTextField(rawValue, mode = 'context') {
+  if (rawValue === null || rawValue === undefined) return ''
+
+  if (Array.isArray(rawValue)) {
+    const items = rawValue
+      .map((item) => {
+        if (!item) return ''
+        if (typeof item === 'object') {
+          const text =
+            item.comment_text ??
+            item.text ??
+            item.content ??
+            item.comment ??
+            item.body ??
+            ''
+          const author =
+            item.user?.username ??
+            item.user?.name ??
+            item.author ??
+            item.by ??
+            ''
+          const cleanT = String(text ?? '').trim()
+          if (!cleanT) return ''
+          return author ? `[${author}]: ${cleanT}` : cleanT
+        }
+        return String(item).trim()
+      })
+      .filter((s) => s && !/^(?:\[\]|\{\}|null|undefined|n\/a|-|—|0)$/i.test(s))
+    return items.length > 0 ? items.map((s) => (items.length > 1 ? `• ${s}` : s)).join('\n') : ''
+  }
+
+  let str = String(rawValue).trim()
+  if (!str) return ''
+
+  // Descartar marcadores vacíos típicos de ClickUp CSV
+  const strippedCheck = str
+    .replace(/[\[\]{}"'\s]/g, '')
+    .toLowerCase()
+  if (
+    !strippedCheck ||
+    strippedCheck === 'null' ||
+    strippedCheck === 'undefined' ||
+    strippedCheck === 'n/a' ||
+    strippedCheck === 'na' ||
+    strippedCheck === 'none' ||
+    strippedCheck === 'sincomentarios' ||
+    strippedCheck === 'sindescripcion' ||
+    (mode === 'comments' && /^\d+$/.test(strippedCheck) && Number(strippedCheck) === 0)
+  ) {
+    return ''
+  }
+
+  // Si viene como JSON array u objeto serializado de ClickUp
+  if ((str.startsWith('[') && str.endsWith(']')) || (str.startsWith('{') && str.endsWith('}'))) {
+    try {
+      const parsed = JSON.parse(str)
+      if (Array.isArray(parsed)) {
+        return sanitizeClickUpRichTextField(parsed, mode)
+      }
+      if (parsed && typeof parsed === 'object') {
+        return sanitizeClickUpRichTextField([parsed], mode)
+      }
+    } catch {
+      // Si es una lista entre corchetes no-JSON de ClickUp: `[comentario 1, comentario 2]`
+      str = str.replace(/^\[+|\]+$/g, '').trim()
+    }
+  }
+
+  // Normalizar saltos de línea y espacios excesivos conservando párrafos legibles
+  const cleaned = str
+    .replace(/\r\n|\r/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .join('\n')
+    .trim()
+
+  if (!cleaned || /^(?:\[\]|\{\}|null|undefined|n\/a|-|—)$/i.test(cleaned)) {
+    return ''
+  }
+
+  return cleaned
+}
+
+/**
+ * Extrae de una fila de ClickUp el contexto completo de la HU (`Task Content` /
+ * `Task Description`), sus comentarios (`Comments` / `Assigned Comments`) y el
+ * diagnóstico de respaldo documental para exportación a Excel.
+ *
+ * @param {Object} row
+ * @param {number} [netMs=0]
+ * @returns {{
+ *   hasHuContext: boolean,
+ *   huContextText: string,
+ *   hasComments: boolean,
+ *   commentsText: string,
+ *   justificationStatus: 'completo'|'solo_contexto'|'solo_comentarios'|'sin_respaldo_con_horas'|'sin_contexto_sin_horas',
+ *   justificationLabel: string
+ * }}
+ */
+export function extractCleanHuContextAndComments(row, netMs = 0) {
+  if (!row || typeof row !== 'object') {
+    const hasHours = Number(netMs) > 0
+    return {
+      hasHuContext: false,
+      huContextText: 'No posee contexto',
+      hasComments: false,
+      commentsText: 'No posee comentarios',
+      justificationStatus: hasHours ? 'sin_respaldo_con_horas' : 'sin_contexto_sin_horas',
+      justificationLabel: hasHours
+        ? 'No posee contexto ni comentarios (Horas sin respaldo)'
+        : 'No posee contexto ni comentarios (0h)'
+    }
+  }
+
+  const contextCandidates = []
+  const commentCandidates = []
+
+  for (const [rawKey, val] of Object.entries(row)) {
+    if (val === undefined || val === null || val === '') continue
+    const low = String(rawKey).trim().toLowerCase()
+    if (
+      low === 'task content' ||
+      low === 'task_content' ||
+      low === 'task description' ||
+      low === 'task_description' ||
+      low === 'description' ||
+      low === 'content' ||
+      low === 'descripcion' ||
+      low === 'descripción' ||
+      low === 'contexto'
+    ) {
+      contextCandidates.push(val)
+    } else if (
+      low === 'comments' ||
+      low === 'comment' ||
+      low === 'latest comment' ||
+      low === 'assigned comments' ||
+      low === 'comentarios'
+    ) {
+      commentCandidates.push(val)
+    }
+  }
+
+  const cleanedContexts = contextCandidates
+    .map((c) => sanitizeClickUpRichTextField(c, 'context'))
+    .filter(Boolean)
+  const cleanedComments = commentCandidates
+    .map((c) => sanitizeClickUpRichTextField(c, 'comments'))
+    .filter(Boolean)
+
+  const uniqueContextText = Array.from(new Set(cleanedContexts)).join('\n\n').trim()
+  const uniqueCommentsText = Array.from(new Set(cleanedComments)).join('\n\n').trim()
+
+  const hasHuContext = uniqueContextText.length > 0
+  const hasComments = uniqueCommentsText.length > 0
+  const hasHours = Number(netMs) > 0
+
+  let justificationStatus = 'sin_contexto_sin_horas'
+  let justificationLabel = 'No posee contexto ni comentarios (0h)'
+
+  if (hasHuContext && hasComments) {
+    justificationStatus = 'completo'
+    justificationLabel = 'Posee contexto y comentarios'
+  } else if (hasHuContext && !hasComments) {
+    justificationStatus = 'solo_contexto'
+    justificationLabel = 'Posee contexto (Sin comentarios)'
+  } else if (!hasHuContext && hasComments) {
+    justificationStatus = 'solo_comentarios'
+    justificationLabel = 'Posee comentarios (Sin contexto HU)'
+  } else if (hasHours) {
+    justificationStatus = 'sin_respaldo_con_horas'
+    justificationLabel = 'No posee contexto ni comentarios (Horas sin respaldo)'
+  }
+
+  return {
+    hasHuContext,
+    huContextText: hasHuContext ? uniqueContextText : 'No posee contexto',
+    hasComments,
+    commentsText: hasComments ? uniqueCommentsText : 'No posee comentarios',
+    justificationStatus,
+    justificationLabel
+  }
+}
+
+/**
  * Deduplica internamente las tareas de un Sprint por `Task ID` usando `Math.max`
  * sobre sus horas propias en `Time Logged`.
  *
@@ -1287,7 +1517,9 @@ function deduplicateSprintTasksWithMaxOwnMs(rows = []) {
       omittedIntraSprintDuplicatesCount += 1
       if (ownMs >= existing.ownMs) {
         existing.ownMs = ownMs
-        existing.row = row
+        existing.row = mergeTaskRowPreservingRichFields(existing.row, row, true)
+      } else {
+        existing.row = mergeTaskRowPreservingRichFields(existing.row, row, false)
       }
     } else {
       tasksById.set(tid, {
@@ -1786,7 +2018,7 @@ export function consolidateAppWebMonthlyHours({
         if (existing) {
           omittedDuplicateTaskCount += 1
           existing.currentMonthMs = Math.max(existing.currentMonthMs, entry.ownMs)
-          existing.row = entry.row
+          existing.row = mergeTaskRowPreservingRichFields(existing.row, entry.row, true)
           existing.sprintName = sprint.name || sprint.detectedSprintName || existing.sprintName
         } else {
           monthTasksById.set(entry.taskId, {
@@ -1905,6 +2137,8 @@ export function consolidateAppWebMonthlyHours({
         }
       }
 
+      const huDocAudit = extractCleanHuContextAndComments(item.row, netMs)
+
       monthTasksSummary.push({
         taskId: cleanTid,
         taskName: cleanTaskName,
@@ -1919,6 +2153,12 @@ export function consolidateAppWebMonthlyHours({
         netMs,
         netMinutes: Math.round(netMs / MS_PER_MINUTE),
         formattedNetHours: formatMsAsHoursMinutes(netMs),
+        hasHuContext: huDocAudit.hasHuContext,
+        huContextText: huDocAudit.huContextText,
+        hasComments: huDocAudit.hasComments,
+        commentsText: huDocAudit.commentsText,
+        justificationStatus: huDocAudit.justificationStatus,
+        justificationLabel: huDocAudit.justificationLabel,
         clickupUrl: cleanTid !== '—' ? `https://app.clickup.com/t/${encodeURIComponent(cleanTid)}` : '#'
       })
     }

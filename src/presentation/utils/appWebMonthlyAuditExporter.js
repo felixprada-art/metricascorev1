@@ -181,7 +181,8 @@ function wrapTextLines(text, maxWidthPt, fontSize, maxLines = 2) {
 }
 
 /**
- * Escapa caracteres especiales para XML (SpreadsheetML).
+ * Escapa caracteres especiales para XML (SpreadsheetML) preservando saltos de línea
+ * (`&#10;`) para que Excel renderice múltiples párrafos dentro de celdas con `WrapText`.
  *
  * @param {string|number} value
  * @returns {string}
@@ -193,6 +194,34 @@ function escapeXml(value) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;')
+    .replace(/\r\n|\r|\n/g, '&#10;')
+}
+
+/**
+ * Calcula un alto de fila cómodo en puntos para Excel según la longitud y saltos
+ * de línea del nombre de la HU, su contexto y sus comentarios.
+ *
+ * @param {string} taskName
+ * @param {string} contextText
+ * @param {string} commentsText
+ * @returns {number}
+ */
+function estimateExcelRowHeight(taskName, contextText, commentsText) {
+  const estimateLines = (str, charsPerLine) => {
+    const clean = String(str ?? '').trim()
+    if (!clean) return 1
+    return clean
+      .split(/\r\n|\r|\n/)
+      .reduce((acc, line) => acc + Math.max(1, Math.ceil(line.length / charsPerLine)), 0)
+  }
+
+  const nameLines = estimateLines(taskName, 42)
+  const contextLines = estimateLines(contextText, 58)
+  const commentLines = estimateLines(commentsText, 52)
+  const maxLines = Math.max(1, nameLines, contextLines, commentLines)
+
+  if (maxLines <= 1) return 22
+  return Math.min(220, Math.max(28, maxLines * 14 + 10))
 }
 
 /**
@@ -254,7 +283,8 @@ function triggerBrowserDownload(blob, filename) {
 
 /**
  * Exporta el listado activo del Consolidado Mensual de Horas de App Web a un
- * archivo Excel (.xls SpreadsheetML con formato de tabla, estilos y totales).
+ * archivo Excel (.xls SpreadsheetML con formato de tabla, estilos, totales y
+ * auditoría completa de Contexto de HU y Comentarios).
  *
  * @param {Object} params
  * @param {Object} params.summary - Objeto `activeMonthlySummary`
@@ -280,10 +310,15 @@ export function exportAppWebMonthlyAuditToExcel({
   )
   const totalExportFormatted = formatMsAsHoursMinutes(totalExportNetMs)
   const tasksWithHoursCount = safeTasks.filter((t) => (Number(t?.netMs) || 0) > 0).length
+  const tasksWithContextCount = safeTasks.filter((t) => Boolean(t?.hasHuContext)).length
+  const tasksWithCommentsCount = safeTasks.filter((t) => Boolean(t?.hasComments)).length
+  const hoursWithoutBackingCount = safeTasks.filter(
+    (t) => (Number(t?.netMs) || 0) > 0 && !t?.hasHuContext && !t?.hasComments
+  ).length
 
   const headerTitle = lockedDeveloper
-    ? `App Web · Auditoría Individual de Horas — ${lockedDeveloper.name}`
-    : 'App Web · Auditoría Mensual de Horas (Sin Tareas Repetidas)'
+    ? `App Web · Auditoría Individual de Horas y Contexto HU — ${lockedDeveloper.name}`
+    : 'App Web · Auditoría Mensual de Horas y Contexto de HUs (Sin Tareas Repetidas)'
   const periodTitle =
     summary.dropdownOptionLabel || summary.fullMonthHeaderLabel || summary.monthLabel || 'Consolidado Mensual'
 
@@ -299,35 +334,43 @@ export function exportAppWebMonthlyAuditToExcel({
         ? `${lockedDeveloper.name}: ${lockedDeveloper.formattedHours} (${lockedDeveloper.formattedSharePercent || '0,0'}% del mes)`
         : 'Sin horas registradas'
 
+  const docAuditSummaryLine = `${tasksWithContextCount} de ${safeTasks.length} HUs poseen contexto   |   ${tasksWithCommentsCount} poseen comentarios   |   ${
+    hoursWithoutBackingCount > 0
+      ? `${hoursWithoutBackingCount} tarea(s) con horas NO poseen contexto ni comentarios`
+      : '100% de las tareas con horas poseen respaldo documental'
+  }`
+
   const rowsXml = []
 
-  // Bloque Superior de Resumen Ejecutivo
+  // Bloque Superior de Resumen Ejecutivo (12 columnas: índice 0..11 -> MergeAcross="11")
   rowsXml.push(`
-    <Row ss:Height="24">
-      <Cell ss:MergeAcross="8" ss:StyleID="sTitle"><Data ss:Type="String">${escapeXml(headerTitle)}</Data></Cell>
+    <Row ss:Height="25">
+      <Cell ss:MergeAcross="11" ss:StyleID="sTitle"><Data ss:Type="String">${escapeXml(headerTitle)}</Data></Cell>
     </Row>
     <Row ss:Height="20">
-      <Cell ss:MergeAcross="8" ss:StyleID="sSubtitle"><Data ss:Type="String">${escapeXml(periodTitle)}</Data></Cell>
+      <Cell ss:MergeAcross="11" ss:StyleID="sSubtitle"><Data ss:Type="String">${escapeXml(periodTitle)}</Data></Cell>
     </Row>
-    <Row ss:Height="19">
+    <Row ss:Height="20">
       <Cell ss:StyleID="sMetaLabel"><Data ss:Type="String">Horas Netas Listadas:</Data></Cell>
       <Cell ss:StyleID="sMetaValue"><Data ss:Type="String">${escapeXml(totalExportFormatted)}</Data></Cell>
       <Cell ss:StyleID="sMetaLabel"><Data ss:Type="String">Tareas Únicas Listadas:</Data></Cell>
       <Cell ss:StyleID="sMetaValue"><Data ss:Type="String">${escapeXml(`${safeTasks.length} (${tasksWithHoursCount} con horas)`)}</Data></Cell>
       <Cell ss:StyleID="sMetaLabel"><Data ss:Type="String">Duplicadas Omitidas:</Data></Cell>
-      <Cell ss:MergeAcross="3" ss:StyleID="sMetaValue"><Data ss:Type="String">${escapeXml(String(summary.omittedDuplicateTaskCount || 0))}</Data></Cell>
+      <Cell ss:StyleID="sMetaValue"><Data ss:Type="String">${escapeXml(String(summary.omittedDuplicateTaskCount || 0))}</Data></Cell>
+      <Cell ss:StyleID="sMetaLabel"><Data ss:Type="String">Auditoría de Contexto HU:</Data></Cell>
+      <Cell ss:MergeAcross="4" ss:StyleID="sMetaText"><Data ss:Type="String">${escapeXml(docAuditSummaryLine)}</Data></Cell>
     </Row>
-    <Row ss:Height="19">
+    <Row ss:Height="20">
       <Cell ss:StyleID="sMetaLabel"><Data ss:Type="String">Resumen por Integrante:</Data></Cell>
-      <Cell ss:MergeAcross="7" ss:StyleID="sMetaText"><Data ss:Type="String">${escapeXml(devSummaryLine)}</Data></Cell>
+      <Cell ss:MergeAcross="10" ss:StyleID="sMetaText"><Data ss:Type="String">${escapeXml(devSummaryLine)}</Data></Cell>
     </Row>
   `)
 
   if (searchQuery && searchQuery.trim()) {
     rowsXml.push(`
-      <Row ss:Height="18">
+      <Row ss:Height="19">
         <Cell ss:StyleID="sMetaLabel"><Data ss:Type="String">Filtro Aplicado:</Data></Cell>
-        <Cell ss:MergeAcross="7" ss:StyleID="sMetaText"><Data ss:Type="String">${escapeXml(searchQuery.trim())}</Data></Cell>
+        <Cell ss:MergeAcross="10" ss:StyleID="sMetaText"><Data ss:Type="String">${escapeXml(searchQuery.trim())}</Data></Cell>
       </Row>
     `)
   }
@@ -335,9 +378,9 @@ export function exportAppWebMonthlyAuditToExcel({
   // Fila en blanco separadora
   rowsXml.push('<Row ss:Height="10"/>')
 
-  // Encabezados de la Tabla de Validación de HUs
+  // Encabezados de la Tabla de Validación de HUs y Respaldo de Horas
   rowsXml.push(`
-    <Row ss:Height="22">
+    <Row ss:Height="24">
       <Cell ss:StyleID="sThCenter"><Data ss:Type="String">#</Data></Cell>
       <Cell ss:StyleID="sTh"><Data ss:Type="String">TASK ID</Data></Cell>
       <Cell ss:StyleID="sTh"><Data ss:Type="String">TAREA / HISTORIA DE USUARIO (HU)</Data></Cell>
@@ -346,11 +389,14 @@ export function exportAppWebMonthlyAuditToExcel({
       <Cell ss:StyleID="sTh"><Data ss:Type="String">ESTADO</Data></Cell>
       <Cell ss:StyleID="sThRight"><Data ss:Type="String">HORAS NETAS</Data></Cell>
       <Cell ss:StyleID="sThRight"><Data ss:Type="String">MINUTOS NETOS</Data></Cell>
+      <Cell ss:StyleID="sTh"><Data ss:Type="String">JUSTIFICACIÓN / RESPALDO DE HORAS</Data></Cell>
+      <Cell ss:StyleID="sTh"><Data ss:Type="String">CONTEXTO / DESCRIPCIÓN DE LA HU</Data></Cell>
+      <Cell ss:StyleID="sTh"><Data ss:Type="String">COMENTARIOS EN CLICKUP</Data></Cell>
       <Cell ss:StyleID="sTh"><Data ss:Type="String">ENLACE CLICKUP</Data></Cell>
     </Row>
   `)
 
-  // Filas de HUs / Tareas
+  // Filas de HUs / Tareas con Contexto completo y Comentarios organizados
   safeTasks.forEach((task, idx) => {
     const cleanTid = task?.taskId && task.taskId !== '—' ? `#${task.taskId}` : '—'
     const cleanName = String(task?.taskName || 'Tarea sin título').trim()
@@ -362,16 +408,64 @@ export function exportAppWebMonthlyAuditToExcel({
     const clickupUrl = task?.taskId && task.taskId !== '—' ? String(task.clickupUrl || '') : ''
     const hasHours = (Number(task?.netMs) || 0) > 0
 
+    const hasHuContext = Boolean(task?.hasHuContext)
+    const huContextText = hasHuContext
+      ? String(task.huContextText || '').trim()
+      : 'No posee contexto'
+
+    const hasComments = Boolean(task?.hasComments)
+    const commentsText = hasComments
+      ? String(task.commentsText || '').trim()
+      : 'No posee comentarios'
+
+    const justificationStatus =
+      task?.justificationStatus ||
+      (hasHuContext && hasComments
+        ? 'completo'
+        : hasHuContext
+          ? 'solo_contexto'
+          : hasComments
+            ? 'solo_comentarios'
+            : hasHours
+              ? 'sin_respaldo_con_horas'
+              : 'sin_contexto_sin_horas')
+
+    const justificationLabel =
+      task?.justificationLabel ||
+      (justificationStatus === 'completo'
+        ? 'Posee contexto y comentarios'
+        : justificationStatus === 'solo_contexto'
+          ? 'Posee contexto (Sin comentarios)'
+          : justificationStatus === 'solo_comentarios'
+            ? 'Posee comentarios (Sin contexto HU)'
+            : justificationStatus === 'sin_respaldo_con_horas'
+              ? 'No posee contexto ni comentarios (Horas sin respaldo)'
+              : 'No posee contexto ni comentarios (0h)')
+
+    let justificationStyleId = 'sTdJustNeutral'
+    if (justificationStatus === 'completo') {
+      justificationStyleId = 'sTdJustComplete'
+    } else if (justificationStatus === 'solo_contexto' || justificationStatus === 'solo_comentarios') {
+      justificationStyleId = 'sTdJustPartial'
+    } else if (justificationStatus === 'sin_respaldo_con_horas') {
+      justificationStyleId = 'sTdJustAlert'
+    }
+
+    const rowHeight = estimateExcelRowHeight(cleanName, huContextText, commentsText)
+
     rowsXml.push(`
-      <Row ss:Height="19">
+      <Row ss:Height="${rowHeight}">
         <Cell ss:StyleID="sTdCenter"><Data ss:Type="Number">${idx + 1}</Data></Cell>
         <Cell ss:StyleID="sTdCode"><Data ss:Type="String">${escapeXml(cleanTid)}</Data></Cell>
-        <Cell ss:StyleID="sTdText"><Data ss:Type="String">${escapeXml(cleanName)}</Data></Cell>
+        <Cell ss:StyleID="sTdTextWrap"><Data ss:Type="String">${escapeXml(cleanName)}</Data></Cell>
         <Cell ss:StyleID="sTdText"><Data ss:Type="String">${escapeXml(cleanSprint)}</Data></Cell>
         <Cell ss:StyleID="sTdText"><Data ss:Type="String">${escapeXml(cleanAssignee)}</Data></Cell>
         <Cell ss:StyleID="sTdText"><Data ss:Type="String">${escapeXml(cleanStatus)}</Data></Cell>
         <Cell ss:StyleID="${hasHours ? 'sTdHours' : 'sTdMuted'}"><Data ss:Type="String">${escapeXml(formattedHours)}</Data></Cell>
         <Cell ss:StyleID="sTdNum"><Data ss:Type="Number">${netMinutes}</Data></Cell>
+        <Cell ss:StyleID="${justificationStyleId}"><Data ss:Type="String">${escapeXml(justificationLabel)}</Data></Cell>
+        <Cell ss:StyleID="${hasHuContext ? 'sTdRichContent' : 'sTdNoContext'}"><Data ss:Type="String">${escapeXml(huContextText)}</Data></Cell>
+        <Cell ss:StyleID="${hasComments ? 'sTdRichContent' : 'sTdNoContext'}"><Data ss:Type="String">${escapeXml(commentsText)}</Data></Cell>
         <Cell ss:StyleID="sTdLink"><Data ss:Type="String">${escapeXml(clickupUrl)}</Data></Cell>
       </Row>
     `)
@@ -379,11 +473,13 @@ export function exportAppWebMonthlyAuditToExcel({
 
   // Fila Total
   rowsXml.push(`
-    <Row ss:Height="22">
+    <Row ss:Height="24">
       <Cell ss:MergeAcross="5" ss:StyleID="sTotalLabel"><Data ss:Type="String">TOTAL CONSOLIDADO (${safeTasks.length} tareas únicas)</Data></Cell>
       <Cell ss:StyleID="sTotalValue"><Data ss:Type="String">${escapeXml(totalExportFormatted)}</Data></Cell>
       <Cell ss:StyleID="sTotalNum"><Data ss:Type="Number">${totalExportMinutes}</Data></Cell>
-      <Cell ss:StyleID="sTotalLabel"><Data ss:Type="String"></Data></Cell>
+      <Cell ss:MergeAcross="3" ss:StyleID="sTotalSummary"><Data ss:Type="String">${escapeXml(
+        `Con contexto HU: ${tasksWithContextCount}/${safeTasks.length}  ·  Con comentarios: ${tasksWithCommentsCount}/${safeTasks.length}  ·  Horas sin respaldo: ${hoursWithoutBackingCount}`
+      )}</Data></Cell>
     </Row>
   `)
 
@@ -451,49 +547,106 @@ export function exportAppWebMonthlyAuditToExcel({
       <Interior ss:Color="#0F172A" ss:Pattern="Solid"/>
     </Style>
     <Style ss:ID="sTdCenter">
-      <Alignment ss:Vertical="Center" ss:Horizontal="Center"/>
+      <Alignment ss:Vertical="Top" ss:Horizontal="Center"/>
       <Font ss:FontName="Consolas" ss:Size="9" ss:Color="#475569"/>
       <Borders>
         <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
       </Borders>
     </Style>
     <Style ss:ID="sTdCode">
-      <Alignment ss:Vertical="Center" ss:Horizontal="Left"/>
+      <Alignment ss:Vertical="Top" ss:Horizontal="Left"/>
       <Font ss:FontName="Consolas" ss:Size="9" ss:Bold="1" ss:Color="#0284C7"/>
       <Borders>
         <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
       </Borders>
     </Style>
     <Style ss:ID="sTdText">
-      <Alignment ss:Vertical="Center" ss:Horizontal="Left"/>
+      <Alignment ss:Vertical="Top" ss:Horizontal="Left"/>
       <Font ss:FontName="Segoe UI" ss:Size="9.5" ss:Color="#0F172A"/>
       <Borders>
         <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
       </Borders>
     </Style>
+    <Style ss:ID="sTdTextWrap">
+      <Alignment ss:Vertical="Top" ss:Horizontal="Left" ss:WrapText="1"/>
+      <Font ss:FontName="Segoe UI" ss:Size="9.5" ss:Bold="1" ss:Color="#0F172A"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
+      </Borders>
+    </Style>
     <Style ss:ID="sTdHours">
-      <Alignment ss:Vertical="Center" ss:Horizontal="Right"/>
+      <Alignment ss:Vertical="Top" ss:Horizontal="Right"/>
       <Font ss:FontName="Consolas" ss:Size="10" ss:Bold="1" ss:Color="#0284C7"/>
       <Borders>
         <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
       </Borders>
     </Style>
     <Style ss:ID="sTdMuted">
-      <Alignment ss:Vertical="Center" ss:Horizontal="Right"/>
+      <Alignment ss:Vertical="Top" ss:Horizontal="Right"/>
       <Font ss:FontName="Consolas" ss:Size="9.5" ss:Color="#94A3B8"/>
       <Borders>
         <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
       </Borders>
     </Style>
     <Style ss:ID="sTdNum">
-      <Alignment ss:Vertical="Center" ss:Horizontal="Right"/>
+      <Alignment ss:Vertical="Top" ss:Horizontal="Right"/>
       <Font ss:FontName="Consolas" ss:Size="9.5" ss:Color="#334155"/>
       <Borders>
         <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
       </Borders>
     </Style>
+    <Style ss:ID="sTdJustComplete">
+      <Alignment ss:Vertical="Top" ss:Horizontal="Left" ss:WrapText="1"/>
+      <Font ss:FontName="Segoe UI" ss:Size="9" ss:Bold="1" ss:Color="#166534"/>
+      <Interior ss:Color="#DCFCE7" ss:Pattern="Solid"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#BBF7D0"/>
+      </Borders>
+    </Style>
+    <Style ss:ID="sTdJustPartial">
+      <Alignment ss:Vertical="Top" ss:Horizontal="Left" ss:WrapText="1"/>
+      <Font ss:FontName="Segoe UI" ss:Size="9" ss:Bold="1" ss:Color="#854D0E"/>
+      <Interior ss:Color="#FEF9C3" ss:Pattern="Solid"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#FEF08A"/>
+      </Borders>
+    </Style>
+    <Style ss:ID="sTdJustAlert">
+      <Alignment ss:Vertical="Top" ss:Horizontal="Left" ss:WrapText="1"/>
+      <Font ss:FontName="Segoe UI" ss:Size="9" ss:Bold="1" ss:Color="#991B1B"/>
+      <Interior ss:Color="#FEE2E2" ss:Pattern="Solid"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#FECACA"/>
+      </Borders>
+    </Style>
+    <Style ss:ID="sTdJustNeutral">
+      <Alignment ss:Vertical="Top" ss:Horizontal="Left" ss:WrapText="1"/>
+      <Font ss:FontName="Segoe UI" ss:Size="9" ss:Color="#64748B"/>
+      <Interior ss:Color="#F8FAFC" ss:Pattern="Solid"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
+      </Borders>
+    </Style>
+    <Style ss:ID="sTdRichContent">
+      <Alignment ss:Vertical="Top" ss:Horizontal="Left" ss:WrapText="1"/>
+      <Font ss:FontName="Segoe UI" ss:Size="9" ss:Color="#0F172A"/>
+      <Interior ss:Color="#FFFFFF" ss:Pattern="Solid"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
+        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#F1F5F9"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#F1F5F9"/>
+      </Borders>
+    </Style>
+    <Style ss:ID="sTdNoContext">
+      <Alignment ss:Vertical="Top" ss:Horizontal="Left" ss:WrapText="1"/>
+      <Font ss:FontName="Segoe UI" ss:Size="9" ss:Italic="1" ss:Color="#94A3B8"/>
+      <Interior ss:Color="#F8FAFC" ss:Pattern="Solid"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
+      </Borders>
+    </Style>
     <Style ss:ID="sTdLink">
-      <Alignment ss:Vertical="Center" ss:Horizontal="Left"/>
+      <Alignment ss:Vertical="Top" ss:Horizontal="Left"/>
       <Font ss:FontName="Consolas" ss:Size="8.5" ss:Color="#64748B"/>
       <Borders>
         <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>
@@ -514,18 +667,26 @@ export function exportAppWebMonthlyAuditToExcel({
       <Font ss:FontName="Consolas" ss:Size="10" ss:Bold="1" ss:Color="#A3E635"/>
       <Interior ss:Color="#0F172A" ss:Pattern="Solid"/>
     </Style>
+    <Style ss:ID="sTotalSummary">
+      <Alignment ss:Vertical="Center" ss:Horizontal="Left"/>
+      <Font ss:FontName="Segoe UI" ss:Size="9.5" ss:Bold="1" ss:Color="#E2E8F0"/>
+      <Interior ss:Color="#0F172A" ss:Pattern="Solid"/>
+    </Style>
   </Styles>
   <Worksheet ss:Name="Consolidado Horas Web">
     <Table>
       <Column ss:Width="34"/>
-      <Column ss:Width="88"/>
+      <Column ss:Width="86"/>
+      <Column ss:Width="265"/>
+      <Column ss:Width="128"/>
+      <Column ss:Width="138"/>
+      <Column ss:Width="98"/>
+      <Column ss:Width="90"/>
+      <Column ss:Width="98"/>
+      <Column ss:Width="225"/>
       <Column ss:Width="370"/>
-      <Column ss:Width="135"/>
-      <Column ss:Width="145"/>
-      <Column ss:Width="105"/>
-      <Column ss:Width="95"/>
-      <Column ss:Width="105"/>
-      <Column ss:Width="210"/>
+      <Column ss:Width="330"/>
+      <Column ss:Width="195"/>
       ${rowsXml.join('\n')}
     </Table>
   </Worksheet>
