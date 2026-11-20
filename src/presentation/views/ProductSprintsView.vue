@@ -32,6 +32,8 @@ import {
   GripVertical,
   ChevronDown,
   FileSpreadsheet,
+  FileText,
+  Download,
   BarChart3,
   Loader2,
   Info,
@@ -67,6 +69,10 @@ import {
   consolidateAppWebMonthlyHours,
   consolidateAppWebMultiSprintComparison
 } from '../../application/metrics/appWebHoursConsolidator.js'
+import {
+  exportAppWebMonthlyAuditToExcel,
+  exportAppWebMonthlyAuditToPdf
+} from '../utils/appWebMonthlyAuditExporter.js'
 import CsvSchemaBadge from '../components/CsvSchemaBadge.vue'
 import { formatCleanSprintTitle } from '../../application/utils/sprintTitleFormatter.js'
 import epicLogo from '@/assets/epic-logo.png'
@@ -230,6 +236,64 @@ const monthlyAuditSearch = ref('')
 const monthlyAuditDeveloperFilter = ref(null)
 const lockedMonthlyDeveloper = ref(null)
 
+// Estado único de Tooltips Ejecutivos Fijables (Hover + Clic "📌 Fijo en pantalla") en vista de Sprints
+const hoveredTipId = ref(null)
+const pinnedTipId = ref(null)
+
+function isTipOpen(tipId) {
+  return pinnedTipId.value === tipId || hoveredTipId.value === tipId
+}
+
+function isTipPinned(tipId) {
+  return pinnedTipId.value === tipId
+}
+
+function onTipMouseEnter(tipId) {
+  hoveredTipId.value = tipId
+}
+
+function onTipMouseLeave(tipId) {
+  if (hoveredTipId.value === tipId) {
+    hoveredTipId.value = null
+  }
+}
+
+function toggleTipPin(tipId) {
+  if (pinnedTipId.value === tipId) {
+    pinnedTipId.value = null
+    hoveredTipId.value = null
+  } else {
+    pinnedTipId.value = tipId
+    hoveredTipId.value = tipId
+  }
+}
+
+function closeTip(tipId) {
+  if (pinnedTipId.value === tipId) {
+    pinnedTipId.value = null
+  }
+  if (hoveredTipId.value === tipId) {
+    hoveredTipId.value = null
+  }
+}
+
+function handleGlobalTipPointerDown(event) {
+  if (!pinnedTipId.value) return
+  const target = event?.target
+  if (target && typeof target.closest === 'function' && target.closest('[data-exec-tip-container]')) {
+    return
+  }
+  pinnedTipId.value = null
+  hoveredTipId.value = null
+}
+
+function handleGlobalTipKeyDown(event) {
+  if (event?.key === 'Escape' && (pinnedTipId.value || hoveredTipId.value)) {
+    pinnedTipId.value = null
+    hoveredTipId.value = null
+  }
+}
+
 // Resumen de aporte neto por cada período único de Sprint cargado en App Web (para tooltip ⓘ)
 const appWebSprintsBreakdownTooltipLine = computed(() => {
   if (!isAppWebProduct.value || productSprints.value.length === 0) return ''
@@ -346,6 +410,34 @@ const filteredMonthlyAuditTasks = computed(() => {
     )
   })
 })
+
+function handleDownloadMonthlyAuditExcel(useFullMonthList = false) {
+  if (!isAppWebProduct.value || !activeMonthlySummary.value) return
+  const targetTasks = useFullMonthList
+    ? activeMonthlySummary.value.tasks || []
+    : filteredMonthlyAuditTasks.value
+  exportAppWebMonthlyAuditToExcel({
+    summary: activeMonthlySummary.value,
+    tasks: targetTasks,
+    lockedDeveloper: useFullMonthList ? null : resolvedLockedDevSummary.value,
+    developers: activeMonthlyDevelopersWithHours.value,
+    searchQuery: useFullMonthList ? '' : monthlyAuditSearch.value
+  })
+}
+
+function handleDownloadMonthlyAuditPdf(useFullMonthList = false) {
+  if (!isAppWebProduct.value || !activeMonthlySummary.value) return
+  const targetTasks = useFullMonthList
+    ? activeMonthlySummary.value.tasks || []
+    : filteredMonthlyAuditTasks.value
+  exportAppWebMonthlyAuditToPdf({
+    summary: activeMonthlySummary.value,
+    tasks: targetTasks,
+    lockedDeveloper: useFullMonthList ? null : resolvedLockedDevSummary.value,
+    developers: activeMonthlyDevelopersWithHours.value,
+    searchQuery: useFullMonthList ? '' : monthlyAuditSearch.value
+  })
+}
 
 // Conteo reactivo para las pestañas de filtrado
 const counts = computed(() => {
@@ -1244,6 +1336,17 @@ onMounted(() => {
   portfolioStore.initRealtimeSubscription()
   sprintsStore.initRealtimeSubscription()
   triggerScreenTransition()
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointerdown', handleGlobalTipPointerDown)
+    window.addEventListener('keydown', handleGlobalTipKeyDown)
+  }
+})
+
+onUnmounted(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pointerdown', handleGlobalTipPointerDown)
+    window.removeEventListener('keydown', handleGlobalTipKeyDown)
+  }
 })
 
 // Reacciona si cambia el proyecto en la ruta
@@ -1376,7 +1479,7 @@ const breadcrumbItems = computed(() => [
         <section
           v-if="isAppWebProduct && sprints.length >= 1 && activeMonthlySummary"
           aria-label="Consolidado Mensual de Horas sin tareas repetidas"
-          class="rounded-2xl border border-[#1e293b] bg-[#0B0F19] p-4 sm:p-5 shadow-xl space-y-3.5"
+          class="relative z-30 rounded-2xl border border-[#1e293b] bg-[#0B0F19] p-4 sm:p-5 shadow-xl space-y-3.5"
         >
           <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <!-- Izquierda: Título + Tooltip + Selector de Mes -->
@@ -1387,21 +1490,79 @@ const breadcrumbItems = computed(() => [
                 </span>
                 <div class="min-w-0">
                   <div class="flex items-center gap-1.5 flex-wrap">
-                    <h2 class="text-sm sm:text-base font-bold text-white tracking-tight">
-                      Consolidado Mensual de Horas (Sin Tareas Repetidas)
-                    </h2>
                     <div
-                      class="group/monthtip relative inline-flex items-center cursor-help shrink-0"
-                      title="Consolida los Sprints quincenales cargados dentro de este mes sin duplicar tareas por Task ID."
+                      data-exec-tip-container
+                      class="relative inline-flex items-center gap-1.5"
+                      @mouseenter="onTipMouseEnter('monthly_rule')"
+                      @mouseleave="onTipMouseLeave('monthly_rule')"
                     >
-                      <Info class="h-3.5 w-3.5 text-slate-400 group-hover/monthtip:text-[#00D4FF] transition-colors" />
-                      <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-[#00D4FF]/35 p-3 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/monthtip:opacity-100 group-hover/monthtip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
-                        <p class="text-[11px] font-bold font-mono text-[#00D4FF] uppercase tracking-wider">
-                          Regla Cero Doble Conteo
-                        </p>
-                        <p class="text-xs text-slate-200 leading-relaxed mt-1">
-                          El cálculo consolida los Sprints quincenales cargados dentro de ese mes sin duplicar tareas: si un mismo Task ID aparece en varios Sprints o cortes CSV del mes, sus horas se cuentan una sola vez.
-                        </p>
+                      <button
+                        type="button"
+                        class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/monthtip"
+                        :aria-expanded="isTipOpen('monthly_rule') ? 'true' : 'false'"
+                        title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                        @click.stop="toggleTipPin('monthly_rule')"
+                      >
+                        <h2
+                          class="text-sm sm:text-base font-bold tracking-tight transition-colors"
+                          :class="isTipOpen('monthly_rule') ? 'text-[#00D4FF]' : 'text-white group-hover/monthtip:text-[#00D4FF]'"
+                        >
+                          Consolidado Mensual de Horas (Sin Tareas Repetidas)
+                        </h2>
+                        <span
+                          class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                          :class="
+                            isTipPinned('monthly_rule')
+                              ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                              : isTipOpen('monthly_rule')
+                                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                                : 'bg-[#111827] text-slate-400 border-white/15 group-hover/monthtip:text-cyan-300 group-hover/monthtip:border-cyan-400/50'
+                          "
+                        >
+                          <Info class="w-3 h-3" />
+                        </span>
+                      </button>
+
+                      <!-- Tooltip Ejecutivo Fijable -->
+                      <div
+                        v-show="isTipOpen('monthly_rule')"
+                        role="dialog"
+                        aria-label="Regla Cero Doble Conteo"
+                        class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                        :class="isTipPinned('monthly_rule') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-[#00D4FF]/40'"
+                        @click.stop
+                      >
+                        <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                          <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                            <span class="text-[11px] font-bold font-mono text-[#00D4FF] uppercase tracking-wider">
+                              Regla Cero Doble Conteo
+                            </span>
+                            <span
+                              class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                              :class="
+                                isTipPinned('monthly_rule')
+                                  ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                                  : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                              "
+                            >
+                              {{ isTipPinned('monthly_rule') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                            </span>
+                          </div>
+                          <button
+                            v-if="isTipPinned('monthly_rule')"
+                            type="button"
+                            class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                            title="Cerrar guía fija"
+                            @click.stop="closeTip('monthly_rule')"
+                          >
+                            <X class="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5">
+                          <p class="text-xs text-slate-200 leading-relaxed">
+                            El cálculo consolida los Sprints quincenales cargados dentro de ese mes sin duplicar tareas: si un mismo Task ID aparece en varios Sprints o cortes CSV del mes, sus horas se cuentan una sola vez.
+                          </p>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1438,39 +1599,93 @@ const breadcrumbItems = computed(() => [
               </div>
             </div>
 
-            <!-- Derecha: Total de Horas Netas del Mes (Deduplicado) + Tooltip ⓘ + acceso a Modal Auditor General -->
-            <div class="group/mhtotal relative shrink-0 self-start lg:self-auto">
-              <button
-                type="button"
+            <!-- Derecha: Total de Horas Netas del Mes + Tooltip ⓘ fijable + acceso a Modal Auditor General -->
+            <div
+              data-exec-tip-container
+              class="relative shrink-0 self-start lg:self-auto"
+              @mouseenter="onTipMouseEnter('monthly_net_hours')"
+              @mouseleave="onTipMouseLeave('monthly_net_hours')"
+            >
+              <div
+                role="button"
+                tabindex="0"
                 class="cursor-pointer flex items-center gap-3 rounded-xl border border-[#00D4FF]/30 bg-[#111827] hover:border-[#00D4FF] hover:bg-[#162033] px-4 py-2.5 transition-all text-right"
                 title="Abrir modal auditor general del consolidado mensual"
                 @click="openMonthlyAuditModal(null)"
+                @keydown.enter="openMonthlyAuditModal(null)"
               >
                 <div>
                   <span class="inline-flex items-center justify-end gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-300">
-                    <span>Horas Netas del Mes (Deduplicado) · Auditar ↗</span>
-                    <Info class="h-3.5 w-3.5 text-slate-400 group-hover/mhtotal:text-[#00D4FF] transition-colors shrink-0" />
+                    <span>Horas Netas del Mes · Auditar ↗</span>
+                    <button
+                      type="button"
+                      class="cursor-pointer inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                      :class="
+                        isTipPinned('monthly_net_hours')
+                          ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                          : isTipOpen('monthly_net_hours')
+                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                            : 'bg-[#111827] text-slate-400 border-white/15 hover:text-cyan-300 hover:border-cyan-400/50'
+                      "
+                      :aria-expanded="isTipOpen('monthly_net_hours') ? 'true' : 'false'"
+                      title="Pasa el mouse para ver el detalle o haz clic en ⓘ para fijarlo"
+                      @click.stop="toggleTipPin('monthly_net_hours')"
+                    >
+                      <Info class="w-3 h-3" />
+                    </button>
                   </span>
                   <strong class="block font-mono text-xl sm:text-2xl font-extrabold text-[#00D4FF] tabular-nums mt-0.5">
                     {{ activeMonthlySummary.formattedHours }}
                   </strong>
                 </div>
-              </button>
+              </div>
 
-              <!-- Tooltip interactivo ⓘ con regla de deduplicación y aporte por Sprint -->
-              <div class="pointer-events-none absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-xl border border-[#00D4FF]/40 bg-[#0B0F19]/95 p-3.5 text-left shadow-[0_14px_38px_rgba(0,0,0,0.92)] opacity-0 -translate-y-1 group-hover/mhtotal:opacity-100 group-hover/mhtotal:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
-                <p class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#00D4FF]">
-                  Horas Netas del Mes (Deduplicado)
-                </p>
-                <p class="text-xs text-slate-200 leading-relaxed mt-1.5">
-                  Suma deduplicada de Time Logged propio por Task ID único (excluye Rolled Up para evitar doble conteo y omite duplicados por arrastre).
-                </p>
-                <p
-                  v-if="appWebSprintsBreakdownTooltipLine"
-                  class="mt-2 pt-2 border-t border-white/[0.08] font-mono text-[11px] font-semibold text-[#A3E635] leading-relaxed"
-                >
-                  {{ appWebSprintsBreakdownTooltipLine }}
-                </p>
+              <!-- Tooltip interactivo ⓘ fijable con aporte por Sprint -->
+              <div
+                v-show="isTipOpen('monthly_net_hours')"
+                role="dialog"
+                aria-label="Horas Netas del Mes"
+                class="absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-xl border bg-[#0B0F19]/98 p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                :class="isTipPinned('monthly_net_hours') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-[#00D4FF]/40'"
+                @click.stop
+              >
+                <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                  <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    <span class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#00D4FF]">
+                      Horas Netas del Mes
+                    </span>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                      :class="
+                        isTipPinned('monthly_net_hours')
+                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                          : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                      "
+                    >
+                      {{ isTipPinned('monthly_net_hours') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                    </span>
+                  </div>
+                  <button
+                    v-if="isTipPinned('monthly_net_hours')"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                    title="Cerrar guía fija"
+                    @click.stop="closeTip('monthly_net_hours')"
+                  >
+                    <X class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-2">
+                  <p class="text-xs text-slate-200 leading-relaxed">
+                    Las horas ya están consolidadas por tarea (sin sumar tareas repetidas entre sprints o cargas del mismo mes) para no inflar el total real.
+                  </p>
+                  <p
+                    v-if="appWebSprintsBreakdownTooltipLine"
+                    class="pt-2 border-t border-white/[0.08] font-mono text-[11px] font-semibold text-[#A3E635] leading-relaxed"
+                  >
+                    {{ appWebSprintsBreakdownTooltipLine }}
+                  </p>
+                </div>
               </div>
             </div>
           </div>
@@ -2192,7 +2407,7 @@ const breadcrumbItems = computed(() => [
               </span>
             </div>
 
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div class="flex items-center gap-2 flex-wrap flex-1">
                 <div class="relative flex-1 min-w-[220px] max-w-md">
                   <Search class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
@@ -2208,9 +2423,34 @@ const breadcrumbItems = computed(() => [
                   />
                 </div>
               </div>
-              <span class="text-xs font-mono text-slate-400 tabular-nums">
-                Mostrando <strong class="text-white">{{ filteredMonthlyAuditTasks.length }}</strong> de <strong class="text-white">{{ baseMonthlyAuditTasks.length }}</strong> tareas únicas
-              </span>
+
+              <div class="flex flex-wrap items-center justify-between sm:justify-end gap-2.5">
+                <div class="inline-flex items-center gap-2">
+                  <button
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-rose-400/40 bg-rose-500/10 hover:bg-rose-500/20 hover:border-rose-400/70 px-3 py-1.5 text-xs font-mono font-bold text-rose-200 transition shadow-sm"
+                    title="Descargar en PDF el listado consolidado de HUs que estás visualizando"
+                    @click="handleDownloadMonthlyAuditPdf(false)"
+                  >
+                    <FileText class="h-3.5 w-3.5 text-rose-300 shrink-0" />
+                    <span>Descargar PDF</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/10 hover:bg-emerald-500/20 hover:border-emerald-400/70 px-3 py-1.5 text-xs font-mono font-bold text-emerald-200 transition shadow-sm"
+                    title="Descargar en Excel (.xls) el listado consolidado de HUs que estás visualizando"
+                    @click="handleDownloadMonthlyAuditExcel(false)"
+                  >
+                    <FileSpreadsheet class="h-3.5 w-3.5 text-emerald-300 shrink-0" />
+                    <span>Descargar Excel</span>
+                  </button>
+                </div>
+
+                <span class="text-xs font-mono text-slate-400 tabular-nums">
+                  Mostrando <strong class="text-white">{{ filteredMonthlyAuditTasks.length }}</strong> de <strong class="text-white">{{ baseMonthlyAuditTasks.length }}</strong> tareas únicas
+                </span>
+              </div>
             </div>
           </div>
 

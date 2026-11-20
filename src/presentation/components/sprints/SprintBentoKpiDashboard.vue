@@ -5711,8 +5711,11 @@ const bentoCustomMetricCards = computed(() =>
                     <X class="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
-                  <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
+                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                    Indicador global del grado de cumplimiento del Sprint.
+                  </p>
+                  <p class="text-[11.5px] text-slate-300 leading-relaxed">
                     Computa el avance proporcional de cada entregable según su fase actual, ofreciendo una proyección ejecutiva confiable del porcentaje real completado hacia la meta.
                   </p>
                 </div>
@@ -5898,7 +5901,10 @@ const bentoCustomMetricCards = computed(() =>
                   </button>
                 </div>
                 <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
-                  <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                    Consolidación de entregables que superaron las fases críticas de desarrollo.
+                  </p>
+                  <p class="text-[11.5px] text-slate-300 leading-relaxed">
                     Reúne las tareas aprobadas al 100% y las que están en validación técnica final (QA y PR), listas para su puesta a disposición del usuario.
                   </p>
                   <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
@@ -6140,7 +6146,10 @@ const bentoCustomMetricCards = computed(() =>
                   </button>
                 </div>
                 <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
-                  <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                    Registra los días promedio que las tareas permanecen en espera.
+                  </p>
+                  <p class="text-[11.5px] text-slate-300 leading-relaxed">
                     Mide la demora en revisión de código y validación técnica, facilitando la detección temprana de cuellos de botella en el ciclo de entrega.
                   </p>
                   <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
@@ -6373,8 +6382,11 @@ const bentoCustomMetricCards = computed(() =>
                     <X class="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
-                  <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
+                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                    Monitorea bloqueos operativos y prioridades críticas.
+                  </p>
+                  <p class="text-[11.5px] text-slate-300 leading-relaxed">
                     Supervisa las tareas detenidas por dependencias o impedimentos, así como actividades de máxima urgencia que demandan atención para evitar desvíos.
                   </p>
                 </div>
@@ -6883,8 +6895,11 @@ const bentoCustomMetricCards = computed(() =>
                           <X class="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
-                        <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                      <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
+                        <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                          Compara la proporción del trabajo dedicado a construcción frente a la resolución de incidencias.
+                        </p>
+                        <p class="text-[11.5px] text-slate-300 leading-relaxed">
                           Construcción alta indica foco en generar nuevas capacidades para el producto; incidencias altas señala desvío de capacidad productiva a estabilizar entregas previas.
                         </p>
                       </div>
@@ -7289,7 +7304,10 @@ const bentoCustomMetricCards = computed(() =>
                           </button>
                         </div>
                         <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
-                          <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                          <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                            Visualiza la distribución del backlog del Sprint en cada etapa operativa.
+                          </p>
+                          <p class="text-[11.5px] text-slate-300 leading-relaxed">
                             Permite supervisar cuántas tareas están por iniciar, cuántas se encuentran en desarrollo activo y cuántas están en proceso de verificación o listas para entrega.
                           </p>
                           <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
@@ -8154,7 +8172,10 @@ const bentoCustomMetricCards = computed(() =>
                         </button>
                       </div>
                       <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
-                        <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                        <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                          Seguimiento integral de defectos e incidencias del Sprint.
+                        </p>
+                        <p class="text-[11.5px] text-slate-300 leading-relaxed">
                           Detalla la cantidad de bugs abiertos vs. resueltos, tiempo de respuesta y la colaboración del equipo para asegurar la estabilidad del producto.
                         </p>
                         <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
@@ -8559,8 +8580,11 @@ const bentoCustomMetricCards = computed(() =>
                             <X class="w-3.5 h-3.5" />
                           </button>
                         </div>
-                        <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
-                          <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                        <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
+                          <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                            Evalúa el ritmo de ejecución y avance ponderado de cada integrante del equipo.
+                          </p>
+                          <p class="text-[11.5px] text-slate-300 leading-relaxed">
                             Pondera el progreso real a través de las etapas de desarrollo y validación, permitiendo identificar de forma temprana quién mantiene un flujo constante y quién requiere apoyo.
                           </p>
                         </div>
@@ -9042,8 +9066,11 @@ const bentoCustomMetricCards = computed(() =>
                     <X class="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
-                  <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
+                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                    Tareas que finalizaron desarrollo y esperan revisión (PR/MR) o pruebas QA, cruzadas por complejidad.
+                  </p>
+                  <p class="text-[11.5px] text-slate-300 leading-relaxed">
                     Detalla en qué etapa post-desarrollo se concentra la espera (En Revisión, PR Aprobado o Listo para QA) y cruza la carga por complejidad para detectar cuellos de botella técnicos.
                   </p>
                 </div>
