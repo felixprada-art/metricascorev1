@@ -66,7 +66,14 @@ export function distributeRowsToDevelopers(rows, ctx) {
 
   for (const row of safeRows) {
     if (!row || typeof row !== 'object') continue
-    if (row.isOfficialSprintTask === false || row.incongruenceType === 'TAREA_ARCHIVADA') continue
+    if (
+      row.isForeignSquadTask === true ||
+      row.isOfficialSprintTask === false ||
+      row.incongruenceType === 'INFILTRACION_SQUAD_EXTERNO' ||
+      row.incongruenceType === 'TAREA_ARCHIVADA'
+    ) {
+      continue
+    }
 
     const rawApproverCell =
       row['Aprobador MR (users)'] || row['Aprobador MR'] || row['Aprobador'] || row.approver || ''
@@ -111,6 +118,14 @@ export function distributeRowsToDevelopers(rows, ctx) {
 
   for (const row of safeRows) {
     if (!row || typeof row !== 'object') continue
+    if (
+      row.isForeignSquadTask === true ||
+      row.isOfficialSprintTask === false ||
+      row.incongruenceType === 'INFILTRACION_SQUAD_EXTERNO' ||
+      row.incongruenceType === 'TAREA_ARCHIVADA'
+    ) {
+      continue
+    }
 
     const isEpic = isEpicMilestoneTask(row)
     const isContainerEpic = isEpic && isContainerEpicTask(row)
@@ -216,13 +231,22 @@ export function distributeRowsToDevelopers(rows, ctx) {
 export function resolveEffectiveDeliverables(bucket, options = {}) {
   const rows = Array.isArray(bucket?.deliverableRows) ? bucket.deliverableRows : []
   const officialActive = rows.filter(
-    (r) => r.isOfficialSprintTask !== false && r.incongruenceType !== 'TAREA_ARCHIVADA'
+    (r) =>
+      r.isForeignSquadTask !== true &&
+      r.isOfficialSprintTask !== false &&
+      r.incongruenceType !== 'INFILTRACION_SQUAD_EXTERNO' &&
+      r.incongruenceType !== 'TAREA_ARCHIVADA'
   )
   const candidateRows =
     officialActive.length > 0
       ? officialActive
       : options?.allowIncongruentFallback === true
-        ? rows.filter((r) => r.incongruenceType !== 'TAREA_ARCHIVADA')
+        ? rows.filter(
+            (r) =>
+              r.isForeignSquadTask !== true &&
+              r.incongruenceType !== 'INFILTRACION_SQUAD_EXTERNO' &&
+              r.incongruenceType !== 'TAREA_ARCHIVADA'
+          )
         : []
 
   if (candidateRows.length === 0) return []

@@ -198,25 +198,77 @@ function resolvePillThemeColor(pillKey, fallbackHex = '#22D3EE') {
   return activeTheme.value.colors.pills?.[pillKey] || fallbackHex
 }
 
-const isGlobalChartMenuOpen = ref(false)
-const globalChartMenuRef = ref(null)
-const isFabSpeedDialOpen = ref(false)
-const fabSpeedDialRef = ref(null)
+const hoveredTipId = ref(null)
+const pinnedTipId = ref(null)
+const workStateGuideRef = ref(null)
+
+function isTipOpen(id) {
+  return Boolean(id && (hoveredTipId.value === id || pinnedTipId.value === id))
+}
+
+function isTipPinned(id) {
+  return Boolean(id && pinnedTipId.value === id)
+}
+
+function onTipMouseEnter(id) {
+  if (!id) return
+  hoveredTipId.value = id
+}
+
+function onTipMouseLeave(id) {
+  if (hoveredTipId.value === id) {
+    hoveredTipId.value = null
+  }
+}
+
+function toggleTipPin(id) {
+  if (!id) return
+  if (pinnedTipId.value === id) {
+    pinnedTipId.value = null
+    if (hoveredTipId.value === id) {
+      hoveredTipId.value = null
+    }
+  } else {
+    pinnedTipId.value = id
+    hoveredTipId.value = id
+  }
+}
+
+function closeTip(id = null) {
+  if (!id || pinnedTipId.value === id) {
+    pinnedTipId.value = null
+  }
+  if (!id || hoveredTipId.value === id) {
+    hoveredTipId.value = null
+  }
+}
+
+const isWorkStateGuideOpen = computed(() => isTipOpen('workstate_guide'))
+const isWorkStateGuidePinned = computed(() => isTipPinned('workstate_guide'))
+
+function toggleWorkStateGuidePin() {
+  toggleTipPin('workstate_guide')
+}
+
+function closeWorkStateGuide() {
+  closeTip('workstate_guide')
+}
+
+function handleWorkStatePanelBackgroundClick(e) {
+  if (pinnedTipId.value || hoveredTipId.value) {
+    const insideTip = e.target?.closest?.('[data-exec-tip-container]')
+    if (!insideTip) {
+      closeTip()
+    }
+  }
+}
 
 function handleDocumentClick(e) {
-  if (
-    isGlobalChartMenuOpen.value &&
-    globalChartMenuRef.value &&
-    !globalChartMenuRef.value.contains(e.target)
-  ) {
-    isGlobalChartMenuOpen.value = false
-  }
-  if (
-    isFabSpeedDialOpen.value &&
-    fabSpeedDialRef.value &&
-    !fabSpeedDialRef.value.contains(e.target)
-  ) {
-    isFabSpeedDialOpen.value = false
+  if (pinnedTipId.value || hoveredTipId.value) {
+    const insideTip = e.target?.closest?.('[data-exec-tip-container]')
+    if (!insideTip) {
+      closeTip()
+    }
   }
 }
 
@@ -224,14 +276,12 @@ function handleKeyDown(e) {
   if (e.key === 'Escape') {
     if (draggingPanelId.value || draggingDevKey.value) {
       cancelBentoPointerDndImmediate()
+    } else if (pinnedTipId.value || hoveredTipId.value) {
+      closeTip()
     } else if (isMonthlyConsolidationModalOpen.value) {
       isMonthlyConsolidationModalOpen.value = false
     } else if (auditModal.isOpen) {
       closeAuditModal()
-    } else if (isFabSpeedDialOpen.value) {
-      isFabSpeedDialOpen.value = false
-    } else if (isGlobalChartMenuOpen.value) {
-      isGlobalChartMenuOpen.value = false
     }
   }
 }
@@ -240,6 +290,7 @@ onMounted(() => {
   if (typeof document !== 'undefined') {
     document.addEventListener('click', handleDocumentClick)
     document.addEventListener('keydown', handleKeyDown)
+    document.addEventListener('scroll', handleWindowScroll, { passive: true, capture: true })
   }
   if (typeof window !== 'undefined') {
     window.addEventListener('scroll', handleWindowScroll, { passive: true })
@@ -252,59 +303,110 @@ onBeforeUnmount(() => {
   if (typeof document !== 'undefined') {
     document.removeEventListener('click', handleDocumentClick)
     document.removeEventListener('keydown', handleKeyDown)
+    document.removeEventListener('scroll', handleWindowScroll, { capture: true })
   }
   if (typeof window !== 'undefined') {
     window.removeEventListener('scroll', handleWindowScroll)
   }
 })
 
-// ============================================================================
-// 2. BARRA DE CONTROL EJECUTIVA, PESTAÑAS INTERNAS Y SOMBREADO FILTRO (100%/25%)
-// ============================================================================
-const FOCUS_TABS = Object.freeze([
-  { key: 'all', label: 'Panel Completo' },
-  { key: 'team', label: 'Equipo' },
-  { key: 'complexity', label: 'Complejidad' },
-  { key: 'health', label: 'Panorama' }
-])
+// Flags de control desactivados por defecto (oculta controles de quitar/ocultar KPIs y sección de Nuevas Métricas sin borrar lógica)
+const ENABLE_KPI_VISIBILITY_CONTROLS = false
+const ENABLE_CUSTOM_METRICS_SECTION = false
+const storedHiddenKpis = ref([])
+const hiddenKpis = computed(() =>
+  ENABLE_KPI_VISIBILITY_CONTROLS ? storedHiddenKpis.value : []
+)
 
+// ============================================================================
+// 2. BARRA DE CONTROL EJECUTIVA, SCROLL-TO-TOP Y SELECTORES LOCALES DE GRÁFICA
+// ============================================================================
 const activeFocusTab = ref('all')
 const subNavBarRef = ref(null)
 const isScrolledPast = ref(false)
+const isScrollTopVisible = ref(false)
+let activeScrollContainerEl = null
 
-function handleFocusTabChange(tabKey) {
-  // Si el usuario hace clic sobre el botón que ya está activo (ej. 'team', 'complexity' o 'health'),
-  // lo desmarca y regresa al estado predeterminado ('all' = Panel Completo).
-  if (activeFocusTab.value === tabKey && tabKey !== 'all') {
-    activeFocusTab.value = 'all'
-  } else {
-    activeFocusTab.value = tabKey
+function resolveCurrentScrollTop(eventTarget = null) {
+  if (typeof window === 'undefined') return 0
+  const winY =
+    window.scrollY ||
+    window.pageYOffset ||
+    document.documentElement?.scrollTop ||
+    document.body?.scrollTop ||
+    0
+
+  if (
+    eventTarget &&
+    eventTarget !== document &&
+    eventTarget !== window &&
+    typeof eventTarget.scrollTop === 'number' &&
+    !eventTarget.closest?.('[role="dialog"]') &&
+    eventTarget.clientHeight >= window.innerHeight * 0.55
+  ) {
+    if (eventTarget.scrollTop > 0) {
+      activeScrollContainerEl = eventTarget
+    }
+    return Math.max(winY, eventTarget.scrollTop)
   }
+
+  const containerY =
+    activeScrollContainerEl && typeof activeScrollContainerEl.scrollTop === 'number'
+      ? activeScrollContainerEl.scrollTop
+      : 0
+  return Math.max(winY, containerY)
 }
 
-function handleWindowScroll() {
-  if (typeof window !== 'undefined') {
-    isScrolledPast.value = window.scrollY > 350
-  }
+function handleWindowScroll(event = null) {
+  const currentY = resolveCurrentScrollTop(event?.target || null)
+  isScrollTopVisible.value = currentY > 400
+  isScrolledPast.value = currentY > 350
 }
 
 function scrollToTop() {
   if (typeof window !== 'undefined') {
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
   }
+  if (typeof document !== 'undefined') {
+    if (document.documentElement) document.documentElement.scrollTop = 0
+    if (document.body) document.body.scrollTop = 0
+    const mainContainers = document.querySelectorAll('.main-layout-root, main')
+    mainContainers.forEach((el) => {
+      if (el && el.scrollTop > 0) {
+        if (typeof el.scrollTo === 'function') {
+          el.scrollTo({ top: 0, left: 0, behavior: 'instant' })
+        }
+        el.scrollTop = 0
+      }
+    })
+  }
+  if (activeScrollContainerEl && typeof activeScrollContainerEl.scrollTop === 'number') {
+    if (typeof activeScrollContainerEl.scrollTo === 'function') {
+      activeScrollContainerEl.scrollTo({ top: 0, left: 0, behavior: 'instant' })
+    }
+    activeScrollContainerEl.scrollTop = 0
+  }
+  isScrollTopVisible.value = false
+  isScrolledPast.value = false
 }
 
-const CHART_SWITCH_OPTIONS = Object.freeze([
-  { type: 'bar', label: 'Barras' },
-  { type: 'area', label: 'Área' },
-  { type: 'donut', label: 'Torta' }
+const KPI_LOCAL_CHART_OPTIONS = Object.freeze([
+  { type: 'donut', label: 'Dona', title: 'Gráfica Dona / Circular' },
+  { type: 'bar', label: 'Barras', title: 'Gráfica de Barras' },
+  { type: 'area', label: 'Área', title: 'Gráfica de Línea / Área' }
 ])
 
-const chartTypes = reactive({
+const chartTypeByKpi = reactive({
   workState: 'donut',
   bottleneck: 'donut',
   bugs: 'donut'
 })
+
+function setKpiChartType(kpiKey, nextType) {
+  if (!kpiKey || !nextType) return
+  if (chartTypeByKpi[kpiKey] === nextType) return
+  chartTypeByKpi[kpiKey] = nextType
+}
 
 // ============================================================================
 // DRAG & DROP FÍSICO REAL (FLOATING GHOST 60FPS + PLACEHOLDER + FLIP + LOCALSTORAGE)
@@ -731,99 +833,6 @@ function startBentoPointerDnd(kind, itemId, event) {
   }
 }
 
-const GLOBAL_CHART_MODE_OPTIONS = Object.freeze([
-  { type: 'area', label: 'Gráfico Línea / Área' },
-  { type: 'bar', label: 'Gráfico Barras' },
-  { type: 'donut', label: 'Gráfico Torta' }
-])
-
-const globalChartModeLabel = computed(() => {
-  const found = GLOBAL_CHART_MODE_OPTIONS.find((opt) => opt.type === chartTypes.workState)
-  return found ? found.label : 'Gráfico Torta'
-})
-
-const activeChartScope = ref('workState')
-const activeFabChartType = computed(
-  () => chartTypes[activeChartScope.value] || chartTypes.workState
-)
-
-function applyGlobalChartMode(mode) {
-  chartTypes.workState = mode
-  chartTypes.bottleneck = mode
-  chartTypes.bugs = mode
-  isGlobalChartMenuOpen.value = false
-}
-
-const FAB_SPEED_DIAL_OPTIONS = Object.freeze([
-  { type: 'area', label: 'Gráfico de Área (Stacked Area)' },
-  { type: 'bar', label: 'Gráfico de Barras' },
-  { type: 'donut', label: 'Gráfico de Torta / Donut' }
-])
-
-function selectFabChartMode(type) {
-  // Si el usuario hace clic en el tipo que ya está activo (ej. 'bar' o 'area'),
-  // lo desmarca y regresa al estado predeterminado ('donut' = Torta).
-  const nextType = chartTypes.workState === type && type !== 'donut' ? 'donut' : type
-  chartTypes.workState = nextType
-  chartTypes.bottleneck = nextType
-  chartTypes.bugs = nextType
-  const customMode = nextType === 'donut' ? 'doughnut' : nextType
-  for (const metric of props.evaluatedCustomMetrics || []) {
-    if (metric?.recipeId) {
-      customBentoChartModes[metric.recipeId] = customMode
-    }
-  }
-}
-
-function restoreDashboardDefaultState() {
-  // 1. Gráficas al formato predeterminado (Donut / Torta)
-  chartTypes.workState = 'donut'
-  chartTypes.bottleneck = 'donut'
-  chartTypes.bugs = 'donut'
-  for (const metric of props.evaluatedCustomMetrics || []) {
-    if (metric?.recipeId) {
-      customBentoChartModes[metric.recipeId] = 'doughnut'
-    }
-  }
-
-  // 2. Vista al Panel Completo ('all' = todas las secciones visibles)
-  activeFocusTab.value = 'all'
-
-  // 3. Limpiar filtros de estado ClickUp en KPI 06, orden temporal en KPI 08 y resaltados de leyendas
-  customDevOrderKeys.value = []
-  purgeStaleKpi08LocalOrderKeys()
-  hiddenWorkStatusKeys.value = []
-  legendHighlights.workState = null
-  legendHighlights.bottleneck = null
-  legendHighlights.bugs = null
-  applyDefaultUnitModesForSquad(isWebSquadContext.value)
-}
-
-const isDashboardModified = computed(() => {
-  return (
-    activeFocusTab.value !== 'all' ||
-    chartTypes.workState !== 'donut' ||
-    chartTypes.bottleneck !== 'donut' ||
-    chartTypes.bugs !== 'donut' ||
-    (hiddenWorkStatusKeys.value && hiddenWorkStatusKeys.value.length > 0) ||
-    Boolean(legendHighlights.workState || legendHighlights.bottleneck || legendHighlights.bugs)
-  )
-})
-
-function toggleFabSpeedDial() {
-  if (isFabSpeedDialOpen.value) {
-    // Al pulsar la mascota con el menú abierto: restablece todo a su estado inicial y cierra
-    restoreDashboardDefaultState()
-    isFabSpeedDialOpen.value = false
-  } else {
-    // Si el tablero quedó en un estado modificado, al pulsar la mascota también se restablece al estado inicial
-    if (isDashboardModified.value) {
-      restoreDashboardDefaultState()
-    }
-    isFabSpeedDialOpen.value = true
-  }
-}
-
 const initialWebSquadFlag = isAppWebContext({
   productId: props.productId,
   squadId: props.productId,
@@ -875,13 +884,13 @@ const legendHighlights = reactive({
 // El tipo de gráfica cambia el universo de la leyenda (tramos vs complejidad, series vs
 // desarrolladores): limpia el resaltado para no dejar el sombreado 25% "huérfano".
 watch(
-  () => chartTypes.bottleneck,
+  () => chartTypeByKpi.bottleneck,
   () => {
     legendHighlights.bottleneck = null
   }
 )
 watch(
-  () => chartTypes.bugs,
+  () => chartTypeByKpi.bugs,
   () => {
     legendHighlights.bugs = null
   }
@@ -894,12 +903,38 @@ function toggleLegendFilter(chartKey, seriesId) {
 /**
  * Filtro dinámico desde la propia gráfica: al tocar una barra, punto o tajada se
  * aplica el mismo resaltado 100% / 25% que las leyendas inferiores (segundo toque
- * lo restablece). Resuelve la clave contra los ids reales de la leyenda activa.
+ * lo restablece). Resuelve la clave contra los ids o nombres reales de la leyenda activa.
  */
 function handleChartSelect(chartKey, legendItems, selection) {
-  const ids = (legendItems || []).map((item) => item.id)
-  const key = [selection?.seriesKey, selection?.itemKey].find((k) => k && ids.includes(k))
-  if (key) toggleLegendFilter(chartKey, key)
+  const list = Array.isArray(legendItems) ? legendItems : []
+  if (list.length === 0 || !selection) return
+  const ids = list.map((item) => item.id)
+  const directKey = [selection?.seriesKey, selection?.itemKey].find((k) => k && ids.includes(k))
+  if (directKey) {
+    toggleLegendFilter(chartKey, directKey)
+    return
+  }
+
+  const normLabel = (str) =>
+    String(str || '')
+      .replace(/\s*\([^)]*\)\s*/g, '')
+      .trim()
+      .toLowerCase()
+
+  const candidates = [selection?.seriesName, selection?.itemName].map(normLabel).filter(Boolean)
+  for (const cand of candidates) {
+    const matched = list.find(
+      (item) =>
+        normLabel(item.label) === cand ||
+        normLabel(item.fullLabel) === cand ||
+        normLabel(item.shortName) === cand ||
+        normLabel(item.id) === cand
+    )
+    if (matched?.id) {
+      toggleLegendFilter(chartKey, matched.id)
+      return
+    }
+  }
 }
 
 function handleCustomChartSelect(recipeId, legendItems, selection) {
@@ -912,8 +947,12 @@ function clearLegendFilter(chartKey) {
   legendHighlights[chartKey] = null
 }
 
-// Toggles en vivo para encender/apagar estados de ClickUp en KPI 02 Estado del Trabajo
+// Toggles en vivo y vista interactiva [Ranking | Embudo] para KPI 06 Estado del Trabajo en el Flujo
 const hiddenWorkStatusKeys = ref([])
+const workStatePanelMode = ref('ranking') // 'ranking' | 'funnel'
+const hoveredWorkStatusKey = ref(null)
+const hoveredWorkPhaseKeys = ref([])
+const chartHoveredStatusKey = ref(null)
 
 function isWorkStatusVisible(statusKey) {
   return !hiddenWorkStatusKeys.value.includes(statusKey)
@@ -934,6 +973,70 @@ function toggleWorkStatusSeries(statusKey) {
   }
 }
 
+function toggleWorkPhaseSeries(phase) {
+  const keys = Array.isArray(phase?.statusKeys) ? phase.statusKeys : []
+  if (keys.length === 0) return
+  const allHidden = keys.every((k) => hiddenWorkStatusKeys.value.includes(k))
+  if (allHidden) {
+    hiddenWorkStatusKeys.value = hiddenWorkStatusKeys.value.filter((k) => !keys.includes(k))
+    return
+  }
+  const allStatusKeys = (kpi02View.value.statuses || []).map((s) => s.key)
+  const remainingVisible = allStatusKeys.filter(
+    (k) => !hiddenWorkStatusKeys.value.includes(k) && !keys.includes(k)
+  )
+  if (remainingVisible.length === 0) {
+    hiddenWorkStatusKeys.value = []
+    return
+  }
+  const nextHidden = new Set([...hiddenWorkStatusKeys.value, ...keys])
+  hiddenWorkStatusKeys.value = Array.from(nextHidden)
+}
+
+function onWorkStatusRowEnter(statusKey) {
+  hoveredWorkStatusKey.value = statusKey
+  hoveredWorkPhaseKeys.value = []
+}
+
+function onWorkStatusRowLeave() {
+  hoveredWorkStatusKey.value = null
+}
+
+function onWorkPhaseRowEnter(phase) {
+  hoveredWorkPhaseKeys.value = Array.isArray(phase?.statusKeys) ? phase.statusKeys : []
+  hoveredWorkStatusKey.value = null
+}
+
+function onWorkPhaseRowLeave() {
+  hoveredWorkPhaseKeys.value = []
+}
+
+function onWorkStateChartMouseLeave() {
+  chartHoveredStatusKey.value = null
+}
+
+function isWorkStatusRowHighlighted(statusKey) {
+  return (
+    hoveredWorkStatusKey.value === statusKey ||
+    chartHoveredStatusKey.value === statusKey ||
+    legendHighlights.workState === statusKey ||
+    (Array.isArray(hoveredWorkPhaseKeys.value) && hoveredWorkPhaseKeys.value.includes(statusKey))
+  )
+}
+
+function isWorkPhaseRowHighlighted(phase) {
+  const keys = Array.isArray(phase?.statusKeys) ? phase.statusKeys : []
+  if (keys.length === 0) return false
+  if (hoveredWorkPhaseKeys.value.length > 0) {
+    return keys.some((k) => hoveredWorkPhaseKeys.value.includes(k))
+  }
+  return (
+    (hoveredWorkStatusKey.value && keys.includes(hoveredWorkStatusKey.value)) ||
+    (chartHoveredStatusKey.value && keys.includes(chartHoveredStatusKey.value)) ||
+    (legendHighlights.workState && keys.includes(legendHighlights.workState))
+  )
+}
+
 /**
  * Filtro dinámico desde la lista de estados: asegura que el estado esté visible en la
  * gráfica y alterna el resaltado 100% / 25% (segundo toque lo restablece).
@@ -947,6 +1050,9 @@ function selectWorkStatusFilter(statusKey) {
 
 function resetWorkStatusSeries() {
   hiddenWorkStatusKeys.value = []
+  hoveredWorkStatusKey.value = null
+  hoveredWorkPhaseKeys.value = []
+  chartHoveredStatusKey.value = null
   legendHighlights.workState = null
 }
 
@@ -2541,17 +2647,228 @@ const kpi01CompletedPct = computed(() => {
   return Math.round((kpi01View.value.completedCount / total) * 1000) / 10
 })
 
+const isWorkStateHoursMode = computed(() =>
+  Boolean(isHoursModeActive.value && unitModes.workStateChart === 'hours')
+)
+
+const hasWorkStateActiveFilters = computed(
+  () => hiddenWorkStatusKeys.value.length > 0 || Boolean(legendHighlights.workState)
+)
+
 const workStatePeakStatus = computed(() => {
   const allStatuses = kpi02View.value.statuses || []
-  if (isHoursModeActive.value && unitModes.workStateChart === 'hours') {
-    const withHours = allStatuses.filter((st) => st.hoursMs > 0)
+  const visibleStatuses = allStatuses.filter((st) => isWorkStatusVisible(st.key))
+  const pool = visibleStatuses.length > 0 ? visibleStatuses : allStatuses
+  if (isWorkStateHoursMode.value) {
+    const withHours = pool.filter((st) => st.hoursMs > 0)
     if (withHours.length > 0) {
       return withHours.reduce((best, cur) => (cur.hoursMs > best.hoursMs ? cur : best), withHours[0])
     }
   }
-  const list = allStatuses.filter((st) => st.count > 0)
+  const list = pool.filter((st) => st.count > 0)
   if (list.length === 0) return null
   return list.reduce((best, cur) => (cur.count > best.count ? cur : best), list[0])
+})
+
+/**
+ * Vista 1 (Por Defecto): Ranking de Estados ordenados estrictamente de Mayor a Menor
+ * - En App Web (modo Horas): ordena y dimensiona barras 100% por tiempo neto invertido (hoursMs), desempate por tareas.
+ * - En el resto de squads (o modo % / Cantidad): ordena y dimensiona barras por cantidad de tareas.
+ */
+const workStateRankingStatuses = computed(() => {
+  const raw = (kpi02View.value.statuses || []).filter(
+    (st) => !(st.key === 'rechazado' && Number(st.count || 0) === 0 && Number(st.hoursMs || 0) === 0)
+  )
+  const isHours = isWorkStateHoursMode.value
+  const totalHoursMs = totalSprintNetHoursMs.value
+  const totalTasks = Number(kpi02View.value.totalCount || 0)
+
+  const sorted = [...raw].sort((a, b) => {
+    if (isHours) {
+      const diffHours = Number(b.hoursMs || 0) - Number(a.hoursMs || 0)
+      if (diffHours !== 0) return diffHours
+      return Number(b.count || 0) - Number(a.count || 0)
+    }
+    const diffCount = Number(b.count || 0) - Number(a.count || 0)
+    if (diffCount !== 0) return diffCount
+    return Number(b.hoursMs || 0) - Number(a.hoursMs || 0)
+  })
+
+  const visibleActiveTotal = sorted
+    .filter((st) => isWorkStatusVisible(st.key))
+    .reduce((acc, st) => acc + (isHours ? Number(st.hoursMs || 0) : Number(st.count || 0)), 0)
+
+  return sorted.map((st) => {
+    const cleanLabel = resolveCleanAxisStatusName(st)
+    const color = resolveStatusThemeColor(st.key)
+    const hoursMs = Number(st.hoursMs || 0)
+    const count = Number(st.count || 0)
+    const hoursPct =
+      totalHoursMs > 0 ? Math.round((hoursMs / totalHoursMs) * 1000) / 10 : Number(st.hoursPct || 0)
+    const tasksPct =
+      totalTasks > 0 ? Math.round((count / totalTasks) * 1000) / 10 : Number(st.pct || 0)
+
+    const barWidthPct = isHours
+      ? hoursMs > 0
+        ? Math.min(100, Math.max(4, hoursPct))
+        : 0
+      : count > 0
+        ? Math.min(100, Math.max(4, tasksPct))
+        : 0
+
+    const isVisible = isWorkStatusVisible(st.key)
+    const rawMetricVal = isHours ? hoursMs : count
+    const footerSharePct =
+      isVisible && visibleActiveTotal > 0 && rawMetricVal > 0
+        ? Math.round((rawMetricVal / visibleActiveTotal) * 1000) / 10
+        : 0
+
+    return {
+      ...st,
+      cleanLabel,
+      color,
+      hoursPct,
+      pct: tasksPct,
+      barWidthPct,
+      isVisible,
+      footerSharePct
+    }
+  })
+})
+
+/**
+ * Vista 2 (Conmutable): Embudo — Pipeline Ejecutivo en 4 Macro-Fases
+ * Calculado en Horas (Xh Ym · %) para App Web (modo Horas) y en Tareas (N · %) para los demás squads.
+ */
+const WORKSTATE_FUNNEL_PHASE_DEFS = Object.freeze([
+  {
+    id: 'delivery_close',
+    label: 'Entrega / Cierre',
+    scaleBadge: '90%–100%',
+    color: '#10b981',
+    keys: ['aprobado', 'listo para qa', 'en qa']
+  },
+  {
+    id: 'retained_review',
+    label: 'Retenido en Revisión',
+    scaleBadge: '50%–70%',
+    color: '#0ea5e9',
+    keys: ['pr aprobado', 'en revision']
+  },
+  {
+    id: 'active_execution',
+    label: 'Ejecución Activa',
+    scaleBadge: '25%',
+    color: '#f59e0b',
+    keys: ['en progreso']
+  },
+  {
+    id: 'queue_friction',
+    label: 'Cola y Fricción',
+    scaleBadge: '0%',
+    color: '#fb7185',
+    keys: ['por hacer', 'pausado', 'bloqueado', 'rechazado']
+  }
+])
+
+const workStateFunnelPhases = computed(() => {
+  const allStatuses = kpi02View.value.statuses || []
+  const isHours = isWorkStateHoursMode.value
+  const totalHoursMs = totalSprintNetHoursMs.value
+  const totalTasks = Number(kpi02View.value.totalCount || 0)
+
+  return WORKSTATE_FUNNEL_PHASE_DEFS.map((def) => {
+    const matched = allStatuses.filter(
+      (st) =>
+        def.keys.includes(st.key) &&
+        !(st.key === 'rechazado' && Number(st.count || 0) === 0 && Number(st.hoursMs || 0) === 0)
+    )
+    const sortedChildren = [...matched].sort((a, b) => {
+      if (isHours) {
+        return (
+          Number(b.hoursMs || 0) - Number(a.hoursMs || 0) ||
+          Number(b.count || 0) - Number(a.count || 0)
+        )
+      }
+      return (
+        Number(b.count || 0) - Number(a.count || 0) ||
+        Number(b.hoursMs || 0) - Number(a.hoursMs || 0)
+      )
+    })
+
+    const hoursMs = sortedChildren.reduce((acc, st) => acc + Number(st.hoursMs || 0), 0)
+    const count = sortedChildren.reduce((acc, st) => acc + Number(st.count || 0), 0)
+    const hoursFormatted = formatHoursFromMs(hoursMs)
+    const hoursPct = totalHoursMs > 0 ? Math.round((hoursMs / totalHoursMs) * 1000) / 10 : 0
+    const pct = totalTasks > 0 ? Math.round((count / totalTasks) * 1000) / 10 : 0
+
+    const barWidthPct = isHours
+      ? hoursMs > 0
+        ? Math.min(100, Math.max(5, hoursPct))
+        : 0
+      : count > 0
+        ? Math.min(100, Math.max(5, pct))
+        : 0
+
+    const activeChildrenForSegments = sortedChildren.filter((c) =>
+      isHours ? Number(c.hoursMs || 0) > 0 : Number(c.count || 0) > 0
+    )
+    const segments = activeChildrenForSegments.map((c) => {
+      const cVal = isHours ? Number(c.hoursMs || 0) : Number(c.count || 0)
+      const pVal = isHours ? hoursMs : count
+      const sharePct = pVal > 0 ? Math.round((cVal / pVal) * 1000) / 10 : 100
+      return {
+        key: c.key,
+        label: resolveCleanAxisStatusName(c),
+        shortLabel: c.shortLabel || resolveCleanAxisStatusName(c),
+        color: resolveStatusThemeColor(c.key),
+        sharePct,
+        hoursFormatted: c.hoursFormatted || formatHoursFromMs(c.hoursMs),
+        count: Number(c.count || 0)
+      }
+    })
+
+    const childrenForText =
+      activeChildrenForSegments.length > 0 ? activeChildrenForSegments : sortedChildren
+    const breakdownText = childrenForText
+      .map((c) => {
+        const shortName = c.shortLabel || resolveCleanAxisStatusName(c)
+        if (isHours) {
+          return `${c.hoursFormatted || formatHoursFromMs(c.hoursMs)} ${shortName}`
+        }
+        return `${Number(c.count || 0)} ${shortName}`
+      })
+      .join(' · ')
+
+    const statusKeys = sortedChildren.map((c) => c.key)
+    const isExcluded =
+      statusKeys.length > 0 && statusKeys.every((k) => hiddenWorkStatusKeys.value.includes(k))
+    const frictionHasAlerts =
+      def.id === 'queue_friction' &&
+      sortedChildren.some(
+        (c) =>
+          (c.key === 'pausado' || c.key === 'bloqueado' || c.key === 'rechazado') &&
+          (isHours ? Number(c.hoursMs || 0) > 0 : Number(c.count || 0) > 0)
+      )
+
+    return {
+      id: def.id,
+      label: def.label,
+      scaleBadge: def.scaleBadge,
+      color: def.id === 'queue_friction' && !frictionHasAlerts ? '#64748b' : def.color,
+      statusKeys,
+      isExcluded,
+      hoursMs,
+      hoursFormatted,
+      hoursPct,
+      count,
+      pct,
+      barWidthPct,
+      segments,
+      breakdownText,
+      tasks: sortedChildren.flatMap((c) => c.tasks || [])
+    }
+  })
 })
 
 const KPI05_PILL_STYLES = Object.freeze({
@@ -2959,12 +3276,14 @@ function polishBentoDonutOption(
     next.series = next.series.map((s, sIdx) => {
       if (sIdx !== 0 || s?.type !== 'pie') return s
       const sanitizedData = Array.isArray(s.data)
-        ? s.data.map((d) =>
+        ? s.data.map((d, dIdx) =>
             d && typeof d === 'object'
               ? {
                   ...d,
+                  selected: Boolean(richSlices[dIdx]?.focused),
                   itemStyle: {
                     ...(d.itemStyle || {}),
+                    opacity: richSlices[dIdx]?.dimmed ? 0.28 : (d.itemStyle?.opacity ?? 1),
                     borderColor: 'transparent',
                     borderWidth: 0
                   },
@@ -2984,6 +3303,8 @@ function polishBentoDonutOption(
       return {
         ...s,
         data: sanitizedData,
+        selectedMode: 'multiple',
+        selectedOffset: 5,
         // Anillo limpio sin contorno negro (separación por padAngle) y etiquetas estrictamente fuera del aro
         radius: ['41%', '57%'],
         center: ['50%', '50%'],
@@ -3071,7 +3392,7 @@ function polishBentoDonutOption(
   return next
 }
 
-function polishBentoCartesianOption(opt, { extraBottom = 28 } = {}) {
+function polishBentoCartesianOption(opt, { extraBottom = 28, itemsMeta = null } = {}) {
   if (!opt || typeof opt !== 'object') return opt
   const next = { ...opt }
   const baseGrid = next.grid && typeof next.grid === 'object' ? next.grid : {}
@@ -3102,12 +3423,55 @@ function polishBentoCartesianOption(opt, { extraBottom = 28 } = {}) {
     next.xAxis = patchXAxis(next.xAxis)
   }
 
+  const hasMetaFocus =
+    Array.isArray(itemsMeta) && itemsMeta.some((it) => it && (it.dimmed || it.focused))
+
+  if (Array.isArray(next.series)) {
+    next.series = next.series.map((s) => {
+      if (!s || s.type !== 'line') return s
+      const rawData = Array.isArray(s.data) ? s.data : []
+      const isSinglePoint = rawData.length === 1
+      const patchedData =
+        hasMetaFocus && next.series.length === 1
+          ? rawData.map((d, dIdx) => {
+              const meta = itemsMeta[dIdx]
+              if (!meta) return d
+              const baseObj = d && typeof d === 'object' ? { ...d } : { value: d }
+              return {
+                ...baseObj,
+                symbolSize: meta.focused ? 11 : meta.dimmed ? 5 : 7,
+                itemStyle: {
+                  ...(baseObj.itemStyle || {}),
+                  opacity: meta.dimmed ? 0.3 : 1
+                }
+              }
+            })
+          : rawData
+
+      return {
+        ...s,
+        data: patchedData,
+        showSymbol: Boolean(s.showSymbol || isSinglePoint || hasMetaFocus),
+        symbolSize: isSinglePoint ? 10 : (s.symbolSize ?? 7),
+        ...(isSinglePoint
+          ? {
+              label: {
+                ...(s.label || {}),
+                show: true,
+                position: 'top'
+              }
+            }
+          : {})
+      }
+    })
+  }
+
   return next
 }
 
 const workStateChartConfig = computed(() => {
   const theme = activeTheme.value.colors
-  const type = chartTypes.workState
+  const type = chartTypeByKpi.workState
   const isHours = isHoursModeActive.value && unitModes.workStateChart === 'hours'
   const isPct = unitModes.workStateChart === 'pct'
   const visibleStatuses = (kpi02View.value.statuses || []).filter((st) =>
@@ -3116,8 +3480,17 @@ const workStateChartConfig = computed(() => {
   const totalSprint = kpi02View.value.totalCount
   const visibleSum = visibleStatuses.reduce((acc, st) => acc + st.count, 0)
   const visibleHoursMs = visibleStatuses.reduce((acc, st) => acc + (st.hoursMs || 0), 0)
-  const activeHighlight = legendHighlights.workState
-  const hasHighlight = Boolean(activeHighlight)
+  const useCountFallbackForZeroHours = isHours && visibleHoursMs <= 0 && visibleSum > 0
+  const hoverKeysSet = new Set(
+    hoveredWorkStatusKey.value
+      ? [hoveredWorkStatusKey.value]
+      : Array.isArray(hoveredWorkPhaseKeys.value) && hoveredWorkPhaseKeys.value.length > 0
+        ? hoveredWorkPhaseKeys.value
+        : legendHighlights.workState
+          ? [legendHighlights.workState]
+          : []
+  )
+  const hasHighlight = hoverKeysSet.size > 0
 
   const buildStatusDetail = (st) => {
     const lines = isHours
@@ -3140,36 +3513,43 @@ const workStateChartConfig = computed(() => {
     name: resolveCleanAxisStatusName(st),
     fullName: st.key === 'pr aprobado' ? 'PR Aprobado (Pend. pasar a QA)' : st.label,
     color: resolveStatusThemeColor(st.key),
-    dimmed: hasHighlight && activeHighlight !== st.key,
-    focused: hasHighlight && activeHighlight === st.key,
+    dimmed: hasHighlight && !hoverKeysSet.has(st.key),
+    focused: hasHighlight && hoverKeysSet.has(st.key),
     detail: buildStatusDetail(st)
   }))
 
   const values = visibleStatuses.map((st) =>
-    isHours ? st.hoursMinutes : isPct ? st.pct : st.count
+    useCountFallbackForZeroHours
+      ? st.count
+      : isHours
+        ? st.hoursMinutes
+        : isPct
+          ? st.pct
+          : st.count
   )
   const maxVal = Math.max(0, ...values)
-  const yStep = isHours
-    ? maxVal > 2400
-      ? 600
-      : maxVal > 600
-        ? 180
-        : 60
-    : isPct
-      ? maxVal > 40
-        ? 20
-        : maxVal > 15
-          ? 10
-          : 5
-      : maxVal > 40
-        ? 20
-        : maxVal > 16
-          ? 5
-          : maxVal > 6
-            ? 2
-            : 1
+  const yStep =
+    isHours && !useCountFallbackForZeroHours
+      ? maxVal > 2400
+        ? 600
+        : maxVal > 600
+          ? 180
+          : 60
+      : isPct && !isHours
+        ? maxVal > 40
+          ? 20
+          : maxVal > 15
+            ? 10
+            : 5
+        : maxVal > 40
+          ? 20
+          : maxVal > 16
+            ? 5
+            : maxVal > 6
+              ? 2
+              : 1
   const rawYMax = Math.max(yStep * 2, Math.ceil((maxVal * 1.18) / yStep) * yStep)
-  const yMax = isPct && maxVal <= 100 && rawYMax > 100 ? 100 : rawYMax
+  const yMax = isPct && !isHours && maxVal <= 100 && rawYMax > 100 ? 100 : rawYMax
 
   const activeDonutStatuses = isHours
     ? (() => {
@@ -3183,8 +3563,8 @@ const workStateChartConfig = computed(() => {
     name: resolveCleanAxisStatusName(st),
     fullName: st.key === 'pr aprobado' ? 'PR Aprobado (Pend. pasar a QA)' : st.label,
     color: resolveStatusThemeColor(st.key),
-    dimmed: hasHighlight && activeHighlight !== st.key,
-    focused: hasHighlight && activeHighlight === st.key,
+    dimmed: hasHighlight && !hoverKeysSet.has(st.key),
+    focused: hasHighlight && hoverKeysSet.has(st.key),
     detail: buildStatusDetail(st)
   }))
 
@@ -3210,12 +3590,24 @@ const workStateChartConfig = computed(() => {
     series: [
       {
         key: 'estado',
-        name: isHours ? 'Horas propias' : isPct ? '% del Sprint' : 'Tareas',
+        name: useCountFallbackForZeroHours
+          ? 'Tareas (0h registradas)'
+          : isHours
+            ? 'Horas propias'
+            : isPct
+              ? '% del Sprint'
+              : 'Tareas',
         color: theme.primary,
         values:
           type === 'donut'
             ? activeDonutStatuses.map((st) =>
-                isHours ? st.hoursMinutes : isPct ? st.pct : st.count
+                useCountFallbackForZeroHours
+                  ? st.count
+                  : isHours
+                    ? st.hoursMinutes
+                    : isPct
+                      ? st.pct
+                      : st.count
               )
             : values
       }
@@ -3226,6 +3618,9 @@ const workStateChartConfig = computed(() => {
     donutCenter: centerCfg,
     yMax,
     formatValue: (v, ctx) => {
+      if (useCountFallbackForZeroHours) {
+        return ctx?.label ? `0h 00m (${Math.round(Number(v) || 0)})` : `0h 00m · ${Math.round(Number(v) || 0)} tareas`
+      }
       if (isHours) {
         if (visibleHoursMs <= 0) return '0h 00m'
         return formatHoursFromMs(Number(v || 0) * 60_000)
@@ -3235,10 +3630,42 @@ const workStateChartConfig = computed(() => {
       return isPct ? `${fmtNum(v)}%` : `${Math.round(Number(v) || 0)}`
     },
     formatAxis: (v) => {
+      if (useCountFallbackForZeroHours) return `${Math.round(Number(v) || 0)}`
       if (isHours) return `${Math.round(Number(v || 0) / 60)}h`
       return isPct ? `${Math.round(v)}%` : `${Math.round(v)}`
     }
   })
+
+  const attachWorkStateHoverSync = (opt) => {
+    if (!opt || typeof opt !== 'object') return opt
+    const origFormatter = opt.tooltip?.formatter
+    return {
+      ...opt,
+      tooltip: {
+        ...(opt.tooltip || {}),
+        formatter: (params) => {
+          const p = Array.isArray(params) ? params[0] : params
+          const rawName = String(p?.name || p?.axisValueLabel || p?.axisValue || '')
+            .replace(/\s*\([^)]*\)\s*/g, '')
+            .trim()
+            .toLowerCase()
+          if (rawName) {
+            const matched = (kpi02View.value.statuses || []).find(
+              (s) =>
+                resolveCleanAxisStatusName(s).toLowerCase() === rawName ||
+                String(s.shortLabel || '').toLowerCase() === rawName ||
+                String(s.label || '').toLowerCase() === rawName ||
+                String(s.key || '').toLowerCase() === rawName
+            )
+            if (matched && chartHoveredStatusKey.value !== matched.key) {
+              chartHoveredStatusKey.value = matched.key
+            }
+          }
+          return typeof origFormatter === 'function' ? origFormatter(params) : undefined
+        }
+      }
+    }
+  }
 
   if (type === 'donut') {
     const totalDonutVal = donutSliceValues.reduce((acc, v) => acc + Number(v || 0), 0)
@@ -3248,6 +3675,8 @@ const workStateChartConfig = computed(() => {
       const pctComma = pctVal.replace('.', ',')
       return {
         cleanTitle: resolveCleanAxisStatusName(st),
+        focused: Boolean(donutItems[idx]?.focused),
+        dimmed: Boolean(donutItems[idx]?.dimmed),
         secondLine: isHours
           ? `${st.hoursFormatted} · ${pctComma}%`
           : `${st.count} · ${pctComma}%`
@@ -3255,18 +3684,22 @@ const workStateChartConfig = computed(() => {
     })
     return {
       hasData: (totalSprint > 0 || visibleHoursMs > 0) && visibleStatuses.length > 0,
-      option: polishBentoDonutOption(baseOpt, {
-        centerValue: centerCfg.value,
-        centerLabel: centerCfg.label,
-        richSlices,
-        isHoursMode: isHours
-      })
+      option: attachWorkStateHoverSync(
+        polishBentoDonutOption(baseOpt, {
+          centerValue: centerCfg.value,
+          centerLabel: centerCfg.label,
+          richSlices,
+          isHoursMode: isHours
+        })
+      )
     }
   }
 
   return {
     hasData: (totalSprint > 0 || visibleHoursMs > 0) && visibleStatuses.length > 0,
-    option: polishBentoCartesianOption(baseOpt, { extraBottom: 28 })
+    option: attachWorkStateHoverSync(
+      polishBentoCartesianOption(baseOpt, { extraBottom: 28, itemsMeta: items })
+    )
   }
 })
 
@@ -3276,16 +3709,19 @@ const workStateChartConfig = computed(() => {
  */
 const bottleneckLegendItems = computed(() => {
   const theme = activeTheme.value.colors
+  const isHours = isHoursModeActive.value && unitModes.bottleneckChart === 'hours'
+  const stages = kpi03View.value.stages || []
   const stageColors = [theme.warning, theme.primary, theme.success]
-  const stageItems = (kpi03View.value.stages || []).map((st, idx) => ({
+  const stageItems = stages.map((st, idx) => ({
     id: `stage:${st.key}`,
     label: st.label,
+    shortName: st.shortLabel,
     color: stageColors[idx % stageColors.length]
   }))
 
-  if (kpi03View.value.complexityDataMissing || chartTypes.bottleneck === 'donut') {
-    return stageItems
-  }
+  const hasWaitingStageData = stages.some((st) =>
+    isHours ? st.hoursMinutes > 0 || st.count > 0 : st.count > 0
+  )
 
   const compColorMap = {
     Alta: theme.danger,
@@ -3293,11 +3729,26 @@ const bottleneckLegendItems = computed(() => {
     Baja: theme.success,
     'Sin estimar': '#64748B'
   }
-  return (kpi03View.value.complexities || []).map((c) => ({
+  const compItems = (kpi03View.value.complexities || []).map((c) => ({
     id: `comp:${c.complexity}`,
     label: c.complexity,
+    fullLabel: `Complejidad ${c.complexity}`,
     color: compColorMap[c.complexity] || theme.primary
   }))
+
+  if (kpi03View.value.complexityDataMissing) {
+    return stageItems
+  }
+
+  if (!hasWaitingStageData) {
+    return compItems
+  }
+
+  if (chartTypeByKpi.bottleneck === 'donut') {
+    return stageItems
+  }
+
+  return compItems
 })
 
 /**
@@ -3305,7 +3756,7 @@ const bottleneckLegendItems = computed(() => {
  */
 const bottleneckChartConfig = computed(() => {
   const theme = activeTheme.value.colors
-  const type = chartTypes.bottleneck
+  const type = chartTypeByKpi.bottleneck
   const mode = unitModes.bottleneckChart
   const isHours = isHoursModeActive.value && mode === 'hours'
   const stages = kpi03View.value.stages || []
@@ -3321,8 +3772,12 @@ const bottleneckChartConfig = computed(() => {
 
   const stageHighlight = String(activeHighlight || '').startsWith('stage:')
   const compHighlight = String(activeHighlight || '').startsWith('comp:')
+  const hasWaitingCount = stages.some((s) => s.count > 0)
+  const hasWaitingHours = stages.some((s) => (s.hoursMinutes || 0) > 0)
+  const useWaitingCountFallback = isHours && !hasWaitingHours && hasWaitingCount
 
   const fmtMode = (v) => {
+    if (useWaitingCountFallback) return `${Math.round(Number(v) || 0)} tareas`
     if (isHours) return formatHoursFromMs(Number(v || 0) * 60_000)
     return mode === 'days'
       ? `${fmtNum(v)}d`
@@ -3332,6 +3787,7 @@ const bottleneckChartConfig = computed(() => {
   }
 
   const fmtAxisMode = (v) => {
+    if (useWaitingCountFallback) return `${Math.round(Number(v) || 0)}`
     if (isHours) return `${Math.round(Number(v || 0) / 60)}h`
     return fmtMode(v)
   }
@@ -3342,6 +3798,7 @@ const bottleneckChartConfig = computed(() => {
     fullName: s.label,
     color: stagePalette[idx % stagePalette.length],
     dimmed: stageHighlight && activeHighlight !== `stage:${s.key}`,
+    focused: stageHighlight && activeHighlight === `stage:${s.key}`,
     detail: isHours
       ? [
           `Horas retenidas: ${s.hoursFormatted} (${fmtNum(s.hoursPctOfSprint)}% del Sprint)`,
@@ -3360,18 +3817,26 @@ const bottleneckChartConfig = computed(() => {
   }))
 
   const stageValue = (s) =>
-    isHours
-      ? s.hoursMinutes
-      : mode === 'days'
-        ? s.avgDays
-        : mode === 'pct'
-          ? s.pctOfSprint
-          : s.count
+    useWaitingCountFallback
+      ? s.count
+      : isHours
+        ? s.hoursMinutes
+        : mode === 'days'
+          ? s.avgDays
+          : mode === 'pct'
+            ? s.pctOfSprint
+            : s.count
+
+  const activeCompsFallback = !complexityMissing
+    ? (kpi03View.value.complexities || []).filter((c) =>
+        isHours ? c.hoursMinutes > 0 || c.totalCount > 0 : c.totalCount > 0
+      )
+    : []
 
   if (type === 'donut') {
     const stageSlices = stages
       .map((s, idx) => ({ s, item: stageItems[idx], val: stageValue(s) }))
-      .filter((x) => x.val > 0 || (!isHours && x.s.count > 0))
+      .filter((x) => x.val > 0 || x.s.count > 0)
 
     let items = stageSlices.map((x) => x.item)
     let donutValues = stageSlices.map((x) => (x.val > 0 ? x.val : x.s.count))
@@ -3385,16 +3850,15 @@ const bottleneckChartConfig = computed(() => {
           label: 'Espera media'
         }
 
-    if (stageSlices.length === 0 && !complexityMissing) {
-      const comps = (kpi03View.value.complexities || []).filter((c) =>
-        isHours ? c.hoursMinutes > 0 : c.totalCount > 0
-      )
-      items = comps.map((c) => ({
+    if (stageSlices.length === 0 && activeCompsFallback.length > 0) {
+      const compHasHours = isHours && activeCompsFallback.some((c) => c.hoursMinutes > 0)
+      items = activeCompsFallback.map((c) => ({
         key: `comp:${c.complexity}`,
         name: c.complexity,
         fullName: `Complejidad ${c.complexity}`,
         color: compColorMap[c.complexity] || theme.primary,
         dimmed: compHighlight && activeHighlight !== `comp:${c.complexity}`,
+        focused: compHighlight && activeHighlight === `comp:${c.complexity}`,
         detail: isHours
           ? [
               `Horas invertidas: ${c.hoursFormatted} (${fmtNum(c.hoursPctOfSprint)}%)`,
@@ -3405,8 +3869,8 @@ const bottleneckChartConfig = computed(() => {
               `Espera promedio: ${fmtNum(c.avgWaitDays)}d`
             ]
       }))
-      donutValues = comps.map((c) =>
-        isHours ? c.hoursMinutes : mode === 'pct' ? c.pctOfSprint : c.totalCount
+      donutValues = activeCompsFallback.map((c) =>
+        compHasHours ? c.hoursMinutes : mode === 'pct' ? c.pctOfSprint : c.totalCount
       )
       center = isHours
         ? { value: kpi04View.value.totalHoursFormatted || '0h 00m', label: 'Horas estimadas' }
@@ -3421,10 +3885,15 @@ const bottleneckChartConfig = computed(() => {
       const cleanTitle = String(it.fullName || it.name || '')
         .replace(/\s*\([^)]*\)\s*/g, '')
         .trim()
-      const valText = fmtMode(donutValues[idx])
+      const valText =
+        isHours && stageSlices.length === 0 && !activeCompsFallback.some((c) => c.hoursMinutes > 0)
+          ? '0h 00m'
+          : fmtMode(donutValues[idx])
       return {
         cleanTitle,
-        secondLine: mode === 'days' ? valText : `${valText} · ${pctComma}%`
+        focused: Boolean(it.focused),
+        dimmed: Boolean(it.dimmed),
+        secondLine: mode === 'days' && !isHours ? valText : `${valText} · ${pctComma}%`
       }
     })
 
@@ -3434,7 +3903,7 @@ const bottleneckChartConfig = computed(() => {
       series: [{ key: 'tramos', name: 'Tramos', color: theme.primary, values: donutValues }],
       donutValues,
       donutCenter: center,
-      donutShowPercent: mode !== 'days',
+      donutShowPercent: mode !== 'days' || isHours,
       formatValue: (v) => fmtMode(v)
     })
 
@@ -3449,38 +3918,109 @@ const bottleneckChartConfig = computed(() => {
     }
   }
 
-  // Barras | Área
+  // Barras | Área cuando no hay tareas en espera pero sí desglose por complejidad
+  if (!hasWaitingCount && !hasWaitingHours && activeCompsFallback.length > 0) {
+    const compHasHours = isHours && activeCompsFallback.some((c) => c.hoursMinutes > 0)
+    const compItemsCartesian = activeCompsFallback.map((c) => ({
+      key: `comp:${c.complexity}`,
+      name: c.complexity,
+      fullName: `Complejidad ${c.complexity}`,
+      color: compColorMap[c.complexity] || theme.primary,
+      dimmed: compHighlight && activeHighlight !== `comp:${c.complexity}`,
+      focused: compHighlight && activeHighlight === `comp:${c.complexity}`,
+      detail: isHours
+        ? [
+            `Horas invertidas: ${c.hoursFormatted} (${fmtNum(c.hoursPctOfSprint)}%)`,
+            `${c.totalCount} tareas · Espera media: ${fmtNum(c.avgWaitDays)}d`
+          ]
+        : [
+            `${c.totalCount} tareas (${fmtNum(c.pctOfSprint)}% del Sprint)`,
+            `Espera promedio: ${fmtNum(c.avgWaitDays)}d`
+          ]
+    }))
+    const compVals = activeCompsFallback.map((c) =>
+      compHasHours
+        ? c.hoursMinutes
+        : mode === 'days' && !isHours
+          ? c.avgWaitDays || c.totalCount
+          : mode === 'pct' && !isHours
+            ? c.pctOfSprint
+            : c.totalCount
+    )
+    const compMax = Math.max(0, ...compVals)
+    const fmtCompVal = (v) => {
+      if (isHours) return compHasHours ? formatHoursFromMs(Number(v || 0) * 60_000) : `${Math.round(Number(v) || 0)} tareas`
+      if (mode === 'pct') return `${fmtNum(v)}%`
+      return `${Math.round(Number(v) || 0)}`
+    }
+    const baseFallbackOpt = buildEChartOption({
+      mode: type,
+      items: compItemsCartesian,
+      series: [
+        {
+          key: 'complejidad',
+          name: isHours ? (compHasHours ? 'Horas invertidas' : 'Tareas estimadas') : 'Tareas estimadas',
+          color: theme.primary,
+          values: compVals
+        }
+      ],
+      distributed: true,
+      yMax: compMax > 0 ? compMax + Math.max(1, Math.ceil(compMax * 0.32)) : 5,
+      formatValue: fmtCompVal,
+      formatAxis: (v) => (compHasHours ? `${Math.round(Number(v || 0) / 60)}h` : fmtCompVal(v))
+    })
+    return {
+      hasData: compVals.some((v) => v > 0),
+      option: polishBentoCartesianOption(baseFallbackOpt, {
+        extraBottom: 24,
+        itemsMeta: compItemsCartesian
+      })
+    }
+  }
+
+  // Barras | Área sin columna Complejidad en CSV
   if (complexityMissing) {
     const values = stages.map(stageValue)
     const maxVal = Math.max(0, ...values)
+    const cleanStageItems = stageItems.map((it) => ({
+      ...it,
+      name: String(it.fullName || it.name || '').replace(/\s*\([^)]*\)\s*/g, '').trim()
+    }))
     const baseMissingOpt = buildEChartOption({
       mode: type,
-      items: stageItems.map((it) => ({
-        ...it,
-        name: String(it.fullName || it.name || '').replace(/\s*\([^)]*\)\s*/g, '').trim()
-      })),
+      items: cleanStageItems,
       series: [
         {
           key: 'espera',
-          name: isHours
-            ? 'Horas retenidas'
-            : mode === 'days'
-              ? 'Días de espera'
-              : mode === 'pct'
-                ? '% del Sprint'
-                : 'Tareas en espera',
+          name: useWaitingCountFallback
+            ? 'Tareas en espera (0h reg.)'
+            : isHours
+              ? 'Horas retenidas'
+              : mode === 'days'
+                ? 'Días de espera'
+                : mode === 'pct'
+                  ? '% del Sprint'
+                  : 'Tareas en espera',
           color: theme.primary,
           values
         }
       ],
       distributed: true,
-      yMax: maxVal > 0 ? maxVal + Math.max(1, Math.ceil(maxVal * 0.32)) : isHours ? 60 : 5,
+      yMax:
+        maxVal > 0
+          ? maxVal + Math.max(1, Math.ceil(maxVal * 0.32))
+          : isHours && !useWaitingCountFallback
+            ? 60
+            : 5,
       formatValue: fmtMode,
       formatAxis: fmtAxisMode
     })
     return {
-      hasData: totalDeliverableTasks.value > 0 || kpi03View.value.totalWaitingHoursMs > 0,
-      option: polishBentoCartesianOption(baseMissingOpt, { extraBottom: 24 })
+      hasData: hasWaitingCount || hasWaitingHours,
+      option: polishBentoCartesianOption(baseMissingOpt, {
+        extraBottom: 24,
+        itemsMeta: cleanStageItems
+      })
     }
   }
 
@@ -3493,6 +4033,7 @@ const bottleneckChartConfig = computed(() => {
     values: stages.map((st) => {
       const cell = st.byComplexity?.[comp]
       if (!cell) return 0
+      if (useWaitingCountFallback) return cell.count || 0
       if (isHours) return cell.hoursMinutes || 0
       if (mode === 'days') return cell.avgDays
       if (mode === 'pct') return cell.pctOfBottleneck
@@ -3514,13 +4055,18 @@ const bottleneckChartConfig = computed(() => {
       dimmed: false
     })),
     series,
-    yMax: maxVal > 0 ? maxVal + Math.max(1, Math.ceil(maxVal * 0.32)) : isHours ? 60 : 5,
+    yMax:
+      maxVal > 0
+        ? maxVal + Math.max(1, Math.ceil(maxVal * 0.32))
+        : isHours && !useWaitingCountFallback
+          ? 60
+          : 5,
     formatValue: fmtMode,
     formatAxis: fmtAxisMode
   })
 
   return {
-    hasData: totalDeliverableTasks.value > 0 || kpi03View.value.totalWaitingHoursMs > 0,
+    hasData: hasWaitingCount || hasWaitingHours,
     option: polishBentoCartesianOption(baseCompOpt, { extraBottom: 24 })
   }
 })
@@ -3533,7 +4079,14 @@ const bugsLegendItems = computed(() => {
   const devEntries = kpi07View.value.byDeveloper.slice(0, 8)
   if (kpi07View.value.totalBugs === 0 || devEntries.length === 0) return []
 
-  if (chartTypes.bugs === 'donut') {
+  const shortDevName = (fullName) => {
+    if (fullName === 'Sin responsable') return 'Sin resp.'
+    const parts = String(fullName).split(' ').filter(Boolean)
+    if (parts.length <= 1) return fullName
+    return `${parts[0]} ${parts[1][0]}.`
+  }
+
+  if (chartTypeByKpi.bugs === 'donut') {
     const palette = [
       theme.primary,
       theme.danger,
@@ -3547,6 +4100,7 @@ const bugsLegendItems = computed(() => {
     return devEntries.map((d, idx) => ({
       id: `dev:${d.name}`,
       label: d.name,
+      shortName: shortDevName(d.name),
       color: d.isUnassigned ? theme.warning : palette[idx % palette.length]
     }))
   }
@@ -3562,7 +4116,7 @@ const bugsLegendItems = computed(() => {
  */
 const bugsChartConfig = computed(() => {
   const theme = activeTheme.value.colors
-  const type = chartTypes.bugs
+  const type = chartTypeByKpi.bugs
   const isHours = isHoursModeActive.value && unitModes.bugsChart === 'hours'
   const isPct = unitModes.bugsChart === 'pct'
   const devEntries = kpi07View.value.byDeveloper.slice(0, 8)
@@ -3594,6 +4148,7 @@ const bugsChartConfig = computed(() => {
   ]
 
   const hasAnyBugHours = isHours && devEntries.some((d) => d.hoursMinutes > 0)
+  const useBugCountFallbackForZeroHours = isHours && !hasAnyBugHours
 
   const items = devEntries.map((d, idx) => ({
     key: `dev:${d.name}`,
@@ -3601,6 +4156,7 @@ const bugsChartConfig = computed(() => {
     fullName: d.name,
     color: d.isUnassigned ? theme.warning : palette[idx % palette.length],
     dimmed: devHighlight && activeHighlight !== `dev:${d.name}`,
+    focused: devHighlight && activeHighlight === `dev:${d.name}`,
     detail: isHours
       ? [
           `Horas en bugs: ${d.hoursFormatted} (${fmtNum(d.hoursPctOfSprint)}% de horas del Sprint)`,
@@ -3638,6 +4194,8 @@ const bugsChartConfig = computed(() => {
       const pctComma = pctVal.replace('.', ',')
       return {
         cleanTitle: shortDevName(d.name),
+        focused: Boolean(items[idx]?.focused),
+        dimmed: Boolean(items[idx]?.dimmed),
         secondLine: isHours
           ? `${hasAnyBugHours ? d.hoursFormatted : '0h 00m'} · ${pctComma}%`
           : `${d.total} · ${pctComma}%`
@@ -3651,7 +4209,9 @@ const bugsChartConfig = computed(() => {
       donutCenter: bugsCenter,
       formatValue: (v) => {
         if (isHours) {
-          return hasAnyBugHours ? formatHoursFromMs(Number(v || 0) * 60_000) : '0h 00m'
+          return hasAnyBugHours
+            ? formatHoursFromMs(Number(v || 0) * 60_000)
+            : `0h 00m (${Math.round(Number(v) || 0)} bugs)`
         }
         return isPct ? `${fmtNum(v)}%` : `${Math.round(Number(v) || 0)} bugs`
       }
@@ -3668,24 +4228,43 @@ const bugsChartConfig = computed(() => {
   }
 
   const resolvedData = devEntries.map((d) =>
-    isHours ? d.resolvedHoursMinutes : isPct ? d.resolvedPctOfBugs : d.resolved
+    useBugCountFallbackForZeroHours
+      ? d.resolved
+      : isHours
+        ? d.resolvedHoursMinutes
+        : isPct
+          ? d.resolvedPctOfBugs
+          : d.resolved
   )
   const openData = devEntries.map((d) =>
-    isHours ? d.openHoursMinutes : isPct ? d.openPctOfBugs : d.open
+    useBugCountFallbackForZeroHours
+      ? d.open
+      : isHours
+        ? d.openHoursMinutes
+        : isPct
+          ? d.openPctOfBugs
+          : d.open
   )
   const stackedTotals = devEntries.map((d) =>
-    isHours ? d.hoursMinutes : isPct ? d.pctOfBugs : d.total
+    useBugCountFallbackForZeroHours
+      ? d.total
+      : isHours
+        ? d.hoursMinutes
+        : isPct
+          ? d.pctOfBugs
+          : d.total
   )
   const maxVal = Math.max(0, ...resolvedData, ...openData, ...stackedTotals)
-  const yMax = isHours
-    ? maxVal > 0
-      ? maxVal + Math.max(15, Math.ceil(maxVal * 0.28))
-      : 60
-    : isPct
-      ? Math.min(115, Math.max(25, Math.ceil(maxVal * 1.28)))
-      : maxVal > 0
-        ? maxVal + Math.max(1, Math.ceil(maxVal * 0.28))
-        : 4
+  const yMax =
+    isHours && !useBugCountFallbackForZeroHours
+      ? maxVal > 0
+        ? maxVal + Math.max(15, Math.ceil(maxVal * 0.28))
+        : 60
+      : isPct && !isHours
+        ? Math.min(115, Math.max(25, Math.ceil(maxVal * 1.28)))
+        : maxVal > 0
+          ? maxVal + Math.max(1, Math.ceil(maxVal * 0.28))
+          : 4
 
   const option = buildEChartOption({
     mode: type,
@@ -3708,18 +4287,26 @@ const bugsChartConfig = computed(() => {
     ],
     stacked: type === 'bar',
     yMax,
-    formatValue: (v) =>
-      isHours
+    formatValue: (v, ctx) => {
+      if (useBugCountFallbackForZeroHours) {
+        return ctx?.label
+          ? `${Math.round(Number(v) || 0)}`
+          : `0h 00m · ${Math.round(Number(v) || 0)} bugs`
+      }
+      return isHours
         ? formatHoursFromMs(Number(v || 0) * 60_000)
         : isPct
           ? `${Math.round(Number(v) || 0)}%`
-          : `${Math.round(Number(v) || 0)}`,
+          : `${Math.round(Number(v) || 0)}`
+    },
     formatAxis: (v) =>
-      isHours
-        ? `${Math.round(Number(v || 0) / 60)}h`
-        : isPct
-          ? `${Math.round(v)}%`
-          : `${Math.round(v)}`
+      useBugCountFallbackForZeroHours
+        ? `${Math.round(Number(v) || 0)}`
+        : isHours
+          ? `${Math.round(Number(v || 0) / 60)}h`
+          : isPct
+            ? `${Math.round(v)}%`
+            : `${Math.round(v)}`
   })
 
   if (type === 'bar' && Array.isArray(option.series)) {
@@ -3836,21 +4423,34 @@ function openKpiModal(kind, payload = {}) {
     }
   } else if (kind === 'kpi02') {
     const statusItem = payload.statusItem || null
+    const phaseItem = payload.phaseItem || null
     auditModal.kpiKey = 'kpi02'
-    auditModal.kpiTag = statusItem
-      ? 'KPI 05 · Estado del Trabajo en el Flujo'
-      : 'KPI 02 · Listo para Entregar'
-    auditModal.title = statusItem
-      ? `Estado del Trabajo: ${statusItem.label}`
-      : 'Listo para Entregar y Estado del Trabajo'
-    auditModal.currentValueBadge = statusItem
-      ? `${statusItem.count} tareas (${fmtNum(statusItem.pct)}%)`
-      : `${fmtNum(kpi02View.value.readyPct)}% (${kpi02View.value.readyCount} de ${kpi02View.value.totalCount})`
-    auditModal.accentHex = statusItem
-      ? resolveStatusThemeColor(statusItem.key)
-      : theme.success
+    auditModal.kpiTag = phaseItem
+      ? 'KPI 06 · Embudo del Trabajo en el Flujo'
+      : statusItem
+        ? 'KPI 06 · Estado del Trabajo en el Flujo'
+        : 'KPI 02 · Listo para Entregar'
+    auditModal.title = phaseItem
+      ? `Macro-Fase: ${phaseItem.label} (${phaseItem.scaleBadge})`
+      : statusItem
+        ? `Estado del Trabajo: ${statusItem.cleanLabel || statusItem.label}`
+        : 'Listo para Entregar y Estado del Trabajo'
+    auditModal.currentValueBadge = phaseItem
+      ? isWorkStateHoursMode.value
+        ? `${phaseItem.hoursFormatted} (${fmtNum(phaseItem.hoursPct)}% · ${phaseItem.count} tareas)`
+        : `${phaseItem.count} tareas (${fmtNum(phaseItem.pct)}%)`
+      : statusItem
+        ? isWorkStateHoursMode.value
+          ? `${statusItem.hoursFormatted} (${fmtNum(statusItem.hoursPct)}% · ${statusItem.count} tareas)`
+          : `${statusItem.count} tareas (${fmtNum(statusItem.pct)}%)`
+        : `${fmtNum(kpi02View.value.readyPct)}% (${kpi02View.value.readyCount} de ${kpi02View.value.totalCount})`
+    auditModal.accentHex = phaseItem
+      ? phaseItem.color || theme.primary
+      : statusItem
+        ? resolveStatusThemeColor(statusItem.key)
+        : theme.success
     auditModal.explanation =
-      `Desglosa el 100% del universo entregable en los 9 estados reales de ClickUp sin duplicar co-asignaciones. QA / Aprobado contabiliza exclusivamente Listo para QA (90%), En QA y Aprobado (100%). ${PR_APPROVED_GOVERNANCE_NOTE}`
+      `Desglosa el 100% del universo entregable en los estados reales de ClickUp sin duplicar co-asignaciones. QA / Aprobado contabiliza exclusivamente Listo para QA (90%), En QA y Aprobado (100%). ${PR_APPROVED_GOVERNANCE_NOTE}`
     auditModal.subMetrics = [
       {
         label: 'QA / Aprobado',
@@ -3883,10 +4483,11 @@ function openKpiModal(kind, payload = {}) {
       }
     ]
     auditModal.baseTasks = kpi02View.value.allTasks
-    // Regla Paso 16: selectedStatus y selectedType permanecen en 'ALL' y pre-filtramos
-    // exactamente las filas del estado clicado (Mostrando X de Y + 'Ver todas (Y)').
-    if (statusItem) {
-      auditModal.activeSubFilterLabel = `Estado: ${statusItem.label}`
+    if (phaseItem) {
+      auditModal.activeSubFilterLabel = `Fase: ${phaseItem.label}`
+      auditModal.filteredSubsetTasks = phaseItem.tasks || []
+    } else if (statusItem) {
+      auditModal.activeSubFilterLabel = `Estado: ${statusItem.cleanLabel || statusItem.label}`
       auditModal.filteredSubsetTasks = statusItem.tasks
     } else if (payload.subFilterLabel) {
       const found = auditModal.subMetrics.find((s) => s.label === payload.subFilterLabel)
@@ -4485,7 +5086,10 @@ function resolveCustomBentoMode(metric) {
 }
 
 function setCustomBentoMode(recipeId, mode) {
-  customBentoChartModes[recipeId] = mode
+  if (customBentoChartModes[recipeId] !== mode) {
+    customBentoChartModes[recipeId] = mode
+    customBentoLegendHighlights[recipeId] = null
+  }
 }
 
 function toggleCustomBentoLegend(recipeId, label) {
@@ -4536,7 +5140,8 @@ function buildCustomBentoChartModel(metric, mode, highlightedLabel = null) {
     key: `lbl:${idx}`,
     name: String(lbl),
     color: customPalette[idx % customPalette.length],
-    dimmed: !isMultiSeries && hasHighlight && highlightedLabel !== lbl
+    dimmed: !isMultiSeries && hasHighlight && highlightedLabel !== lbl,
+    focused: !isMultiSeries && hasHighlight && highlightedLabel === lbl
   }))
 
   if (isMultiSeries) {
@@ -4579,6 +5184,19 @@ function buildCustomBentoChartModel(metric, mode, highlightedLabel = null) {
     formatAxis: fmtCustom
   })
 
+  const totalCustomDonut = firstValues.reduce((acc, n) => acc + (Number(n) || 0), 0)
+  const customRichSlices = items.map((it, idx) => {
+    const rawVal = Number(firstValues[idx]) || 0
+    const pctStr =
+      totalCustomDonut > 0 ? ((rawVal / totalCustomDonut) * 100).toFixed(1).replace('.', ',') : '0,0'
+    return {
+      cleanTitle: it.name,
+      focused: Boolean(it.focused),
+      dimmed: Boolean(it.dimmed),
+      secondLine: `${fmtCustom(rawVal)} · ${pctStr}%`
+    }
+  })
+
   return {
     hasData: echartMode === 'donut' ? firstValues.some((v) => v > 0) : flatVals.length > 0,
     legendItems,
@@ -4586,9 +5204,13 @@ function buildCustomBentoChartModel(metric, mode, highlightedLabel = null) {
       echartMode === 'donut'
         ? polishBentoDonutOption(baseCustomOpt, {
             centerValue: fmtNum(metric.summaryValue),
-            centerLabel: metric.unitLabel || 'Total'
+            centerLabel: metric.unitLabel || 'Total',
+            richSlices: customRichSlices
           })
-        : polishBentoCartesianOption(baseCustomOpt, { extraBottom: 22 })
+        : polishBentoCartesianOption(baseCustomOpt, {
+            extraBottom: 22,
+            itemsMeta: !isMultiSeries ? items : null
+          })
   }
 }
 
@@ -4673,7 +5295,7 @@ const bentoCustomMetricCards = computed(() =>
         </div>
 
         <span v-else class="text-xs font-medium text-slate-400">
-          Usa el botón flotante de la esquina inferior derecha para alternar vistas y tipos de gráfica.
+          Alterna el tipo de gráfica y la unidad directamente en cada tarjeta KPI o haz clic para auditar tareas.
         </span>
       </div>
 
@@ -4756,24 +5378,81 @@ const bentoCustomMetricCards = computed(() =>
               </span>
             </div>
 
-            <div class="group/kpitip relative inline-flex items-center gap-1.5 mt-3 cursor-help" @click.stop>
-              <h3 class="text-lg font-bold text-white leading-snug truncate group-hover/kpitip:text-cyan-300 transition-colors">
-                Avance Real del Sprint
-              </h3>
-              <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-cyan-400 transition-colors shrink-0" />
+            <div
+              data-exec-tip-container
+              class="relative inline-flex items-center gap-1.5 mt-3"
+              @mouseenter="onTipMouseEnter('kpi01')"
+              @mouseleave="onTipMouseLeave('kpi01')"
+              @click.stop
+            >
+              <button
+                type="button"
+                class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip"
+                :aria-expanded="isTipOpen('kpi01') ? 'true' : 'false'"
+                title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                @click.stop="toggleTipPin('kpi01')"
+              >
+                <h3
+                  class="text-lg font-bold leading-snug truncate transition-colors"
+                  :class="isTipOpen('kpi01') ? 'text-cyan-300' : 'text-white group-hover/kpitip:text-cyan-300'"
+                >
+                  Avance Real del Sprint
+                </h3>
+                <span
+                  class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                  :class="
+                    isTipPinned('kpi01')
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                      : isTipOpen('kpi01')
+                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                        : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
+                  "
+                >
+                  <Info class="w-3 h-3" />
+                </span>
+              </button>
 
-              <!-- Tooltip flotante corporativo -->
-              <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-cyan-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
-                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                  <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 01 · Guía Ejecutiva</span>
-                  <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+              <!-- Tooltip Ejecutivo Fijable -->
+              <div
+                v-show="isTipOpen('kpi01')"
+                role="dialog"
+                aria-label="KPI 01 Guía Ejecutiva"
+                class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                :class="isTipPinned('kpi01') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                @click.stop
+              >
+                <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                  <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 01 · Guía Ejecutiva</span>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                      :class="
+                        isTipPinned('kpi01')
+                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                          : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                      "
+                    >
+                      {{ isTipPinned('kpi01') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                    </span>
+                  </div>
+                  <button
+                    v-if="isTipPinned('kpi01')"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                    title="Cerrar guía fija"
+                    @click.stop="closeTip('kpi01')"
+                  >
+                    <X class="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
-                  Indicador global del grado de cumplimiento del Sprint.
-                </p>
-                <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
-                  Computa el avance proporcional de cada entregable según su fase actual, ofreciendo una proyección ejecutiva confiable del porcentaje real completado.
-                </p>
+                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
+                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                    Indicador global del grado de cumplimiento del Sprint.
+                  </p>
+                  <p class="text-[11.5px] text-slate-400 leading-relaxed">
+                    Computa el avance proporcional de cada entregable según su fase actual, ofreciendo una proyección ejecutiva confiable del porcentaje real completado.
+                  </p>
+                </div>
               </div>
             </div>
             <p class="text-xs text-slate-400 truncate mt-0.5">
@@ -4879,27 +5558,84 @@ const bentoCustomMetricCards = computed(() =>
               </div>
             </div>
 
-            <div class="group/kpitip relative inline-flex items-center gap-1.5 mt-3 cursor-help" @click.stop>
-              <h3 class="text-lg font-bold text-white leading-snug truncate group-hover/kpitip:text-lime-300 transition-colors">
-                Listo para Entregar
-              </h3>
-              <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-lime-400 transition-colors shrink-0" />
+            <div
+              data-exec-tip-container
+              class="relative inline-flex items-center gap-1.5 mt-3"
+              @mouseenter="onTipMouseEnter('kpi02')"
+              @mouseleave="onTipMouseLeave('kpi02')"
+              @click.stop
+            >
+              <button
+                type="button"
+                class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip"
+                :aria-expanded="isTipOpen('kpi02') ? 'true' : 'false'"
+                title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                @click.stop="toggleTipPin('kpi02')"
+              >
+                <h3
+                  class="text-lg font-bold leading-snug truncate transition-colors"
+                  :class="isTipOpen('kpi02') ? 'text-lime-300' : 'text-white group-hover/kpitip:text-lime-300'"
+                >
+                  Listo para Entregar
+                </h3>
+                <span
+                  class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                  :class="
+                    isTipPinned('kpi02')
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                      : isTipOpen('kpi02')
+                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                        : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
+                  "
+                >
+                  <Info class="w-3 h-3" />
+                </span>
+              </button>
 
-              <!-- Tooltip flotante corporativo -->
-              <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-lime-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
-                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                  <span class="text-[11px] font-bold font-kpi text-lime-300 uppercase tracking-wider">KPI 02 · Guía Ejecutiva</span>
-                  <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+              <!-- Tooltip Ejecutivo Fijable -->
+              <div
+                v-show="isTipOpen('kpi02')"
+                role="dialog"
+                aria-label="KPI 02 Guía Ejecutiva"
+                class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                :class="isTipPinned('kpi02') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                @click.stop
+              >
+                <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                  <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    <span class="text-[11px] font-bold font-kpi text-lime-300 uppercase tracking-wider">KPI 02 · Guía Ejecutiva</span>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                      :class="
+                        isTipPinned('kpi02')
+                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                          : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                      "
+                    >
+                      {{ isTipPinned('kpi02') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                    </span>
+                  </div>
+                  <button
+                    v-if="isTipPinned('kpi02')"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                    title="Cerrar guía fija"
+                    @click.stop="closeTip('kpi02')"
+                  >
+                    <X class="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
-                  Consolida exclusivamente la fase de certificación QA y entrega final.
-                </p>
-                <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
-                  Agrupa únicamente las tareas en <strong class="text-slate-200">Listo para QA (90%)</strong>, <strong class="text-slate-200">En QA</strong> y <strong class="text-slate-200">Aprobado (100%)</strong>.
-                </p>
-                <p class="text-[11px] text-amber-300/95 leading-relaxed mt-2 pt-2 border-t border-white/[0.08]">
-                  ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
-                </p>
+                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
+                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                    Consolida exclusivamente la fase de certificación QA y entrega final.
+                  </p>
+                  <p class="text-[11.5px] text-slate-400 leading-relaxed">
+                    Agrupa únicamente las tareas en <strong class="text-slate-200">Listo para QA (90%)</strong>, <strong class="text-slate-200">En QA</strong> y <strong class="text-slate-200">Aprobado (100%)</strong>.
+                  </p>
+                  <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
+                    ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                  </p>
+                </div>
               </div>
             </div>
             <p class="text-xs text-slate-400 truncate mt-0.5">
@@ -5058,27 +5794,84 @@ const bentoCustomMetricCards = computed(() =>
               </div>
             </div>
 
-            <div class="group/kpitip relative inline-flex items-center gap-1.5 mt-3 cursor-help" @click.stop>
-              <h3 class="text-lg font-bold text-white leading-snug truncate group-hover/kpitip:text-amber-300 transition-colors">
-                Demora en Revisión y QA
-              </h3>
-              <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-amber-400 transition-colors shrink-0" />
+            <div
+              data-exec-tip-container
+              class="relative inline-flex items-center gap-1.5 mt-3"
+              @mouseenter="onTipMouseEnter('kpi03_top')"
+              @mouseleave="onTipMouseLeave('kpi03_top')"
+              @click.stop
+            >
+              <button
+                type="button"
+                class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip"
+                :aria-expanded="isTipOpen('kpi03_top') ? 'true' : 'false'"
+                title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                @click.stop="toggleTipPin('kpi03_top')"
+              >
+                <h3
+                  class="text-lg font-bold leading-snug truncate transition-colors"
+                  :class="isTipOpen('kpi03_top') ? 'text-amber-300' : 'text-white group-hover/kpitip:text-amber-300'"
+                >
+                  Demora en Revisión y QA
+                </h3>
+                <span
+                  class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                  :class="
+                    isTipPinned('kpi03_top')
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                      : isTipOpen('kpi03_top')
+                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                        : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
+                  "
+                >
+                  <Info class="w-3 h-3" />
+                </span>
+              </button>
 
-              <!-- Tooltip flotante corporativo -->
-              <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-amber-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
-                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                  <span class="text-[11px] font-bold font-kpi text-amber-300 uppercase tracking-wider">KPI 03 · Guía Ejecutiva</span>
-                  <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+              <!-- Tooltip Ejecutivo Fijable -->
+              <div
+                v-show="isTipOpen('kpi03_top')"
+                role="dialog"
+                aria-label="KPI 03 Guía Ejecutiva"
+                class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                :class="isTipPinned('kpi03_top') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                @click.stop
+              >
+                <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                  <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    <span class="text-[11px] font-bold font-kpi text-amber-300 uppercase tracking-wider">KPI 03 · Guía Ejecutiva</span>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                      :class="
+                        isTipPinned('kpi03_top')
+                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                          : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                      "
+                    >
+                      {{ isTipPinned('kpi03_top') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                    </span>
+                  </div>
+                  <button
+                    v-if="isTipPinned('kpi03_top')"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                    title="Cerrar guía fija"
+                    @click.stop="closeTip('kpi03_top')"
+                  >
+                    <X class="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
-                  Registra los días promedio que las tareas permanecen en espera.
-                </p>
-                <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
-                  Mide la demora en revisión de código y validación técnica, facilitando la detección temprana de cuellos de botella en el ciclo de entrega.
-                </p>
-                <p class="text-[11px] text-amber-300/95 leading-relaxed mt-2 pt-2 border-t border-white/[0.08]">
-                  ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
-                </p>
+                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
+                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                    Registra los días promedio que las tareas permanecen en espera.
+                  </p>
+                  <p class="text-[11.5px] text-slate-400 leading-relaxed">
+                    Mide la demora en revisión de código y validación técnica, facilitando la detección temprana de cuellos de botella en el ciclo de entrega.
+                  </p>
+                  <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
+                    ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                  </p>
+                </div>
               </div>
             </div>
             <p class="text-xs text-slate-400 truncate mt-0.5">
@@ -5229,24 +6022,81 @@ const bentoCustomMetricCards = computed(() =>
               </div>
             </div>
 
-            <div class="group/kpitip relative inline-flex items-center gap-1.5 mt-3 cursor-help" @click.stop>
-              <h3 class="text-lg font-bold text-white leading-snug truncate group-hover/kpitip:text-rose-300 transition-colors">
-                Tareas Detenidas o Críticas
-              </h3>
-              <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-rose-400 transition-colors shrink-0" />
+            <div
+              data-exec-tip-container
+              class="relative inline-flex items-center gap-1.5 mt-3"
+              @mouseenter="onTipMouseEnter('kpi04')"
+              @mouseleave="onTipMouseLeave('kpi04')"
+              @click.stop
+            >
+              <button
+                type="button"
+                class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip"
+                :aria-expanded="isTipOpen('kpi04') ? 'true' : 'false'"
+                title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                @click.stop="toggleTipPin('kpi04')"
+              >
+                <h3
+                  class="text-lg font-bold leading-snug truncate transition-colors"
+                  :class="isTipOpen('kpi04') ? 'text-rose-300' : 'text-white group-hover/kpitip:text-rose-300'"
+                >
+                  Tareas Detenidas o Críticas
+                </h3>
+                <span
+                  class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                  :class="
+                    isTipPinned('kpi04')
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                      : isTipOpen('kpi04')
+                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                        : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
+                  "
+                >
+                  <Info class="w-3 h-3" />
+                </span>
+              </button>
 
-              <!-- Tooltip flotante corporativo -->
-              <div class="pointer-events-none absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-rose-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
-                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                  <span class="text-[11px] font-bold font-kpi text-rose-300 uppercase tracking-wider">KPI 04 · Guía Ejecutiva</span>
-                  <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+              <!-- Tooltip Ejecutivo Fijable (Auto-alineado a la derecha para no salir del viewport) -->
+              <div
+                v-show="isTipOpen('kpi04')"
+                role="dialog"
+                aria-label="KPI 04 Guía Ejecutiva"
+                class="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                :class="isTipPinned('kpi04') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                @click.stop
+              >
+                <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                  <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    <span class="text-[11px] font-bold font-kpi text-rose-300 uppercase tracking-wider">KPI 04 · Guía Ejecutiva</span>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                      :class="
+                        isTipPinned('kpi04')
+                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                          : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                      "
+                    >
+                      {{ isTipPinned('kpi04') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                    </span>
+                  </div>
+                  <button
+                    v-if="isTipPinned('kpi04')"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                    title="Cerrar guía fija"
+                    @click.stop="closeTip('kpi04')"
+                  >
+                    <X class="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
-                  Monitorea bloqueos operativos y prioridades críticas.
-                </p>
-                <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
-                  Supervisa las tareas detenidas por dependencias o impedimentos, así como actividades de máxima urgencia que demandan atención para evitar desvíos.
-                </p>
+                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
+                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                    Monitorea bloqueos operativos y prioridades críticas.
+                  </p>
+                  <p class="text-[11.5px] text-slate-400 leading-relaxed">
+                    Supervisa las tareas detenidas por dependencias o impedimentos, así como actividades de máxima urgencia que demandan atención para evitar desvíos.
+                  </p>
+                </div>
               </div>
             </div>
             <p class="text-xs text-slate-400 truncate mt-0.5">
@@ -5318,21 +6168,65 @@ const bentoCustomMetricCards = computed(() =>
               <span>Horas Reales Invertidas en el Sprint</span>
             </h3>
             <div
-              class="group/carry relative inline-flex items-center gap-1.5 rounded-full border border-[#00D4FF]/35 bg-[#0B0F19] px-3 py-0.5 text-xs font-kpi font-semibold text-slate-200 cursor-help"
-              :title="`Horas ya registradas en Sprints previos para estos Task ID (${kpi04View.carryOverTasksCount} tarea(s) con arrastre).`"
-              @click.stop
+              data-exec-tip-container
+              class="relative inline-flex items-center gap-1.5 rounded-full border border-[#00D4FF]/35 bg-[#0B0F19] px-3 py-0.5 text-xs font-kpi font-semibold text-slate-200 cursor-pointer"
+              @mouseenter="onTipMouseEnter('hours_carry')"
+              @mouseleave="onTipMouseLeave('hours_carry')"
+              @click.stop="toggleTipPin('hours_carry')"
             >
               <span class="h-1.5 w-1.5 rounded-full bg-[#A3E635]" />
               <span>Carry-Over: <strong class="text-[#00D4FF]">{{ kpi04View.carryOverFormatted }}</strong></span>
-              <Info class="h-3.5 w-3.5 text-slate-400 group-hover/carry:text-[#00D4FF] transition-colors" />
+              <span
+                class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                :class="
+                  isTipPinned('hours_carry')
+                    ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                    : isTipOpen('hours_carry')
+                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                      : 'bg-[#111827] text-slate-400 border-white/15'
+                "
+              >
+                <Info class="h-3 w-3" />
+              </span>
 
-              <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 rounded-xl bg-[#0B0F19]/95 border border-[#00D4FF]/35 p-3 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/carry:opacity-100 group-hover/carry:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
-                <p class="text-[11px] font-bold font-kpi text-[#00D4FF] uppercase tracking-wider">
-                  Horas Arrastradas (Carry-Over)
-                </p>
-                <p class="text-xs text-slate-200 leading-relaxed mt-1">
-                  Son horas ya registradas en Sprints previos para estos Task ID ({{ kpi04View.carryOverTasksCount }} tarea(s) arrastrada(s)). Se separan del Total registrado neto de este Sprint para evitar doble conteo.
-                </p>
+              <div
+                v-show="isTipOpen('hours_carry')"
+                role="dialog"
+                class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md pointer-events-auto"
+                :class="isTipPinned('hours_carry') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                @click.stop
+              >
+                <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                  <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    <span class="text-[11px] font-bold font-kpi text-[#00D4FF] uppercase tracking-wider">
+                      Horas Arrastradas (Carry-Over)
+                    </span>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                      :class="
+                        isTipPinned('hours_carry')
+                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                          : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                      "
+                    >
+                      {{ isTipPinned('hours_carry') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                    </span>
+                  </div>
+                  <button
+                    v-if="isTipPinned('hours_carry')"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                    title="Cerrar guía fija"
+                    @click.stop="closeTip('hours_carry')"
+                  >
+                    <X class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5">
+                  <p class="text-xs text-slate-200 leading-relaxed font-sans font-normal">
+                    Son horas ya registradas en Sprints previos para estos Task ID ({{ kpi04View.carryOverTasksCount }} tarea(s) arrastrada(s)). Se separan del Total registrado neto de este Sprint para evitar doble conteo.
+                  </p>
+                </div>
               </div>
             </div>
           </div>
@@ -5345,12 +6239,28 @@ const bentoCustomMetricCards = computed(() =>
           <!-- Caja 1: Total registrado / Con Horas Registradas -->
           <button
             type="button"
-            class="group/htip1 relative cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3.5 text-right min-w-[148px] transition flex flex-col justify-between"
+            data-exec-tip-container
+            class="relative cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3.5 text-right min-w-[148px] transition flex flex-col justify-between"
+            @mouseenter="onTipMouseEnter('hours_registered')"
+            @mouseleave="onTipMouseLeave('hours_registered')"
             @click.stop="openKpiModal('kpi04_hours', { subFilterLabel: 'Con Horas Registradas' })"
           >
-            <span class="inline-flex items-center justify-end gap-1 text-xs font-medium text-slate-300">
+            <span class="inline-flex items-center justify-end gap-1.5 text-xs font-medium text-slate-300">
               <span>Con Horas Registradas</span>
-              <Info class="h-3.5 w-3.5 text-slate-500 group-hover/htip1:text-[#00D4FF] transition-colors shrink-0" />
+              <span
+                class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                :class="
+                  isTipPinned('hours_registered')
+                    ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                    : isTipOpen('hours_registered')
+                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                      : 'bg-[#111827] text-slate-400 border-white/15 hover:text-cyan-300'
+                "
+                title="Clic en ⓘ para fijar explicación"
+                @click.stop="toggleTipPin('hours_registered')"
+              >
+                <Info class="h-3 w-3" />
+              </span>
             </span>
             <strong class="font-kpi text-2xl font-bold text-[#00D4FF] tabular-nums mt-0.5">
               {{ kpi04View.totalHoursFormatted }}
@@ -5359,23 +6269,70 @@ const bentoCustomMetricCards = computed(() =>
               {{ kpi04View.tasksWithHours.length }} ítems con horas activas
             </span>
 
-            <div class="pointer-events-none absolute right-0 bottom-full mb-2 hidden group-hover/htip1:block w-64 rounded-xl bg-[#0B0F19]/95 border border-[#00D4FF]/35 p-3 text-left shadow-2xl z-50 backdrop-blur-md">
-              <p class="text-[11px] font-bold font-kpi text-[#00D4FF] uppercase tracking-wider">Con Horas Registradas</p>
-              <p class="text-[11px] text-slate-200 leading-relaxed mt-1">
-                Suma de Time Logged propio por Task ID único (sin Time Logged Rolled Up y descontando Carry-Over).
-              </p>
+            <div
+              v-show="isTipOpen('hours_registered')"
+              role="dialog"
+              class="absolute right-0 bottom-full mb-2 w-72 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md pointer-events-auto"
+              :class="isTipPinned('hours_registered') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+              @click.stop
+            >
+              <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                  <span class="text-[11px] font-bold font-kpi text-[#00D4FF] uppercase tracking-wider">Con Horas Registradas</span>
+                  <span
+                    class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                    :class="
+                      isTipPinned('hours_registered')
+                        ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                        : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                    "
+                  >
+                    {{ isTipPinned('hours_registered') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                  </span>
+                </div>
+                <button
+                  v-if="isTipPinned('hours_registered')"
+                  type="button"
+                  class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                  title="Cerrar guía fija"
+                  @click.stop="closeTip('hours_registered')"
+                >
+                  <X class="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5">
+                <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                  Suma de Time Logged propio por Task ID único (sin Time Logged Rolled Up y descontando Carry-Over).
+                </p>
+              </div>
             </div>
           </button>
 
           <!-- Caja 2: Promedio por Tarea -->
           <button
             type="button"
-            class="group/htip2 relative cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3.5 text-left min-w-[140px] transition flex flex-col justify-between"
+            data-exec-tip-container
+            class="relative cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3.5 text-left min-w-[140px] transition flex flex-col justify-between"
+            @mouseenter="onTipMouseEnter('hours_avg')"
+            @mouseleave="onTipMouseLeave('hours_avg')"
             @click.stop="openKpiModal('kpi04_hours', { subFilterLabel: 'Promedio por Tarea' })"
           >
-            <span class="inline-flex items-center gap-1 text-xs font-medium text-slate-300">
+            <span class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300">
               <span>Promedio por Tarea</span>
-              <Info class="h-3.5 w-3.5 text-slate-500 group-hover/htip2:text-[#00D4FF] transition-colors shrink-0" />
+              <span
+                class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                :class="
+                  isTipPinned('hours_avg')
+                    ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                    : isTipOpen('hours_avg')
+                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                      : 'bg-[#111827] text-slate-400 border-white/15 hover:text-cyan-300'
+                "
+                title="Clic en ⓘ para fijar explicación"
+                @click.stop="toggleTipPin('hours_avg')"
+              >
+                <Info class="h-3 w-3" />
+              </span>
             </span>
             <strong class="font-kpi text-lg font-bold text-white tabular-nums mt-0.5">
               {{ kpi04View.avgHoursPerTaskFormatted }}
@@ -5384,11 +6341,42 @@ const bentoCustomMetricCards = computed(() =>
               Sobre {{ kpi04View.uniqueTasksCount }} tareas únicas
             </span>
 
-            <div class="pointer-events-none absolute right-0 bottom-full mb-2 hidden group-hover/htip2:block w-64 rounded-xl bg-[#0B0F19]/95 border border-[#00D4FF]/35 p-3 text-left shadow-2xl z-50 backdrop-blur-md">
-              <p class="text-[11px] font-bold font-kpi text-[#00D4FF] uppercase tracking-wider">Promedio por Tarea</p>
-              <p class="text-[11px] text-slate-200 leading-relaxed mt-1">
-                Horas netas totales divididas entre las {{ kpi04View.uniqueTasksCount }} tareas únicas del Sprint.
-              </p>
+            <div
+              v-show="isTipOpen('hours_avg')"
+              role="dialog"
+              class="absolute right-0 bottom-full mb-2 w-72 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md pointer-events-auto"
+              :class="isTipPinned('hours_avg') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+              @click.stop
+            >
+              <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                  <span class="text-[11px] font-bold font-kpi text-[#00D4FF] uppercase tracking-wider">Promedio por Tarea</span>
+                  <span
+                    class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                    :class="
+                      isTipPinned('hours_avg')
+                        ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                        : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                    "
+                  >
+                    {{ isTipPinned('hours_avg') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                  </span>
+                </div>
+                <button
+                  v-if="isTipPinned('hours_avg')"
+                  type="button"
+                  class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                  title="Cerrar guía fija"
+                  @click.stop="closeTip('hours_avg')"
+                >
+                  <X class="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5">
+                <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                  Horas netas totales divididas entre las {{ kpi04View.uniqueTasksCount }} tareas únicas del Sprint.
+                </p>
+              </div>
             </div>
           </button>
 
@@ -5400,23 +6388,72 @@ const bentoCustomMetricCards = computed(() =>
             @click.stop="openKpiModal('kpi04_hours', { subFilterLabel: 'Horas en QA / Aprobado' })"
             @keydown.enter.stop="openKpiModal('kpi04_hours', { subFilterLabel: 'Horas en QA / Aprobado' })"
           >
-            <div class="group/htip3 relative">
-              <span class="inline-flex items-center gap-1 text-xs font-medium text-slate-300">
+            <div
+              data-exec-tip-container
+              class="relative"
+              @mouseenter="onTipMouseEnter('hours_ready')"
+              @mouseleave="onTipMouseLeave('hours_ready')"
+            >
+              <span class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300">
                 <span>Horas en QA / Aprobado</span>
-                <Info class="h-3.5 w-3.5 text-slate-500 group-hover/htip3:text-lime-300 transition-colors shrink-0" />
+                <span
+                  class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                  :class="
+                    isTipPinned('hours_ready')
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                      : isTipOpen('hours_ready')
+                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                        : 'bg-[#111827] text-slate-400 border-white/15 hover:text-cyan-300'
+                  "
+                  title="Clic en ⓘ para fijar explicación"
+                  @click.stop="toggleTipPin('hours_ready')"
+                >
+                  <Info class="h-3 w-3" />
+                </span>
               </span>
               <strong class="block font-kpi text-lg font-bold text-lime-300 tabular-nums mt-0.5">
                 {{ fmtPct1(kpi04View.readyHoursPct) }}% · {{ kpi04View.readyHoursZeroPadded }}
               </strong>
 
-              <div class="pointer-events-none absolute right-0 bottom-full mb-2 hidden group-hover/htip3:block w-72 rounded-xl bg-[#0B0F19]/95 border border-lime-400/35 p-3 text-left shadow-2xl z-50 backdrop-blur-md">
-                <p class="text-[11px] font-bold font-kpi text-lime-300 uppercase tracking-wider">Horas en QA / Aprobado</p>
-                <p class="text-[11px] text-slate-200 leading-relaxed mt-1">
-                  Suma exclusivamente horas en Listo para QA, En QA o Aprobado.
-                </p>
-                <p class="text-[10.5px] text-amber-300/95 leading-relaxed mt-1.5 pt-1.5 border-t border-white/[0.08]">
-                  ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
-                </p>
+              <div
+                v-show="isTipOpen('hours_ready')"
+                role="dialog"
+                class="absolute right-0 bottom-full mb-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md pointer-events-auto"
+                :class="isTipPinned('hours_ready') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                @click.stop
+              >
+                <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                  <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    <span class="text-[11px] font-bold font-kpi text-lime-300 uppercase tracking-wider">Horas en QA / Aprobado</span>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                      :class="
+                        isTipPinned('hours_ready')
+                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                          : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                      "
+                    >
+                      {{ isTipPinned('hours_ready') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                    </span>
+                  </div>
+                  <button
+                    v-if="isTipPinned('hours_ready')"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                    title="Cerrar guía fija"
+                    @click.stop="closeTip('hours_ready')"
+                  >
+                    <X class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
+                  <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                    Suma exclusivamente horas en Listo para QA, En QA o Aprobado.
+                  </p>
+                  <p class="text-[10.5px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
+                    ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                  </p>
+                </div>
               </div>
             </div>
 
@@ -5481,13 +6518,12 @@ const bentoCustomMetricCards = computed(() =>
             style="opacity: 1;"
             class="cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col justify-between transition-colors duration-200"
             :class="draggingPanelId === 'kpi06' ? 'epic-dnd-placeholder' : 'border-[#1e293b]'"
-            @mouseenter="activeChartScope = 'workState'"
             @click="openKpiModal('kpi02')"
             @keydown.enter="openKpiModal('kpi02')"
           >
             <div>
-              <div class="bento-kpi-header pb-3.5 border-b border-white/[0.08]">
-                <div class="flex items-center gap-2.5 flex-wrap min-w-0">
+              <div class="flex items-center justify-between gap-2 flex-nowrap pb-3.5 border-b border-white/[0.08]">
+                <div class="flex items-center gap-2.5 flex-nowrap min-w-0">
                   <span
                     class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors"
                     title="Arrastra desde aquí para reordenar panel"
@@ -5500,30 +6536,87 @@ const bentoCustomMetricCards = computed(() =>
                   <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-cyan-300 whitespace-nowrap shrink-0">
                     KPI 06
                   </span>
-                  <div class="group/kpitip relative inline-flex items-center gap-1.5 cursor-help" @click.stop>
-                    <h3 class="text-lg font-bold text-white flex items-center gap-2.5 flex-wrap group-hover/kpitip:text-cyan-300 transition-colors">
-                      <span>Estado del Trabajo en el Flujo</span>
-                      <span class="text-xs font-semibold font-kpi text-slate-300 bg-[#182235] border border-white/[0.06] px-2.5 py-0.5 rounded-lg">
-                        {{ kpi02View.totalCount }} tareas
+                  <div
+                    data-exec-tip-container
+                    class="relative inline-flex items-center gap-1.5"
+                    @mouseenter="onTipMouseEnter('kpi06')"
+                    @mouseleave="onTipMouseLeave('kpi06')"
+                    @click.stop
+                  >
+                    <button
+                      type="button"
+                      class="cursor-pointer inline-flex items-center gap-2 text-left focus:outline-none group/kpitip flex-wrap"
+                      :aria-expanded="isTipOpen('kpi06') ? 'true' : 'false'"
+                      title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                      @click.stop="toggleTipPin('kpi06')"
+                    >
+                      <h3
+                        class="text-lg font-bold flex items-center gap-2.5 flex-wrap transition-colors"
+                        :class="isTipOpen('kpi06') ? 'text-cyan-300' : 'text-white group-hover/kpitip:text-cyan-300'"
+                      >
+                        <span>Estado del Trabajo en el Flujo</span>
+                        <span class="text-xs font-semibold font-kpi text-slate-300 bg-[#182235] border border-white/[0.06] px-2.5 py-0.5 rounded-lg">
+                          {{ kpi02View.totalCount }} tareas
+                        </span>
+                      </h3>
+                      <span
+                        class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                        :class="
+                          isTipPinned('kpi06')
+                            ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                            : isTipOpen('kpi06')
+                              ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                              : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
+                        "
+                      >
+                        <Info class="w-3 h-3" />
                       </span>
-                    </h3>
-                    <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-cyan-400 transition-colors shrink-0" />
+                    </button>
 
-                    <!-- Tooltip flotante corporativo -->
-                    <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-cyan-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
-                      <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                        <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 06 · Guía Ejecutiva</span>
-                        <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                    <!-- Tooltip Ejecutivo Fijable -->
+                    <div
+                      v-show="isTipOpen('kpi06')"
+                      role="dialog"
+                      aria-label="KPI 06 Guía Ejecutiva"
+                      class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                      :class="isTipPinned('kpi06') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                      @click.stop
+                    >
+                      <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                        <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                          <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 06 · Guía Ejecutiva</span>
+                          <span
+                            class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                            :class="
+                              isTipPinned('kpi06')
+                                ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                                : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                            "
+                          >
+                            {{ isTipPinned('kpi06') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                          </span>
+                        </div>
+                        <button
+                          v-if="isTipPinned('kpi06')"
+                          type="button"
+                          class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                          title="Cerrar guía fija"
+                          @click.stop="closeTip('kpi06')"
+                        >
+                          <X class="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                      <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
-                        Visualiza la distribución de todas las actividades del sprint a lo largo de sus fases operativas.
-                      </p>
-                      <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
-                        Permite supervisar cuántas tareas están por iniciar, cuántas se encuentran en desarrollo activo y cuántas están en proceso de verificación o listas para entrega.
-                      </p>
-                      <p class="text-[11px] text-amber-300/95 leading-relaxed mt-2 pt-2 border-t border-white/[0.08]">
-                        ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
-                      </p>
+                      <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
+                        <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                          Visualiza la distribución de todas las actividades del sprint a lo largo de sus fases operativas.
+                        </p>
+                        <p class="text-[11.5px] text-slate-400 leading-relaxed">
+                          Permite supervisar cuántas tareas están por iniciar, cuántas se encuentran en desarrollo activo y cuántas están en proceso de verificación o listas para entrega.
+                        </p>
+                        <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
+                          ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                        </p>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -5577,32 +6670,105 @@ const bentoCustomMetricCards = computed(() =>
                 </button>
               </div>
 
-              <!-- Layout Interno en 2 Columnas (Gráfico + Estados ClickUp sin elipsis) -->
+              <!-- Layout Interno en 2 Columnas (Gráfico + Panel Analítico [Ranking | Embudo] sin scroll ni elipsis) -->
               <div class="workstate-bento-split items-stretch">
-                <!-- Izquierda: Gráfico Áreas Apiladas / Barras / Torta -->
+                <!-- Izquierda: Gráfico Dona / Barras / Área -->
                 <div
                   class="bg-[#0b0f19]/65 border border-white/[0.06] rounded-[12px] p-3.5 flex flex-col justify-between min-h-[305px]"
+                  @mouseleave="onWorkStateChartMouseLeave"
                   @click.stop
                 >
-                  <div class="flex items-center justify-between gap-2 text-xs text-slate-300 mb-2">
-                    <span class="font-medium shrink-0">Distribución por estado</span>
-                    <div class="flex items-center gap-2 min-w-0">
-                      <span v-if="workStatePeakStatus" class="text-cyan-300 font-semibold font-kpi truncate">
-                        <template v-if="unitModes.workStateChart === 'hours' && isHoursModeActive">
-                          Mayor: {{ workStatePeakStatus.label }} ({{ workStatePeakStatus.hoursFormatted }} · {{ fmtNum(workStatePeakStatus.hoursPct) }}%)
-                        </template>
-                        <template v-else>
-                          Mayor: {{ workStatePeakStatus.label }} ({{ fmtNum(workStatePeakStatus.pct) }}%)
-                        </template>
-                      </span>
-                      <button
-                        v-if="legendHighlights.workState"
-                        type="button"
-                        class="cursor-pointer text-xs font-semibold text-cyan-300 hover:underline shrink-0"
-                        @click.stop="clearLegendFilter('workState')"
+                  <div class="space-y-1.5 mb-2">
+                    <div class="flex items-center justify-between gap-2 flex-nowrap text-xs text-slate-300">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <span class="font-medium truncate">Distribución por estado</span>
+                        <button
+                          v-if="legendHighlights.workState"
+                          type="button"
+                          class="cursor-pointer text-xs font-semibold text-cyan-300 hover:underline shrink-0"
+                          @click.stop="clearLegendFilter('workState')"
+                        >
+                          Ver todos
+                        </button>
+                      </div>
+
+                      <div
+                        class="bento-unit-group bg-[#111827] border border-white/[0.06] rounded-xl font-semibold"
+                        role="group"
+                        aria-label="Tipo de gráfica KPI 06"
+                        @click.stop
                       >
-                        Ver todos
-                      </button>
+                        <button
+                          v-for="cOpt in KPI_LOCAL_CHART_OPTIONS"
+                          :key="`ws-chart-${cOpt.type}`"
+                          type="button"
+                          :title="cOpt.title"
+                          :aria-pressed="chartTypeByKpi.workState === cOpt.type ? 'true' : 'false'"
+                          class="bento-unit-btn cursor-pointer rounded-lg transition inline-flex items-center gap-1"
+                          :class="
+                            chartTypeByKpi.workState === cOpt.type
+                              ? 'bg-cyan-400 text-slate-950 font-bold'
+                              : 'text-slate-400 hover:text-white'
+                          "
+                          @click.stop="setKpiChartType('workState', cOpt.type)"
+                        >
+                          <svg
+                            v-if="cOpt.type === 'donut'"
+                            viewBox="0 0 24 24"
+                            class="w-3.5 h-3.5 shrink-0"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
+                            <path d="M22 12A10 10 0 0 0 12 2v10z" fill="currentColor" fill-opacity="0.25" />
+                          </svg>
+                          <svg
+                            v-else-if="cOpt.type === 'bar'"
+                            viewBox="0 0 24 24"
+                            class="w-3.5 h-3.5 shrink-0"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M3 20h18" />
+                            <rect x="5" y="11" width="3.5" height="6" rx="1" fill="currentColor" fill-opacity="0.25" />
+                            <rect x="10.25" y="6" width="3.5" height="11" rx="1" fill="currentColor" fill-opacity="0.25" />
+                            <rect x="15.5" y="9" width="3.5" height="8" rx="1" fill="currentColor" fill-opacity="0.25" />
+                          </svg>
+                          <svg
+                            v-else
+                            viewBox="0 0 24 24"
+                            class="w-3.5 h-3.5 shrink-0"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M3 19h18" />
+                            <path d="M3 15c2.5-3.5 5-5 7.5-3s4.5-4.5 10.5-5v12H3v-4Z" fill="currentColor" fill-opacity="0.22" />
+                            <path d="M3 17c3-1.5 5-2.5 8-1s5-2.5 10-3.5" />
+                          </svg>
+                          <span>{{ cOpt.label }}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div v-if="workStatePeakStatus" class="text-[11px] text-cyan-300 font-semibold font-kpi truncate">
+                      <template v-if="isWorkStateHoursMode">
+                        Mayor: {{ workStatePeakStatus.label }} ({{ workStatePeakStatus.hoursFormatted }} · {{ fmtNum(workStatePeakStatus.hoursPct) }}%)
+                      </template>
+                      <template v-else>
+                        Mayor: {{ workStatePeakStatus.label }} ({{ fmtNum(workStatePeakStatus.pct) }}%)
+                      </template>
                     </div>
                   </div>
 
@@ -5623,140 +6789,529 @@ const bentoCustomMetricCards = computed(() =>
                   </div>
                 </div>
 
-                <!-- Derecha: Lista interactiva de los 9 Estados ClickUp (Tipografía completa sin elipsis) -->
+                <!-- Derecha: Panel Analítico Interactivo [Ranking | Embudo] (Cero Checkboxes, Cero Scrollbar, Overflow Visible) -->
                 <div
-                  class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 flex flex-col justify-between"
-                  @click.stop
+                  class="bg-[#0e1626]/95 border border-white/[0.06] rounded-xl p-3.5 flex flex-col justify-between overflow-visible"
+                  @click.stop="handleWorkStatePanelBackgroundClick"
                 >
-                  <div>
-                    <div class="flex items-center justify-between pb-2.5 mb-2.5 border-b border-white/[0.06] text-xs text-slate-300">
-                      <span class="font-semibold">
-                        Estados ClickUp ({{ kpi02View.statuses.length - hiddenWorkStatusKeys.length }}/{{ kpi02View.statuses.length }})
-                      </span>
-                      <button
-                        type="button"
-                        class="cursor-pointer inline-flex items-center gap-1 bg-[#111827] hover:bg-slate-800 border border-white/[0.06] px-2.5 py-1 rounded-lg text-xs font-medium text-cyan-300 transition"
-                        @click.stop="resetWorkStatusSeries"
-                      >
-                        <RotateCcw class="h-3 w-3" />
-                        <span>Reset</span>
-                      </button>
+                  <div class="overflow-visible">
+                    <!-- Sub-Header: Título Contextual + Tooltip Ejecutivo (Hover y Fijado al Clic) + ↺ Reset | Selector [Ranking | Embudo] -->
+                    <div class="flex items-center justify-between gap-2 pb-2.5 mb-2 border-b border-white/[0.06] text-xs overflow-visible">
+                      <div class="flex items-center gap-1.5 min-w-0 overflow-visible">
+                        <div
+                          ref="workStateGuideRef"
+                          data-exec-tip-container
+                          class="relative inline-flex items-center gap-1.5"
+                          @mouseenter="onTipMouseEnter('workstate_guide')"
+                          @mouseleave="onTipMouseLeave('workstate_guide')"
+                        >
+                          <button
+                            type="button"
+                            class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/wsguide"
+                            :aria-expanded="isWorkStateGuideOpen ? 'true' : 'false'"
+                            title="Pasa el mouse para ver la guía o haz clic para fijarla"
+                            @click.stop="toggleWorkStateGuidePin"
+                          >
+                            <span
+                              class="font-bold whitespace-nowrap transition-colors"
+                              :class="
+                                isWorkStateGuideOpen
+                                  ? 'text-cyan-300'
+                                  : 'text-slate-200 group-hover/wsguide:text-cyan-300'
+                              "
+                            >
+                              {{ isWorkStateHoursMode ? 'Peso de Horas por Estado' : 'Peso y Flujo por Estado' }}
+                            </span>
+                            <span
+                              class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                              :class="
+                                isWorkStateGuidePinned
+                                  ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                                  : isWorkStateGuideOpen
+                                    ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                                    : 'bg-[#111827] text-slate-400 border-white/15 group-hover/wsguide:text-cyan-300 group-hover/wsguide:border-cyan-400/50'
+                              "
+                            >
+                              <Info class="w-3 h-3" />
+                            </span>
+                          </button>
+
+                          <!-- Tooltip Ejecutivo (Hover con el mouse y Estático al hacer clic) -->
+                          <div
+                            v-show="isWorkStateGuideOpen"
+                            role="dialog"
+                            aria-label="Guía ejecutiva de lectura de Ranking y Embudo"
+                            class="absolute left-0 top-full mt-2 w-[330px] sm:w-[375px] rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-50 backdrop-blur-md transition-all duration-150"
+                            :class="[
+                              isWorkStateGuidePinned
+                                ? 'border-cyan-400/75 ring-1 ring-cyan-400/30 pointer-events-auto'
+                                : 'border-cyan-400/40 pointer-events-auto'
+                            ]"
+                            @click.stop
+                          >
+                            <!-- Cabecera del Tooltip -->
+                            <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                              <div class="flex items-center gap-1.5 min-w-0">
+                                <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">
+                                  Guía de Lectura Ejecutiva
+                                </span>
+                                <span
+                                  class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                                  :class="
+                                    isWorkStateGuidePinned
+                                      ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                                      : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                                  "
+                                >
+                                  {{ isWorkStateGuidePinned ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                                </span>
+                              </div>
+
+                              <button
+                                v-if="isWorkStateGuidePinned"
+                                type="button"
+                                class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                                title="Cerrar guía fija"
+                                @click.stop="closeWorkStateGuide"
+                              >
+                                <X class="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <!-- 1. Cómo leer las cifras de cada fila -->
+                            <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5">
+                              <div class="text-[11px] font-bold text-white mb-1">
+                                ¿Qué significan los números de cada fila?
+                              </div>
+                              <template v-if="isWorkStateHoursMode">
+                                <p class="text-[11.5px] text-slate-300 leading-relaxed">
+                                  Ejemplo:
+                                  <span class="font-kpi font-bold text-cyan-300">116h 03m</span>
+                                  <span class="font-kpi font-bold text-white"> · 60,6%</span>
+                                  <span class="font-kpi text-slate-400"> (5)</span>
+                                </p>
+                                <ul class="mt-1 space-y-0.5 text-[11px] text-slate-300 leading-snug">
+                                  <li>
+                                    • <strong class="text-cyan-300">116h 03m:</strong> Tiempo real invertido por el equipo en esa etapa.
+                                  </li>
+                                  <li>
+                                    • <strong class="text-white">60,6%:</strong> Porcentaje que representa sobre el esfuerzo total del Sprint.
+                                  </li>
+                                  <li>
+                                    • <strong class="text-slate-400">(5):</strong> Cantidad de tareas que suman esas horas.
+                                  </li>
+                                </ul>
+                              </template>
+                              <template v-else>
+                                <p class="text-[11.5px] text-slate-300 leading-relaxed">
+                                  Ejemplo:
+                                  <span class="font-kpi font-bold text-white">35</span>
+                                  <span class="font-kpi text-slate-300"> · 39,3%</span>
+                                </p>
+                                <ul class="mt-1 space-y-0.5 text-[11px] text-slate-300 leading-snug">
+                                  <li>
+                                    • <strong class="text-white">35:</strong> Cantidad de tareas que están hoy en esa etapa.
+                                  </li>
+                                  <li>
+                                    • <strong class="text-slate-200">39,3%:</strong> Porcentaje que representan sobre el total del Sprint.
+                                  </li>
+                                </ul>
+                              </template>
+                            </div>
+
+                            <!-- 2. Diferencia entre Ranking y Embudo (conmutables también desde aquí) -->
+                            <div class="mt-2.5 space-y-2 text-[11px] leading-snug">
+                              <div
+                                role="button"
+                                tabindex="0"
+                                class="rounded-lg border p-2 transition cursor-pointer"
+                                :class="
+                                  workStatePanelMode === 'ranking'
+                                    ? 'border-cyan-400/50 bg-cyan-500/[0.08]'
+                                    : 'border-white/[0.06] bg-[#111827]/60 hover:bg-white/[0.04]'
+                                "
+                                @click.stop="workStatePanelMode = 'ranking'"
+                              >
+                                <div class="flex items-center justify-between">
+                                  <span class="font-bold text-cyan-300">1. Vista Ranking (De mayor a menor)</span>
+                                  <span
+                                    v-if="workStatePanelMode === 'ranking'"
+                                    class="text-[9.5px] font-bold text-cyan-300 bg-cyan-500/15 px-1.5 py-0.5 rounded"
+                                  >
+                                    Activa
+                                  </span>
+                                </div>
+                                <p class="text-slate-300 mt-0.5">
+                                  {{
+                                    isWorkStateHoursMode
+                                      ? 'Ordena las etapas desde donde se invirtieron más horas hasta la que menos tiempo consumió. Ideal para ver en 1 segundo dónde se concentró el esfuerzo.'
+                                      : 'Ordena las etapas desde donde hay más tareas acumuladas hasta la que tiene menos. Ideal para detectar rápido dónde está el volumen de trabajo.'
+                                  }}
+                                </p>
+                              </div>
+
+                              <div
+                                role="button"
+                                tabindex="0"
+                                class="rounded-lg border p-2 transition cursor-pointer"
+                                :class="
+                                  workStatePanelMode === 'funnel'
+                                    ? 'border-cyan-400/50 bg-cyan-500/[0.08]'
+                                    : 'border-white/[0.06] bg-[#111827]/60 hover:bg-white/[0.04]'
+                                "
+                                @click.stop="workStatePanelMode = 'funnel'"
+                              >
+                                <div class="flex items-center justify-between">
+                                  <span class="font-bold text-cyan-300">2. Vista Embudo (4 fases de negocio)</span>
+                                  <span
+                                    v-if="workStatePanelMode === 'funnel'"
+                                    class="text-[9.5px] font-bold text-cyan-300 bg-cyan-500/15 px-1.5 py-0.5 rounded"
+                                  >
+                                    Activa
+                                  </span>
+                                </div>
+                                <p class="text-slate-300 mt-0.5">
+                                  Agrupa los estados técnicos en 4 momentos simples para Dirección:
+                                </p>
+                                <ul class="mt-1 space-y-0.5 text-[10.5px] text-slate-300">
+                                  <li>
+                                    <span class="text-emerald-400 font-bold">● Entrega / Cierre (90%–100%):</span>
+                                    Listo o en prueba final de Calidad (QA).
+                                  </li>
+                                  <li>
+                                    <span class="text-sky-400 font-bold">● Retenido en Revisión (50%–70%):</span>
+                                    Ya programado, esperando revisión técnica o pase a QA.
+                                  </li>
+                                  <li>
+                                    <span class="text-amber-400 font-bold">● Ejecución Activa (25%):</span>
+                                    Construyéndose hoy por los programadores.
+                                  </li>
+                                  <li>
+                                    <span class="text-rose-400 font-bold">● Cola y Fricción (0%):</span>
+                                    Por iniciar, en pausa o detenido por bloqueo.
+                                  </li>
+                                </ul>
+                              </div>
+                            </div>
+
+                            <!-- 3. Pie interactivo de ayuda -->
+                            <div class="mt-2 pt-2 border-t border-white/[0.08] flex items-center justify-between gap-2 text-[10.5px] text-slate-400">
+                              <span>💡 <strong class="text-slate-200">Clic en fila:</strong> oculta/muestra en gráfica</span>
+                              <span><strong class="text-cyan-300">↗:</strong> ver tareas</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          v-if="hasWorkStateActiveFilters"
+                          type="button"
+                          class="cursor-pointer inline-flex items-center gap-1 bg-[#111827] hover:bg-slate-800 border border-cyan-400/35 px-2 py-0.5 rounded-md text-[11px] font-semibold text-cyan-300 transition shrink-0"
+                          title="Restablecer estados filtrados"
+                          @click.stop="resetWorkStatusSeries"
+                        >
+                          <span>↺ Reset</span>
+                        </button>
+                      </div>
+
+                      <!-- Selector compacto tipo píldora [Ranking | Embudo] -->
+                      <div class="inline-flex items-center rounded-lg border border-white/[0.07] bg-[#111827] p-0.5 text-[11px] font-semibold shrink-0">
+                        <button
+                          type="button"
+                          class="cursor-pointer rounded-md px-2.5 py-1 transition whitespace-nowrap"
+                          :class="
+                            workStatePanelMode === 'ranking'
+                              ? 'bg-cyan-400 text-slate-950 font-bold shadow-sm'
+                              : 'text-slate-400 hover:text-white'
+                          "
+                          @click.stop="workStatePanelMode = 'ranking'"
+                        >
+                          Ranking
+                        </button>
+                        <button
+                          type="button"
+                          class="cursor-pointer rounded-md px-2.5 py-1 transition whitespace-nowrap"
+                          :class="
+                            workStatePanelMode === 'funnel'
+                              ? 'bg-cyan-400 text-slate-950 font-bold shadow-sm'
+                              : 'text-slate-400 hover:text-white'
+                          "
+                          @click.stop="workStatePanelMode = 'funnel'"
+                        >
+                          Embudo
+                        </button>
+                      </div>
                     </div>
 
-                    <div class="max-h-[285px] overflow-y-auto custom-bento-scroll space-y-1 pr-0.5">
+                    <!-- VISTA 1 (Por Defecto): Ranking — Barras Horizontales Proporcionales de Mayor a Menor -->
+                    <div v-if="workStatePanelMode === 'ranking'" class="space-y-1 overflow-visible">
                       <div
-                        v-for="st in kpi02View.statuses"
+                        v-for="st in workStateRankingStatuses"
                         :key="st.key"
-                        class="workstate-status-row p-1.5 rounded-lg hover:bg-white/[0.04] transition-all duration-200"
+                        role="button"
+                        tabindex="0"
+                        class="workstate-status-row border border-transparent"
                         :class="[
-                          !isWorkStatusVisible(st.key)
-                            ? 'opacity-40'
-                            : legendHighlights.workState && legendHighlights.workState !== st.key
-                              ? 'opacity-30'
-                              : 'opacity-100',
-                          legendHighlights.workState === st.key ? 'bg-white/[0.06]' : ''
+                          isWorkStatusRowHighlighted(st.key)
+                            ? 'workstate-row-hovered'
+                            : 'hover:bg-white/[0.035]'
                         ]"
+                        :style="{
+                          opacity: !st.isVisible ? 0.38 : 1
+                        }"
+                        :title="
+                          st.key === 'pr aprobado'
+                            ? `${PR_APPROVED_GOVERNANCE_NOTE} (Clic para incluir/excluir de la gráfica)`
+                            : st.isVisible
+                              ? `Clic para excluir ${st.cleanLabel} de la gráfica`
+                              : `Clic para incluir ${st.cleanLabel} en la gráfica`
+                        "
+                        @mouseenter="onWorkStatusRowEnter(st.key)"
+                        @mouseleave="onWorkStatusRowLeave"
+                        @click.stop="toggleWorkStatusSeries(st.key)"
+                        @keydown.enter.stop="toggleWorkStatusSeries(st.key)"
                       >
-                        <!-- Col 1: Checkbox de serie + color -->
-                        <button
-                          type="button"
-                          class="cursor-pointer inline-flex items-center gap-1.5 shrink-0"
-                          :title="isWorkStatusVisible(st.key) ? `Ocultar ${st.label}` : `Mostrar ${st.label}`"
-                          @click.stop="toggleWorkStatusSeries(st.key)"
-                        >
+                        <!-- Col 1 (Estado): Punto 8px + nombre completo sin puntos suspensivos -->
+                        <div class="inline-flex items-center gap-2 min-w-0 whitespace-nowrap">
                           <span
-                            class="flex h-4 w-4 items-center justify-center rounded border transition"
-                            :style="
-                              isWorkStatusVisible(st.key)
-                                ? {
-                                    borderColor: resolveStatusThemeColor(st.key),
-                                    backgroundColor: `${resolveStatusThemeColor(st.key)}28`
-                                  }
-                                : { borderColor: 'rgba(148,163,184,0.35)', backgroundColor: 'transparent' }
-                            "
-                          >
-                            <Check
-                              v-if="isWorkStatusVisible(st.key)"
-                              class="h-3 w-3"
-                              :style="{ color: resolveStatusThemeColor(st.key) }"
-                            />
-                          </span>
-                          <span
-                            class="w-2.5 h-2.5 rounded-sm shrink-0"
-                            :style="{ backgroundColor: resolveStatusThemeColor(st.key) }"
+                            class="w-2 h-2 rounded-full shrink-0"
+                            :style="{ backgroundColor: st.color }"
                           />
-                        </button>
-
-                        <!-- Col 2: Etiqueta completa sin recorte ni puntos suspensivos -->
-                        <button
-                          type="button"
-                          class="cursor-pointer inline-flex items-center gap-1 min-w-0 text-left font-semibold text-slate-100 leading-tight"
-                          :title="st.key === 'pr aprobado' ? PR_APPROVED_GOVERNANCE_NOTE : `Filtrar la gráfica por ${st.label}`"
-                          @click.stop="selectWorkStatusFilter(st.key)"
-                        >
-                          <span>{{ st.label }}</span>
-                          <span
-                            v-if="st.key === 'pr aprobado'"
-                            class="text-[11px] font-mono text-amber-300 shrink-0"
-                            :title="PR_APPROVED_GOVERNANCE_NOTE"
-                          >
-                            ⓘ
+                          <span class="font-semibold text-slate-100 leading-tight whitespace-nowrap">
+                            {{ st.cleanLabel }}
                           </span>
-                        </button>
+                          <div
+                            v-if="st.key === 'pr aprobado'"
+                            data-exec-tip-container
+                            class="relative inline-flex items-center shrink-0"
+                            @mouseenter.stop="onTipMouseEnter('workstate_pr_note')"
+                            @mouseleave.stop="onTipMouseLeave('workstate_pr_note')"
+                            @click.stop
+                          >
+                            <button
+                              type="button"
+                              class="cursor-pointer inline-flex items-center justify-center w-4 h-4 rounded-full border text-[10px] font-mono transition-all"
+                              :class="
+                                isTipPinned('workstate_pr_note')
+                                  ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)] font-bold'
+                                  : isTipOpen('workstate_pr_note')
+                                    ? 'bg-amber-500/25 text-amber-200 border-amber-400/70'
+                                    : 'bg-amber-500/10 text-amber-300 border-amber-400/35 hover:border-amber-300'
+                              "
+                              title="Pasa el mouse o haz clic en ⓘ para fijar nota de PR Aprobado"
+                              @click.stop="toggleTipPin('workstate_pr_note')"
+                            >
+                              ⓘ
+                            </button>
+                            <div
+                              v-show="isTipOpen('workstate_pr_note')"
+                              role="dialog"
+                              class="absolute left-0 top-full mt-1.5 w-72 rounded-xl bg-[#0B0F19]/98 border p-3 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md whitespace-normal pointer-events-auto"
+                              :class="isTipPinned('workstate_pr_note') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-amber-400/45'"
+                              @click.stop
+                            >
+                              <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                                <div class="flex items-center gap-1.5 flex-wrap">
+                                  <span class="text-[10.5px] font-bold font-kpi text-amber-300 uppercase tracking-wider">PR Aprobado (70%)</span>
+                                  <span
+                                    class="rounded px-1.5 py-0.5 text-[9px] font-semibold border whitespace-nowrap"
+                                    :class="
+                                      isTipPinned('workstate_pr_note')
+                                        ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                                        : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                                    "
+                                  >
+                                    {{ isTipPinned('workstate_pr_note') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                                  </span>
+                                </div>
+                                <button
+                                  v-if="isTipPinned('workstate_pr_note')"
+                                  type="button"
+                                  class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                                  title="Cerrar guía fija"
+                                  @click.stop="closeTip('workstate_pr_note')"
+                                >
+                                  <X class="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              <p class="text-[11px] text-slate-200 leading-relaxed mt-2 font-sans font-normal">
+                                {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
 
-                        <!-- Col 3: Horas (conteo) o Conteo -->
-                        <button
-                          type="button"
-                          class="cursor-pointer text-right font-bold font-kpi tabular-nums whitespace-nowrap"
-                          :title="`Filtrar la gráfica por ${st.label}`"
-                          @click.stop="selectWorkStatusFilter(st.key)"
+                        <!-- Col 2 (Barra Proporcional): Pista #182235 (height: 8px, border-radius: 999px) -->
+                        <div class="w-full bg-[#182235] h-2 rounded-full overflow-hidden">
+                          <div
+                            class="h-full rounded-full transition-all duration-300"
+                            :style="{
+                              width: `${st.barWidthPct}%`,
+                              backgroundColor: st.color
+                            }"
+                          />
+                        </div>
+
+                        <!-- Col 3 (Métrica Derecha Tabular) -->
+                        <div
+                          class="text-right font-kpi text-xs whitespace-nowrap"
+                          style="white-space: nowrap; font-variant-numeric: tabular-nums;"
                         >
-                          <template v-if="unitModes.workStateChart === 'hours' && isHoursModeActive">
-                            <span class="text-cyan-300">{{ st.hoursFormatted }}</span>
-                            <span class="ml-1 text-[11px] font-normal text-slate-400">({{ st.count }})</span>
+                          <template v-if="isWorkStateHoursMode">
+                            <span class="font-bold text-cyan-300">{{ st.hoursFormatted }}</span>
+                            <span class="font-bold text-white"> · {{ fmtNum(st.hoursPct) }}%</span>
+                            <span class="ml-1 text-[11px] font-medium" style="color: #64748b;">({{ st.count }})</span>
                           </template>
                           <template v-else>
-                            <span class="text-white">{{ st.count }}</span>
+                            <span class="font-bold text-white">{{ st.count }}</span>
+                            <span class="font-medium text-slate-300"> · {{ fmtNum(st.pct) }}%</span>
                           </template>
-                        </button>
+                        </div>
 
-                        <!-- Col 4: Porcentaje -->
+                        <!-- Col 4 (Auditoría): Botón ↗ -->
                         <button
                           type="button"
-                          class="cursor-pointer text-right font-bold font-kpi text-slate-300 tabular-nums whitespace-nowrap min-w-[40px]"
-                          :title="`Filtrar la gráfica por ${st.label}`"
-                          @click.stop="selectWorkStatusFilter(st.key)"
-                        >
-                          {{ fmtNum(unitModes.workStateChart === 'hours' && isHoursModeActive ? st.hoursPct : st.pct) }}%
-                        </button>
-
-                        <!-- Col 5: Botón auditar estado -->
-                        <button
-                          type="button"
-                          class="cursor-pointer shrink-0 rounded p-1 text-slate-400 hover:bg-white/[0.08] hover:text-white transition"
-                          :title="`Auditar tareas en ${st.label}`"
+                          class="cursor-pointer inline-flex items-center justify-center w-[18px] h-[18px] rounded text-xs font-kpi text-slate-400 hover:text-cyan-300 hover:bg-white/[0.08] transition shrink-0"
+                          :title="`Auditar tareas en ${st.cleanLabel}`"
                           @click.stop="openKpiModal('kpi02', { statusItem: st })"
                         >
-                          <ArrowUpRight class="h-3.5 w-3.5" />
+                          ↗
                         </button>
+                      </div>
+                    </div>
+
+                    <!-- VISTA 2 (Conmutable): Embudo — Pipeline Ejecutivo en 4 Macro-Fases -->
+                    <div v-else class="space-y-2 overflow-visible">
+                      <div
+                        v-for="phase in workStateFunnelPhases"
+                        :key="phase.id"
+                        role="button"
+                        tabindex="0"
+                        class="workstate-funnel-block rounded-lg border border-white/[0.06] bg-[#111827]/75 px-3 py-2 cursor-pointer transition-all duration-150"
+                        :class="[
+                          isWorkPhaseRowHighlighted(phase)
+                            ? 'workstate-row-hovered'
+                            : 'hover:bg-white/[0.04]'
+                        ]"
+                        :style="{
+                          opacity: phase.isExcluded ? 0.38 : 1
+                        }"
+                        :title="
+                          phase.isExcluded
+                            ? `Clic para incluir ${phase.label} en la gráfica`
+                            : `Clic para filtrar ${phase.label} en la gráfica`
+                        "
+                        @mouseenter="onWorkPhaseRowEnter(phase)"
+                        @mouseleave="onWorkPhaseRowLeave"
+                        @click.stop="toggleWorkPhaseSeries(phase)"
+                        @keydown.enter.stop="toggleWorkPhaseSeries(phase)"
+                      >
+                        <div class="flex items-center justify-between gap-2">
+                          <div class="inline-flex items-center gap-1.5 min-w-0">
+                            <span
+                              class="w-2 h-2 rounded-full shrink-0"
+                              :style="{ backgroundColor: phase.color }"
+                            />
+                            <span class="text-xs font-bold text-white whitespace-nowrap">
+                              {{ phase.label }}
+                            </span>
+                            <span
+                              class="rounded px-1.5 py-0.5 text-[10px] font-kpi font-bold border border-white/[0.08] bg-[#182235] text-slate-300 whitespace-nowrap"
+                            >
+                              {{ phase.scaleBadge }}
+                            </span>
+                          </div>
+
+                          <div class="inline-flex items-center gap-1.5 shrink-0">
+                            <div
+                              class="text-right font-kpi text-xs whitespace-nowrap"
+                              style="white-space: nowrap; font-variant-numeric: tabular-nums;"
+                            >
+                              <template v-if="isWorkStateHoursMode">
+                                <span class="font-bold text-cyan-300">{{ phase.hoursFormatted }}</span>
+                                <span class="font-bold text-white"> · {{ fmtNum(phase.hoursPct) }}%</span>
+                                <span class="ml-1 text-[11px] font-medium" style="color: #64748b;">({{ phase.count }})</span>
+                              </template>
+                              <template v-else>
+                                <span class="font-bold text-white">{{ phase.count }}</span>
+                                <span class="font-medium text-slate-300"> · {{ fmtNum(phase.pct) }}%</span>
+                              </template>
+                            </div>
+
+                            <button
+                              type="button"
+                              class="cursor-pointer inline-flex items-center justify-center w-[18px] h-[18px] rounded text-xs font-kpi text-slate-400 hover:text-cyan-300 hover:bg-white/[0.08] transition shrink-0"
+                              :title="`Auditar macro-fase ${phase.label}`"
+                              @click.stop="openKpiModal('kpi02', { phaseItem: phase })"
+                            >
+                              ↗
+                            </button>
+                          </div>
+                        </div>
+
+                        <!-- Barra multicolor interna sobre pista #182235 -->
+                        <div class="w-full bg-[#182235] h-2 rounded-full overflow-hidden my-1.5">
+                          <div
+                            v-if="phase.barWidthPct > 0"
+                            class="h-full flex rounded-full overflow-hidden transition-all duration-300"
+                            :style="{ width: `${phase.barWidthPct}%` }"
+                          >
+                            <div
+                              v-for="seg in phase.segments"
+                              :key="`${phase.id}-${seg.key}`"
+                              class="h-full transition-all duration-300"
+                              :style="{
+                                width: `${seg.sharePct}%`,
+                                backgroundColor: seg.color
+                              }"
+                            />
+                          </div>
+                        </div>
+
+                        <!-- Desglose corto de hijos -->
+                        <div
+                          class="text-[11px] font-kpi text-slate-400 leading-tight whitespace-nowrap overflow-hidden text-ellipsis"
+                          style="font-variant-numeric: tabular-nums;"
+                        >
+                          {{ phase.breakdownText }}
+                        </div>
                       </div>
                     </div>
                   </div>
 
-                  <!-- Pie Universo Entregable / Horas Propias -->
-                  <div class="mt-3 pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-xs font-semibold">
-                    <template v-if="unitModes.workStateChart === 'hours' && isHoursModeActive">
-                      <span class="text-slate-300">Horas propias del Sprint</span>
-                      <span class="font-kpi text-cyan-300 bg-[#111827] px-2.5 py-1 rounded-lg border border-white/[0.06]">
-                        {{ kpi04View.totalHoursFormatted }} = {{ totalSprintNetHoursMs > 0 ? '100%' : '0%' }}
-                      </span>
-                    </template>
-                    <template v-else>
-                      <span class="text-slate-300">Universo entregable</span>
-                      <span class="font-kpi text-emerald-300 bg-[#111827] px-2.5 py-1 rounded-lg border border-white/[0.06]">
-                        {{ kpi02View.totalCount }} = {{ kpi02View.totalCount > 0 ? '100%' : '0%' }}
-                      </span>
-                    </template>
+                  <!-- Pie Consolidado + Mini-Barra Horizontal Continua (4px) Multicolor -->
+                  <div class="mt-3 pt-2.5 border-t border-white/[0.06]">
+                    <div class="flex items-center justify-between text-xs font-semibold">
+                      <template v-if="isWorkStateHoursMode">
+                        <span class="text-slate-300">Horas propias del Sprint</span>
+                        <span class="font-kpi text-cyan-300 bg-[#111827] px-2.5 py-1 rounded-lg border border-white/[0.06] tabular-nums">
+                          {{ kpi04View.totalHoursFormatted }} = {{ totalSprintNetHoursMs > 0 ? '100%' : '0%' }}
+                        </span>
+                      </template>
+                      <template v-else>
+                        <span class="text-slate-300">Universo entregable</span>
+                        <span class="font-kpi text-emerald-300 bg-[#111827] px-2.5 py-1 rounded-lg border border-white/[0.06] tabular-nums">
+                          {{ kpi02View.totalCount }} = {{ kpi02View.totalCount > 0 ? '100%' : '0%' }}
+                        </span>
+                      </template>
+                    </div>
+
+                    <!-- Mini-barra horizontal continua (4px) multicolor -->
+                    <div class="mt-2 h-[4px] w-full rounded-full bg-[#182235] overflow-hidden flex">
+                      <div
+                        v-for="st in workStateRankingStatuses.filter((s) => s.footerSharePct > 0)"
+                        :key="`foot-bar-${st.key}`"
+                        class="h-full transition-all duration-300"
+                        :style="{
+                          width: `${st.footerSharePct}%`,
+                          backgroundColor: st.color
+                        }"
+                        :title="
+                          isWorkStateHoursMode
+                            ? `${st.cleanLabel}: ${st.hoursFormatted} (${fmtNum(st.hoursPct)}%)`
+                            : `${st.cleanLabel}: ${st.count} (${fmtNum(st.pct)}%)`
+                        "
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -5793,24 +7348,81 @@ const bentoCustomMetricCards = computed(() =>
                   <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-cyan-300 whitespace-nowrap shrink-0">
                     KPI 05
                   </span>
-                  <div class="group/kpitip relative inline-flex items-center gap-1.5 cursor-help" @click.stop>
-                    <h3 class="text-lg font-bold text-white group-hover/kpitip:text-cyan-300 transition-colors">
-                      Tareas de Valor vs. Bugs del Sprint
-                    </h3>
-                    <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-cyan-400 transition-colors shrink-0" />
+                  <div
+                    data-exec-tip-container
+                    class="relative inline-flex items-center gap-1.5"
+                    @mouseenter="onTipMouseEnter('kpi05')"
+                    @mouseleave="onTipMouseLeave('kpi05')"
+                    @click.stop
+                  >
+                    <button
+                      type="button"
+                      class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip"
+                      :aria-expanded="isTipOpen('kpi05') ? 'true' : 'false'"
+                      title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                      @click.stop="toggleTipPin('kpi05')"
+                    >
+                      <h3
+                        class="text-lg font-bold transition-colors"
+                        :class="isTipOpen('kpi05') ? 'text-cyan-300' : 'text-white group-hover/kpitip:text-cyan-300'"
+                      >
+                        Tareas de Valor vs. Bugs del Sprint
+                      </h3>
+                      <span
+                        class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                        :class="
+                          isTipPinned('kpi05')
+                            ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                            : isTipOpen('kpi05')
+                              ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                              : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
+                        "
+                      >
+                        <Info class="w-3 h-3" />
+                      </span>
+                    </button>
 
-                    <!-- Tooltip flotante corporativo -->
-                    <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-cyan-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
-                      <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                        <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 05 · Guía Ejecutiva</span>
-                        <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                    <!-- Tooltip Ejecutivo Fijable -->
+                    <div
+                      v-show="isTipOpen('kpi05')"
+                      role="dialog"
+                      aria-label="KPI 05 Guía Ejecutiva"
+                      class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                      :class="isTipPinned('kpi05') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                      @click.stop
+                    >
+                      <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                        <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                          <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 05 · Guía Ejecutiva</span>
+                          <span
+                            class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                            :class="
+                              isTipPinned('kpi05')
+                                ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                                : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                            "
+                          >
+                            {{ isTipPinned('kpi05') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                          </span>
+                        </div>
+                        <button
+                          v-if="isTipPinned('kpi05')"
+                          type="button"
+                          class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                          title="Cerrar guía fija"
+                          @click.stop="closeTip('kpi05')"
+                        >
+                          <X class="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                      <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
-                        Mide el balance entre la creación de nuevas funcionalidades e inversión en corrección de incidencias.
-                      </p>
-                      <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
-                        Construcción alta indica foco en generar nuevas capacidades; incidencias altas señala desvío de capacidad a estabilizar entregas previas.
-                      </p>
+                      <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
+                        <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                          Mide el balance entre la creación de nuevas funcionalidades e inversión en corrección de incidencias.
+                        </p>
+                        <p class="text-[11.5px] text-slate-400 leading-relaxed">
+                          Construcción alta indica foco en generar nuevas capacidades; incidencias altas señala desvío de capacidad a estabilizar entregas previas.
+                        </p>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -6156,26 +7768,83 @@ const bentoCustomMetricCards = computed(() =>
                 </div>
               </div>
 
-              <!-- Fila 2: Título con Icono + Tooltip ejecutivo (con todo el ancho disponible) -->
-              <div class="group/kpitip relative inline-flex items-center gap-2 cursor-help" @click.stop>
-                <h3 class="text-base font-bold text-white flex items-center gap-1.5 whitespace-nowrap group-hover/kpitip:text-cyan-300 transition-colors">
-                  <Users class="w-4 h-4 text-cyan-400 shrink-0" />
-                  <span>Ritmo por Persona</span>
-                </h3>
-                <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-cyan-400 transition-colors shrink-0" />
+              <!-- Fila 2: Título con Icono + Tooltip ejecutivo fijable (auto-alineado a la derecha en columna derecha) -->
+              <div
+                data-exec-tip-container
+                class="relative inline-flex items-center gap-2"
+                @mouseenter="onTipMouseEnter('kpi08')"
+                @mouseleave="onTipMouseLeave('kpi08')"
+                @click.stop
+              >
+                <button
+                  type="button"
+                  class="cursor-pointer inline-flex items-center gap-2 text-left focus:outline-none group/kpitip"
+                  :aria-expanded="isTipOpen('kpi08') ? 'true' : 'false'"
+                  title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                  @click.stop="toggleTipPin('kpi08')"
+                >
+                  <h3
+                    class="text-base font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    :class="isTipOpen('kpi08') ? 'text-cyan-300' : 'text-white group-hover/kpitip:text-cyan-300'"
+                  >
+                    <Users class="w-4 h-4 text-cyan-400 shrink-0" />
+                    <span>Ritmo por Persona</span>
+                  </h3>
+                  <span
+                    class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                    :class="
+                      isTipPinned('kpi08')
+                        ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                        : isTipOpen('kpi08')
+                          ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                          : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
+                    "
+                  >
+                    <Info class="w-3 h-3" />
+                  </span>
+                </button>
 
-                <!-- Tooltip flotante corporativo -->
-                <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-cyan-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
-                  <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                    <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 08 · Guía Ejecutiva</span>
-                    <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                <!-- Tooltip Ejecutivo Fijable (Auto-alineado dentro de columna derecha KPI 08) -->
+                <div
+                  v-show="isTipOpen('kpi08')"
+                  role="dialog"
+                  aria-label="KPI 08 Guía Ejecutiva"
+                  class="absolute left-0 xl:left-auto xl:right-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                  :class="isTipPinned('kpi08') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                  @click.stop
+                >
+                  <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                    <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 08 · Guía Ejecutiva</span>
+                      <span
+                        class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                        :class="
+                          isTipPinned('kpi08')
+                            ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                            : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                        "
+                      >
+                        {{ isTipPinned('kpi08') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                      </span>
+                    </div>
+                    <button
+                      v-if="isTipPinned('kpi08')"
+                      type="button"
+                      class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                      title="Cerrar guía fija"
+                      @click.stop="closeTip('kpi08')"
+                    >
+                      <X class="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                  <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
-                    Refleja el avance efectivo de cada colaborador en función de sus tareas asignadas.
-                  </p>
-                  <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
-                    Pondera el progreso real a través de las etapas de desarrollo y validación, permitiendo identificar de forma temprana quién mantiene un flujo constante y quién requiere apoyo.
-                  </p>
+                  <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
+                    <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                      Refleja el avance efectivo de cada colaborador en función de sus tareas asignadas.
+                    </p>
+                    <p class="text-[11.5px] text-slate-400 leading-relaxed">
+                      Pondera el progreso real a través de las etapas de desarrollo y validación, permitiendo identificar de forma temprana quién mantiene un flujo constante y quién requiere apoyo.
+                    </p>
+                  </div>
                 </div>
               </div>
 
@@ -6650,14 +8319,13 @@ const bentoCustomMetricCards = computed(() =>
           style="opacity: 1;"
           class="h-full cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col justify-between gap-4 transition-colors duration-200"
           :class="draggingPanelId === 'bottleneck' ? 'epic-dnd-placeholder' : 'border-[#1e293b]'"
-          @mouseenter="activeChartScope = 'bottleneck'"
           @click="openKpiModal('kpi03')"
           @keydown.enter="openKpiModal('kpi03')"
         >
           <div class="space-y-4">
-            <!-- Cabecera + Selectores (flex-wrap limpio sin cortar botones) -->
-            <div class="bento-kpi-header pb-3.5 border-b border-white/[0.08]">
-              <div class="flex items-center gap-2 flex-wrap min-w-0">
+            <!-- Cabecera + Selectores en una sola línea -->
+            <div class="flex items-center justify-between gap-2 flex-nowrap pb-3.5 border-b border-white/[0.08]">
+              <div class="flex items-center gap-2 flex-nowrap min-w-0">
                 <span
                   class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors shrink-0"
                   title="Arrastra desde aquí para reordenar panel"
@@ -6670,33 +8338,87 @@ const bentoCustomMetricCards = computed(() =>
                 <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-amber-300 whitespace-nowrap shrink-0">
                   KPI 03
                 </span>
-                <div class="group/kpitip relative inline-flex items-center gap-1.5 cursor-help" @click.stop>
-                  <h3 class="text-lg font-bold text-white whitespace-nowrap group-hover/kpitip:text-amber-300 transition-colors">
-                    Espera Post-Desarrollo
-                  </h3>
-                  <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-amber-400 transition-colors shrink-0" />
+                <div
+                  data-exec-tip-container
+                  class="relative inline-flex items-center gap-1.5 min-w-0"
+                  @mouseenter="onTipMouseEnter('kpi03_bottom')"
+                  @mouseleave="onTipMouseLeave('kpi03_bottom')"
+                  @click.stop
+                >
+                  <button
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip min-w-0"
+                    :aria-expanded="isTipOpen('kpi03_bottom') ? 'true' : 'false'"
+                    title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                    @click.stop="toggleTipPin('kpi03_bottom')"
+                  >
+                    <h3
+                      class="text-base sm:text-lg font-bold whitespace-nowrap truncate transition-colors"
+                      :class="isTipOpen('kpi03_bottom') ? 'text-amber-300' : 'text-white group-hover/kpitip:text-amber-300'"
+                    >
+                      Espera Post-Desarrollo
+                    </h3>
+                    <span
+                      class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                      :class="
+                        isTipPinned('kpi03_bottom')
+                          ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                          : isTipOpen('kpi03_bottom')
+                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                            : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
+                      "
+                    >
+                      <Info class="w-3 h-3" />
+                    </span>
+                  </button>
 
-                  <!-- Tooltip flotante corporativo -->
-                  <div class="pointer-events-none absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-amber-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
-                    <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                      <span class="text-[11px] font-bold font-kpi text-amber-300 uppercase tracking-wider">KPI 03 · Guía Ejecutiva</span>
-                      <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                  <!-- Tooltip Ejecutivo Fijable -->
+                  <div
+                    v-show="isTipOpen('kpi03_bottom')"
+                    role="dialog"
+                    aria-label="KPI 03 Guía Ejecutiva"
+                    class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                    :class="isTipPinned('kpi03_bottom') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                    @click.stop
+                  >
+                    <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                      <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                        <span class="text-[11px] font-bold font-kpi text-amber-300 uppercase tracking-wider">KPI 03 · Guía Ejecutiva</span>
+                        <span
+                          class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                          :class="
+                            isTipPinned('kpi03_bottom')
+                              ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                              : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                          "
+                        >
+                          {{ isTipPinned('kpi03_bottom') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                        </span>
+                      </div>
+                      <button
+                        v-if="isTipPinned('kpi03_bottom')"
+                        type="button"
+                        class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                        title="Cerrar guía fija"
+                        @click.stop="closeTip('kpi03_bottom')"
+                      >
+                        <X class="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
-                      Registra los días promedio que las tareas permanecen detenidas.
-                    </p>
-                    <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
-                      Mide la demora en revisión de código y validación técnica, facilitando la detección temprana de cuellos de botella en el ciclo de entrega.
-                    </p>
+                    <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
+                      <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                        Registra los días promedio que las tareas permanecen detenidas.
+                      </p>
+                      <p class="text-[11.5px] text-slate-400 leading-relaxed">
+                        Mide la demora en revisión de código y validación técnica, facilitando la detección temprana de cuellos de botella en el ciclo de entrega.
+                      </p>
+                    </div>
                   </div>
                 </div>
-                <span class="text-xs font-kpi text-slate-400 whitespace-nowrap">
-                  · Corte {{ kpi03View.cutoffFormatted }}
-                </span>
               </div>
 
-              <div class="flex items-center gap-2 shrink-0 max-w-full" @click.stop>
-                <div class="bento-unit-group bg-[#182235] border border-white/[0.06] rounded-xl font-semibold">
+              <div class="flex items-center gap-2 shrink-0" @click.stop>
+                <div class="bento-unit-group flex-nowrap bg-[#182235] border border-white/[0.06] rounded-xl font-semibold">
                   <button
                     v-if="isHoursModeActive"
                     type="button"
@@ -6728,12 +8450,106 @@ const bentoCustomMetricCards = computed(() =>
               </div>
             </div>
 
-            <p class="text-xs text-slate-400 leading-relaxed">
-              Tareas que finalizaron desarrollo y esperan revisión (PR/MR) o pruebas QA, cruzadas por complejidad.
-            </p>
+            <div class="flex items-center justify-between gap-2 text-xs text-slate-400 leading-relaxed">
+              <p class="truncate">
+                Tareas que finalizaron desarrollo y esperan revisión (PR/MR) o pruebas QA, cruzadas por complejidad.
+              </p>
+              <span class="font-kpi text-slate-400 whitespace-nowrap shrink-0">
+                Corte {{ kpi03View.cutoffFormatted }}
+              </span>
+            </div>
 
-            <!-- Parte 1: Gráfico Superior (Predeterminado en Torta) -->
+            <!-- Parte 1: Gráfico Superior (Predeterminado en Dona + Selector Local) -->
             <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5" @click.stop>
+              <div class="flex items-center justify-between gap-2 flex-nowrap text-xs text-slate-300 mb-2.5">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="font-medium truncate">
+                    {{
+                      chartTypeByKpi.bottleneck === 'donut' || kpi03View.complexityDataMissing
+                        ? 'Distribución por etapa de espera'
+                        : 'Espera por etapa y complejidad'
+                    }}
+                  </span>
+                  <button
+                    v-if="legendHighlights.bottleneck"
+                    type="button"
+                    class="cursor-pointer text-xs font-semibold text-amber-300 hover:underline shrink-0"
+                    @click.stop="clearLegendFilter('bottleneck')"
+                  >
+                    Ver todos
+                  </button>
+                </div>
+
+                <div
+                  class="bento-unit-group bg-[#111827] border border-white/[0.06] rounded-xl font-semibold"
+                  role="group"
+                  aria-label="Tipo de gráfica KPI 03"
+                  @click.stop
+                >
+                  <button
+                    v-for="cOpt in KPI_LOCAL_CHART_OPTIONS"
+                    :key="`bn-chart-${cOpt.type}`"
+                    type="button"
+                    :title="cOpt.title"
+                    :aria-pressed="chartTypeByKpi.bottleneck === cOpt.type ? 'true' : 'false'"
+                    class="bento-unit-btn cursor-pointer rounded-lg transition inline-flex items-center gap-1"
+                    :class="
+                      chartTypeByKpi.bottleneck === cOpt.type
+                        ? 'bg-amber-400 text-slate-950 font-bold'
+                        : 'text-slate-300 hover:text-white'
+                    "
+                    @click.stop="setKpiChartType('bottleneck', cOpt.type)"
+                  >
+                    <svg
+                      v-if="cOpt.type === 'donut'"
+                      viewBox="0 0 24 24"
+                      class="w-3.5 h-3.5 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
+                      <path d="M22 12A10 10 0 0 0 12 2v10z" fill="currentColor" fill-opacity="0.25" />
+                    </svg>
+                    <svg
+                      v-else-if="cOpt.type === 'bar'"
+                      viewBox="0 0 24 24"
+                      class="w-3.5 h-3.5 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M3 20h18" />
+                      <rect x="5" y="11" width="3.5" height="6" rx="1" fill="currentColor" fill-opacity="0.25" />
+                      <rect x="10.25" y="6" width="3.5" height="11" rx="1" fill="currentColor" fill-opacity="0.25" />
+                      <rect x="15.5" y="9" width="3.5" height="8" rx="1" fill="currentColor" fill-opacity="0.25" />
+                    </svg>
+                    <svg
+                      v-else
+                      viewBox="0 0 24 24"
+                      class="w-3.5 h-3.5 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M3 19h18" />
+                      <path d="M3 15c2.5-3.5 5-5 7.5-3s4.5-4.5 10.5-5v12H3v-4Z" fill="currentColor" fill-opacity="0.22" />
+                      <path d="M3 17c3-1.5 5-2.5 8-1s5-2.5 10-3.5" />
+                    </svg>
+                    <span>{{ cOpt.label }}</span>
+                  </button>
+                </div>
+              </div>
+
               <EpicEChart
                 v-if="bottleneckChartConfig.hasData"
                 :height="270"
@@ -6904,14 +8720,13 @@ const bentoCustomMetricCards = computed(() =>
           style="opacity: 1;"
           class="h-full cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col justify-between gap-4 transition-colors duration-200"
           :class="draggingPanelId === 'bugs' ? 'epic-dnd-placeholder' : 'border-[#1e293b]'"
-          @mouseenter="activeChartScope = 'bugs'"
           @click="openKpiModal('kpi07')"
           @keydown.enter="openKpiModal('kpi07')"
         >
           <div class="space-y-4">
-            <!-- Cabecera (flex-wrap limpio sin cortar botones) -->
-            <div class="bento-kpi-header pb-3.5 border-b border-white/[0.08]">
-              <div class="flex items-center gap-2 flex-wrap min-w-0">
+            <!-- Cabecera en una sola línea -->
+            <div class="flex items-center justify-between gap-2 flex-nowrap pb-3.5 border-b border-white/[0.08]">
+              <div class="flex items-center gap-2 flex-nowrap min-w-0">
                 <span
                   class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors shrink-0"
                   title="Arrastra desde aquí para reordenar panel"
@@ -6924,28 +8739,85 @@ const bentoCustomMetricCards = computed(() =>
                 <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-rose-300 whitespace-nowrap shrink-0">
                   KPI 07
                 </span>
-                <div class="group/kpitip relative inline-flex items-center gap-1.5 cursor-help" @click.stop>
-                  <h3 class="text-lg font-bold text-white flex items-center gap-2 whitespace-nowrap group-hover/kpitip:text-rose-300 transition-colors">
-                    <Bug class="w-4 h-4 text-rose-400 shrink-0" />
-                    <span>Errores / Bugs</span>
-                  </h3>
-                  <Info class="w-3.5 h-3.5 text-slate-500 group-hover/kpitip:text-rose-400 transition-colors shrink-0" />
+                <div
+                  data-exec-tip-container
+                  class="relative inline-flex items-center gap-1.5"
+                  @mouseenter="onTipMouseEnter('kpi07')"
+                  @mouseleave="onTipMouseLeave('kpi07')"
+                  @click.stop
+                >
+                  <button
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip"
+                    :aria-expanded="isTipOpen('kpi07') ? 'true' : 'false'"
+                    title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                    @click.stop="toggleTipPin('kpi07')"
+                  >
+                    <h3
+                      class="text-lg font-bold flex items-center gap-2 whitespace-nowrap transition-colors"
+                      :class="isTipOpen('kpi07') ? 'text-rose-300' : 'text-white group-hover/kpitip:text-rose-300'"
+                    >
+                      <Bug class="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>Errores / Bugs</span>
+                    </h3>
+                    <span
+                      class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                      :class="
+                        isTipPinned('kpi07')
+                          ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                          : isTipOpen('kpi07')
+                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                            : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
+                      "
+                    >
+                      <Info class="w-3 h-3" />
+                    </span>
+                  </button>
 
-                  <!-- Tooltip flotante corporativo -->
-                  <div class="pointer-events-none absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/95 border border-rose-400/35 p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.85)] opacity-0 -translate-y-1 group-hover/kpitip:opacity-100 group-hover/kpitip:translate-y-0 transition-all duration-200 z-50 backdrop-blur-md">
-                    <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                      <span class="text-[11px] font-bold font-kpi text-rose-300 uppercase tracking-wider">KPI 07 · Guía Ejecutiva</span>
-                      <span class="text-[10px] text-slate-400 font-medium">Enfoque de Negocio</span>
+                  <!-- Tooltip Ejecutivo Fijable (Auto-alineado a la derecha en la tarjeta derecha KPI 07) -->
+                  <div
+                    v-show="isTipOpen('kpi07')"
+                    role="dialog"
+                    aria-label="KPI 07 Guía Ejecutiva"
+                    class="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                    :class="isTipPinned('kpi07') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                    @click.stop
+                  >
+                    <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                      <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                        <span class="text-[11px] font-bold font-kpi text-rose-300 uppercase tracking-wider">KPI 07 · Guía Ejecutiva</span>
+                        <span
+                          class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                          :class="
+                            isTipPinned('kpi07')
+                              ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                              : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                          "
+                        >
+                          {{ isTipPinned('kpi07') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                        </span>
+                      </div>
+                      <button
+                        v-if="isTipPinned('kpi07')"
+                        type="button"
+                        class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                        title="Cerrar guía fija"
+                        @click.stop="closeTip('kpi07')"
+                      >
+                        <X class="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    <p class="text-xs text-slate-200 leading-relaxed font-semibold mt-2">
-                      Supervisa la trazabilidad de las incidencias reportadas y su resolución.
-                    </p>
-                    <p class="text-[11.5px] text-slate-400 leading-relaxed mt-1">
-                      Detalla la cantidad de bugs abiertos vs. resueltos en QA / Aprobado, tiempo de respuesta y apoyo cruzado.
-                    </p>
-                    <p class="text-[11px] text-amber-300/95 leading-relaxed mt-2 pt-2 border-t border-white/[0.08]">
-                      ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
-                    </p>
+                    <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
+                      <p class="text-xs text-slate-200 leading-relaxed font-semibold">
+                        Supervisa la trazabilidad de las incidencias reportadas y su resolución.
+                      </p>
+                      <p class="text-[11.5px] text-slate-400 leading-relaxed">
+                        Detalla la cantidad de bugs abiertos vs. resueltos en QA / Aprobado, tiempo de respuesta y apoyo cruzado.
+                      </p>
+                      <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
+                        ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                      </p>
+                    </div>
                   </div>
                 </div>
                 <span
@@ -7081,8 +8953,97 @@ const bentoCustomMetricCards = computed(() =>
             </button>
           </div>
 
-          <!-- Gráfico Central (Predeterminado en Torta, sin mini-píldoras redundantes al pie) -->
-          <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 flex-1 flex flex-col justify-center min-h-[275px]" @click.stop>
+          <!-- Gráfico Central (Predeterminado en Dona + Selector Local) -->
+          <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 flex-1 flex flex-col justify-between min-h-[300px]" @click.stop>
+            <div class="flex items-center justify-between gap-2 flex-nowrap text-xs text-slate-300 mb-2.5">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="font-medium truncate">
+                  {{
+                    chartTypeByKpi.bugs === 'donut'
+                      ? 'Distribución por responsable'
+                      : 'Resueltos vs. abiertos por persona'
+                  }}
+                </span>
+                <button
+                  v-if="legendHighlights.bugs"
+                  type="button"
+                  class="cursor-pointer text-xs font-semibold text-rose-300 hover:underline shrink-0"
+                  @click.stop="clearLegendFilter('bugs')"
+                >
+                  Ver todos
+                </button>
+              </div>
+
+              <div
+                class="bento-unit-group bg-[#111827] border border-white/[0.06] rounded-xl font-semibold"
+                role="group"
+                aria-label="Tipo de gráfica KPI 07"
+                @click.stop
+              >
+                <button
+                  v-for="cOpt in KPI_LOCAL_CHART_OPTIONS"
+                  :key="`bugs-chart-${cOpt.type}`"
+                  type="button"
+                  :title="cOpt.title"
+                  :aria-pressed="chartTypeByKpi.bugs === cOpt.type ? 'true' : 'false'"
+                  class="bento-unit-btn cursor-pointer rounded-lg transition inline-flex items-center gap-1"
+                  :class="
+                    chartTypeByKpi.bugs === cOpt.type
+                      ? 'bg-rose-500 text-white font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  "
+                  @click.stop="setKpiChartType('bugs', cOpt.type)"
+                >
+                  <svg
+                    v-if="cOpt.type === 'donut'"
+                    viewBox="0 0 24 24"
+                    class="w-3.5 h-3.5 shrink-0"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
+                    <path d="M22 12A10 10 0 0 0 12 2v10z" fill="currentColor" fill-opacity="0.25" />
+                  </svg>
+                  <svg
+                    v-else-if="cOpt.type === 'bar'"
+                    viewBox="0 0 24 24"
+                    class="w-3.5 h-3.5 shrink-0"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M3 20h18" />
+                    <rect x="5" y="11" width="3.5" height="6" rx="1" fill="currentColor" fill-opacity="0.25" />
+                    <rect x="10.25" y="6" width="3.5" height="11" rx="1" fill="currentColor" fill-opacity="0.25" />
+                    <rect x="15.5" y="9" width="3.5" height="8" rx="1" fill="currentColor" fill-opacity="0.25" />
+                  </svg>
+                  <svg
+                    v-else
+                    viewBox="0 0 24 24"
+                    class="w-3.5 h-3.5 shrink-0"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M3 19h18" />
+                    <path d="M3 15c2.5-3.5 5-5 7.5-3s4.5-4.5 10.5-5v12H3v-4Z" fill="currentColor" fill-opacity="0.22" />
+                    <path d="M3 17c3-1.5 5-2.5 8-1s5-2.5 10-3.5" />
+                  </svg>
+                  <span>{{ cOpt.label }}</span>
+                </button>
+              </div>
+            </div>
+
             <div class="relative flex-1 min-h-[250px]">
               <div v-if="bugsChartConfig.hasData" class="absolute inset-0">
                 <EpicEChart
@@ -7153,9 +9114,10 @@ const bentoCustomMetricCards = computed(() =>
 
     <!-- ==================================================================== -->
     <!-- 5. MÉTRICAS FIJADAS Y PERSONALIZADAS INTEGRADAS EN EL PANEL BENTO    -->
+    <!--    (Oculto temporalmente detrás de ENABLE_CUSTOM_METRICS_SECTION)    -->
     <!-- ==================================================================== -->
     <section
-      v-if="evaluatedCustomMetrics.length > 0"
+      v-if="ENABLE_CUSTOM_METRICS_SECTION && evaluatedCustomMetrics.length > 0"
       class="bg-[#111827] border border-white/[0.08] rounded-2xl p-6 shadow-xl space-y-4 transition-all duration-300 ease-out"
     >
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.08] pb-3.5">
@@ -7213,7 +9175,7 @@ const bentoCustomMetricCards = computed(() =>
               </h4>
             </div>
 
-            <div class="flex items-center gap-1.5 shrink-0" @click.stop>
+            <div v-if="ENABLE_KPI_VISIBILITY_CONTROLS" class="flex items-center gap-1.5 shrink-0" @click.stop>
               <button
                 type="button"
                 class="cursor-pointer rounded-lg border border-white/[0.06] bg-[#111827] p-1.5 text-slate-300 hover:text-lime-300 transition"
@@ -7246,24 +9208,33 @@ const bentoCustomMetricCards = computed(() =>
               <span class="text-xs font-medium text-slate-300">{{ card.metric.unitLabel }}</span>
             </div>
 
-            <div
-              class="inline-flex items-center gap-1 rounded-xl border border-white/[0.06] bg-[#111827] p-0.5"
-              @click.stop
-            >
+            <div class="flex items-center gap-2" @click.stop>
               <button
-                v-for="mod in CUSTOM_CHART_MODALITIES"
-                :key="`bento-${card.metric.recipeId}-${mod.key}`"
+                v-if="card.highlightedLabel"
                 type="button"
-                class="cursor-pointer rounded-lg px-2.5 py-1 text-xs font-semibold transition"
-                :class="
-                  card.mode === mod.key
-                    ? 'bg-cyan-400 text-slate-950 font-bold'
-                    : 'text-slate-300 hover:text-white'
-                "
-                @click.stop="setCustomBentoMode(card.metric.recipeId, mod.key)"
+                class="cursor-pointer text-xs font-semibold text-cyan-300 hover:underline shrink-0"
+                @click.stop="customBentoLegendHighlights[card.metric.recipeId] = null"
               >
-                {{ mod.label }}
+                Ver todos
               </button>
+              <div
+                class="inline-flex items-center gap-1 rounded-xl border border-white/[0.06] bg-[#111827] p-0.5"
+              >
+                <button
+                  v-for="mod in CUSTOM_CHART_MODALITIES"
+                  :key="`bento-${card.metric.recipeId}-${mod.key}`"
+                  type="button"
+                  class="cursor-pointer rounded-lg px-2.5 py-1 text-xs font-semibold transition"
+                  :class="
+                    card.mode === mod.key
+                      ? 'bg-cyan-400 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  "
+                  @click.stop="setCustomBentoMode(card.metric.recipeId, mod.key)"
+                >
+                  {{ mod.label }}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -7421,14 +9392,25 @@ const bentoCustomMetricCards = computed(() =>
                   >
                     {{ sub.label }}
                   </span>
-                  <span
+                  <button
                     v-if="sub.tooltip"
-                    class="relative inline-flex items-center shrink-0 text-slate-500 group-hover/subtip:text-[#00D4FF] transition-colors"
-                    :title="sub.tooltip"
-                    @click.stop
+                    type="button"
+                    data-exec-tip-container
+                    class="relative inline-flex items-center justify-center w-4 h-4 rounded-full border shrink-0 transition-all cursor-pointer"
+                    :class="
+                      isTipPinned(`sub_${sub.label}`)
+                        ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                        : isTipOpen(`sub_${sub.label}`)
+                          ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                          : 'bg-[#111827] text-slate-400 border-white/15 hover:text-cyan-300'
+                    "
+                    title="Pasa el mouse o haz clic en ⓘ para fijar explicación"
+                    @mouseenter.stop="onTipMouseEnter(`sub_${sub.label}`)"
+                    @mouseleave.stop="onTipMouseLeave(`sub_${sub.label}`)"
+                    @click.stop="toggleTipPin(`sub_${sub.label}`)"
                   >
-                    <Info class="h-3.5 w-3.5" />
-                  </span>
+                    <Info class="h-3 w-3" />
+                  </button>
                 </div>
                 <div
                   class="font-mono text-base sm:text-lg font-black mt-0.5 truncate tabular-nums"
@@ -7441,15 +9423,45 @@ const bentoCustomMetricCards = computed(() =>
                 </div>
               </div>
 
-              <!-- Tooltip flotante explicativo (ⓘ) -->
+              <!-- Tooltip flotante explicativo fijable (ⓘ) -->
               <div
                 v-if="sub.tooltip"
-                class="pointer-events-none absolute left-0 top-full mt-1.5 hidden group-hover/subtip:block w-64 sm:w-72 rounded-xl border border-[#00D4FF]/35 bg-[#0B0F19]/95 p-2.5 text-left shadow-2xl z-50 backdrop-blur-md"
+                v-show="isTipOpen(`sub_${sub.label}`)"
+                data-exec-tip-container
+                role="dialog"
+                class="absolute left-0 top-full mt-1.5 w-64 sm:w-72 rounded-xl border bg-[#0B0F19]/98 p-3 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md pointer-events-auto"
+                :class="isTipPinned(`sub_${sub.label}`) ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-[#00D4FF]/40'"
+                @mouseenter.stop="onTipMouseEnter(`sub_${sub.label}`)"
+                @mouseleave.stop="onTipMouseLeave(`sub_${sub.label}`)"
+                @click.stop
               >
-                <p class="text-[10.5px] font-bold font-kpi text-[#00D4FF] uppercase tracking-wider">
-                  {{ sub.label }}
-                </p>
-                <p class="text-[11px] text-slate-200 leading-relaxed mt-1">
+                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                  <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                    <p class="text-[10.5px] font-bold font-kpi text-[#00D4FF] uppercase tracking-wider truncate">
+                      {{ sub.label }}
+                    </p>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[9px] font-semibold border whitespace-nowrap"
+                      :class="
+                        isTipPinned(`sub_${sub.label}`)
+                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                          : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                      "
+                    >
+                      {{ isTipPinned(`sub_${sub.label}`) ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                    </span>
+                  </div>
+                  <button
+                    v-if="isTipPinned(`sub_${sub.label}`)"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                    title="Cerrar guía fija"
+                    @click.stop="closeTip(`sub_${sub.label}`)"
+                  >
+                    <X class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <p class="text-[11px] text-slate-200 leading-relaxed mt-2">
                   {{ sub.tooltip }}
                 </p>
               </div>
@@ -7991,267 +10003,57 @@ const bentoCustomMetricCards = computed(() =>
     </Teleport>
 
     <!-- ==================================================================== -->
-    <!-- FAB SPEED DIAL: BOTÓN FLOTANTE FIJO (GRÁFICAS + VISTAS + IR ARRIBA)  -->
+    <!-- MASCOTA 100% INERTE + BOTÓN ↑ AUTO-VISIBLE AL BAJAR (`scrollY > 400`) -->
     <!-- ==================================================================== -->
     <div
-      ref="fabSpeedDialRef"
-      class="fixed bottom-[20px] right-[16px] z-50 w-[104px] h-[104px]"
-      @click.stop
+      class="fixed bottom-[20px] right-[16px] z-50 w-[104px] h-[104px] pointer-events-none select-none"
     >
-      <!-- Menú desplegable hacia arriba (permanece abierto al alternar hasta clic fuera) -->
-      <div
-        role="menu"
-        aria-label="Controles de gráfica y vistas del tablero"
-        class="epic-fab-menu absolute bottom-[110px] right-[32px] flex flex-col items-center gap-2"
+      <!-- Botón circular ↑ (auto-visible al bajar, sube de golpe arriba) -->
+      <button
+        type="button"
+        aria-label="Ir arriba"
+        :tabindex="isScrollTopVisible ? 0 : -1"
+        :aria-hidden="isScrollTopVisible ? 'false' : 'true'"
+        class="epic-fab-option-idle group absolute bottom-[110px] right-[32px] w-[40px] h-[40px] rounded-full flex items-center justify-center cursor-pointer transition-all duration-200 focus:outline-none"
         :class="
-          isFabSpeedDialOpen
+          isScrollTopVisible
             ? 'opacity-100 translate-y-0 pointer-events-auto'
             : 'opacity-0 translate-y-2 pointer-events-none'
         "
-        :aria-hidden="!isFabSpeedDialOpen"
+        @click.stop="scrollToTop"
       >
-        <!-- Opciones de Tipo de Gráfica -->
-        <button
-          v-for="opt in FAB_SPEED_DIAL_OPTIONS"
-          :key="`fab-${opt.type}`"
-          type="button"
-          role="menuitemradio"
-          :aria-checked="activeFabChartType === opt.type"
-          :aria-label="opt.label"
-          :tabindex="isFabSpeedDialOpen ? 0 : -1"
-          class="group relative w-[40px] h-[40px] rounded-full flex items-center justify-center cursor-pointer transition-all duration-200 focus:outline-none"
-          :class="activeFabChartType === opt.type ? 'epic-fab-option-active' : 'epic-fab-option-idle'"
-          @click.stop="selectFabChartMode(opt.type)"
+        <span
+          class="pointer-events-none absolute right-[52px] top-1/2 -translate-y-1/2 whitespace-nowrap rounded-lg bg-[#0B0F19]/95 border border-white/20 px-3 py-1.5 text-[13px] font-semibold text-white shadow-xl opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
         >
-          <span
-            class="pointer-events-none absolute right-[52px] top-1/2 -translate-y-1/2 whitespace-nowrap rounded-lg bg-[#0B0F19]/95 border border-white/20 px-3 py-1.5 text-[13px] font-semibold text-white shadow-xl opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
-          >
-            {{ opt.label }}{{ activeFabChartType === opt.type && opt.type !== 'donut' ? ' (Clic para volver a Torta)' : '' }}
-          </span>
+          Ir arriba ↑
+        </span>
 
-          <svg
-            v-if="opt.type === 'area'"
-            viewBox="0 0 24 24"
-            class="w-[18px] h-[18px]"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M3 19h18" />
-            <path d="M3 15c2.5-3.5 5-5 7.5-3s4.5-4.5 10.5-5v12H3v-4Z" fill="currentColor" fill-opacity="0.22" />
-            <path d="M3 17c3-1.5 5-2.5 8-1s5-2.5 10-3.5" />
-          </svg>
-
-          <svg
-            v-else-if="opt.type === 'bar'"
-            viewBox="0 0 24 24"
-            class="w-[18px] h-[18px]"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M3 20h18" />
-            <rect x="5" y="11" width="3.5" height="6" rx="1" fill="currentColor" fill-opacity="0.25" />
-            <rect x="10.25" y="6" width="3.5" height="11" rx="1" fill="currentColor" fill-opacity="0.25" />
-            <rect x="15.5" y="9" width="3.5" height="8" rx="1" fill="currentColor" fill-opacity="0.25" />
-          </svg>
-
-          <svg
-            v-else
-            viewBox="0 0 24 24"
-            class="w-[18px] h-[18px]"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
-            <path d="M22 12A10 10 0 0 0 12 2v10z" fill="currentColor" fill-opacity="0.25" />
-          </svg>
-        </button>
-
-        <!-- Divisor sutil entre Gráficas y Enfoques de Vista -->
-        <div class="w-6 h-px bg-white/20 my-0.5 shrink-0" aria-hidden="true" />
-
-        <!-- Opciones de Vista (`Panel Completo`, `Equipo`, `Complejidad`, `Panorama`) -->
-        <button
-          v-for="tab in FOCUS_TABS"
-          :key="`fab-tab-${tab.key}`"
-          type="button"
-          role="menuitemradio"
-          :aria-checked="activeFocusTab === tab.key"
-          :aria-label="tab.label"
-          :tabindex="isFabSpeedDialOpen ? 0 : -1"
-          class="group relative w-[40px] h-[40px] rounded-full flex items-center justify-center cursor-pointer transition-all duration-200 focus:outline-none"
-          :class="activeFocusTab === tab.key ? 'epic-fab-option-active' : 'epic-fab-option-idle'"
-          @click.stop="handleFocusTabChange(tab.key)"
+        <svg
+          viewBox="0 0 24 24"
+          class="w-[18px] h-[18px]"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
         >
-          <span
-            class="pointer-events-none absolute right-[52px] top-1/2 -translate-y-1/2 whitespace-nowrap rounded-lg bg-[#0B0F19]/95 border border-white/20 px-3 py-1.5 text-[13px] font-semibold text-white shadow-xl opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
-          >
-            Vista: {{ tab.label }}{{ activeFocusTab === tab.key && tab.key !== 'all' ? ' (Clic para volver a Panel Completo)' : '' }}
-          </span>
+          <path d="M12 19V5" />
+          <path d="m5 12 7-7 7 7" />
+        </svg>
+      </button>
 
-          <!-- Panel Completo -->
-          <svg
-            v-if="tab.key === 'all'"
-            viewBox="0 0 24 24"
-            class="w-[17px] h-[17px]"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <rect x="3" y="3" width="7" height="9" rx="1.5" />
-            <rect x="14" y="3" width="7" height="5" rx="1.5" />
-            <rect x="14" y="12" width="7" height="9" rx="1.5" />
-            <rect x="3" y="16" width="7" height="5" rx="1.5" />
-          </svg>
-
-          <!-- Equipo -->
-          <svg
-            v-else-if="tab.key === 'team'"
-            viewBox="0 0 24 24"
-            class="w-[17px] h-[17px]"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-            <circle cx="9" cy="7" r="4" />
-            <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-          </svg>
-
-          <!-- Complejidad -->
-          <svg
-            v-else-if="tab.key === 'complexity'"
-            viewBox="0 0 24 24"
-            class="w-[17px] h-[17px]"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M12 2L2 7l10 5 10-5-10-5z" />
-            <path d="M2 12l10 5 10-5" />
-            <path d="M2 17l10 5 10-5" />
-          </svg>
-
-          <!-- Panorama -->
-          <svg
-            v-else
-            viewBox="0 0 24 24"
-            class="w-[17px] h-[17px]"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-            <circle cx="12" cy="12" r="3" />
-          </svg>
-        </button>
-
-        <!-- Botón Ir Arriba -->
-        <button
-          type="button"
-          role="menuitem"
-          aria-label="Ir arriba"
-          :tabindex="isFabSpeedDialOpen ? 0 : -1"
-          class="epic-fab-option-idle group relative w-[40px] h-[40px] rounded-full flex items-center justify-center cursor-pointer transition-all duration-200 focus:outline-none"
-          @click.stop="scrollToTop"
-        >
-          <span
-            class="pointer-events-none absolute right-[52px] top-1/2 -translate-y-1/2 whitespace-nowrap rounded-lg bg-[#0B0F19]/95 border border-white/20 px-3 py-1.5 text-[13px] font-semibold text-white shadow-xl opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
-          >
-            Ir arriba ↑
-          </span>
-
-          <svg
-            viewBox="0 0 24 24"
-            class="w-[18px] h-[18px]"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M12 19V5" />
-            <path d="m5 12 7-7 7 7" />
-          </svg>
-        </button>
-      </div>
-
-      <!-- Botón Principal: Mascota 3D Epic (104x104) + Cuadro de diálogo tooltip al hover -->
-      <div class="group/mascot relative w-[104px] h-[104px]">
-        <div
-          v-show="!isFabSpeedDialOpen"
-          role="tooltip"
-          class="pointer-events-none absolute right-[114px] top-1/2 -translate-y-1/2 w-[244px] rounded-xl bg-[#0B0F19]/95 border border-cyan-400/40 px-3.5 py-2.5 text-left shadow-2xl opacity-0 translate-x-1 group-hover/mascot:opacity-100 group-hover/mascot:translate-x-0 transition-all duration-200"
-        >
-          <span
-            class="absolute -right-[6px] top-1/2 -translate-y-1/2 w-3 h-3 rotate-45 bg-[#0B0F19] border-t border-r border-cyan-400/40"
-            aria-hidden="true"
-          />
-          <p class="text-[13px] font-bold text-white leading-snug">
-            Controles del tablero
-          </p>
-          <p class="text-xs font-medium text-slate-200 leading-relaxed mt-0.5">
-            Haz clic para alternar gráficas (Área, Barras o Torta), vistas del tablero o ir arriba.
-          </p>
-        </div>
-
-        <div
-          v-show="isFabSpeedDialOpen"
-          role="tooltip"
-          class="pointer-events-none absolute right-[114px] top-1/2 -translate-y-1/2 w-[244px] rounded-xl bg-[#0B0F19]/95 border border-lime-400/40 px-3.5 py-2.5 text-left shadow-2xl opacity-0 translate-x-1 group-hover/mascot:opacity-100 group-hover/mascot:translate-x-0 transition-all duration-200"
-        >
-          <span
-            class="absolute -right-[6px] top-1/2 -translate-y-1/2 w-3 h-3 rotate-45 bg-[#0B0F19] border-t border-r border-lime-400/40"
-            aria-hidden="true"
-          />
-          <p class="text-[13px] font-bold text-white leading-snug flex items-center gap-1.5">
-            <span class="text-lime-300">↺</span> Restablecer tablero
-          </p>
-          <p class="text-xs font-medium text-slate-200 leading-relaxed mt-0.5">
-            Haz clic para volver a Tortas y Panel Completo (estado inicial) y cerrar controles.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          class="epic-mascot-fab-btn w-[104px] h-[104px] flex items-center justify-center cursor-pointer select-none bg-transparent border-0 p-0 focus:outline-none"
-          :aria-expanded="isFabSpeedDialOpen ? 'true' : 'false'"
-          aria-haspopup="menu"
-          aria-label="Abrir controles de gráficas y vistas del tablero"
-          @click.stop="toggleFabSpeedDial"
-        >
-          <img
-            :src="epicMascotFabUrl"
-            alt="Selector de gráficas y vistas Epic"
-            class="w-full h-full object-contain pointer-events-none select-none"
-            draggable="false"
-          />
-        </button>
+      <!-- Mascota decorativa 100% inerte (sin clic ni hover) -->
+      <div
+        class="epic-mascot-static w-[104px] h-[104px] flex items-center justify-center pointer-events-none select-none"
+        aria-hidden="true"
+      >
+        <img
+          :src="epicMascotFabUrl"
+          alt=""
+          class="w-full h-full object-contain pointer-events-none select-none"
+          draggable="false"
+        />
       </div>
     </div>
   </div>
@@ -8268,23 +10070,11 @@ select option {
   box-shadow: 0 0 26px color-mix(in srgb, var(--bento-glow, #22d3ee) 18%, transparent);
 }
 
-.epic-fab-menu {
-  transition: opacity 0.2s ease, transform 0.2s ease;
-}
-
-.epic-mascot-fab-btn {
+.epic-mascot-static {
   filter:
     drop-shadow(0 0 5px rgba(163, 230, 53, 0.85))
     drop-shadow(0 0 14px rgba(0, 212, 255, 0.45))
     drop-shadow(0 6px 12px rgba(0, 0, 0, 0.65));
-  transition: filter 0.2s ease;
-}
-
-.epic-mascot-fab-btn:hover {
-  filter:
-    drop-shadow(0 0 8px rgba(163, 230, 53, 1))
-    drop-shadow(0 0 20px rgba(0, 212, 255, 0.65))
-    drop-shadow(0 6px 14px rgba(0, 0, 0, 0.75));
 }
 
 .epic-fab-option-active {
@@ -8322,13 +10112,13 @@ select option {
   overflow: visible !important;
 }
 
-/* Cabeceras de KPIs con botoneras 100% visibles sin recortarse ni desbordar */
+/* Cabeceras de KPIs con botoneras 100% visibles en una sola línea */
 .bento-kpi-header {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 12px;
+  gap: 8px 10px;
   width: 100%;
   box-sizing: border-box;
 }
@@ -8338,7 +10128,7 @@ select option {
   max-width: 100%;
   padding: 3px;
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 2px;
   box-sizing: border-box;
@@ -8351,7 +10141,7 @@ select option {
   white-space: nowrap;
 }
 
-/* Split responsivo de KPI 06 + filas de Estados ClickUp en 5 columnas sin elipsis */
+/* Split responsivo de KPI 06 + filas analíticas [Ranking | Embudo] sin scroll ni elipsis */
 .workstate-bento-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -8360,16 +10150,26 @@ select option {
 
 @media (min-width: 860px) {
   .workstate-bento-split {
-    grid-template-columns: minmax(0, 1.18fr) minmax(320px, 1fr);
+    grid-template-columns: minmax(0, 1.08fr) minmax(340px, 1fr);
   }
 }
 
 .workstate-status-row {
   display: grid;
-  grid-template-columns: auto minmax(115px, 1fr) auto auto auto;
-  gap: 8px;
+  grid-template-columns: minmax(118px, 1.1fr) minmax(75px, 1.35fr) auto 18px;
+  gap: 10px;
   align-items: center;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
   font-size: 12.5px;
+  transition: all 160ms ease;
+}
+
+.workstate-row-hovered {
+  border-color: rgba(34, 211, 238, 0.45) !important;
+  background-color: rgba(34, 211, 238, 0.08) !important;
+  box-shadow: 0 0 14px rgba(34, 211, 238, 0.12);
 }
 
 /* Drag & Drop físico: desplazamiento suave FLIP + hueco punteado cian */

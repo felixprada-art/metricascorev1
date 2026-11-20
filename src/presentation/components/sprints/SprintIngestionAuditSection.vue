@@ -193,6 +193,11 @@ const filterOptions = computed(() => {
       count: taskAnomalies.value.length
     },
     {
+      code: TASK_ANOMALY_CODES.FOREIGN_SQUAD_INFILTRATION,
+      label: 'Infiltradas de otro Squad / Épica externa',
+      count: Number(counts[TASK_ANOMALY_CODES.FOREIGN_SQUAD_INFILTRATION] || 0)
+    },
+    {
       code: TASK_ANOMALY_CODES.HEURISTIC_TYPE,
       label: 'Tipo por heurística',
       count: Number(counts[TASK_ANOMALY_CODES.HEURISTIC_TYPE] || 0)

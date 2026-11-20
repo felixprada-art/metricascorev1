@@ -24,6 +24,11 @@ import {
   splitAssignees
 } from '../../domain/entities/User.js'
 import { normalizeProjectSemanticKey } from '../../domain/entities/Portfolio.js'
+import {
+  detectForeignSquadInfiltration,
+  resolveDatasetDominantSquadFamily,
+  resolveSquadFamilyFromText,
+} from '../../domain/schema/taskHierarchy.js'
 import { FirestorePortfolioRepository } from '../../infrastructure/firebase/FirestorePortfolioRepository.js'
 import { useAreasStore } from './areasStore.js'
 
@@ -502,22 +507,17 @@ export const useUsersStore = defineStore('users', () => {
               const localMatch = localById.get(item.id) || localByNormName.get(normName)
               const localUpdatedMs = localMatch?.updatedAt ? Date.parse(localMatch.updatedAt) : 0
               const remoteUpdatedMs = item?.updatedAt ? Date.parse(item.updatedAt) : 0
-              const preferLocalManual =
+              const preferLocal =
                 Boolean(localMatch) &&
-                ((localMatch.manuallyEdited && !item.manuallyEdited) || localUpdatedMs > remoteUpdatedMs)
+                ((localMatch.manuallyEdited && !item.manuallyEdited) || localUpdatedMs >= remoteUpdatedMs)
 
-              const mergedRaw = preferLocalManual
+              const mergedRaw = preferLocal
                 ? {
                   ...item,
                   ...localMatch,
-                  assignedSprints: Array.from(
-                    new Set([
-                      ...(Array.isArray(localMatch.assignedSprints) ? localMatch.assignedSprints : []),
-                      ...(Array.isArray(item.assignedSprints) && !localMatch.manuallyEdited
-                        ? item.assignedSprints
-                        : [])
-                    ])
-                  )
+                  assignedSprints: Array.isArray(localMatch.assignedSprints)
+                    ? [...localMatch.assignedSprints]
+                    : []
                 }
                 : item
 
@@ -540,6 +540,9 @@ export const useUsersStore = defineStore('users', () => {
           users.value = cleanUsers
           persistLocally()
           syncUsersToAreasStore()
+          Promise.resolve().then(() => {
+            syncAllSprintsWithDatasets().catch(() => {})
+          })
         },
         (err) => {
           console.warn('Error en listener de usuarios:', err)
@@ -1396,10 +1399,32 @@ export const useUsersStore = defineStore('users', () => {
     }
 
     const validRows = rows.filter((r) => r && typeof r === 'object')
-    const officialRows = validRows.filter(
-      (r) => r.isOfficialSprintTask !== false && r.incongruenceType !== 'TAREA_ARCHIVADA'
-    )
-    const effectiveRows = officialRows.length > 0 ? officialRows : validRows
+    const activeSquadFamily =
+      resolveSquadFamilyFromText(areaId) ||
+      resolveSquadFamilyFromText(sprintIdentifier) ||
+      resolveDatasetDominantSquadFamily(validRows) ||
+      ''
+
+    const officialRows = validRows.filter((r) => {
+      if (
+        r.isForeignSquadTask === true ||
+        r.isOfficialSprintTask === false ||
+        r.incongruenceType === 'INFILTRACION_SQUAD_EXTERNO' ||
+        r.incongruenceType === 'TAREA_ARCHIVADA'
+      ) {
+        return false
+      }
+      if (activeSquadFamily) {
+        const foreignCheck = detectForeignSquadInfiltration(r, {
+          activeSquadFamily,
+          squadId: areaId,
+          targetSprintName: sprintIdentifier,
+        })
+        if (foreignCheck.isForeignSquadTask) return false
+      }
+      return true
+    })
+    const effectiveRows = officialRows
 
     const datasetApproverNorms = new Set()
     const soloAssignedNorms = new Set()
@@ -1540,43 +1565,137 @@ export const useUsersStore = defineStore('users', () => {
       }
     }
 
-    if (discoveredPeopleByNorm.size === 0) return []
-
     const { areaId: targetAreaId, areaName: targetAreaName } = resolvePortfolioAreaTarget(areaId)
     const allSprintKeys = getAllKeysForSprint(sprintIdentifier, altSprintId)
     const minValidTimestamp = readLastUsersFlushTimestampMs() + 1
     const nowIso = new Date(Math.max(Date.now(), minValidTimestamp)).toISOString()
 
-    // Purgar de este área/sprint cualquier usuario ajeno al CSV (ej. usuarios manuales o fantasmas no presentes en el CSV)
+    const matchesCurrentSprintKey = (sp) => {
+      const spNorm = normalizeSprintKey(sp)
+      const spLower = String(sp || '').trim().toLowerCase()
+      return allSprintKeys.some((k) => k === sp || k === spLower || (spNorm && k === spNorm))
+    }
+
+    const mapSquadFamilyToProductId = (fam) => {
+      if (fam === 'backend') return '001'
+      if (fam === 'blockchain') return '002'
+      if (fam === 'mobile') return '003'
+      if (fam === 'web') return '004'
+      if (fam === 'dinacode') return '005'
+      return ''
+    }
+
+    // Limpiar de este sprint (o de este squad si quedó huérfano/infiltrado) a quienes NO son ejecutores válidos en el CSV
     const staleGhostIds = []
+    let hasCleanupUpdates = false
     users.value = users.value.filter((u) => {
       if (!u) return false
       const uNorm = normalizePersonName(u.name)
       if (discoveredPeopleByNorm.has(uNorm)) return true
-      const belongsToTargetArea = targetAreaId && targetAreaId !== 'area-general' && u.areaId === targetAreaId
-      const wasAssignedToThisSprint =
-        Array.isArray(u.assignedSprints) &&
-        u.assignedSprints.some((sp) => {
-          const spNorm = normalizeSprintKey(sp)
-          const spLower = String(sp).trim().toLowerCase()
-          return allSprintKeys.some((k) => k === sp || k === spLower || (spNorm && k === spNorm))
-        })
-      if (belongsToTargetArea || wasAssignedToThisSprint) {
-        if (u.id) staleGhostIds.push(u.id)
-        return false
+
+      const currentAssigned = Array.isArray(u.assignedSprints) ? u.assignedSprints : []
+      const wasAssignedToThisSprint = currentAssigned.some(matchesCurrentSprintKey)
+      const belongsToTargetArea =
+        targetAreaId && targetAreaId !== 'area-general' && u.areaId === targetAreaId
+
+      if (!belongsToTargetArea && !wasAssignedToThisSprint) {
+        return true
       }
-      return true
+
+      // Desvincular únicamente el sprint actual si ya no tiene tareas válidas aquí
+      const remainingSprints = wasAssignedToThisSprint
+        ? currentAssigned.filter((sp) => !matchesCurrentSprintKey(sp))
+        : currentAssigned
+
+      // Verificar si le quedan otros sprints válidos pertenecientes a este mismo squad o a otro squad
+      const remainingSameSquadSprints = activeSquadFamily
+        ? remainingSprints.filter((sp) => {
+            const fam = resolveSquadFamilyFromText(sp)
+            return !fam || fam === activeSquadFamily
+          })
+        : remainingSprints
+
+      const remainingOtherSquadSprint = activeSquadFamily
+        ? remainingSprints.find((sp) => {
+            const fam = resolveSquadFamilyFromText(sp)
+            return Boolean(fam && fam !== activeSquadFamily)
+          })
+        : null
+
+      // Si aún tiene otros sprints válidos del mismo squad (ej. otro sprint activo de este mismo tablero), conservarlo
+      if (belongsToTargetArea && remainingSameSquadSprints.length > 0 && !wasAssignedToThisSprint) {
+        return true
+      }
+
+      // Si solo le quedan sprints de OTRO squad (ej. Jorge Arenas / Otoniel Marquez de App Mobile infiltrados antes en Backend/Blockchain), reubicarlos a su squad real
+      if (remainingOtherSquadSprint) {
+        const realFam = resolveSquadFamilyFromText(remainingOtherSquadSprint)
+        const realProdId = mapSquadFamilyToProductId(realFam)
+        const resolvedRealArea = realProdId ? resolvePortfolioAreaTarget(realProdId) : null
+        u.assignedSprints = remainingSprints
+        if (resolvedRealArea && resolvedRealArea.areaId !== 'area-general') {
+          u.areaId = resolvedRealArea.areaId
+          u.areaName = resolvedRealArea.areaName
+        }
+        u.updatedAt = nowIso
+        hasCleanupUpdates = true
+        if (u.id) {
+          try {
+            repository
+              .updateUser(u.id, {
+                assignedSprints: u.assignedSprints,
+                areaId: u.areaId,
+                areaName: u.areaName,
+                updatedAt: nowIso,
+              })
+              .catch(() => {})
+          } catch {}
+        }
+        return true
+      }
+
+      if (remainingSprints.length > 0) {
+        u.assignedSprints = remainingSprints
+        u.updatedAt = nowIso
+        hasCleanupUpdates = true
+        if (u.id) {
+          try {
+            repository
+              .updateUser(u.id, { assignedSprints: remainingSprints, updatedAt: nowIso })
+              .catch(() => {})
+          } catch {}
+        }
+        return true
+      }
+
+      // Si se quedó con 0 sprints válidos en este squad (y no tiene sprints en otro squad), eliminarlo para no contaminar el área
+      if (u.id) staleGhostIds.push(u.id)
+      return false
     })
     if (staleGhostIds.length > 0 && typeof repository.deleteMultipleUsers === 'function') {
       repository.deleteMultipleUsers(staleGhostIds).catch(() => { })
     }
 
+    if (discoveredPeopleByNorm.size === 0) {
+      if (staleGhostIds.length > 0 || hasCleanupUpdates) {
+        persistLocally()
+        syncUsersToAreasStore()
+      }
+      return []
+    }
+
     const newUsersToCreate = []
-    let hasLocalUpdates = false
+    let hasLocalUpdates = staleGhostIds.length > 0 || hasCleanupUpdates
 
     for (const [normPerson, info] of discoveredPeopleByNorm.entries()) {
       if (deletedUserNames.value.includes(normPerson)) {
-        if (!forceRegisterFromCsv) {
+        // Si el desarrollador es un ejecutor real del CSV de su Squad y no está excluido de este sprint, rehabilitarlo
+        const explicitlyExcludedHere = allSprintKeys.some(
+          (k) =>
+            Array.isArray(sprintExclusions.value[k]) &&
+            sprintExclusions.value[k].includes(normPerson)
+        )
+        if (explicitlyExcludedHere && !forceRegisterFromCsv) {
           continue
         }
         deletedUserNames.value = deletedUserNames.value.filter((n) => n !== normPerson)
@@ -1596,16 +1715,22 @@ export const useUsersStore = defineStore('users', () => {
         const userUpdates = {}
 
         if (!excludedFromThisSprint) {
-          const currentSprints = Array.isArray(existingUser.assignedSprints)
+          const rawCurrentSprints = Array.isArray(existingUser.assignedSprints)
             ? existingUser.assignedSprints
             : []
-          const hasSprint = currentSprints.some((sp) => {
-            const spNorm = normalizeSprintKey(sp)
-            const spLower = String(sp).trim().toLowerCase()
-            return allSprintKeys.some((k) => k === sp || k === spLower || (spNorm && k === spNorm))
-          })
-          if (!hasSprint) {
-            const updatedSprints = [...currentSprints, sprintIdentifier]
+          // Purgar sprints residuales de otros squads distintos al squad activo donde haya aparecido por infiltración previa
+          const currentSprints = activeSquadFamily
+            ? rawCurrentSprints.filter((sp) => {
+                const spFam = resolveSquadFamilyFromText(sp)
+                return !spFam || spFam === activeSquadFamily
+              })
+            : rawCurrentSprints
+          const hadForeignSprintsRemoved = currentSprints.length !== rawCurrentSprints.length
+          const hasSprint = currentSprints.some(matchesCurrentSprintKey)
+          if (!hasSprint || hadForeignSprintsRemoved) {
+            const updatedSprints = hasSprint
+              ? currentSprints
+              : [...currentSprints, sprintIdentifier]
             existingUser.assignedSprints = updatedSprints
             userUpdates.assignedSprints = updatedSprints
             userWasUpdated = true
@@ -1829,7 +1954,10 @@ export const useUsersStore = defineStore('users', () => {
       for (const s of allSprints) {
         if (isFlushingUsers) return
         if (!s || !s.id) continue
-        let datasetObj = schemaStore.getSprintDatasetById(s.id)
+        let datasetObj = schemaStore.getSprintDatasetById(s.id, {
+          squadId: s.productId,
+          productId: s.productId,
+        })
         if (
           (!datasetObj || !Array.isArray(datasetObj.prunedRows) || datasetObj.prunedRows.length === 0) &&
           s.compressedDatasetBase64
@@ -1850,7 +1978,7 @@ export const useUsersStore = defineStore('users', () => {
           const canonicalSprintName = s.name || s.detectedSprintName || s.id
           await syncDevelopersFromCsv(rows, canonicalSprintName, s.productId || '', {
             sprintId: s.id,
-            forceRegisterFromCsv: false
+            forceRegisterFromCsv: true
           })
         }
       }

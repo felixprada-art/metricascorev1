@@ -52,7 +52,10 @@ import {
 } from '../../domain/schema/dateResolutionPolicy.js'
 import {
   enrichRowsWithHierarchy,
+  extractSprintsListPreservingOrder,
   normalizeTaskId,
+  resolveDatasetDominantSquadFamily,
+  resolveSquadFamilyFromText,
   splitNormalizedIds,
 } from '../../domain/schema/taskHierarchy.js'
 import {
@@ -335,7 +338,7 @@ export function capitalizeAssigneeName(rawName) {
  *   normalizedFieldText: string
  * }}
  */
-export function parseAndCapitalizeAssignees(rawAssignees) {
+export function parseAndCapitalizeAssignees(rawAssignees, rawApprovers = '') {
   const segments = Array.isArray(rawAssignees)
     ? rawAssignees
     : String(rawAssignees ?? '')
@@ -358,7 +361,39 @@ export function parseAndCapitalizeAssignees(rawAssignees) {
     }
   }
 
-  if (allAssignees.length === 0) {
+  let effectiveAssignees = allAssignees
+  if (allAssignees.length > 1 && rawApprovers !== null && rawApprovers !== undefined && rawApprovers !== '') {
+    const approverSegments = Array.isArray(rawApprovers)
+      ? rawApprovers
+      : String(rawApprovers)
+        .replace(/[\[\]{}]/g, '')
+        .split(/[,;|]/)
+    const approverNorms = new Set()
+    for (const ap of approverSegments) {
+      const capAp = capitalizeAssigneeName(ap)
+      if (!capAp) continue
+      approverNorms.add(
+        capAp
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+      )
+    }
+    if (approverNorms.size > 0) {
+      const nonApprovers = allAssignees.filter((name) => {
+        const norm = name
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+        return !approverNorms.has(norm)
+      })
+      if (nonApprovers.length > 0) {
+        effectiveAssignees = nonApprovers
+      }
+    }
+  }
+
+  if (effectiveAssignees.length === 0) {
     return {
       primaryAssignee: 'Sin responsable',
       coAssigneesCount: 0,
@@ -368,10 +403,10 @@ export function parseAndCapitalizeAssignees(rawAssignees) {
   }
 
   return {
-    primaryAssignee: allAssignees[0],
-    coAssigneesCount: Math.max(0, allAssignees.length - 1),
-    allAssignees,
-    normalizedFieldText: allAssignees.join(', '),
+    primaryAssignee: effectiveAssignees[0],
+    coAssigneesCount: Math.max(0, effectiveAssignees.length - 1),
+    allAssignees: effectiveAssignees,
+    normalizedFieldText: effectiveAssignees.join(', '),
   }
 }
 
@@ -642,7 +677,15 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
       const parsedUsers = parseAndCapitalizeAssignees(value)
       sanitizedRow[key] = parsedUsers.normalizedFieldText
     } else if (key === 'Sprints' || key === 'Sprint' || lowerKey === 'sprints') {
+      if (rawRow.rawSprintsCell !== undefined && !rawRow.sprintInherited) {
+        sanitizedRow.rawSprintsCell = String(rawRow.rawSprintsCell ?? '').trim()
+      } else if (sanitizedRow.rawSprintsCell === undefined && !rawRow.sprintInherited) {
+        sanitizedRow.rawSprintsCell = String(value ?? '').trim()
+      }
       sanitizedRow['Sprints'] = cleanBracketedClickUpText(value)
+      sanitizedRow.sprintsList = extractSprintsListPreservingOrder(
+        sanitizedRow.rawSprintsCell !== undefined ? sanitizedRow.rawSprintsCell : value
+      )
     } else if (typeof value === 'string') {
       sanitizedRow[key] = isDateColumnRequiringOrdinalClean(key)
         ? stripOrdinalDateSuffixes(value)
@@ -652,14 +695,20 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
     }
   }
 
-  // Garantizar estructura consistente de responsables aún cuando la columna Assignee no venga
-  if (!('primaryAssignee' in sanitizedRow)) {
-    const parsedAssignees = parseAndCapitalizeAssignees(sanitizedRow['Assignee'])
-    sanitizedRow['Assignee'] = parsedAssignees.normalizedFieldText
-    sanitizedRow.primaryAssignee = parsedAssignees.primaryAssignee
-    sanitizedRow.coAssigneesCount = parsedAssignees.coAssigneesCount
-    sanitizedRow.allAssignees = parsedAssignees.allAssignees
-  }
+  // Garantizar estructura consistente de responsables descontando Aprobador MR en co-asignaciones
+  const resolvedAssignees = parseAndCapitalizeAssignees(
+    sanitizedRow['Assignee'] ?? '',
+    sanitizedRow['Aprobador MR (users)'] ??
+      sanitizedRow['Aprobador MR'] ??
+      sanitizedRow['Aprobador'] ??
+      rawRow['Aprobador MR (users)'] ??
+      rawRow['Aprobador MR'] ??
+      ''
+  )
+  sanitizedRow['Assignee'] = resolvedAssignees.normalizedFieldText
+  sanitizedRow.primaryAssignee = resolvedAssignees.primaryAssignee
+  sanitizedRow.coAssigneesCount = resolvedAssignees.coAssigneesCount
+  sanitizedRow.allAssignees = resolvedAssignees.allAssignees
 
   // Asegurar arreglo de tags para compatibilidad con calculadoras existentes
   if (!Array.isArray(sanitizedRow['tags'])) {
@@ -941,6 +990,13 @@ export function injectSprintIntoEmptyRows(rows, options = {}) {
   }
 
   const dominantSprintName = detectDominantSprint(source, options)
+  const activeSquadFamily =
+    resolveSquadFamilyFromText(options?.squadId) ||
+    resolveSquadFamilyFromText(options?.productId) ||
+    resolveSquadFamilyFromText(options?.squadName || options?.squad) ||
+    resolveSquadFamilyFromText(dominantSprintName) ||
+    resolveDatasetDominantSquadFamily(source) ||
+    ''
   const taskIdToRowMap = new Map()
   const parentSprintMap = new Map()
   const childToParentSprintMap = new Map()
@@ -1033,16 +1089,29 @@ export function injectSprintIntoEmptyRows(rows, options = {}) {
     }
 
     // Evitar inyectar Sprint dominante si la fila viene explícitamente de una Lista externa tipo "Backlog"
-    // cuando el CSV sí contiene columna Sprints poblada en las tareas reales del ciclo.
+    // o si su Épica / Carpeta / Lista pertenece explícitamente a otro Squad diferente al activo.
     const rawListName = String(row['List'] ?? row.list ?? '').trim().toLowerCase()
     const isExplicitExternalBacklogList =
       explicitSprintRowsCount > 0 &&
       rawListName !== '' &&
       /\b(?:backlog|icebox|fuera\s+de\s+sprint|ideas)\b/i.test(rawListName)
 
+    const parentFam = resolveSquadFamilyFromText(
+      row['Parent Name'] ?? row.parent_name ?? row.parentName ?? '',
+      { strictParentMode: true }
+    )
+    const folderFam = resolveSquadFamilyFromText(row['Folder'] ?? row.folder ?? '')
+    const listFam = resolveSquadFamilyFromText(row['List'] ?? row.list ?? '')
+    const hasForeignContainer =
+      Boolean(activeSquadFamily) &&
+      ((parentFam && parentFam !== activeSquadFamily) ||
+        (folderFam && folderFam !== activeSquadFamily && !/\bqa\b/i.test(String(row['Folder'] ?? ''))) ||
+        (listFam && listFam !== activeSquadFamily && !/\bqa\b/i.test(String(row['List'] ?? ''))))
+
     if (
       !resolvedSprint &&
       !isExplicitExternalBacklogList &&
+      !hasForeignContainer &&
       dominantSprintName &&
       !isSprintValueEmpty(dominantSprintName)
     ) {
@@ -1153,8 +1222,11 @@ export function consolidateHierarchyAndAppWebHours(enrichedRows = [], options = 
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue
 
-    // Re-sincronizar metadatos de Assignee por si taskHierarchy heredó un responsable desde el padre
-    const syncedAssignees = parseAndCapitalizeAssignees(row['Assignee'])
+    // Re-sincronizar metadatos de Assignee descontando Aprobador MR en co-asignaciones
+    const syncedAssignees = parseAndCapitalizeAssignees(
+      row['Assignee'],
+      row['Aprobador MR (users)'] ?? row['Aprobador MR'] ?? row['Aprobador'] ?? row.approver ?? ''
+    )
     row['Assignee'] = syncedAssignees.normalizedFieldText
     row.primaryAssignee = syncedAssignees.primaryAssignee
     row.coAssigneesCount = syncedAssignees.coAssigneesCount
@@ -1339,9 +1411,12 @@ function processParsedCsvResult(parsedResult, options = {}) {
   globalSprintMetadataCache.set('rowCount', prunedRows.length)
   globalSprintMetadataCache.set('injectedSprintCount', injectionResult.injectedCount)
 
-  // 3. Árbol jerárquico de 2 fases + consolidación de subtareas, horas App Web e Incongruencias
+  // 3. Árbol jerárquico de 2 fases + aislamiento por Squad de origen + consolidación de subtareas, horas App Web e Incongruencias
   const hierarchyRows = enrichRowsWithHierarchy(prunedRows, {
     targetSprintName: detectedSprintName,
+    squadId: options?.squadId || options?.productId || '',
+    productId: options?.productId || options?.squadId || '',
+    squadName: options?.squadName || options?.squad || '',
   })
   const consolidated = consolidateHierarchyAndAppWebHours(hierarchyRows, options)
   prunedRows.splice(0, prunedRows.length, ...consolidated.allRows)
@@ -1468,6 +1543,10 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
       'descendantIds',
       'descendantCount',
       'isOfficialSprintTask',
+      'isForeignSquadTask',
+      'foreignSquadFamily',
+      'foreignSquadLabel',
+      'foreignOriginReason',
       'isIncongruent',
       'incongruenceType',
       'incongruenceLabel',
@@ -1520,6 +1599,9 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
 
   const hierarchyRows = enrichRowsWithHierarchy(cleanedRows, {
     targetSprintName: detectedSprintName,
+    squadId: options?.squadId || options?.productId || '',
+    productId: options?.productId || options?.squadId || '',
+    squadName: options?.squadName || options?.squad || '',
   })
   const consolidated = consolidateHierarchyAndAppWebHours(hierarchyRows, options)
   const enrichedRows = consolidated.allRows
@@ -1891,6 +1973,9 @@ export function reconcileAndMergeWeeklyCsvRows(
   const effectiveSprint = targetSprintName || sprintInjected.dominantSprintName
   const hierarchyMerged = enrichRowsWithHierarchy(mergedArray, {
     targetSprintName: effectiveSprint,
+    squadId: options?.squadId || options?.productId || '',
+    productId: options?.productId || options?.squadId || '',
+    squadName: options?.squadName || options?.squad || '',
   })
   const consolidated = consolidateHierarchyAndAppWebHours(hierarchyMerged, options)
 

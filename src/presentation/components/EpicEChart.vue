@@ -31,21 +31,26 @@ const emit = defineEmits(['select'])
 const structureKey = computed(() => {
   const opt = props.option || {}
   const series = Array.isArray(opt.series) ? opt.series : []
-  const cats = Array.isArray(opt.xAxis?.data) ? opt.xAxis.data.join('|') : ''
+  const xAx = Array.isArray(opt.xAxis) ? opt.xAxis[0] : opt.xAxis
+  const cats = Array.isArray(xAx?.data) ? xAx.data.join('|') : ''
   const first = series[0]
-  const sig = first ? `${first.type}:${first.stack || ''}:${series.length > 0 ? 'has' : 'no'}` : 'empty'
+  const sig = first
+    ? `${first.type}:${first.areaStyle ? 'area' : 'plain'}:${first.stack || ''}:${series.length}`
+    : 'empty'
   return `${sig}#${cats}#${opt.title ? 't' : ''}`
 })
 
 const chartUpdateOptions = Object.freeze({ notMerge: true, lazyUpdate: false })
 
 function onChartClick(params) {
-  const data = params?.data || {}
+  const data = params?.data && typeof params.data === 'object' ? params.data : {}
   emit('select', {
     itemKey: data._item?.key ?? null,
     itemName: data._item?.name ?? params?.name ?? null,
     seriesKey: data._series?.key ?? null,
-    seriesName: data._series?.name ?? params?.seriesName ?? null
+    seriesName: data._series?.name ?? params?.seriesName ?? null,
+    dataIndex: typeof params?.dataIndex === 'number' ? params.dataIndex : null,
+    seriesIndex: typeof params?.seriesIndex === 'number' ? params.seriesIndex : null
   })
 }
 </script>

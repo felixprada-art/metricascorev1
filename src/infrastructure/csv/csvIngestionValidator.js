@@ -89,6 +89,7 @@ export const INGESTION_HEALTH_LABELS = Object.freeze({
  * Códigos canónicos de anomalías individuales por tarea para filtrado rápido en UI.
  */
 export const TASK_ANOMALY_CODES = Object.freeze({
+  FOREIGN_SQUAD_INFILTRATION: 'FOREIGN_SQUAD_INFILTRATION',
   HEURISTIC_TYPE: 'HEURISTIC_TYPE',
   UNASSIGNED: 'UNASSIGNED',
   UNMAPPED_STATUS: 'UNMAPPED_STATUS',
@@ -1566,6 +1567,7 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
 
   const anomalyCounts = {
     totalTasksWithAnomalies: 0,
+    [TASK_ANOMALY_CODES.FOREIGN_SQUAD_INFILTRATION]: 0,
     [TASK_ANOMALY_CODES.HEURISTIC_TYPE]: 0,
     [TASK_ANOMALY_CODES.UNASSIGNED]: 0,
     [TASK_ANOMALY_CODES.UNMAPPED_STATUS]: 0,
@@ -1692,24 +1694,29 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
       }
     }
 
-    // Assignee directo y único por desarrollador
+    // Assignee directo y único por desarrollador (excluyendo tareas infiltradas de otro Squad del padrón oficial)
+    const isForeignSquadRow =
+      row.isForeignSquadTask === true ||
+      row.incongruenceType === 'INFILTRACION_SQUAD_EXTERNO'
     const directAssignee = extractRowAssignee(row, true)
     const effectiveAssignee = extractRowAssignee(row, false)
-    if (directAssignee || effectiveAssignee) {
-      rowsWithDirectAssigneeCount += 1
-    }
-    for (const devName of splitAssigneeNames(effectiveAssignee || directAssignee)) {
-      const keyLower = devName.toLowerCase()
-      if (!uniqueDevelopersMap.has(keyLower)) {
-        uniqueDevelopersMap.set(keyLower, devName)
+    if (!isForeignSquadRow) {
+      if (directAssignee || effectiveAssignee) {
+        rowsWithDirectAssigneeCount += 1
       }
-    }
+      for (const devName of splitAssigneeNames(effectiveAssignee || directAssignee)) {
+        const keyLower = devName.toLowerCase()
+        if (!uniqueDevelopersMap.has(keyLower)) {
+          uniqueDevelopersMap.set(keyLower, devName)
+        }
+      }
 
-    if (!isContainerEpic) {
-      if (effectiveAssignee) {
-        assignedDeliverableCount += 1
-      } else {
-        unassignedDeliverableCount += 1
+      if (!isContainerEpic) {
+        if (effectiveAssignee) {
+          assignedDeliverableCount += 1
+        } else {
+          unassignedDeliverableCount += 1
+        }
       }
     }
 
@@ -1731,6 +1738,36 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     // Registro compacto de anomalías por tarea para el Modal de Auditoría
     const rowCodes = []
     const rowIssues = []
+
+    if (isForeignSquadRow) {
+      rowCodes.push(TASK_ANOMALY_CODES.FOREIGN_SQUAD_INFILTRATION)
+      const parentOrigin = String(
+        row['Parent Name'] ?? row.parentEpicName ?? row.parentName ?? ''
+      ).trim()
+      const folderOrigin = String(row['Folder'] ?? row.folder ?? '').trim()
+      const listOrigin = String(row['List'] ?? row.list ?? '').trim()
+      const sprintsOrigin = Array.isArray(row.sprintsList) && row.sprintsList.length > 0
+        ? `[${row.sprintsList.join(', ')}]`
+        : String(row.rawSprintsCell ?? row['Sprints'] ?? row.sprints ?? '').trim()
+      const assigneeDisplay =
+        row.primaryAssignee && row.primaryAssignee !== 'Sin responsable'
+          ? row.primaryAssignee
+          : effectiveAssignee || directAssignee || 'Sin responsable'
+
+      const originPieces = [
+        `Responsable: ${assigneeDisplay}`,
+        parentOrigin ? `Padre: «${parentOrigin}»` : '',
+        folderOrigin || listOrigin
+          ? `Carpeta/Lista: «${[folderOrigin, listOrigin].filter(Boolean).join(' / ')}»`
+          : '',
+        sprintsOrigin ? `Sprints: ${sprintsOrigin}` : '',
+      ].filter(Boolean)
+
+      rowIssues.push(
+        `Infiltrada desde ${row.foreignSquadLabel || 'otro Squad / Épica externa'} (${originPieces.join(' · ')}) — Aislada de los KPIs del Sprint`
+      )
+      anomalyCounts[TASK_ANOMALY_CODES.FOREIGN_SQUAD_INFILTRATION] += 1
+    }
 
     if (lacksId || lacksName) {
       rowCodes.push(TASK_ANOMALY_CODES.IDENTITY_MISSING)
@@ -1799,6 +1836,19 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
         taskAnomalies.push({
           id: taskId || `fila-${idx + 1}`,
           title: (taskName || 'Tarea sin título').slice(0, 140),
+          assignee:
+            row.primaryAssignee && row.primaryAssignee !== 'Sin responsable'
+              ? row.primaryAssignee
+              : effectiveAssignee || directAssignee || 'Sin responsable',
+          parentName: String(row['Parent Name'] ?? row.parentEpicName ?? '').trim() || '',
+          folderList: [String(row['Folder'] ?? '').trim(), String(row['List'] ?? '').trim()]
+            .filter(Boolean)
+            .join(' / '),
+          sprintsText:
+            Array.isArray(row.sprintsList) && row.sprintsList.length > 0
+              ? `[${row.sprintsList.join(', ')}]`
+              : String(row.rawSprintsCell ?? row['Sprints'] ?? '').trim(),
+          isForeignSquadTask: isForeignSquadRow,
           status: rawStatusStr || 'Sin estado',
           statusLabel: statusDesc.displayLabel || rawStatusStr || 'Sin clasificar',
           statusHex: statusDesc.colorHex || '#94A3B8',
@@ -2472,6 +2522,11 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
       `${unassignedDeliverableCount} entregable(s) en estado "Sin asignar" → Agrupados fuera de desarrolladores individuales`
     )
   }
+  if (anomalyCounts[TASK_ANOMALY_CODES.FOREIGN_SQUAD_INFILTRATION] > 0) {
+    preIngestionBullets.push(
+      `${anomalyCounts[TASK_ANOMALY_CODES.FOREIGN_SQUAD_INFILTRATION]} tarea(s) infiltrada(s) / cruzada(s) desde otro Squad o Épica externa → Aisladas automáticamente de los KPIs del Sprint`
+    )
+  }
   if (unmappedStatusCount > 0) {
     preIngestionBullets.push(
       `${unmappedStatusCount} tarea(s) con Status fuera del vocabulario oficial de ClickUp`
@@ -2663,6 +2718,9 @@ export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
 
   const hierarchyRows = enrichRowsWithHierarchy(tempRows, {
     targetSprintName: detectedSprintName,
+    squadId: options.currentSquadId || options.squadId || options.productId || '',
+    productId: options.productId || options.currentSquadId || options.squadId || '',
+    squadName: options.currentSquadName || options.squadName || '',
   })
 
   return buildIngestionAuditFromRows(hierarchyRows, {

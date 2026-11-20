@@ -1488,10 +1488,18 @@ export function filterRowsByTimeWindow(rows = [], filter = {}) {
  * @returns {Object} Modelo completo listo para renderizar KPIs, gráficas y Modal Ejecutivo
  */
 export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
-  const safeRows = Array.isArray(rawRows) ? rawRows.filter((r) => r && typeof r === 'object') : []
+  const isEligibleSprintRow = (r) =>
+    r &&
+    typeof r === 'object' &&
+    r.isForeignSquadTask !== true &&
+    r.isOfficialSprintTask !== false &&
+    r.incongruenceType !== 'INFILTRACION_SQUAD_EXTERNO' &&
+    r.incongruenceType !== 'TAREA_ARCHIVADA'
+
+  const safeRows = Array.isArray(rawRows) ? rawRows.filter(isEligibleSprintRow) : []
   const universeRows =
     Array.isArray(context.allUnfilteredRows) && context.allUnfilteredRows.length > 0
-      ? context.allUnfilteredRows.filter((r) => r && typeof r === 'object')
+      ? context.allUnfilteredRows.filter(isEligibleSprintRow)
       : safeRows
 
   const isTimeLoggedMode = isTimeLoggedActiveForContext({

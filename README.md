@@ -846,27 +846,22 @@ interface SprintDocument {
 
 ## 7. Experiencia de Usuario (UI/UX) y Tablero Interactivo
 
-### 7.1. Botón Circular Flotante Fijo (FAB Speed Dial) con la Mascota 3D de Epic
-Ubicado de forma permanente en la esquina inferior derecha (`position: fixed; bottom: 24px; right: 28px; z-index: 50`), el lanzador interactivo incorpora la mascota corporativa tridimensional de Epic:
-- **Renderizado y Estilo Epic Glow:** Imagen PNG optimizada (`src/assets/epic-mascot-fab.png`, `96px x 96px`) recortada con canal alfa transparente y resplandor exterior permanente en Verde Limón Epic (`#A3E635`) y Azul Cyan Epic (`#00D4FF`).
-- **Tooltip Informativo Flotante:** Al posar el cursor, despliega un cuadro de diálogo con tipografía nítida y legible que explica su propósito (*"Controles Rápidos del Sprint"*).
-- **Menú Speed Dial Desplegable:** Al hacer clic, despliega un menú vertical hacia arriba con opciones de visualización rápida:
-  - **Alternador de Modos de Gráficos:** `Torta` (Donut predeterminado), `Barras` y `Área Apilada`.
-  - **Vistas Ejecutivas Filtradas:** `Panel Completo`, `Equipo`, `Complejidad` y `Panorama`.
-  - **Navegación Rápida:** Botón `Ir arriba ↑` para retorno suave a la cabecera.
-- **Exploración No Intrusiva y Auto-Reset:** El menú permanece abierto mientras el usuario alterna entre formatos de gráficos para permitir la evaluación visual. Al pulsar nuevamente la mascota 3D para cerrar el menú, el tablero **restablece automáticamente todas las gráficas a su formato predeterminado (`donut` / Torta)**. Al hacer clic fuera del menú, este se cierra conservando el modo seleccionado.
+### 7.1. Mascota Decorativa Inerte, Botón `↑` Auto-Visible y Selectores Locales de Gráfica
+- **Mascota 100% Inerte (`position: fixed; bottom: 20px; right: 16px; z-index: 50`):** Renderiza la mascota corporativa 3D (`src/assets/epic-mascot-fab.png`) con resplandor Epic Glow (`#A3E635` / `#00D4FF`) como elemento puramente decorativo sin clics ni tooltips flotantes, evitando cualquier solapamiento con tarjetas o botones.
+- **Botón Circular `↑` Auto-Visible al Bajar:** Ubicado directamente sobre el eje vertical de la mascota (`epic-fab-option-idle`); permanece oculto en la zona superior de KPIs (`scrollY <= 400px`), aparece automáticamente al descender hacia las secciones inferiores (`scrollY > 400px`) y retorna de golpe al inicio (`behavior: 'instant'`) ocultándose al llegar arriba.
+- **Selectores Independientes `Dona | Barras | Área` en Cada Tarjeta KPI:** Cada módulo gráfico (`KPI 06 Estado del Trabajo`, `KPI 03 Espera Post-Desarrollo` y `KPI 07 Errores / Bugs`) administra su estado local (`chartTypeByKpi`) iniciando en `Dona` y alternando en tiempo real mediante `EpicEChart.vue` con cabeceras alineadas en una sola línea (`flex-nowrap`), resaltado interactivo (`100% / 25%`) y respaldos activos cuando falta columna de `Complejidad` o existen `0h 00m` en bugs.
 
-### 7.2. Sistema Global de Drag & Drop Modular (`⠿`)
-Todas las secciones principales de la vista de métricas (`SprintMetricsView.vue`) han sido transformadas en módulos independientes con esquinas redondeadas (`12px`), bordes sutiles en `#1e293b` y sombras de alta fidelidad, permitiendo su libre reorganización:
-1. **Dashboard Ejecutivo de Rendimiento y Salud de Sprint** (`header`).
-2. **Módulos de Indicadores y Gráficas** (`KPI 01` al `KPI 09`).
-3. **Control y Calidad de Datos del Tablero** (auditoría e higiene del tablero).
-4. **Detalle Operativo Individual por Desarrollador** (`developers`).
-5. **Tabla Detallada de Tareas y Entregables (ClickUp)** (sábana de trazabilidad).
-6. **Creación de Nuevas Métricas (Cruces Dinámicos ClickUp)** (`builder`).
-7. **Auditoría de Campos e Inconsistencias del CSV** (`csvAudit`).
+### 7.2. Separación Modular (`Squad` vs. `Auditoría`), `Drag & Drop` (`⠿`) y Banderas de Control
+Las secciones de la vista de métricas (`SprintMetricsView.vue`) mantienen cabeceras/KPIs arriba y dividen las barras colapsables inferiores en dos bloques visualmente diferenciados mediante separadores sutiles (`border-slate-800/80`):
+1. **Bloque Superior (`Header` + `KPI 01` a `KPI 09`):** Cabecera ejecutiva con actualización CSV semanal y Bento Grid interactivo con manijas de reordenamiento (`⋮⋮` / `⠿`) y tooltips ejecutivos fijables en todos los íconos `ⓘ` (`📌 Fijo en pantalla`, cierre con `✕`, clic fuera o `Escape`).
+2. **Grupo 1 — `OPERACIÓN Y ENTREGABLES DEL SQUAD`:**
+   - `Detalle Operativo Individual por Desarrollador` (`Equipo Activo`).
+   - `Tabla Detallada de Tareas y Entregables (ClickUp)`.
+3. **Grupo 2 — `AUDITORÍA Y CALIDAD DE DATOS`:**
+   - `Control y Calidad de Datos del Tablero` (`Ver Revisión de Datos` + tooltip ejecutivo fijable `ⓘ`).
+   - `Auditoría de Campos e Inconsistencias del CSV` (`Ver Auditoría de Campos e Inconsistencias (Modal)`).
 
-*Gobernanza del Arrastre:* El evento de Drag & Drop se activa **exclusivamente** desde el tirador `⠿` (`cursor: grab`), evitando cualquier conflicto con botones internos, selectores, campos de búsqueda o interacción en tablas.
+*Gobernanza del Arrastre y Flags de Control:* El evento de `Drag & Drop` se activa exclusivamente desde el tirador `⠿` dentro de cada grupo y persiste el orden bajo la clave versionada `epic_sprint_lower_sections_order_v2`. Los controles de ocultar/quitar KPIs y la barra `Creación de Nuevas Métricas (Cruces Dinámicos ClickUp)` quedan preservados e inactivos temporalmente detrás de los flags `ENABLE_KPI_VISIBILITY_CONTROLS = false` y `ENABLE_CUSTOM_METRICS_SECTION = false`.
 
 ### 7.3. Claridad de Lenguaje y Simplificación de Títulos
 Se sustituyó la jerga técnica o ambigua por terminología transparente y directa:
@@ -874,10 +869,11 @@ Se sustituyó la jerga técnica o ambigua por terminología transparente y direc
 - **"Control y Calidad de Datos del Tablero":** Enfocado en el estado de tareas registradas y detección de datos faltantes.
 - Subtítulos claros en todos los módulos de indicadores para facilitar la comprensión directiva.
 
-### 7.4. Modernización de KPI 06 (Estado del Trabajo en el Flujo)
-- **Eje X con Estados Reales:** Sustitución de los hitos artificiales de "% Flujo" por los nombres oficiales de ClickUp (`Aprobado`, `Listo para QA`, `PR Aprobado`, `En Revisión`, `En Progreso`, `Por Hacer`, etc.).
-- **Curva Suave (Spline Area) y Tooltip Interactivo:** Área degradada bajo la curva con puntos de referencia en cada estado y tooltip flotante con conteos y porcentajes exactos.
-- **Reescalado Dinámico por Filtros:** Al desmarcar cualquier estado en la lista lateral (por ejemplo, omitir tareas masivas en `Por Hacer`), el eje vertical (Y) se reescala automáticamente en tiempo real al valor máximo de los estados visibles.
+### 7.4. Modernización de KPI 06 (`Estado del Trabajo en el Flujo` · `[Ranking | Embudo]`)
+- **Eje X y Modos Gráficos Independientes:** Sustitución de hitos artificiales por los estados oficiales de ClickUp (`Aprobado`, `Listo para QA`, `PR Aprobado`, `En Revisión`, `En Progreso`, `Por Hacer`, `Pausado`, `Bloqueado`) con selector local **`[Dona | Barras | Área]`**, tooltip interactivo y reescalado dinámico en vivo.
+- **Panel Analítico Derecho `[Ranking | Embudo]` con Guía Fijable `ⓘ`:**
+  - En **`App Web`** prioriza `Horas` por defecto (barras, orden descendente y porcentajes sobre `Time Logged` neto sin Rollup, ej. `116h 03m · 60,6% (5)` y pie `Horas propias del Sprint`); en el resto de squads opera sobre `%` y cantidad de entregables (`Universo entregable`).
+  - La vista **Embudo** agrupa el flujo en 4 macro-fases ejecutivas (*Entrega / Cierre*, *Retenido en Revisión*, *Ejecución Activa*, *Cola y Fricción*) con sincronización bidireccional hover/clic sobre la gráfica y tooltip explicativo fijable (`📌 Fijo en pantalla`) para perfiles directivos y no técnicos.
 
 ### 7.5. Optimización de KPI 08 (Ritmo por Persona)
 - **Fichas Compactas en Una Sola Línea:** Distribución optimizada (`72%` barra segmentada / `28%` sparkline) con los contadores de estado y promedio de días (`0d prom.`) compactados en una única línea horizontal continua sin saltos de renglón (`whitespace-nowrap`), además de selector de unidades (`Horas` predeterminado en `App Web`, `%`, `Cant.`, `Días`) y leyenda de pesos (`Progreso 25% · Rev. 50% · PR 70% · QA 90%`).

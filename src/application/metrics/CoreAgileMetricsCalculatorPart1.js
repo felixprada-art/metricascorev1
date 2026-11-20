@@ -286,7 +286,13 @@ function isAgileEpicOrMilestone(row) {
  */
 export function resolveDeliverableCountingUniverse(rows = []) {
   const allRows = (Array.isArray(rows) ? rows : []).filter(
-    (row) => row !== null && typeof row === 'object'
+    (row) =>
+      row !== null &&
+      typeof row === 'object' &&
+      row.isForeignSquadTask !== true &&
+      row.isOfficialSprintTask !== false &&
+      row.incongruenceType !== 'INFILTRACION_SQUAD_EXTERNO' &&
+      row.incongruenceType !== 'TAREA_ARCHIVADA'
   )
 
   const presentTaskIds = new Set()
@@ -569,17 +575,45 @@ function buildFilterableTaskSummary(row) {
     row.agileTaskType || resolveAgileTaskType(row['Task Type'] ?? row['Type'])
   const complexity = normalizeHomologatedComplexityLabel(row['Complejidad (drop down)'])
 
-  const parsedAssignees = Array.isArray(row.allAssignees) && row.allAssignees.length > 0
+  const rawParsedAssignees = Array.isArray(row.allAssignees) && row.allAssignees.length > 0
     ? row.allAssignees
     : extractIndividualActors(row['Assignee'], null)
 
+  let parsedAssignees = rawParsedAssignees
+  if (rawParsedAssignees.length > 1) {
+    const rawApprovers =
+      row['Aprobador MR (users)'] ?? row['Aprobador MR'] ?? row['Aprobador'] ?? row.approver ?? ''
+    const approverNorms = new Set(
+      extractIndividualActors(rawApprovers, null)
+        .map((ap) =>
+          String(ap || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .trim()
+        )
+        .filter(Boolean)
+    )
+    if (approverNorms.size > 0) {
+      const filtered = rawParsedAssignees.filter((name) => {
+        const norm = String(name || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+          .trim()
+        return !approverNorms.has(norm)
+      })
+      if (filtered.length > 0) {
+        parsedAssignees = filtered
+      }
+    }
+  }
+
   const primaryAssignee =
-    row.primaryAssignee ||
-    (parsedAssignees.length > 0 ? parsedAssignees[0] : 'Sin responsable')
-  const coAssigneesCount =
-    typeof row.coAssigneesCount === 'number'
-      ? row.coAssigneesCount
-      : Math.max(0, parsedAssignees.length - 1)
+    parsedAssignees.length > 0
+      ? parsedAssignees[0]
+      : row.primaryAssignee || 'Sin responsable'
+  const coAssigneesCount = Math.max(0, parsedAssignees.length - 1)
 
   const parentId = String(row['Parent ID'] ?? row.parentId ?? '').trim() || null
   const parentName = String(row['Parent Name'] ?? row.parentName ?? '').trim() || null

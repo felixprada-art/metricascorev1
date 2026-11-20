@@ -35,9 +35,13 @@ export function extractSprintDevelopersFromCsvRows(rows = []) {
   if (!Array.isArray(rows) || rows.length === 0) return []
   const validRows = rows.filter((r) => r && typeof r === 'object')
   const officialRows = validRows.filter(
-    (r) => r.isOfficialSprintTask !== false && r.incongruenceType !== 'TAREA_ARCHIVADA'
+    (r) =>
+      r.isForeignSquadTask !== true &&
+      r.isOfficialSprintTask !== false &&
+      r.incongruenceType !== 'INFILTRACION_SQUAD_EXTERNO' &&
+      r.incongruenceType !== 'TAREA_ARCHIVADA'
   )
-  const effectiveRows = officialRows.length > 0 ? officialRows : validRows
+  const effectiveRows = officialRows
 
   const datasetApproverNorms = new Set()
   const soloAssignedNorms = new Set()
@@ -353,7 +357,7 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
             freshRows,
             sprint.name || sprintLabel || sprint.id,
             sprint.productId || '',
-            { sprintId: sprint.id, forceRegisterFromCsv: false }
+            { sprintId: sprint.id, forceRegisterFromCsv: true }
           )
           .catch(() => { })
       } catch { }

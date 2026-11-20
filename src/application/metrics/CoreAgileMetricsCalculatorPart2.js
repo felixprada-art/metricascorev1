@@ -209,14 +209,49 @@ function capitalizeActorName(rawName) {
  * }}
  */
 function resolveCapitalizedAssignees(row) {
+  const rawApprovers =
+    row?.['Aprobador MR (users)'] ??
+    row?.['Aprobador MR'] ??
+    row?.['Aprobador'] ??
+    row?.approver ??
+    ''
+  const approverTokens = Array.isArray(rawApprovers)
+    ? rawApprovers
+    : String(rawApprovers)
+        .replace(/[\[\]{}]/g, '')
+        .split(',')
+  const approverNorms = new Set()
+  for (const ap of approverTokens) {
+    const capAp = capitalizeActorName(ap)
+    if (!capAp) continue
+    approverNorms.add(
+      capAp
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+    )
+  }
+
   if (
     Array.isArray(row?.allAssignees) &&
     row.allAssignees.length > 0 &&
     !(row.allAssignees.length === 1 && row.allAssignees[0] === 'Sin responsable')
   ) {
-    const cleanPrecomputed = row.allAssignees
+    let cleanPrecomputed = row.allAssignees
       .map((a) => capitalizeActorName(a))
       .filter(Boolean)
+    if (cleanPrecomputed.length > 1 && approverNorms.size > 0) {
+      const nonApprovers = cleanPrecomputed.filter((name) => {
+        const nk = name
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+        return !approverNorms.has(nk)
+      })
+      if (nonApprovers.length > 0) {
+        cleanPrecomputed = nonApprovers
+      }
+    }
     if (cleanPrecomputed.length > 0) {
       return {
         isUnassigned: false,
@@ -236,7 +271,7 @@ function resolveCapitalizedAssignees(row) {
         .split(',')
 
   const seenNormalized = new Set()
-  const uniqueNames = []
+  let uniqueNames = []
 
   for (const token of rawTokens) {
     const capitalized = capitalizeActorName(token)
@@ -248,6 +283,19 @@ function resolveCapitalizedAssignees(row) {
     if (!seenNormalized.has(dedupKey)) {
       seenNormalized.add(dedupKey)
       uniqueNames.push(capitalized)
+    }
+  }
+
+  if (uniqueNames.length > 1 && approverNorms.size > 0) {
+    const nonApprovers = uniqueNames.filter((name) => {
+      const nk = name
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+      return !approverNorms.has(nk)
+    })
+    if (nonApprovers.length > 0) {
+      uniqueNames = nonApprovers
     }
   }
 
