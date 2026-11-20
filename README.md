@@ -851,29 +851,29 @@ interface SprintDocument {
 - **Botón Circular `↑` Auto-Visible al Bajar:** Ubicado directamente sobre el eje vertical de la mascota (`epic-fab-option-idle`); permanece oculto en la zona superior de KPIs (`scrollY <= 400px`), aparece automáticamente al descender hacia las secciones inferiores (`scrollY > 400px`) y retorna de golpe al inicio (`behavior: 'instant'`) ocultándose al llegar arriba.
 - **Selectores Independientes `Dona | Barras | Área` en Cada Tarjeta KPI:** Cada módulo gráfico (`KPI 06 Estado del Trabajo`, `KPI 03 Espera Post-Desarrollo` y `KPI 07 Errores / Bugs`) administra su estado local (`chartTypeByKpi`) iniciando en `Dona` y alternando en tiempo real mediante `EpicEChart.vue` con cabeceras alineadas en una sola línea (`flex-nowrap`), resaltado interactivo (`100% / 25%`) y respaldos activos cuando falta columna de `Complejidad` o existen `0h 00m` en bugs.
 
-### 7.2. Separación Modular (`Squad` vs. `Auditoría`), `Drag & Drop` (`⠿`) y Banderas de Control
-Las secciones de la vista de métricas (`SprintMetricsView.vue`) mantienen cabeceras/KPIs arriba y dividen las barras colapsables inferiores en dos bloques visualmente diferenciados mediante separadores sutiles (`border-slate-800/80`):
-1. **Bloque Superior (`Header` + `KPI 01` a `KPI 09`):** Cabecera ejecutiva con actualización CSV semanal y Bento Grid interactivo con manijas de reordenamiento (`⋮⋮` / `⠿`) y tooltips ejecutivos fijables en todos los íconos `ⓘ` (`📌 Fijo en pantalla`, cierre con `✕`, clic fuera o `Escape`).
-2. **Grupo 1 — `OPERACIÓN Y ENTREGABLES DEL SQUAD`:**
-   - `Detalle Operativo Individual por Desarrollador` (`Equipo Activo`).
-   - `Tabla Detallada de Tareas y Entregables (ClickUp)`.
-3. **Grupo 2 — `AUDITORÍA Y CALIDAD DE DATOS`:**
-   - `Control y Calidad de Datos del Tablero` (`Ver Revisión de Datos` + tooltip ejecutivo fijable `ⓘ`).
-   - `Auditoría de Campos e Inconsistencias del CSV` (`Ver Auditoría de Campos e Inconsistencias (Modal)`).
+### 7.2. Orden Canónico (`KPI 01`–`KPI 08` + `ANEXO OPERATIVO`), `Drag & Drop` (`⠿`) y Separación Modular (`Squad` vs. `Auditoría`)
+Las tarjetas y secciones de la vista de métricas (`SprintMetricsView.vue` y `SprintBentoKpiDashboard.vue`) mantienen un flujo ejecutivo secuencial y dividen las barras colapsables inferiores en dos bloques visualmente diferenciados mediante separadores sutiles (`border-slate-800/80`):
+1. **Bloque A (Grilla de 4 columnas, `KPI 01` – `KPI 04`):** *Avance Real del Sprint*, *Listo para Entregar*, *Demora en Revisión y QA* y *Tareas Detenidas o Críticas*, acompañado debajo por la banda condicional de *Horas Reales Invertidas en el Sprint* exclusiva para **App Web**.
+2. **Bloque B (Grilla uniforme `2×2`, `KPI 05` – `KPI 08`):**
+   - *KPI 05 · Tareas de Valor vs. Bugs del Sprint:* Comparador simétrico (`Tareas de Construcción` vs. `Bugs del Sprint`) y 4 tarjetas de tipo (`Épica directa`, `Historia de usuario`, `Tarea técnica`, `Bug / Error`) distribuidas de forma compacta (`flex-1` / `auto-rows-fr` y `tabular-nums`) sin huecos vacíos entre `Horas`, `Cantidad` y `%`.
+   - *KPI 06 · Estado del Trabajo en el Flujo* y *KPI 07 · Errores / Bugs*.
+   - *KPI 08 · Ritmo por Persona*, con lista interna desplazable y *Resumen Operativo del Squad* integrado en el pie de la misma tarjeta.
+3. **Bloque C (`ANEXO OPERATIVO · Espera Post-Desarrollo y Complejidad`):** Banda horizontal de ancho completo (`3 × 4` columnas) con gráfica local, *Frenos en cola post-desarrollo* y *Desglose por complejidad* (con subtítulo claro *"Nivel de dificultad o estimación de las tareas que están en espera."*, cifras `tabular-nums` y avisos humanos diferenciados cuando falta la columna o todas las tareas están sin estimar).
+4. **Grupo Inferior 1 — `OPERACIÓN Y ENTREGABLES DEL SQUAD`:** `Detalle Operativo Individual por Desarrollador` (`Equipo Activo`) y `Tabla Detallada de Tareas y Entregables (ClickUp)`.
+5. **Grupo Inferior 2 — `AUDITORÍA Y CALIDAD DE DATOS`:** `Control y Calidad de Datos del Tablero` (`Ver Revisión de Datos` + tooltip ejecutivo fijable `ⓘ`) y `Auditoría de Campos e Inconsistencias del CSV` (`Ver Auditoría de Campos e Inconsistencias (Modal)`).
 
-*Gobernanza del Arrastre y Flags de Control:* El evento de `Drag & Drop` se activa exclusivamente desde el tirador `⠿` dentro de cada grupo y persiste el orden bajo la clave versionada `epic_sprint_lower_sections_order_v2`. Los controles de ocultar/quitar KPIs y la barra `Creación de Nuevas Métricas (Cruces Dinámicos ClickUp)` quedan preservados e inactivos temporalmente detrás de los flags `ENABLE_KPI_VISIBILITY_CONTROLS = false` y `ENABLE_CUSTOM_METRICS_SECTION = false`.
+*Gobernanza del Arrastre, Restauración Canónica y Flags de Control:* El reordenamiento interno de tarjetas KPI (`topKpisOrder` y `middleKpisOrder`, con intercambio 2D desde `⠿` o cabecera no interactiva) persiste en `metricas_kpi_order_v3_` y habilita el botón **`↺ Restaurar orden (01–08)`** en la cabecera de `SprintMetricsView.vue` cuando existe un orden personalizado; el orden inferior se guarda bajo `epic_sprint_lower_sections_order_v2`. Todos los íconos `ⓘ` cuentan con tooltips ejecutivos fijables (`📌 Fijo en pantalla`, cierre con `✕`, clic fuera o `Escape`), y los controles de ocultar KPIs / constructor dinámico quedan preservados detrás de los flags `ENABLE_KPI_VISIBILITY_CONTROLS = false` y `ENABLE_CUSTOM_METRICS_SECTION = false`.
 
 ### 7.3. Claridad de Lenguaje y Simplificación de Títulos
 Se sustituyó la jerga técnica o ambigua por terminología transparente y directa:
 - **"Tabla Detallada de Tareas y Entregables (ClickUp)":** Con subtítulo explicativo de búsqueda y filtros rápidos en vivo.
 - **"Control y Calidad de Datos del Tablero":** Enfocado en el estado de tareas registradas y detección de datos faltantes.
-- Subtítulos claros en todos los módulos de indicadores para facilitar la comprensión directiva.
+- Subtítulos claros en todos los módulos de indicadores (`KPI 01`–`KPI 08` y `ANEXO OPERATIVO`) para facilitar la comprensión directiva.
 
 ### 7.4. Modernización de KPI 06 (`Estado del Trabajo en el Flujo` · `[Ranking | Embudo]`)
-- **Eje X y Modos Gráficos Independientes:** Sustitución de hitos artificiales por los estados oficiales de ClickUp (`Aprobado`, `Listo para QA`, `PR Aprobado`, `En Revisión`, `En Progreso`, `Por Hacer`, `Pausado`, `Bloqueado`) con selector local **`[Dona | Barras | Área]`**, tooltip interactivo y reescalado dinámico en vivo.
-- **Panel Analítico Derecho `[Ranking | Embudo]` con Guía Fijable `ⓘ`:**
-  - En **`App Web`** prioriza `Horas` por defecto (barras, orden descendente y porcentajes sobre `Time Logged` neto sin Rollup, ej. `116h 03m · 60,6% (5)` y pie `Horas propias del Sprint`); en el resto de squads opera sobre `%` y cantidad de entregables (`Universo entregable`).
-  - La vista **Embudo** agrupa el flujo en 4 macro-fases ejecutivas (*Entrega / Cierre*, *Retenido en Revisión*, *Ejecución Activa*, *Cola y Fricción*) con sincronización bidireccional hover/clic sobre la gráfica y tooltip explicativo fijable (`📌 Fijo en pantalla`) para perfiles directivos y no técnicos.
+- **Controles Rotulados y Modos Gráficos Independientes:** Controles separados visualmente mediante rótulos sutiles para **Unidad** (`Horas | Cantidad | %`), **Forma de gráfica** (`[Dona | Barras | Área]`) y **Vista lateral** (`[Ranking | Embudo]`), con reescalado dinámico en vivo y sincronización bidireccional hover/selección mediante `EpicEChart.vue` (`hover` / `hover-out` y foco `100% / 25%` en dona, barras y área).
+- **Aislamiento de Filtros y Etiqueta Visible `Mostrando: ...`:** Al seleccionar una agrupación de `Embudo` (*Entrega / Cierre*, *Retenido en Revisión*, *Ejecución Activa*, *Cola y Fricción*), una porción/barra/punto en la gráfica o activar/desactivar estados en `Ranking`, se muestra junto a **`↺ Reset`** la etiqueta **`Mostrando: <Filtro>`**; al pulsar **`↺ Reset`** se limpia el filtro y se oculta la etiqueta.
+- **Prioridad Horaria en `App Web`:** En **`App Web`** prioriza `Horas` por defecto (barras, orden descendente y porcentajes sobre `Time Logged` neto sin Rollup, ej. `116h 03m · 60,6% (5)` y pie `Horas propias del Sprint`); en el resto de squads opera sobre `%` y cantidad de entregables (`Universo entregable`), manteniendo el tooltip explicativo fijable (`ⓘ`) para perfiles directivos y no técnicos.
 
 ### 7.5. Optimización de KPI 08 (Ritmo por Persona)
 - **Fichas Compactas en Una Sola Línea:** Distribución optimizada (`72%` barra segmentada / `28%` sparkline) con los contadores de estado y promedio de días (`0d prom.`) compactados en una única línea horizontal continua sin saltos de renglón (`whitespace-nowrap`), además de selector de unidades (`Horas` predeterminado en `App Web`, `%`, `Cant.`, `Días`) y leyenda de pesos (`Progreso 25% · Rev. 50% · PR 70% · QA 90%`).

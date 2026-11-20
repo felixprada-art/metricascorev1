@@ -101,6 +101,8 @@ const hiddenKpis = computed(() =>
 const isBuilderSectionOpen = ref(false)
 const crossMetricBuilderRef = ref(null)
 const builderSectionRef = ref(null)
+const bentoDashboardRef = ref(null)
+const hasCustomKpiOrder = ref(false)
 
 // Drag & Drop por grupo (Cabecera/KPIs, Grupo 1 Squad y Grupo 2 Auditoría) con clave versionada _v2
 const LOWER_SECTIONS_ORDER_STORAGE_KEY = 'epic_sprint_lower_sections_order_v2'
@@ -1272,15 +1274,27 @@ const breadcrumbItems = computed(() => [
                   </span>
                   <LayoutGrid class="h-4 w-4 text-cyan-400 shrink-0" />
                   <span class="text-sm font-bold text-white tracking-tight">
-                    Indicadores y Gráficas del Sprint (KPI 01 – KPI 09)
+                    Indicadores y Gráficas del Sprint (KPI 01 – KPI 08)
                   </span>
                 </div>
-                <span class="text-xs font-medium text-slate-400">
-                  Arrastra desde ⠿ para mover este módulo completo o cada tarjeta individual
-                </span>
+                <div class="flex items-center gap-3 flex-wrap">
+                  <button
+                    v-if="hasCustomKpiOrder"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#182235] hover:bg-[#1f2b42] hover:border-cyan-400/45 px-2.5 py-1 text-xs font-semibold text-cyan-300 transition shrink-0"
+                    title="Devolver tarjetas KPI al orden canónico (01–04 y 05–08)"
+                    @click.stop="bentoDashboardRef?.resetCanonicalKpiOrder()"
+                  >
+                    <span>↺ Restaurar orden (01–08)</span>
+                  </button>
+                  <span class="text-xs font-medium text-slate-400">
+                    Arrastra desde ⠿ para mover este módulo o cada tarjeta KPI
+                  </span>
+                </div>
               </div>
 
               <SprintBentoKpiDashboard
+                ref="bentoDashboardRef"
                 :rows="activeSprintRows"
                 :all-rows="allSprintCsvRows"
                 :core-kpis="effectiveCoreKpis"
@@ -1295,6 +1309,7 @@ const breadcrumbItems = computed(() => [
                 @open-builder-tab="openBuilderSection"
                 @toggle-pin-recipe="handleTogglePinCustomRecipe"
                 @remove-custom-recipe="handleRemoveCustomRecipe"
+                @kpi-order-changed="hasCustomKpiOrder = $event"
               />
             </section>
           </div>

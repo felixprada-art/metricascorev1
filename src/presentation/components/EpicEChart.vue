@@ -26,7 +26,7 @@ const props = defineProps({
   height: { type: [Number, String], default: 240 }
 })
 
-const emit = defineEmits(['select'])
+const emit = defineEmits(['select', 'hover', 'hover-out'])
 
 const structureKey = computed(() => {
   const opt = props.option || {}
@@ -42,16 +42,34 @@ const structureKey = computed(() => {
 
 const chartUpdateOptions = Object.freeze({ notMerge: true, lazyUpdate: false })
 
-function onChartClick(params) {
+function buildEventPayload(params) {
   const data = params?.data && typeof params.data === 'object' ? params.data : {}
-  emit('select', {
+  return {
     itemKey: data._item?.key ?? null,
     itemName: data._item?.name ?? params?.name ?? null,
     seriesKey: data._series?.key ?? null,
     seriesName: data._series?.name ?? params?.seriesName ?? null,
     dataIndex: typeof params?.dataIndex === 'number' ? params.dataIndex : null,
     seriesIndex: typeof params?.seriesIndex === 'number' ? params.seriesIndex : null
-  })
+  }
+}
+
+function onChartClick(params) {
+  emit('select', buildEventPayload(params))
+}
+
+function onChartHover(params) {
+  emit('hover', buildEventPayload(params))
+}
+
+function onChartMouseOut(params) {
+  if (params?.seriesType === 'pie') {
+    emit('hover-out')
+  }
+}
+
+function onChartGlobalOut() {
+  emit('hover-out')
 }
 </script>
 
@@ -64,5 +82,8 @@ function onChartClick(params) {
     :style="{ height: typeof height === 'number' ? `${height}px` : height, cursor: 'pointer' }"
     autoresize
     @click="onChartClick"
+    @mouseover="onChartHover"
+    @mouseout="onChartMouseOut"
+    @globalout="onChartGlobalOut"
   />
 </template>

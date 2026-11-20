@@ -163,7 +163,8 @@ const props = defineProps({
 const emit = defineEmits([
   'open-builder-tab',
   'toggle-pin-recipe',
-  'remove-custom-recipe'
+  'remove-custom-recipe',
+  'kpi-order-changed'
 ])
 
 // ============================================================================
@@ -411,23 +412,27 @@ function setKpiChartType(kpiKey, nextType) {
 // ============================================================================
 // DRAG & DROP FÍSICO REAL (FLOATING GHOST 60FPS + PLACEHOLDER + FLIP + LOCALSTORAGE)
 // ============================================================================
-const BENTO_PANELS_STORAGE_PREFIX = 'metricasv2_bento_panels_'
+const BENTO_KPI_ORDER_STORAGE_PREFIX = 'metricas_kpi_order_v3_'
 const BENTO_KPI08_DEVS_STORAGE_PREFIX = 'metricasv2_kpi08_devs_'
 
-const topKpisOrder = ref(['kpi01', 'kpi02', 'kpi03', 'kpi04'])
-const section2ColumnsOrder = ref(['flow', 'team']) // 'flow' (izquierda) | 'team' (KPI 08)
-const leftCardsOrder = ref(['kpi06', 'kpi05']) // 'kpi06' (Estado del Trabajo) | 'kpi05' (Valor vs Bugs)
-const bottomCardsOrder = ref(['bottleneck', 'bugs'])
+const CANONICAL_TOP_KPIS_ORDER = Object.freeze(['kpi01', 'kpi02', 'kpi03', 'kpi04'])
+const CANONICAL_MIDDLE_KPIS_ORDER = Object.freeze(['kpi05', 'kpi06', 'kpi07', 'kpi08'])
+
+const topKpisOrder = ref([...CANONICAL_TOP_KPIS_ORDER])
+const middleKpisOrder = ref([...CANONICAL_MIDDLE_KPIS_ORDER])
 const customDevOrderKeys = ref([])
 
 const draggingPanelId = ref(null)
+const dragOverPanelId = ref(null)
 const draggingDevKey = ref(null)
+const dragOverDevKey = ref(null)
 
 let activeBentoDndKind = null // 'panel' | 'kpi08-dev'
 let activeBentoDndId = null
 let activeBentoGhostEl = null
 let activeBentoOffset = { x: 0, y: 0 }
 let pendingBentoPointer = { x: 0, y: 0 }
+let pendingHeaderDrag = null
 let bentoGhostRafId = 0
 let bentoLandingTimerId = 0
 let lastBentoSwapAt = 0
@@ -435,6 +440,20 @@ let suppressBentoClickUntil = 0
 
 const bentoStorageSuffix = computed(() =>
   String(props.productId || normalizePersonName(props.squadLabel) || 'default').trim()
+)
+
+const hasCustomKpiOrder = computed(() => {
+  const topChanged = CANONICAL_TOP_KPIS_ORDER.some((k, idx) => topKpisOrder.value[idx] !== k)
+  const midChanged = CANONICAL_MIDDLE_KPIS_ORDER.some((k, idx) => middleKpisOrder.value[idx] !== k)
+  return topChanged || midChanged
+})
+
+watch(
+  hasCustomKpiOrder,
+  (modified) => {
+    emit('kpi-order-changed', Boolean(modified))
+  },
+  { immediate: true }
 )
 
 function isValidSameSet(arr, expected) {
@@ -458,26 +477,24 @@ function purgeStaleKpi08LocalOrderKeys() {
 }
 
 function loadPersistedBentoOrders() {
-  if (typeof localStorage === 'undefined') return
-  const suffix = bentoStorageSuffix.value
-  try {
-    const rawPanels = localStorage.getItem(`${BENTO_PANELS_STORAGE_PREFIX}${suffix}`)
-    if (rawPanels) {
-      const parsed = JSON.parse(rawPanels)
-      if (isValidSameSet(parsed?.topKpisOrder, ['kpi01', 'kpi02', 'kpi03', 'kpi04'])) {
-        topKpisOrder.value = parsed.topKpisOrder
+  topKpisOrder.value = [...CANONICAL_TOP_KPIS_ORDER]
+  middleKpisOrder.value = [...CANONICAL_MIDDLE_KPIS_ORDER]
+
+  if (typeof localStorage !== 'undefined') {
+    const suffix = bentoStorageSuffix.value
+    try {
+      const rawPanels = localStorage.getItem(`${BENTO_KPI_ORDER_STORAGE_PREFIX}${suffix}`)
+      if (rawPanels) {
+        const parsed = JSON.parse(rawPanels)
+        if (isValidSameSet(parsed?.topKpisOrder, CANONICAL_TOP_KPIS_ORDER)) {
+          topKpisOrder.value = [...parsed.topKpisOrder]
+        }
+        if (isValidSameSet(parsed?.middleKpisOrder, CANONICAL_MIDDLE_KPIS_ORDER)) {
+          middleKpisOrder.value = [...parsed.middleKpisOrder]
+        }
       }
-      if (isValidSameSet(parsed?.section2ColumnsOrder, ['flow', 'team'])) {
-        section2ColumnsOrder.value = parsed.section2ColumnsOrder
-      }
-      if (isValidSameSet(parsed?.leftCardsOrder, ['kpi06', 'kpi05'])) {
-        leftCardsOrder.value = parsed.leftCardsOrder
-      }
-      if (isValidSameSet(parsed?.bottomCardsOrder, ['bottleneck', 'bugs'])) {
-        bottomCardsOrder.value = parsed.bottomCardsOrder
-      }
-    }
-  } catch {}
+    } catch {}
+  }
 
   // Limpia/ignora cualquier orden viejo persistido en Ritmo por Persona para respetar ranking descendente por defecto
   purgeStaleKpi08LocalOrderKeys()
@@ -488,16 +505,26 @@ function savePersistedBentoPanelsOrder() {
   if (typeof localStorage === 'undefined') return
   try {
     localStorage.setItem(
-      `${BENTO_PANELS_STORAGE_PREFIX}${bentoStorageSuffix.value}`,
+      `${BENTO_KPI_ORDER_STORAGE_PREFIX}${bentoStorageSuffix.value}`,
       JSON.stringify({
         topKpisOrder: topKpisOrder.value,
-        section2ColumnsOrder: section2ColumnsOrder.value,
-        leftCardsOrder: leftCardsOrder.value,
-        bottomCardsOrder: bottomCardsOrder.value
+        middleKpisOrder: middleKpisOrder.value
       })
     )
   } catch {}
 }
+
+function resetCanonicalKpiOrder() {
+  topKpisOrder.value = [...CANONICAL_TOP_KPIS_ORDER]
+  middleKpisOrder.value = [...CANONICAL_MIDDLE_KPIS_ORDER]
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(`${BENTO_KPI_ORDER_STORAGE_PREFIX}${bentoStorageSuffix.value}`)
+    } catch {}
+  }
+}
+
+defineExpose({ resetCanonicalKpiOrder })
 
 function savePersistedKpi08DevsOrder(nextKeys) {
   // Ajuste manual temporal en pantalla (no sobrescribe el ranking automático al recargar ni al cambiar unidad)
@@ -550,12 +577,23 @@ function cleanupBentoWindowListeners() {
   window.removeEventListener('blur', finishBentoPointerDnd)
 }
 
+function cleanupPendingHeaderDrag() {
+  pendingHeaderDrag = null
+  if (typeof window === 'undefined') return
+  window.removeEventListener('pointermove', onPendingHeaderPointerMove)
+  window.removeEventListener('pointerup', cleanupPendingHeaderDrag)
+  window.removeEventListener('pointercancel', cleanupPendingHeaderDrag)
+}
+
 function cancelBentoPointerDndImmediate() {
+  cleanupPendingHeaderDrag()
   cleanupBentoWindowListeners()
   restoreBentoBodyStyles()
   removeBentoGhostDom()
   draggingPanelId.value = null
+  dragOverPanelId.value = null
   draggingDevKey.value = null
+  dragOverDevKey.value = null
   activeBentoDndKind = null
   activeBentoDndId = null
 }
@@ -565,14 +603,26 @@ function updateBentoGhostFrame() {
   if (!activeBentoGhostEl) return
   const tx = Math.round((pendingBentoPointer.x - activeBentoOffset.x) * 10) / 10
   const ty = Math.round((pendingBentoPointer.y - activeBentoOffset.y) * 10) / 10
-  activeBentoGhostEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(1.02) rotate(0.6deg)`
+  activeBentoGhostEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(1.015) rotate(0.4deg)`
 }
 
-function hasCrossedTargetMidpoint(px, py, placeholderRect, targetRect) {
+function hasCrossedTargetThreshold(px, py, placeholderRect, targetRect, { is2DGrid = false } = {}) {
   const pCx = placeholderRect.left + placeholderRect.width / 2
   const pCy = placeholderRect.top + placeholderRect.height / 2
   const tCx = targetRect.left + targetRect.width / 2
   const tCy = targetRect.top + targetRect.height / 2
+
+  if (is2DGrid) {
+    const padX = Math.min(72, targetRect.width * 0.16)
+    const padY = Math.min(72, targetRect.height * 0.16)
+    const insideComfortBox =
+      px >= targetRect.left + padX &&
+      px <= targetRect.right - padX &&
+      py >= targetRect.top + padY &&
+      py <= targetRect.bottom - padY
+    if (insideComfortBox) return true
+  }
+
   const dx = tCx - pCx
   const dy = tCy - pCy
 
@@ -580,6 +630,13 @@ function hasCrossedTargetMidpoint(px, py, placeholderRect, targetRect) {
     return dx >= 0 ? px >= tCx : px <= tCx
   }
   return dy >= 0 ? py >= tCy : py <= tCy
+}
+
+function isSamePanelDndGroup(a, b) {
+  if (!a || !b || a === b) return false
+  if (topKpisOrder.value.includes(a) && topKpisOrder.value.includes(b)) return true
+  if (middleKpisOrder.value.includes(a) && middleKpisOrder.value.includes(b)) return true
+  return false
 }
 
 function trySwapBentoPanels(sourceId, targetId) {
@@ -591,31 +648,47 @@ function trySwapBentoPanels(sourceId, targetId) {
     return changed
   }
 
-  if (bottomCardsOrder.value.includes(sourceId) && bottomCardsOrder.value.includes(targetId)) {
-    const changed = swapOrderItems(bottomCardsOrder, sourceId, targetId)
+  if (middleKpisOrder.value.includes(sourceId) && middleKpisOrder.value.includes(targetId)) {
+    const changed = swapOrderItems(middleKpisOrder, sourceId, targetId)
     if (changed) savePersistedBentoPanelsOrder()
     return changed
   }
 
-  if (
-    (sourceId === 'kpi06' || sourceId === 'kpi05') &&
-    (targetId === 'kpi06' || targetId === 'kpi05')
-  ) {
-    leftCardsOrder.value = [...leftCardsOrder.value].reverse()
-    savePersistedBentoPanelsOrder()
-    return true
-  }
-
-  if (
-    (sourceId === 'kpi08' && (targetId === 'kpi06' || targetId === 'kpi05' || targetId === 'flow')) ||
-    ((sourceId === 'kpi06' || sourceId === 'kpi05' || sourceId === 'flow') && targetId === 'kpi08')
-  ) {
-    section2ColumnsOrder.value = [...section2ColumnsOrder.value].reverse()
-    savePersistedBentoPanelsOrder()
-    return true
-  }
-
   return false
+}
+
+function onPendingHeaderPointerMove(event) {
+  if (!pendingHeaderDrag) return
+  const dx = event.clientX - pendingHeaderDrag.startX
+  const dy = event.clientY - pendingHeaderDrag.startY
+  if (Math.hypot(dx, dy) < 6) return
+  const { itemId, sourceEl } = pendingHeaderDrag
+  cleanupPendingHeaderDrag()
+  startBentoPointerDnd('panel', itemId, event, sourceEl)
+}
+
+function startHeaderBentoDragThreshold(itemId, event) {
+  if (event?.button !== undefined && event.button !== 0) return
+  if (!itemId || typeof window === 'undefined') return
+  if (
+    event.target?.closest?.(
+      'button, a, input, select, textarea, [data-exec-tip-container], .bento-unit-group, [data-dnd-ignore]'
+    )
+  ) {
+    return
+  }
+  const sourceEl = event.currentTarget?.closest?.(`[data-bento-dnd-kind="panel"][data-dnd-id="${itemId}"]`)
+  if (!sourceEl) return
+  cleanupPendingHeaderDrag()
+  pendingHeaderDrag = {
+    itemId,
+    sourceEl,
+    startX: event.clientX,
+    startY: event.clientY
+  }
+  window.addEventListener('pointermove', onPendingHeaderPointerMove)
+  window.addEventListener('pointerup', cleanupPendingHeaderDrag, { once: true })
+  window.addEventListener('pointercancel', cleanupPendingHeaderDrag, { once: true })
 }
 
 function onBentoPointerMove(event) {
@@ -629,26 +702,27 @@ function onBentoPointerMove(event) {
   }
 
   const now = Date.now()
-  if (now - lastBentoSwapAt < 140) return
 
   if (activeBentoDndKind === 'kpi08-dev') {
     const targetRow = document
       .elementFromPoint(event.clientX, event.clientY)
       ?.closest?.('[data-bento-dnd-kind="kpi08-dev"][data-dnd-id]')
-    if (!targetRow) return
+    const targetKey = targetRow?.getAttribute?.('data-dnd-id') || null
+    dragOverDevKey.value =
+      targetKey && targetKey !== activeBentoDndId ? targetKey : null
 
-    const targetKey = targetRow.getAttribute('data-dnd-id')
-    if (!targetKey || targetKey === activeBentoDndId) {
-      return
-    }
+    if (!targetRow || !targetKey || targetKey === activeBentoDndId) return
+    if (now - lastBentoSwapAt < 140) return
 
+    const safeActiveId =
+      typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(activeBentoDndId) : activeBentoDndId
     const placeholderEl = document.querySelector(
-      `[data-bento-dnd-kind="kpi08-dev"][data-dnd-id="${CSS.escape ? CSS.escape(activeBentoDndId) : activeBentoDndId}"]`
+      `[data-bento-dnd-kind="kpi08-dev"][data-dnd-id="${safeActiveId}"]`
     )
     const targetRect = targetRow.getBoundingClientRect()
     if (placeholderEl) {
       const placeholderRect = placeholderEl.getBoundingClientRect()
-      if (!hasCrossedTargetMidpoint(event.clientX, event.clientY, placeholderRect, targetRect)) {
+      if (!hasCrossedTargetThreshold(event.clientX, event.clientY, placeholderRect, targetRect)) {
         return
       }
     }
@@ -662,6 +736,7 @@ function onBentoPointerMove(event) {
     const next = [...currentKeys]
     const [moved] = next.splice(fromIdx, 1)
     next.splice(toIdx, 0, moved)
+    dragOverDevKey.value = null
     savePersistedKpi08DevsOrder(next)
     return
   }
@@ -670,29 +745,40 @@ function onBentoPointerMove(event) {
     const targetPanel = document
       .elementFromPoint(event.clientX, event.clientY)
       ?.closest?.('[data-bento-dnd-kind="panel"][data-dnd-id]')
-    if (!targetPanel) return
+    const targetId = targetPanel?.getAttribute?.('data-dnd-id') || null
+    const validTarget = isSamePanelDndGroup(activeBentoDndId, targetId)
+    dragOverPanelId.value = validTarget ? targetId : null
 
-    const targetId = targetPanel.getAttribute('data-dnd-id')
-    if (!targetId || targetId === activeBentoDndId) return
+    if (!targetPanel || !validTarget) return
+    if (now - lastBentoSwapAt < 170) return
 
+    const safeActiveId =
+      typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(activeBentoDndId) : activeBentoDndId
     const placeholderEl = document.querySelector(
-      `[data-bento-dnd-kind="panel"][data-dnd-id="${activeBentoDndId}"]`
+      `[data-bento-dnd-kind="panel"][data-dnd-id="${safeActiveId}"]`
     )
     const targetRect = targetPanel.getBoundingClientRect()
     if (placeholderEl) {
       const placeholderRect = placeholderEl.getBoundingClientRect()
-      if (!hasCrossedTargetMidpoint(event.clientX, event.clientY, placeholderRect, targetRect)) {
+      const is2DGrid = middleKpisOrder.value.includes(activeBentoDndId)
+      if (
+        !hasCrossedTargetThreshold(event.clientX, event.clientY, placeholderRect, targetRect, {
+          is2DGrid
+        })
+      ) {
         return
       }
     }
 
     if (trySwapBentoPanels(activeBentoDndId, targetId)) {
       lastBentoSwapAt = now
+      dragOverPanelId.value = null
     }
   }
 }
 
 function finishBentoPointerDnd() {
+  cleanupPendingHeaderDrag()
   cleanupBentoWindowListeners()
   restoreBentoBodyStyles()
 
@@ -700,6 +786,8 @@ function finishBentoPointerDnd() {
   const activeId = activeBentoDndId
   activeBentoDndKind = null
   activeBentoDndId = null
+  dragOverPanelId.value = null
+  dragOverDevKey.value = null
 
   if (!activeId || !kind) {
     removeBentoGhostDom()
@@ -745,7 +833,7 @@ function finishBentoPointerDnd() {
   }
 }
 
-function startBentoPointerDnd(kind, itemId, event) {
+function startBentoPointerDnd(kind, itemId, event, explicitSourceEl = null) {
   if (event?.button !== undefined && event.button !== 0) return
   if (!itemId || typeof document === 'undefined') return
 
@@ -753,6 +841,7 @@ function startBentoPointerDnd(kind, itemId, event) {
 
   const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(itemId) : itemId
   const sourceEl =
+    explicitSourceEl ||
     event.currentTarget?.closest?.(`[data-bento-dnd-kind="${kind}"][data-dnd-id]`) ||
     document.querySelector(`[data-bento-dnd-kind="${kind}"][data-dnd-id="${safeId}"]`)
   if (!sourceEl) return
@@ -798,7 +887,7 @@ function startBentoPointerDnd(kind, itemId, event) {
     margin: '0',
     zIndex: '9999',
     pointerEvents: 'none',
-    opacity: '1',
+    opacity: '0.96',
     boxSizing: 'border-box',
     borderRadius: getComputedStyle(sourceEl).borderRadius || '12px',
     border: '1px solid rgba(34, 211, 238, 0.75)',
@@ -808,7 +897,7 @@ function startBentoPointerDnd(kind, itemId, event) {
     willChange: 'transform',
     transition: 'none',
     transformOrigin: 'center center',
-    transform: `translate3d(${event.clientX - activeBentoOffset.x}px, ${event.clientY - activeBentoOffset.y}px, 0) scale(1.02) rotate(0.6deg)`
+    transform: `translate3d(${event.clientX - activeBentoOffset.x}px, ${event.clientY - activeBentoOffset.y}px, 0) scale(1.015) rotate(0.4deg)`
   })
   document.body.appendChild(ghost)
   activeBentoGhostEl = ghost
@@ -976,21 +1065,24 @@ function toggleWorkStatusSeries(statusKey) {
 function toggleWorkPhaseSeries(phase) {
   const keys = Array.isArray(phase?.statusKeys) ? phase.statusKeys : []
   if (keys.length === 0) return
-  const allHidden = keys.every((k) => hiddenWorkStatusKeys.value.includes(k))
-  if (allHidden) {
-    hiddenWorkStatusKeys.value = hiddenWorkStatusKeys.value.filter((k) => !keys.includes(k))
-    return
-  }
+
   const allStatusKeys = (kpi02View.value.statuses || []).map((s) => s.key)
-  const remainingVisible = allStatusKeys.filter(
-    (k) => !hiddenWorkStatusKeys.value.includes(k) && !keys.includes(k)
-  )
-  if (remainingVisible.length === 0) {
+  const otherKeys = allStatusKeys.filter((k) => !keys.includes(k))
+  const isAlreadyIsolated =
+    keys.every((k) => !hiddenWorkStatusKeys.value.includes(k)) &&
+    otherKeys.length > 0 &&
+    otherKeys.every((k) => hiddenWorkStatusKeys.value.includes(k))
+
+  if (isAlreadyIsolated) {
     hiddenWorkStatusKeys.value = []
+    legendHighlights.workState = null
     return
   }
-  const nextHidden = new Set([...hiddenWorkStatusKeys.value, ...keys])
-  hiddenWorkStatusKeys.value = Array.from(nextHidden)
+
+  hiddenWorkStatusKeys.value = otherKeys
+  if (legendHighlights.workState && !keys.includes(legendHighlights.workState)) {
+    legendHighlights.workState = null
+  }
 }
 
 function onWorkStatusRowEnter(statusKey) {
@@ -1009,6 +1101,27 @@ function onWorkPhaseRowEnter(phase) {
 
 function onWorkPhaseRowLeave() {
   hoveredWorkPhaseKeys.value = []
+}
+
+function onWorkStateChartHover(selection) {
+  if (!selection) return
+  const norm = (str) =>
+    String(str || '')
+      .replace(/\s*\([^)]*\)\s*/g, '')
+      .trim()
+      .toLowerCase()
+  const candKey = String(selection.itemKey || '').trim().toLowerCase()
+  const candName = norm(selection.itemName)
+  const matched = (kpi02View.value.statuses || []).find(
+    (s) =>
+      (candKey && s.key === candKey) ||
+      (candName &&
+        (resolveCleanAxisStatusName(s).toLowerCase() === candName ||
+          String(s.shortLabel || '').toLowerCase() === candName ||
+          String(s.label || '').toLowerCase() === candName ||
+          String(s.key || '').toLowerCase() === candName))
+  )
+  chartHoveredStatusKey.value = matched ? matched.key : null
 }
 
 function onWorkStateChartMouseLeave() {
@@ -1848,6 +1961,22 @@ const kpi03View = computed(() => {
     ? 0
     : Number(inReviewStage?.withoutApproverCount || 0)
 
+  const compColAvail = props.columnAvailability?.['Complejidad (drop down)']
+  const hasComplexityHeaderInRows =
+    Array.isArray(props.rows) &&
+    props.rows.some(
+      (r) =>
+        r &&
+        typeof r === 'object' &&
+        (Object.prototype.hasOwnProperty.call(r, 'Complejidad (drop down)') ||
+          Object.prototype.hasOwnProperty.call(r, 'Complejidad') ||
+          Object.prototype.hasOwnProperty.call(r, 'complexity'))
+    )
+  const isComplexityColumnMissing =
+    compColAvail && typeof compColAvail.presentInHeader === 'boolean'
+      ? !compColAvail.presentInHeader && !hasComplexityHeaderInRows
+      : !hasComplexityHeaderInRows
+
   return {
     cutoffFormatted: formatShortCutoffDate(src.referenceCorteDateIso),
     totalTasksCount: totalSprint,
@@ -1869,6 +1998,7 @@ const kpi03View = computed(() => {
     deliverableMissingMrCount: Number(src.deliverableMissingMrCount || 0),
     inReviewWithoutApproverCount,
     complexityDataMissing,
+    isComplexityColumnMissing,
     complexityCoveragePercent: src.complexityCoveragePercent,
     stages,
     complexities,
@@ -2655,6 +2785,51 @@ const hasWorkStateActiveFilters = computed(
   () => hiddenWorkStatusKeys.value.length > 0 || Boolean(legendHighlights.workState)
 )
 
+const workStateActiveFilterLabel = computed(() => {
+  const statuses = workStateRankingStatuses.value || []
+  const focusedKey = legendHighlights.workState
+  const hiddenCount = hiddenWorkStatusKeys.value.length
+
+  if (focusedKey) {
+    const matched = statuses.find((s) => s.key === focusedKey)
+    const name = matched?.cleanLabel || CLEAN_AXIS_STATUS_LABELS[focusedKey] || focusedKey
+    return `Mostrando: ${name}`
+  }
+
+  if (hiddenCount === 0) return ''
+
+  const visible = statuses.filter((s) => !hiddenWorkStatusKeys.value.includes(s.key))
+  if (visible.length === 0) return 'Mostrando: Ningún estado'
+  if (visible.length === 1) {
+    return `Mostrando: ${visible[0].cleanLabel}`
+  }
+
+  const visibleKeysSet = new Set(visible.map((s) => s.key))
+  const matchedPhase = WORKSTATE_FUNNEL_PHASE_DEFS.find((def) => {
+    const phaseKeys = statuses
+      .filter((s) => def.keys.includes(s.key))
+      .map((s) => s.key)
+    return (
+      phaseKeys.length > 0 &&
+      phaseKeys.length === visible.length &&
+      phaseKeys.every((k) => visibleKeysSet.has(k))
+    )
+  })
+  if (matchedPhase) {
+    return `Mostrando: ${matchedPhase.label}`
+  }
+
+  if (visible.length <= 2) {
+    return `Mostrando: ${visible.map((s) => s.cleanLabel).join(', ')}`
+  }
+
+  const hiddenList = statuses.filter((s) => hiddenWorkStatusKeys.value.includes(s.key))
+  if (hiddenList.length <= 2) {
+    return `Mostrando: ${visible.length} estados (sin ${hiddenList.map((s) => s.cleanLabel).join(', ')})`
+  }
+  return `Mostrando: ${visible.length} de ${statuses.length} estados`
+})
+
 const workStatePeakStatus = computed(() => {
   const allStatuses = kpi02View.value.statuses || []
   const visibleStatuses = allStatuses.filter((st) => isWorkStatusVisible(st.key))
@@ -2843,6 +3018,14 @@ const workStateFunnelPhases = computed(() => {
     const statusKeys = sortedChildren.map((c) => c.key)
     const isExcluded =
       statusKeys.length > 0 && statusKeys.every((k) => hiddenWorkStatusKeys.value.includes(k))
+    const allSprintKeys = allStatuses.map((s) => s.key)
+    const otherSprintKeys = allSprintKeys.filter((k) => !statusKeys.includes(k))
+    const isPhaseIsolated =
+      hiddenWorkStatusKeys.value.length > 0 &&
+      statusKeys.length > 0 &&
+      statusKeys.every((k) => !hiddenWorkStatusKeys.value.includes(k)) &&
+      otherSprintKeys.length > 0 &&
+      otherSprintKeys.every((k) => hiddenWorkStatusKeys.value.includes(k))
     const frictionHasAlerts =
       def.id === 'queue_friction' &&
       sortedChildren.some(
@@ -2858,6 +3041,7 @@ const workStateFunnelPhases = computed(() => {
       color: def.id === 'queue_friction' && !frictionHasAlerts ? '#64748b' : def.color,
       statusKeys,
       isExcluded,
+      isPhaseIsolated,
       hoursMs,
       hoursFormatted,
       hoursPct,
@@ -3428,8 +3612,44 @@ function polishBentoCartesianOption(opt, { extraBottom = 28, itemsMeta = null } 
 
   if (Array.isArray(next.series)) {
     next.series = next.series.map((s) => {
-      if (!s || s.type !== 'line') return s
+      if (!s) return s
       const rawData = Array.isArray(s.data) ? s.data : []
+
+      if (s.type === 'bar' && hasMetaFocus && next.series.length === 1) {
+        return {
+          ...s,
+          data: rawData.map((d, dIdx) => {
+            const meta = itemsMeta[dIdx]
+            if (!meta) return d
+            const baseObj = d && typeof d === 'object' ? { ...d } : { value: d }
+            return {
+              ...baseObj,
+              itemStyle: {
+                ...(baseObj.itemStyle || {}),
+                opacity: meta.dimmed ? 0.24 : 1,
+                ...(meta.focused
+                  ? {
+                      borderColor: 'rgba(248, 250, 252, 0.85)',
+                      borderWidth: 1.5,
+                      shadowBlur: 16,
+                      shadowColor: meta.color || 'rgba(34, 211, 238, 0.55)'
+                    }
+                  : {})
+              },
+              ...(meta.focused
+                ? {
+                    label: {
+                      ...(baseObj.label || {}),
+                      show: true
+                    }
+                  }
+                : {})
+            }
+          })
+        }
+      }
+
+      if (s.type !== 'line') return s
       const isSinglePoint = rawData.length === 1
       const patchedData =
         hasMetaFocus && next.series.length === 1
@@ -3439,11 +3659,35 @@ function polishBentoCartesianOption(opt, { extraBottom = 28, itemsMeta = null } 
               const baseObj = d && typeof d === 'object' ? { ...d } : { value: d }
               return {
                 ...baseObj,
-                symbolSize: meta.focused ? 11 : meta.dimmed ? 5 : 7,
+                symbolSize: meta.focused ? 13 : meta.dimmed ? 5 : 7,
                 itemStyle: {
                   ...(baseObj.itemStyle || {}),
-                  opacity: meta.dimmed ? 0.3 : 1
-                }
+                  ...(meta.focused
+                    ? {
+                        color: meta.color || baseObj.itemStyle?.color || '#22D3EE',
+                        borderColor: '#FFFFFF',
+                        borderWidth: 2.5,
+                        shadowBlur: 14,
+                        shadowColor: meta.color || '#22D3EE',
+                        opacity: 1
+                      }
+                    : meta.dimmed
+                      ? {
+                          opacity: 0.22,
+                          borderWidth: 1
+                        }
+                      : {
+                          opacity: 1
+                        })
+                },
+                ...(meta.focused
+                  ? {
+                      label: {
+                        ...(baseObj.label || {}),
+                        show: true
+                      }
+                    }
+                  : {})
               }
             })
           : rawData
@@ -3452,7 +3696,11 @@ function polishBentoCartesianOption(opt, { extraBottom = 28, itemsMeta = null } 
         ...s,
         data: patchedData,
         showSymbol: Boolean(s.showSymbol || isSinglePoint || hasMetaFocus),
-        symbolSize: isSinglePoint ? 10 : (s.symbolSize ?? 7),
+        symbolSize: isSinglePoint ? 11 : (s.symbolSize ?? 7),
+        emphasis: {
+          ...(s.emphasis || {}),
+          scale: 1.45
+        },
         ...(isSinglePoint
           ? {
               label: {
@@ -3574,15 +3822,24 @@ const workStateChartConfig = computed(() => {
       : activeDonutStatuses.map((st) => st.count)
     : activeDonutStatuses.map((st) => st.count)
 
+  const visiblePctOfSprint =
+    totalSprint > 0 ? Math.round((visibleSum / totalSprint) * 1000) / 10 : 0
+  const isFilteredSubset = hiddenWorkStatusKeys.value.length > 0
+
   const centerCfg = isHours
     ? {
         value: formatHoursFromMs(visibleHoursMs),
-        label: 'Horas propias'
+        label: isFilteredSubset ? 'Horas filtradas' : 'Horas propias'
       }
-    : {
-        value: isPct ? `${fmtNum(kpi02View.value.readyPct)}%` : `${visibleSum}`,
-        label: isPct ? `${totalSprint} tareas` : 'Total tareas'
-      }
+    : isPct
+      ? {
+          value: isFilteredSubset ? `${fmtNum(visiblePctOfSprint)}%` : `${fmtNum(kpi02View.value.readyPct)}%`,
+          label: isFilteredSubset ? `${visibleSum} de ${totalSprint} tareas` : `${totalSprint} tareas`
+        }
+      : {
+          value: `${visibleSum}`,
+          label: isFilteredSubset ? `de ${totalSprint} tareas` : 'Total tareas'
+        }
 
   const baseOpt = buildEChartOption({
     mode: type,
@@ -3683,7 +3940,7 @@ const workStateChartConfig = computed(() => {
       }
     })
     return {
-      hasData: (totalSprint > 0 || visibleHoursMs > 0) && visibleStatuses.length > 0,
+      hasData: activeDonutStatuses.length > 0 && donutSliceValues.some((v) => Number(v || 0) > 0),
       option: attachWorkStateHoverSync(
         polishBentoDonutOption(baseOpt, {
           centerValue: centerCfg.value,
@@ -3696,7 +3953,7 @@ const workStateChartConfig = computed(() => {
   }
 
   return {
-    hasData: (totalSprint > 0 || visibleHoursMs > 0) && visibleStatuses.length > 0,
+    hasData: (visibleSum > 0 || visibleHoursMs > 0) && visibleStatuses.length > 0,
     option: attachWorkStateHoverSync(
       polishBentoCartesianOption(baseOpt, { extraBottom: 28, itemsMeta: items })
     )
@@ -5230,7 +5487,7 @@ const bentoCustomMetricCards = computed(() =>
 
 <template>
   <div
-    class="bento-theme-scope space-y-4 transition-all duration-300 ease-out"
+    class="bento-theme-scope space-y-8 transition-all duration-300 ease-out"
     :style="themeCssVars"
   >
 
@@ -5321,7 +5578,7 @@ const bentoCustomMetricCards = computed(() =>
     </div>
 
     <!-- ==================================================================== -->
-    <!-- 2. SECCIÓN 1: RESUMEN EJECUTIVO DE ENTREGA Y SALUD DEL SPRINT        -->
+    <!-- 2. BLOQUE A: RESUMEN EJECUTIVO DE ENTREGA Y SALUD (`KPI 01` – `04`)  -->
     <!-- ==================================================================== -->
     <section aria-label="Resumen Ejecutivo de Entrega y Salud del Sprint" class="space-y-4">
       <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2 px-0.5">
@@ -5335,11 +5592,11 @@ const bentoCustomMetricCards = computed(() =>
         </div>
       </div>
 
-      <!-- Fila de 4 KPIs Principales (Reordenables desde `⋮⋮` con Floating Ghost + FLIP) -->
+      <!-- Fila de 4 KPIs Principales (Reordenables desde `⠿` con Floating Ghost + FLIP) -->
       <TransitionGroup
         name="epic-dnd"
         tag="div"
-        class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5 items-stretch"
+        class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6 items-stretch"
       >
         <template v-for="topId in topKpisOrder" :key="topId">
         <!-- KPI 01: Avance Real del Sprint -->
@@ -5349,23 +5606,32 @@ const bentoCustomMetricCards = computed(() =>
           tabindex="0"
           data-bento-dnd-kind="panel"
           data-dnd-id="kpi01"
-          style="opacity: 1;"
           class="bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] transition-colors duration-200 cursor-pointer flex flex-col justify-between h-full"
-          :class="draggingPanelId === 'kpi01' ? 'epic-dnd-placeholder' : 'border-[#1e293b]'"
+          :class="
+            draggingPanelId === 'kpi01'
+              ? 'opacity-60 epic-dnd-placeholder'
+              : dragOverPanelId === 'kpi01'
+                ? 'border-cyan-400/70 ring-2 ring-cyan-400/35'
+                : 'border-[#1e293b]'
+          "
           @click="openKpiModal('kpi01')"
           @keydown.enter="openKpiModal('kpi01')"
         >
           <div>
-            <div class="bento-kpi-header">
+            <div
+              class="bento-kpi-header cursor-grab active:cursor-grabbing"
+              @pointerdown="startHeaderBentoDragThreshold('kpi01', $event)"
+              @click.stop
+            >
               <div class="inline-flex items-center gap-1.5">
                 <span
-                  class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors"
+                  class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors"
                   title="Arrastra para reordenar KPI 01"
                   aria-hidden="true"
                   @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'kpi01', $event)"
                   @click.stop.prevent
                 >
-                  ⋮⋮
+                  ⠿
                 </span>
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-slate-300">
                   <TrendingUp class="w-3.5 h-3.5 text-cyan-400 shrink-0" />
@@ -5446,17 +5712,14 @@ const bentoCustomMetricCards = computed(() =>
                   </button>
                 </div>
                 <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
-                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
-                    Indicador global del grado de cumplimiento del Sprint.
-                  </p>
-                  <p class="text-[11.5px] text-slate-400 leading-relaxed">
-                    Computa el avance proporcional de cada entregable según su fase actual, ofreciendo una proyección ejecutiva confiable del porcentaje real completado.
+                  <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                    Computa el avance proporcional de cada entregable según su fase actual, ofreciendo una proyección ejecutiva confiable del porcentaje real completado hacia la meta.
                   </p>
                 </div>
               </div>
             </div>
-            <p class="text-xs text-slate-400 truncate mt-0.5">
-              Progreso global ponderado hacia la meta
+            <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
+              Indicador global del grado de cumplimiento del Sprint.
             </p>
           </div>
 
@@ -5505,23 +5768,32 @@ const bentoCustomMetricCards = computed(() =>
           tabindex="0"
           data-bento-dnd-kind="panel"
           data-dnd-id="kpi02"
-          style="opacity: 1;"
           class="bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] transition-colors duration-200 cursor-pointer flex flex-col justify-between h-full"
-          :class="draggingPanelId === 'kpi02' ? 'epic-dnd-placeholder' : 'border-[#1e293b]'"
+          :class="
+            draggingPanelId === 'kpi02'
+              ? 'opacity-60 epic-dnd-placeholder'
+              : dragOverPanelId === 'kpi02'
+                ? 'border-cyan-400/70 ring-2 ring-cyan-400/35'
+                : 'border-[#1e293b]'
+          "
           @click="openKpiModal('kpi02')"
           @keydown.enter="openKpiModal('kpi02')"
         >
           <div>
-            <div class="bento-kpi-header" @click.stop>
+            <div
+              class="bento-kpi-header cursor-grab active:cursor-grabbing"
+              @pointerdown="startHeaderBentoDragThreshold('kpi02', $event)"
+              @click.stop
+            >
               <div class="inline-flex items-center gap-1.5">
                 <span
-                  class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors"
+                  class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors"
                   title="Arrastra para reordenar KPI 02"
                   aria-hidden="true"
                   @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'kpi02', $event)"
                   @click.stop.prevent
                 >
-                  ⋮⋮
+                  ⠿
                 </span>
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-slate-300">
                   <CheckCircle2 class="w-3.5 h-3.5 text-lime-400 shrink-0" />
@@ -5626,11 +5898,8 @@ const bentoCustomMetricCards = computed(() =>
                   </button>
                 </div>
                 <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
-                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
-                    Consolida exclusivamente la fase de certificación QA y entrega final.
-                  </p>
-                  <p class="text-[11.5px] text-slate-400 leading-relaxed">
-                    Agrupa únicamente las tareas en <strong class="text-slate-200">Listo para QA (90%)</strong>, <strong class="text-slate-200">En QA</strong> y <strong class="text-slate-200">Aprobado (100%)</strong>.
+                  <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                    Reúne las tareas aprobadas al 100% y las que están en validación técnica final (QA y PR), listas para su puesta a disposición del usuario.
                   </p>
                   <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
                     ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
@@ -5638,8 +5907,8 @@ const bentoCustomMetricCards = computed(() =>
                 </div>
               </div>
             </div>
-            <p class="text-xs text-slate-400 truncate mt-0.5">
-              Tareas en Listo para QA, En QA o Aprobadas (100%)
+            <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
+              Consolidación de entregables que superaron las fases críticas de desarrollo.
             </p>
           </div>
 
@@ -5747,23 +6016,32 @@ const bentoCustomMetricCards = computed(() =>
           tabindex="0"
           data-bento-dnd-kind="panel"
           data-dnd-id="kpi03"
-          style="opacity: 1;"
           class="bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] transition-colors duration-200 cursor-pointer flex flex-col justify-between h-full"
-          :class="draggingPanelId === 'kpi03' ? 'epic-dnd-placeholder' : 'border-[#1e293b]'"
+          :class="
+            draggingPanelId === 'kpi03'
+              ? 'opacity-60 epic-dnd-placeholder'
+              : dragOverPanelId === 'kpi03'
+                ? 'border-cyan-400/70 ring-2 ring-cyan-400/35'
+                : 'border-[#1e293b]'
+          "
           @click="openKpiModal('kpi03')"
           @keydown.enter="openKpiModal('kpi03')"
         >
           <div>
-            <div class="bento-kpi-header" @click.stop>
+            <div
+              class="bento-kpi-header cursor-grab active:cursor-grabbing"
+              @pointerdown="startHeaderBentoDragThreshold('kpi03', $event)"
+              @click.stop
+            >
               <div class="inline-flex items-center gap-1.5">
                 <span
-                  class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors"
+                  class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors"
                   title="Arrastra para reordenar KPI 03"
                   aria-hidden="true"
                   @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'kpi03', $event)"
                   @click.stop.prevent
                 >
-                  ⋮⋮
+                  ⠿
                 </span>
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-slate-300">
                   <Clock class="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -5862,10 +6140,7 @@ const bentoCustomMetricCards = computed(() =>
                   </button>
                 </div>
                 <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
-                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
-                    Registra los días promedio que las tareas permanecen en espera.
-                  </p>
-                  <p class="text-[11.5px] text-slate-400 leading-relaxed">
+                  <p class="text-[11.5px] text-slate-200 leading-relaxed">
                     Mide la demora en revisión de código y validación técnica, facilitando la detección temprana de cuellos de botella en el ciclo de entrega.
                   </p>
                   <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
@@ -5874,8 +6149,8 @@ const bentoCustomMetricCards = computed(() =>
                 </div>
               </div>
             </div>
-            <p class="text-xs text-slate-400 truncate mt-0.5">
-              Días promedio esperando revisión, traspaso o pruebas QA
+            <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
+              Registra los días promedio que las tareas permanecen en espera.
             </p>
           </div>
 
@@ -5978,23 +6253,32 @@ const bentoCustomMetricCards = computed(() =>
           tabindex="0"
           data-bento-dnd-kind="panel"
           data-dnd-id="kpi04"
-          style="opacity: 1;"
           class="bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] transition-colors duration-200 cursor-pointer flex flex-col justify-between h-full"
-          :class="draggingPanelId === 'kpi04' ? 'epic-dnd-placeholder' : 'border-[#1e293b]'"
+          :class="
+            draggingPanelId === 'kpi04'
+              ? 'opacity-60 epic-dnd-placeholder'
+              : dragOverPanelId === 'kpi04'
+                ? 'border-cyan-400/70 ring-2 ring-cyan-400/35'
+                : 'border-[#1e293b]'
+          "
           @click="openKpiModal('kpi04')"
           @keydown.enter="openKpiModal('kpi04')"
         >
           <div>
-            <div class="bento-kpi-header" @click.stop>
+            <div
+              class="bento-kpi-header cursor-grab active:cursor-grabbing"
+              @pointerdown="startHeaderBentoDragThreshold('kpi04', $event)"
+              @click.stop
+            >
               <div class="inline-flex items-center gap-1.5">
                 <span
-                  class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors"
+                  class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors"
                   title="Arrastra para reordenar KPI 04"
                   aria-hidden="true"
                   @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'kpi04', $event)"
                   @click.stop.prevent
                 >
-                  ⋮⋮
+                  ⠿
                 </span>
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-slate-300">
                   <AlertOctagon class="w-3.5 h-3.5 text-rose-400 shrink-0" />
@@ -6090,17 +6374,14 @@ const bentoCustomMetricCards = computed(() =>
                   </button>
                 </div>
                 <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
-                  <p class="text-xs text-slate-200 leading-relaxed font-semibold">
-                    Monitorea bloqueos operativos y prioridades críticas.
-                  </p>
-                  <p class="text-[11.5px] text-slate-400 leading-relaxed">
+                  <p class="text-[11.5px] text-slate-200 leading-relaxed">
                     Supervisa las tareas detenidas por dependencias o impedimentos, así como actividades de máxima urgencia que demandan atención para evitar desvíos.
                   </p>
                 </div>
               </div>
             </div>
-            <p class="text-xs text-slate-400 truncate mt-0.5">
-              Bloqueadas, pausadas o urgencias abiertas
+            <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
+              Monitorea bloqueos operativos y prioridades críticas.
             </p>
           </div>
 
@@ -6154,7 +6435,7 @@ const bentoCustomMetricCards = computed(() =>
         v-if="isHoursModeActive"
         role="button"
         tabindex="0"
-        class="bg-[#111827] border border-white/[0.08] rounded-2xl p-6 shadow-xl hover:bg-[#151e30] transition-all duration-200 cursor-pointer flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+        class="my-6 col-span-full bg-[#111827] border border-white/[0.08] rounded-2xl p-6 shadow-xl hover:bg-[#151e30] transition-all duration-200 cursor-pointer flex flex-col lg:flex-row lg:items-center justify-between gap-4"
         @click="openKpiModal('kpi04_hours')"
         @keydown.enter="openKpiModal('kpi04_hours')"
       >
@@ -6477,94 +6758,90 @@ const bentoCustomMetricCards = computed(() =>
     </section>
 
     <!-- ==================================================================== -->
-    <!-- 3. SECCIÓN 2: FLUJO DE ESTADOS, BALANCE TAREAS VS. BUGS Y EQUIPO     -->
+    <!-- 3. BLOQUE B: VALOR, FLUJO, CALIDAD Y EQUIPO (`KPI 05` – `KPI 08` 2x2)-->
     <!-- ==================================================================== -->
     <section
-      v-if="activeFocusTab !== 'complexity'"
-      aria-label="Flujo de Estados, Balance Tareas vs Bugs y Carga por Persona"
+      aria-label="Valor, Flujo de Estados, Calidad y Ritmo por Persona"
       class="space-y-4 transition-all duration-300 ease-out"
     >
       <div class="px-0.5">
         <h2 class="text-lg font-bold tracking-tight text-white">
-          Flujo de Estados, Balance Tareas vs. Bugs y Ritmo del Equipo
+          Valor, Flujo de Estados, Calidad y Ritmo del Equipo
         </h2>
         <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
-          Distribución en ClickUp, proporción entre desarrollo de producto y corrección de bugs, y avance por persona.
+          Proporción entre construcción e incidencias, estado en el flujo, bugs por persona y ritmo individual de avance.
         </p>
       </div>
 
       <TransitionGroup
         name="epic-dnd"
         tag="div"
-        class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch"
+        class="grid grid-cols-1 xl:grid-cols-2 gap-6 items-stretch"
       >
-        <template v-for="colKey in section2ColumnsOrder" :key="colKey">
-        <!-- COLUMNA IZQUIERDA (8 cols en Panel Completo, 12 cols en Panorama) -->
-        <TransitionGroup
-          v-if="colKey === 'flow' && activeFocusTab !== 'team'"
-          name="epic-dnd"
-          tag="div"
-          class="flex flex-col gap-4"
-          :class="activeFocusTab === 'all' ? 'xl:col-span-8' : 'xl:col-span-12'"
-        >
-          <template v-for="leftId in leftCardsOrder" :key="leftId">
-          <!-- TARJETA SUPERIOR: KPI 06 — Estado del Trabajo en el Flujo -->
+        <template v-for="midId in middleKpisOrder" :key="midId">
+          <!-- KPI 05: Tareas de Valor vs. Bugs del Sprint -->
           <section
-            v-if="leftId === 'kpi06'"
+            v-if="midId === 'kpi05'"
             role="button"
             tabindex="0"
             data-bento-dnd-kind="panel"
-            data-dnd-id="kpi06"
-            style="opacity: 1;"
-            class="cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col justify-between transition-colors duration-200"
-            :class="draggingPanelId === 'kpi06' ? 'epic-dnd-placeholder' : 'border-[#1e293b]'"
-            @click="openKpiModal('kpi02')"
-            @keydown.enter="openKpiModal('kpi02')"
+            data-dnd-id="kpi05"
+            class="h-full cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col gap-4 transition-colors duration-200"
+            :class="
+              draggingPanelId === 'kpi05'
+                ? 'opacity-60 epic-dnd-placeholder'
+                : dragOverPanelId === 'kpi05'
+                  ? 'border-cyan-400/70 ring-2 ring-cyan-400/35'
+                  : 'border-[#1e293b]'
+            "
+            @click="openKpiModal('kpi05')"
+            @keydown.enter="openKpiModal('kpi05')"
           >
-            <div>
-              <div class="flex items-center justify-between gap-2 flex-nowrap pb-3.5 border-b border-white/[0.08]">
+            <div class="shrink-0 space-y-2.5">
+              <div
+                class="bento-kpi-header pb-3.5 border-b border-white/[0.08] cursor-grab active:cursor-grabbing"
+                @pointerdown="startHeaderBentoDragThreshold('kpi05', $event)"
+                @click.stop
+              >
                 <div class="flex items-center gap-2.5 flex-nowrap min-w-0">
                   <span
-                    class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors"
+                    class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors shrink-0"
                     title="Arrastra desde aquí para reordenar panel"
                     aria-hidden="true"
-                    @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'kpi06', $event)"
+                    @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'kpi05', $event)"
                     @click.stop.prevent
                   >
-                    ⋮⋮
+                    ⠿
                   </span>
                   <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-cyan-300 whitespace-nowrap shrink-0">
-                    KPI 06
+                    KPI 05
                   </span>
                   <div
                     data-exec-tip-container
-                    class="relative inline-flex items-center gap-1.5"
-                    @mouseenter="onTipMouseEnter('kpi06')"
-                    @mouseleave="onTipMouseLeave('kpi06')"
+                    class="relative inline-flex items-center gap-1.5 min-w-0"
+                    @mouseenter="onTipMouseEnter('kpi05')"
+                    @mouseleave="onTipMouseLeave('kpi05')"
                     @click.stop
                   >
                     <button
                       type="button"
-                      class="cursor-pointer inline-flex items-center gap-2 text-left focus:outline-none group/kpitip flex-wrap"
-                      :aria-expanded="isTipOpen('kpi06') ? 'true' : 'false'"
+                      class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip min-w-0"
+                      :aria-expanded="isTipOpen('kpi05') ? 'true' : 'false'"
                       title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
-                      @click.stop="toggleTipPin('kpi06')"
+                      @click.stop="toggleTipPin('kpi05')"
                     >
                       <h3
-                        class="text-lg font-bold flex items-center gap-2.5 flex-wrap transition-colors"
-                        :class="isTipOpen('kpi06') ? 'text-cyan-300' : 'text-white group-hover/kpitip:text-cyan-300'"
+                        class="text-lg font-bold truncate transition-colors"
+                        :class="isTipOpen('kpi05') ? 'text-cyan-300' : 'text-white group-hover/kpitip:text-cyan-300'"
                       >
-                        <span>Estado del Trabajo en el Flujo</span>
-                        <span class="text-xs font-semibold font-kpi text-slate-300 bg-[#182235] border border-white/[0.06] px-2.5 py-0.5 rounded-lg">
-                          {{ kpi02View.totalCount }} tareas
-                        </span>
+                        Tareas de Valor vs. Bugs del Sprint
                       </h3>
                       <span
                         class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
                         :class="
-                          isTipPinned('kpi06')
+                          isTipPinned('kpi05')
                             ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
-                            : isTipOpen('kpi06')
+                            : isTipOpen('kpi05')
                               ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
                               : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
                         "
@@ -6575,111 +6852,517 @@ const bentoCustomMetricCards = computed(() =>
 
                     <!-- Tooltip Ejecutivo Fijable -->
                     <div
-                      v-show="isTipOpen('kpi06')"
+                      v-show="isTipOpen('kpi05')"
                       role="dialog"
-                      aria-label="KPI 06 Guía Ejecutiva"
+                      aria-label="KPI 05 Guía Ejecutiva"
                       class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
-                      :class="isTipPinned('kpi06') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                      :class="isTipPinned('kpi05') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
                       @click.stop
                     >
                       <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
                         <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-                          <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 06 · Guía Ejecutiva</span>
+                          <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 05 · Guía Ejecutiva</span>
                           <span
                             class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
                             :class="
-                              isTipPinned('kpi06')
+                              isTipPinned('kpi05')
                                 ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
                                 : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
                             "
                           >
-                            {{ isTipPinned('kpi06') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                            {{ isTipPinned('kpi05') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
                           </span>
                         </div>
                         <button
-                          v-if="isTipPinned('kpi06')"
+                          v-if="isTipPinned('kpi05')"
                           type="button"
                           class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
                           title="Cerrar guía fija"
-                          @click.stop="closeTip('kpi06')"
+                          @click.stop="closeTip('kpi05')"
                         >
                           <X class="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
-                        <p class="text-xs text-slate-200 leading-relaxed font-semibold">
-                          Visualiza la distribución de todas las actividades del sprint a lo largo de sus fases operativas.
-                        </p>
-                        <p class="text-[11.5px] text-slate-400 leading-relaxed">
-                          Permite supervisar cuántas tareas están por iniciar, cuántas se encuentran en desarrollo activo y cuántas están en proceso de verificación o listas para entrega.
-                        </p>
-                        <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
-                          ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                      <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
+                        <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                          Construcción alta indica foco en generar nuevas capacidades para el producto; incidencias altas señala desvío de capacidad productiva a estabilizar entregas previas.
                         </p>
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <div class="flex items-center gap-2 shrink-0 max-w-full" @click.stop>
-                  <div class="bento-unit-group bg-[#182235] border border-white/[0.06] rounded-xl font-semibold">
-                    <button
-                      v-if="isHoursModeActive"
-                      type="button"
-                      class="bento-unit-btn cursor-pointer rounded-lg transition"
-                      :class="unitModes.workStateChart === 'hours' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'"
-                      @click.stop="unitModes.workStateChart = 'hours'"
-                    >
-                      Horas
-                    </button>
-                    <button
-                      type="button"
-                      class="bento-unit-btn cursor-pointer rounded-lg transition"
-                      :class="unitModes.workStateChart === 'pct' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
-                      @click.stop="unitModes.workStateChart = 'pct'"
-                    >
-                      %
-                    </button>
-                    <button
-                      type="button"
-                      class="bento-unit-btn cursor-pointer rounded-lg transition"
-                      :class="unitModes.workStateChart === 'count' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
-                      @click.stop="unitModes.workStateChart = 'count'"
-                    >
-                      Cantidad
-                    </button>
+                <div
+                  class="bento-unit-group rounded-xl border border-white/[0.06] bg-[#182235] font-semibold"
+                  @click.stop
+                >
+                  <button
+                    v-if="isHoursModeActive"
+                    type="button"
+                    class="bento-unit-btn cursor-pointer rounded-lg transition"
+                    :class="unitModes.kpi05Pills === 'hours' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'"
+                    @click.stop="unitModes.kpi05Pills = 'hours'"
+                  >
+                    Horas
+                  </button>
+                  <button
+                    type="button"
+                    class="bento-unit-btn cursor-pointer rounded-lg transition"
+                    :class="unitModes.kpi05Pills === 'count' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
+                    @click.stop="unitModes.kpi05Pills = 'count'"
+                  >
+                    Cantidad
+                  </button>
+                  <button
+                    type="button"
+                    class="bento-unit-btn cursor-pointer rounded-lg transition"
+                    :class="unitModes.kpi05Pills === 'pct' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
+                    @click.stop="unitModes.kpi05Pills = 'pct'"
+                  >
+                    %
+                  </button>
+                </div>
+              </div>
+
+              <p class="text-xs text-slate-400 leading-relaxed">
+                Mide el balance entre la creación de nuevas funcionalidades e inversión en corrección de incidencias.
+              </p>
+            </div>
+
+            <!-- Cuerpo equilibrado `flex-1` sin huecos muertos -->
+            <div class="flex-1 flex flex-col gap-4">
+              <!-- MARCADOR EJECUTIVO AMPLIO: Tareas de Construcción vs. Bugs del Sprint -->
+              <div class="flex-1 bg-[#182235]/90 border border-white/[0.05] rounded-xl p-4 flex flex-col justify-between gap-3.5">
+                <div class="flex items-center justify-between gap-2 text-xs font-semibold text-slate-300 flex-wrap tabular-nums">
+                  <span class="inline-flex items-center gap-2">
+                    <Scale class="w-4 h-4 text-cyan-400 shrink-0" />
+                    <span>Marcador de Esfuerzo del Sprint</span>
+                  </span>
+                  <span class="font-kpi text-slate-300">
+                    <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                      {{ kpi04View.totalHoursFormatted }} netas · {{ workBalanceComparison.total }} entregables
+                    </template>
+                    <template v-else-if="unitModes.kpi05Pills === 'pct'">
+                      100% del esfuerzo · {{ workBalanceComparison.total }} entregables
+                    </template>
+                    <template v-else>
+                      {{ workBalanceComparison.total }} entregables evaluados
+                    </template>
+                  </span>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-3 items-stretch flex-1">
+                  <!-- Lado Izquierdo: Tareas de Construcción -->
+                  <button
+                    type="button"
+                    class="h-full min-w-0 cursor-pointer rounded-xl bg-[#111827] border border-white/[0.06] hover:bg-[#161f33] px-4 py-3.5 text-center flex flex-col items-center justify-center gap-1 transition"
+                    @click.stop="
+                      openKpiModal('kpi05', {
+                        customSubset: {
+                          label: 'Tareas de Construcción y Valor',
+                          tasks: workBalanceComparison.valueTasksItems,
+                          pct: workBalanceComparison.valueTasksPct,
+                          accentHex: '#22D3EE'
+                        }
+                      })
+                    "
+                  >
+                    <div class="text-sm font-semibold text-slate-200">
+                      Tareas de Construcción
+                    </div>
+                    <div class="flex items-baseline justify-center gap-2 mt-1 flex-wrap tabular-nums">
+                      <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                        <span class="text-2xl md:text-3xl font-bold font-kpi text-white tracking-tight">
+                          {{ workBalanceComparison.valueHoursFormatted }}
+                        </span>
+                        <span class="text-base font-bold font-kpi text-cyan-300">
+                          {{ fmtNum(workBalanceComparison.valueHoursPct) }}%
+                        </span>
+                      </template>
+                      <template v-else-if="unitModes.kpi05Pills === 'pct'">
+                        <span class="text-2xl md:text-3xl font-bold font-kpi text-white tracking-tight">
+                          {{ fmtNum(workBalanceComparison.valueTasksPct) }}%
+                        </span>
+                        <span class="text-base font-bold font-kpi text-cyan-300">
+                          ({{ workBalanceComparison.valueTasksCount }})
+                        </span>
+                      </template>
+                      <template v-else>
+                        <span class="text-2xl md:text-3xl font-bold font-kpi text-white tracking-tight">
+                          {{ workBalanceComparison.valueTasksCount }}
+                        </span>
+                        <span class="text-base font-bold font-kpi text-cyan-300">
+                          {{ fmtNum(workBalanceComparison.valueTasksPct) }}%
+                        </span>
+                      </template>
+                    </div>
+                    <p class="text-[11px] text-slate-400 truncate max-w-full">
+                      Historias, técnicas y épicas<template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive"> ({{ workBalanceComparison.valueTasksCount }})</template>
+                    </p>
+                  </button>
+
+                  <!-- VS Central -->
+                  <div class="flex items-center justify-center py-0.5 sm:px-0.5">
+                    <span class="inline-flex items-center justify-center rounded-full border border-white/[0.08] bg-[#111827] px-2.5 py-1 text-xs font-bold font-kpi tracking-widest text-slate-300 shadow-md">
+                      VS
+                    </span>
+                  </div>
+
+                  <!-- Lado Derecho: Bugs del Sprint -->
+                  <button
+                    type="button"
+                    class="h-full min-w-0 cursor-pointer rounded-xl bg-[#111827] border border-white/[0.06] hover:bg-[#161f33] px-4 py-3.5 text-center flex flex-col items-center justify-center gap-1 transition"
+                    @click.stop="
+                      openKpiModal('kpi05', {
+                        customSubset: {
+                          label: 'Bugs Generales del Sprint',
+                          tasks: workBalanceComparison.bugTasksItems,
+                          pct: workBalanceComparison.bugsPct,
+                          accentHex: '#FB7185'
+                        }
+                      })
+                    "
+                  >
+                    <div class="text-sm font-semibold text-slate-200">
+                      Bugs del Sprint
+                    </div>
+                    <div class="flex items-baseline justify-center gap-2 mt-1 flex-wrap tabular-nums">
+                      <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                        <span class="text-2xl md:text-3xl font-bold font-kpi text-white tracking-tight">
+                          {{ workBalanceComparison.bugsHoursFormatted }}
+                        </span>
+                        <span class="text-base font-bold font-kpi text-rose-400">
+                          {{ fmtNum(workBalanceComparison.bugsHoursPct) }}%
+                        </span>
+                      </template>
+                      <template v-else-if="unitModes.kpi05Pills === 'pct'">
+                        <span class="text-2xl md:text-3xl font-bold font-kpi text-white tracking-tight">
+                          {{ fmtNum(workBalanceComparison.bugsPct) }}%
+                        </span>
+                        <span class="text-base font-bold font-kpi text-rose-400">
+                          ({{ workBalanceComparison.bugsCount }})
+                        </span>
+                      </template>
+                      <template v-else>
+                        <span class="text-2xl md:text-3xl font-bold font-kpi text-white tracking-tight">
+                          {{ workBalanceComparison.bugsCount }}
+                        </span>
+                        <span class="text-base font-bold font-kpi text-rose-400">
+                          {{ fmtNum(workBalanceComparison.bugsPct) }}%
+                        </span>
+                      </template>
+                    </div>
+                    <p class="text-[11px] text-slate-400 truncate max-w-full">
+                      Incidencias y correcciones<template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive"> ({{ workBalanceComparison.bugsCount }})</template>
+                    </p>
+                  </button>
+                </div>
+
+                <!-- Barra Bicolor Gruesa (h-3.5 rounded-full) -->
+                <div class="space-y-1.5 tabular-nums">
+                  <div class="h-3.5 w-full rounded-full bg-[#090D16] overflow-hidden flex">
+                    <div
+                      class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-500"
+                      :style="{
+                        width: `${
+                          unitModes.kpi05Pills === 'hours' && isHoursModeActive
+                            ? totalSprintNetHoursMs > 0
+                              ? workBalanceComparison.valueHoursPct
+                              : workBalanceComparison.valueTasksPct
+                            : workBalanceComparison.valueTasksPct
+                        }%`
+                      }"
+                      :title="
+                        unitModes.kpi05Pills === 'hours' && isHoursModeActive
+                          ? `Tareas de Construcción: ${workBalanceComparison.valueHoursFormatted} (${fmtNum(workBalanceComparison.valueHoursPct)}%)`
+                          : `Tareas de Construcción: ${fmtNum(workBalanceComparison.valueTasksPct)}%`
+                      "
+                    />
+                    <div
+                      class="h-full bg-gradient-to-r from-rose-500 to-red-500 transition-all duration-500"
+                      :style="{
+                        width: `${
+                          unitModes.kpi05Pills === 'hours' && isHoursModeActive
+                            ? totalSprintNetHoursMs > 0
+                              ? workBalanceComparison.bugsHoursPct
+                              : workBalanceComparison.bugsPct
+                            : workBalanceComparison.bugsPct
+                        }%`
+                      }"
+                      :title="
+                        unitModes.kpi05Pills === 'hours' && isHoursModeActive
+                          ? `Bugs del Sprint: ${workBalanceComparison.bugsHoursFormatted} (${fmtNum(workBalanceComparison.bugsHoursPct)}%)`
+                          : `Bugs del Sprint: ${fmtNum(workBalanceComparison.bugsPct)}%`
+                      "
+                    />
+                  </div>
+                  <div class="flex items-center justify-between text-xs font-medium text-slate-300 flex-wrap gap-2">
+                    <span class="font-kpi text-cyan-300">
+                      <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                        Construcción: {{ workBalanceComparison.valueHoursFormatted }} ({{ fmtNum(workBalanceComparison.valueHoursPct) }}%)
+                      </template>
+                      <template v-else-if="unitModes.kpi05Pills === 'pct'">
+                        Construcción: {{ fmtNum(workBalanceComparison.valueTasksPct) }}% ({{ workBalanceComparison.valueTasksCount }})
+                      </template>
+                      <template v-else>
+                        Construcción: {{ workBalanceComparison.valueTasksCount }} ({{ fmtNum(workBalanceComparison.valueTasksPct) }}%)
+                      </template>
+                    </span>
+                    <span class="font-kpi text-rose-400">
+                      <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                        Bugs: {{ workBalanceComparison.bugsHoursFormatted }} ({{ fmtNum(workBalanceComparison.bugsHoursPct) }}%)
+                      </template>
+                      <template v-else-if="unitModes.kpi05Pills === 'pct'">
+                        Bugs: {{ fmtNum(workBalanceComparison.bugsPct) }}% ({{ workBalanceComparison.bugsCount }})
+                      </template>
+                      <template v-else>
+                        Bugs: {{ workBalanceComparison.bugsCount }} ({{ fmtNum(workBalanceComparison.bugsPct) }}%)
+                      </template>
+                    </span>
                   </div>
                 </div>
               </div>
 
-              <div class="flex flex-wrap items-center justify-between gap-2 mt-3 mb-4">
-                <p class="text-xs text-slate-400 leading-relaxed">
-                  Distribución de entregables por estado oficial de ClickUp. Toca un estado o segmento para filtrar y auditar.
-                </p>
+              <!-- 4 Tarjetas de Tipo equilibradas (`auto-rows-fr` + `flex-1` sin vacíos) -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 auto-rows-fr gap-3.5 flex-1">
                 <button
-                  v-if="kpi02View.prApprovedCount > 0"
+                  v-for="pill in kpi05View.pills"
+                  :key="pill.key"
                   type="button"
-                  class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 transition shrink-0"
-                  :title="PR_APPROVED_GOVERNANCE_NOTE"
-                  @click.stop="openKpiModal('kpi02', { subFilterLabel: 'PR Aprobado (pend. pasar a QA)' })"
+                  class="h-full group cursor-pointer rounded-xl p-4 text-left transition-all duration-200 flex flex-col justify-between gap-2.5"
+                  :class="resolveKpi05PillUi(pill.key).cardClass"
+                  @click.stop="openKpiModal('kpi05', { pill })"
                 >
-                  <span>
-                    ⚠ {{ kpi02View.prApprovedCount }} {{ kpi02View.prApprovedCount === 1 ? 'tarea' : 'tareas' }} en PR Aprobado (pend. pasar a QA)
+                  <div class="flex items-center justify-between gap-2 w-full">
+                    <span class="text-sm font-bold text-white truncate">
+                      {{ resolveKpi05PillUi(pill.key).displayLabel }}
+                    </span>
+                    <component
+                      :is="resolveKpi05PillUi(pill.key).icon"
+                      class="w-4 h-4 shrink-0"
+                      :class="resolveKpi05PillUi(pill.key).iconClass"
+                    />
+                  </div>
+
+                  <div class="flex items-baseline gap-2 font-kpi flex-wrap tabular-nums">
+                    <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
+                      <span class="text-xl md:text-2xl font-bold text-white">
+                        {{ pill.hoursFormatted }}
+                      </span>
+                      <span
+                        class="text-xs font-bold"
+                        :class="resolveKpi05PillUi(pill.key).valueTextClass"
+                      >
+                        {{ fmtNum(pill.hoursPct) }}%
+                      </span>
+                      <span class="text-xs text-slate-400 font-normal">
+                        ({{ pill.count }})
+                      </span>
+                    </template>
+                    <template v-else>
+                      <span class="text-xl md:text-2xl font-bold text-white">
+                        {{ unitModes.kpi05Pills === 'count' ? pill.count : `${fmtNum(pill.pct)}%` }}
+                      </span>
+                      <span
+                        class="text-xs font-bold"
+                        :class="resolveKpi05PillUi(pill.key).valueTextClass"
+                      >
+                        {{ unitModes.kpi05Pills === 'count' ? `(${fmtNum(pill.pct)}%)` : `(${pill.count})` }}
+                      </span>
+                    </template>
+                  </div>
+
+                  <span class="text-xs text-slate-400 leading-snug">
+                    {{ resolveKpi05PillUi(pill.key).hint }}
                   </span>
-                  <span class="font-kpi text-amber-300">↗</span>
                 </button>
               </div>
+            </div>
+          </section>
 
-              <!-- Layout Interno en 2 Columnas (Gráfico + Panel Analítico [Ranking | Embudo] sin scroll ni elipsis) -->
-              <div class="workstate-bento-split items-stretch">
-                <!-- Izquierda: Gráfico Dona / Barras / Área -->
+          <!-- KPI 06: Estado del Trabajo en el Flujo -->
+          <section
+            v-else-if="midId === 'kpi06'"
+            role="button"
+            tabindex="0"
+            data-bento-dnd-kind="panel"
+            data-dnd-id="kpi06"
+            class="h-full cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col justify-between gap-4 transition-colors duration-200"
+            :class="
+              draggingPanelId === 'kpi06'
+                ? 'opacity-60 epic-dnd-placeholder'
+                : dragOverPanelId === 'kpi06'
+                  ? 'border-cyan-400/70 ring-2 ring-cyan-400/35'
+                  : 'border-[#1e293b]'
+            "
+            @click="openKpiModal('kpi02')"
+            @keydown.enter="openKpiModal('kpi02')"
+          >
+            <div class="space-y-4 flex-1 flex flex-col justify-between">
+              <div>
                 <div
-                  class="bg-[#0b0f19]/65 border border-white/[0.06] rounded-[12px] p-3.5 flex flex-col justify-between min-h-[305px]"
+                  class="flex items-center justify-between gap-2 flex-nowrap pb-3.5 border-b border-white/[0.08] cursor-grab active:cursor-grabbing"
+                  @pointerdown="startHeaderBentoDragThreshold('kpi06', $event)"
+                  @click.stop
+                >
+                  <div class="flex items-center gap-2.5 flex-nowrap min-w-0">
+                    <span
+                      class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors shrink-0"
+                      title="Arrastra desde aquí para reordenar panel"
+                      aria-hidden="true"
+                      @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'kpi06', $event)"
+                      @click.stop.prevent
+                    >
+                      ⠿
+                    </span>
+                    <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-cyan-300 whitespace-nowrap shrink-0">
+                      KPI 06
+                    </span>
+                    <div
+                      data-exec-tip-container
+                      class="relative inline-flex items-center gap-1.5 min-w-0"
+                      @mouseenter="onTipMouseEnter('kpi06')"
+                      @mouseleave="onTipMouseLeave('kpi06')"
+                      @click.stop
+                    >
+                      <button
+                        type="button"
+                        class="cursor-pointer inline-flex items-center gap-2 text-left focus:outline-none group/kpitip min-w-0"
+                        :aria-expanded="isTipOpen('kpi06') ? 'true' : 'false'"
+                        title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                        @click.stop="toggleTipPin('kpi06')"
+                      >
+                        <h3
+                          class="text-lg font-bold truncate transition-colors"
+                          :class="isTipOpen('kpi06') ? 'text-cyan-300' : 'text-white group-hover/kpitip:text-cyan-300'"
+                        >
+                          Estado del Trabajo en el Flujo
+                        </h3>
+                        <span class="hidden sm:inline-flex text-xs font-semibold font-kpi text-slate-300 bg-[#182235] border border-white/[0.06] px-2 py-0.5 rounded-lg shrink-0">
+                          {{ kpi02View.totalCount }} tareas
+                        </span>
+                        <span
+                          class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                          :class="
+                            isTipPinned('kpi06')
+                              ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                              : isTipOpen('kpi06')
+                                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                                : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
+                          "
+                        >
+                          <Info class="w-3 h-3" />
+                        </span>
+                      </button>
+
+                      <!-- Tooltip Ejecutivo Fijable -->
+                      <div
+                        v-show="isTipOpen('kpi06')"
+                        role="dialog"
+                        aria-label="KPI 06 Guía Ejecutiva"
+                        class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                        :class="isTipPinned('kpi06') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                        @click.stop
+                      >
+                        <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                          <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                            <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 06 · Guía Ejecutiva</span>
+                            <span
+                              class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                              :class="
+                                isTipPinned('kpi06')
+                                  ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                                  : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                              "
+                            >
+                              {{ isTipPinned('kpi06') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                            </span>
+                          </div>
+                          <button
+                            v-if="isTipPinned('kpi06')"
+                            type="button"
+                            class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                            title="Cerrar guía fija"
+                            @click.stop="closeTip('kpi06')"
+                          >
+                            <X class="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
+                          <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                            Permite supervisar cuántas tareas están por iniciar, cuántas se encuentran en desarrollo activo y cuántas están en proceso de verificación o listas para entrega.
+                          </p>
+                          <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
+                            ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="inline-flex items-center gap-1.5 shrink-0 max-w-full" @click.stop>
+                    <span class="hidden sm:inline text-[10px] font-semibold uppercase tracking-wider text-slate-400 whitespace-nowrap">
+                      Unidad
+                    </span>
+                    <div class="bento-unit-group bg-[#182235] border border-white/[0.06] rounded-xl font-semibold">
+                      <button
+                        v-if="isHoursModeActive"
+                        type="button"
+                        class="bento-unit-btn cursor-pointer rounded-lg transition"
+                        :class="unitModes.workStateChart === 'hours' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'"
+                        @click.stop="unitModes.workStateChart = 'hours'"
+                      >
+                        Horas
+                      </button>
+                      <button
+                        type="button"
+                        class="bento-unit-btn cursor-pointer rounded-lg transition"
+                        :class="unitModes.workStateChart === 'count' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
+                        @click.stop="unitModes.workStateChart = 'count'"
+                      >
+                        Cantidad
+                      </button>
+                      <button
+                        type="button"
+                        class="bento-unit-btn cursor-pointer rounded-lg transition"
+                        :class="unitModes.workStateChart === 'pct' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
+                        @click.stop="unitModes.workStateChart = 'pct'"
+                      >
+                        %
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 mt-3 mb-3">
+                  <p class="text-xs text-slate-400 leading-relaxed">
+                    Visualiza la distribución de todas las actividades a lo largo de sus fases operativas.
+                  </p>
+                  <button
+                    v-if="kpi02View.prApprovedCount > 0"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 transition shrink-0"
+                    :title="PR_APPROVED_GOVERNANCE_NOTE"
+                    @click.stop="openKpiModal('kpi02', { subFilterLabel: 'PR Aprobado (pend. pasar a QA)' })"
+                  >
+                    <span>
+                      ⚠ {{ kpi02View.prApprovedCount }} {{ kpi02View.prApprovedCount === 1 ? 'tarea' : 'tareas' }} en PR Aprobado
+                    </span>
+                    <span class="font-kpi text-amber-300">↗</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Layout Interno Apilado para mantener ancho cómodo de Gráfica + Panel [Ranking | Embudo] en 2x2 -->
+              <div class="workstate-bento-split items-stretch flex-1">
+                <!-- Superior: Gráfico Dona / Barras / Área -->
+                <div
+                  class="bg-[#0b0f19]/65 border border-white/[0.06] rounded-[12px] p-3.5 flex flex-col justify-between min-h-[260px]"
                   @mouseleave="onWorkStateChartMouseLeave"
                   @click.stop
                 >
-                  <div class="space-y-1.5 mb-2">
-                    <div class="flex items-center justify-between gap-2 flex-nowrap text-xs text-slate-300">
+                  <div class="space-y-1.5 mb-1">
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
                       <div class="flex items-center gap-2 min-w-0">
                         <span class="font-medium truncate">Distribución por estado</span>
                         <button
@@ -6692,94 +7375,115 @@ const bentoCustomMetricCards = computed(() =>
                         </button>
                       </div>
 
-                      <div
-                        class="bento-unit-group bg-[#111827] border border-white/[0.06] rounded-xl font-semibold"
-                        role="group"
-                        aria-label="Tipo de gráfica KPI 06"
-                        @click.stop
-                      >
-                        <button
-                          v-for="cOpt in KPI_LOCAL_CHART_OPTIONS"
-                          :key="`ws-chart-${cOpt.type}`"
-                          type="button"
-                          :title="cOpt.title"
-                          :aria-pressed="chartTypeByKpi.workState === cOpt.type ? 'true' : 'false'"
-                          class="bento-unit-btn cursor-pointer rounded-lg transition inline-flex items-center gap-1"
-                          :class="
-                            chartTypeByKpi.workState === cOpt.type
-                              ? 'bg-cyan-400 text-slate-950 font-bold'
-                              : 'text-slate-400 hover:text-white'
-                          "
-                          @click.stop="setKpiChartType('workState', cOpt.type)"
+                      <div class="inline-flex items-center gap-1.5 shrink-0" @click.stop>
+                        <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 whitespace-nowrap">
+                          Forma de gráfica
+                        </span>
+                        <div
+                          class="bento-unit-group bg-[#111827] border border-white/[0.06] rounded-xl font-semibold"
+                          role="group"
+                          aria-label="Tipo de gráfica KPI 06"
                         >
-                          <svg
-                            v-if="cOpt.type === 'donut'"
-                            viewBox="0 0 24 24"
-                            class="w-3.5 h-3.5 shrink-0"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            aria-hidden="true"
+                          <button
+                            v-for="cOpt in KPI_LOCAL_CHART_OPTIONS"
+                            :key="`ws-chart-${cOpt.type}`"
+                            type="button"
+                            :title="cOpt.title"
+                            :aria-pressed="chartTypeByKpi.workState === cOpt.type ? 'true' : 'false'"
+                            class="bento-unit-btn cursor-pointer rounded-lg transition inline-flex items-center gap-1"
+                            :class="
+                              chartTypeByKpi.workState === cOpt.type
+                                ? 'bg-cyan-400 text-slate-950 font-bold'
+                                : 'text-slate-400 hover:text-white'
+                            "
+                            @click.stop="setKpiChartType('workState', cOpt.type)"
                           >
-                            <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
-                            <path d="M22 12A10 10 0 0 0 12 2v10z" fill="currentColor" fill-opacity="0.25" />
-                          </svg>
-                          <svg
-                            v-else-if="cOpt.type === 'bar'"
-                            viewBox="0 0 24 24"
-                            class="w-3.5 h-3.5 shrink-0"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            aria-hidden="true"
-                          >
-                            <path d="M3 20h18" />
-                            <rect x="5" y="11" width="3.5" height="6" rx="1" fill="currentColor" fill-opacity="0.25" />
-                            <rect x="10.25" y="6" width="3.5" height="11" rx="1" fill="currentColor" fill-opacity="0.25" />
-                            <rect x="15.5" y="9" width="3.5" height="8" rx="1" fill="currentColor" fill-opacity="0.25" />
-                          </svg>
-                          <svg
-                            v-else
-                            viewBox="0 0 24 24"
-                            class="w-3.5 h-3.5 shrink-0"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            aria-hidden="true"
-                          >
-                            <path d="M3 19h18" />
-                            <path d="M3 15c2.5-3.5 5-5 7.5-3s4.5-4.5 10.5-5v12H3v-4Z" fill="currentColor" fill-opacity="0.22" />
-                            <path d="M3 17c3-1.5 5-2.5 8-1s5-2.5 10-3.5" />
-                          </svg>
-                          <span>{{ cOpt.label }}</span>
-                        </button>
+                            <svg
+                              v-if="cOpt.type === 'donut'"
+                              viewBox="0 0 24 24"
+                              class="w-3.5 h-3.5 shrink-0"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
+                              <path d="M22 12A10 10 0 0 0 12 2v10z" fill="currentColor" fill-opacity="0.25" />
+                            </svg>
+                            <svg
+                              v-else-if="cOpt.type === 'bar'"
+                              viewBox="0 0 24 24"
+                              class="w-3.5 h-3.5 shrink-0"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M3 20h18" />
+                              <rect x="5" y="11" width="3.5" height="6" rx="1" fill="currentColor" fill-opacity="0.25" />
+                              <rect x="10.25" y="6" width="3.5" height="11" rx="1" fill="currentColor" fill-opacity="0.25" />
+                              <rect x="15.5" y="9" width="3.5" height="8" rx="1" fill="currentColor" fill-opacity="0.25" />
+                            </svg>
+                            <svg
+                              v-else
+                              viewBox="0 0 24 24"
+                              class="w-3.5 h-3.5 shrink-0"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M3 19h18" />
+                              <path d="M3 15c2.5-3.5 5-5 7.5-3s4.5-4.5 10.5-5v12H3v-4Z" fill="currentColor" fill-opacity="0.22" />
+                              <path d="M3 17c3-1.5 5-2.5 8-1s5-2.5 10-3.5" />
+                            </svg>
+                            <span>{{ cOpt.label }}</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
 
-                    <div v-if="workStatePeakStatus" class="text-[11px] text-cyan-300 font-semibold font-kpi truncate">
+                    <div v-if="workStatePeakStatus" class="text-[11px] text-cyan-300 font-semibold font-kpi truncate tabular-nums">
                       <template v-if="isWorkStateHoursMode">
                         Mayor: {{ workStatePeakStatus.label }} ({{ workStatePeakStatus.hoursFormatted }} · {{ fmtNum(workStatePeakStatus.hoursPct) }}%)
                       </template>
                       <template v-else>
-                        Mayor: {{ workStatePeakStatus.label }} ({{ fmtNum(workStatePeakStatus.pct) }}%)
+                        Mayor: {{ workStatePeakStatus.label }} ({{ workStatePeakStatus.count }} · {{ fmtNum(workStatePeakStatus.pct) }}%)
                       </template>
                     </div>
                   </div>
 
-                  <div class="flex-1 flex items-center justify-center min-h-[275px]">
+                  <div class="flex-1 flex items-center justify-center min-h-[235px]">
                     <EpicEChart
                       v-if="workStateChartConfig.hasData"
-                      :height="275"
+                      :height="235"
                       class="bento-chart-canvas"
                       :option="workStateChartConfig.option"
                       @select="handleChartSelect('workState', workStateLegendItems, $event)"
+                      @hover="onWorkStateChartHover"
+                      @hover-out="onWorkStateChartMouseLeave"
                     />
+                    <div
+                      v-else-if="hasWorkStateActiveFilters"
+                      class="w-full rounded-xl border border-dashed border-cyan-500/30 bg-[#090D16]/75 py-10 px-4 text-center space-y-2.5"
+                    >
+                      <p class="text-xs text-slate-300">
+                        El filtro activo (<span class="font-semibold text-cyan-300">{{ workStateActiveFilterLabel }}</span>) no tiene tareas o horas registradas en este corte.
+                      </p>
+                      <button
+                        type="button"
+                        class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/10 hover:bg-cyan-500/20 px-3 py-1 text-xs font-semibold text-cyan-200 transition"
+                        @click.stop="resetWorkStatusSeries"
+                      >
+                        ↺ Reset y mostrar todos
+                      </button>
+                    </div>
                     <div
                       v-else
                       class="w-full rounded-xl border border-dashed border-white/[0.1] bg-[#090D16]/60 py-14 text-center text-xs text-slate-400"
@@ -6789,15 +7493,15 @@ const bentoCustomMetricCards = computed(() =>
                   </div>
                 </div>
 
-                <!-- Derecha: Panel Analítico Interactivo [Ranking | Embudo] (Cero Checkboxes, Cero Scrollbar, Overflow Visible) -->
+                <!-- Inferior: Panel Analítico Interactivo [Ranking | Embudo] (Cero Checkboxes, Cero Scrollbar, Overflow Visible) -->
                 <div
                   class="bg-[#0e1626]/95 border border-white/[0.06] rounded-xl p-3.5 flex flex-col justify-between overflow-visible"
                   @click.stop="handleWorkStatePanelBackgroundClick"
                 >
                   <div class="overflow-visible">
-                    <!-- Sub-Header: Título Contextual + Tooltip Ejecutivo (Hover y Fijado al Clic) + ↺ Reset | Selector [Ranking | Embudo] -->
-                    <div class="flex items-center justify-between gap-2 pb-2.5 mb-2 border-b border-white/[0.06] text-xs overflow-visible">
-                      <div class="flex items-center gap-1.5 min-w-0 overflow-visible">
+                    <!-- Sub-Header: Título Contextual + Tooltip Ejecutivo + Etiqueta de Filtro + ↺ Reset | Vista lateral [Ranking | Embudo] -->
+                    <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-2 border-b border-white/[0.06] text-xs overflow-visible">
+                      <div class="flex flex-wrap items-center gap-1.5 min-w-0 overflow-visible">
                         <div
                           ref="workStateGuideRef"
                           data-exec-tip-container
@@ -6996,49 +7700,66 @@ const bentoCustomMetricCards = computed(() =>
 
                             <!-- 3. Pie interactivo de ayuda -->
                             <div class="mt-2 pt-2 border-t border-white/[0.08] flex items-center justify-between gap-2 text-[10.5px] text-slate-400">
-                              <span>💡 <strong class="text-slate-200">Clic en fila:</strong> oculta/muestra en gráfica</span>
+                              <span>💡 <strong class="text-slate-200">Clic en fila:</strong> activa/desactiva o filtra</span>
                               <span><strong class="text-cyan-300">↗:</strong> ver tareas</span>
                             </div>
                           </div>
                         </div>
 
-                        <button
+                        <div
                           v-if="hasWorkStateActiveFilters"
-                          type="button"
-                          class="cursor-pointer inline-flex items-center gap-1 bg-[#111827] hover:bg-slate-800 border border-cyan-400/35 px-2 py-0.5 rounded-md text-[11px] font-semibold text-cyan-300 transition shrink-0"
-                          title="Restablecer estados filtrados"
-                          @click.stop="resetWorkStatusSeries"
+                          class="inline-flex items-center gap-1.5 flex-wrap shrink-0"
                         >
-                          <span>↺ Reset</span>
-                        </button>
+                          <span
+                            v-if="workStateActiveFilterLabel"
+                            class="inline-flex items-center gap-1.5 rounded-md border border-cyan-400/35 bg-cyan-500/12 px-2 py-0.5 text-[11px] font-semibold text-cyan-200 max-w-[235px] truncate"
+                            :title="workStateActiveFilterLabel"
+                          >
+                            <span class="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
+                            <span class="truncate">{{ workStateActiveFilterLabel }}</span>
+                          </span>
+                          <button
+                            type="button"
+                            class="cursor-pointer inline-flex items-center gap-1 bg-[#111827] hover:bg-slate-800 border border-cyan-400/35 px-2 py-0.5 rounded-md text-[11px] font-semibold text-cyan-300 transition shrink-0"
+                            title="Restablecer estados filtrados"
+                            @click.stop="resetWorkStatusSeries"
+                          >
+                            <span>↺ Reset</span>
+                          </button>
+                        </div>
                       </div>
 
-                      <!-- Selector compacto tipo píldora [Ranking | Embudo] -->
-                      <div class="inline-flex items-center rounded-lg border border-white/[0.07] bg-[#111827] p-0.5 text-[11px] font-semibold shrink-0">
-                        <button
-                          type="button"
-                          class="cursor-pointer rounded-md px-2.5 py-1 transition whitespace-nowrap"
-                          :class="
-                            workStatePanelMode === 'ranking'
-                              ? 'bg-cyan-400 text-slate-950 font-bold shadow-sm'
-                              : 'text-slate-400 hover:text-white'
-                          "
-                          @click.stop="workStatePanelMode = 'ranking'"
-                        >
-                          Ranking
-                        </button>
-                        <button
-                          type="button"
-                          class="cursor-pointer rounded-md px-2.5 py-1 transition whitespace-nowrap"
-                          :class="
-                            workStatePanelMode === 'funnel'
-                              ? 'bg-cyan-400 text-slate-950 font-bold shadow-sm'
-                              : 'text-slate-400 hover:text-white'
-                          "
-                          @click.stop="workStatePanelMode = 'funnel'"
-                        >
-                          Embudo
-                        </button>
+                      <!-- Selector compacto tipo píldora [Ranking | Embudo] rotulado -->
+                      <div class="inline-flex items-center gap-1.5 shrink-0">
+                        <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 whitespace-nowrap">
+                          Vista lateral
+                        </span>
+                        <div class="inline-flex items-center rounded-lg border border-white/[0.07] bg-[#111827] p-0.5 text-[11px] font-semibold shrink-0">
+                          <button
+                            type="button"
+                            class="cursor-pointer rounded-md px-2.5 py-1 transition whitespace-nowrap"
+                            :class="
+                              workStatePanelMode === 'ranking'
+                                ? 'bg-cyan-400 text-slate-950 font-bold shadow-sm'
+                                : 'text-slate-400 hover:text-white'
+                            "
+                            @click.stop="workStatePanelMode = 'ranking'"
+                          >
+                            Ranking
+                          </button>
+                          <button
+                            type="button"
+                            class="cursor-pointer rounded-md px-2.5 py-1 transition whitespace-nowrap"
+                            :class="
+                              workStatePanelMode === 'funnel'
+                                ? 'bg-cyan-400 text-slate-950 font-bold shadow-sm'
+                                : 'text-slate-400 hover:text-white'
+                            "
+                            @click.stop="workStatePanelMode = 'funnel'"
+                          >
+                            Embudo
+                          </button>
+                        </div>
                       </div>
                     </div>
 
@@ -7056,7 +7777,11 @@ const bentoCustomMetricCards = computed(() =>
                             : 'hover:bg-white/[0.035]'
                         ]"
                         :style="{
-                          opacity: !st.isVisible ? 0.38 : 1
+                          opacity: !st.isVisible
+                            ? 0.35
+                            : legendHighlights.workState && legendHighlights.workState !== st.key
+                              ? 0.55
+                              : 1
                         }"
                         :title="
                           st.key === 'pr aprobado'
@@ -7188,17 +7913,21 @@ const bentoCustomMetricCards = computed(() =>
                         tabindex="0"
                         class="workstate-funnel-block rounded-lg border border-white/[0.06] bg-[#111827]/75 px-3 py-2 cursor-pointer transition-all duration-150"
                         :class="[
-                          isWorkPhaseRowHighlighted(phase)
+                          phase.isPhaseIsolated || isWorkPhaseRowHighlighted(phase)
                             ? 'workstate-row-hovered'
                             : 'hover:bg-white/[0.04]'
                         ]"
                         :style="{
-                          opacity: phase.isExcluded ? 0.38 : 1
+                          opacity: phase.isExcluded
+                            ? 0.38
+                            : legendHighlights.workState && !phase.statusKeys.includes(legendHighlights.workState)
+                              ? 0.55
+                              : 1
                         }"
                         :title="
-                          phase.isExcluded
-                            ? `Clic para incluir ${phase.label} en la gráfica`
-                            : `Clic para filtrar ${phase.label} en la gráfica`
+                          phase.isPhaseIsolated
+                            ? `Clic para quitar filtro de ${phase.label}`
+                            : `Clic para mostrar solo ${phase.label} en la gráfica`
                         "
                         @mouseenter="onWorkPhaseRowEnter(phase)"
                         @mouseleave="onWorkPhaseRowLeave"
@@ -7318,62 +8047,71 @@ const bentoCustomMetricCards = computed(() =>
             </div>
           </section>
 
-          <!-- TARJETA INFERIOR: KPI 05 — Tareas de Valor vs. Bugs del Sprint -->
+          <!-- KPI 07: Errores (Bugs) y Quién los Resuelve -->
           <section
-            v-else-if="leftId === 'kpi05'"
+            v-else-if="midId === 'kpi07'"
+            role="button"
+            tabindex="0"
             data-bento-dnd-kind="panel"
-            data-dnd-id="kpi05"
-            style="opacity: 1;"
-            class="bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] space-y-5 transition-colors duration-200"
-            :class="draggingPanelId === 'kpi05' ? 'epic-dnd-placeholder' : 'border-[#1e293b]'"
+            data-dnd-id="kpi07"
+            class="h-full cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col justify-between gap-4 transition-colors duration-200"
+            :class="
+              draggingPanelId === 'kpi07'
+                ? 'opacity-60 epic-dnd-placeholder'
+                : dragOverPanelId === 'kpi07'
+                  ? 'border-cyan-400/70 ring-2 ring-cyan-400/35'
+                  : 'border-[#1e293b]'
+            "
+            @click="openKpiModal('kpi07')"
+            @keydown.enter="openKpiModal('kpi07')"
           >
-            <div class="bento-kpi-header pb-3.5 border-b border-white/[0.08]">
+            <div class="space-y-4">
+              <!-- Cabecera en una sola línea -->
               <div
-                role="button"
-                tabindex="0"
-                class="cursor-pointer space-y-1 hover:opacity-95 min-w-0"
-                @click="openKpiModal('kpi05')"
-                @keydown.enter="openKpiModal('kpi05')"
+                class="flex items-center justify-between gap-2 flex-nowrap pb-3.5 border-b border-white/[0.08] cursor-grab active:cursor-grabbing"
+                @pointerdown="startHeaderBentoDragThreshold('kpi07', $event)"
+                @click.stop
               >
-                <div class="flex items-center gap-2.5 flex-wrap">
+                <div class="flex items-center gap-2 flex-nowrap min-w-0">
                   <span
-                    class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors"
+                    class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors shrink-0"
                     title="Arrastra desde aquí para reordenar panel"
                     aria-hidden="true"
-                    @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'kpi05', $event)"
+                    @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'kpi07', $event)"
                     @click.stop.prevent
                   >
-                    ⋮⋮
+                    ⠿
                   </span>
-                  <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-cyan-300 whitespace-nowrap shrink-0">
-                    KPI 05
+                  <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-rose-300 whitespace-nowrap shrink-0">
+                    KPI 07
                   </span>
                   <div
                     data-exec-tip-container
-                    class="relative inline-flex items-center gap-1.5"
-                    @mouseenter="onTipMouseEnter('kpi05')"
-                    @mouseleave="onTipMouseLeave('kpi05')"
+                    class="relative inline-flex items-center gap-1.5 min-w-0"
+                    @mouseenter="onTipMouseEnter('kpi07')"
+                    @mouseleave="onTipMouseLeave('kpi07')"
                     @click.stop
                   >
                     <button
                       type="button"
-                      class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip"
-                      :aria-expanded="isTipOpen('kpi05') ? 'true' : 'false'"
+                      class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip min-w-0"
+                      :aria-expanded="isTipOpen('kpi07') ? 'true' : 'false'"
                       title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
-                      @click.stop="toggleTipPin('kpi05')"
+                      @click.stop="toggleTipPin('kpi07')"
                     >
                       <h3
-                        class="text-lg font-bold transition-colors"
-                        :class="isTipOpen('kpi05') ? 'text-cyan-300' : 'text-white group-hover/kpitip:text-cyan-300'"
+                        class="text-lg font-bold flex items-center gap-2 whitespace-nowrap truncate transition-colors"
+                        :class="isTipOpen('kpi07') ? 'text-rose-300' : 'text-white group-hover/kpitip:text-rose-300'"
                       >
-                        Tareas de Valor vs. Bugs del Sprint
+                        <Bug class="w-4 h-4 text-rose-400 shrink-0" />
+                        <span>Errores / Bugs</span>
                       </h3>
                       <span
                         class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
                         :class="
-                          isTipPinned('kpi05')
+                          isTipPinned('kpi07')
                             ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
-                            : isTipOpen('kpi05')
+                            : isTipOpen('kpi07')
                               ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
                               : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
                         "
@@ -7384,1097 +8122,196 @@ const bentoCustomMetricCards = computed(() =>
 
                     <!-- Tooltip Ejecutivo Fijable -->
                     <div
-                      v-show="isTipOpen('kpi05')"
+                      v-show="isTipOpen('kpi07')"
                       role="dialog"
-                      aria-label="KPI 05 Guía Ejecutiva"
+                      aria-label="KPI 07 Guía Ejecutiva"
                       class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
-                      :class="isTipPinned('kpi05') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                      :class="isTipPinned('kpi07') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
                       @click.stop
                     >
                       <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
                         <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-                          <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 05 · Guía Ejecutiva</span>
+                          <span class="text-[11px] font-bold font-kpi text-rose-300 uppercase tracking-wider">KPI 07 · Guía Ejecutiva</span>
                           <span
                             class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
                             :class="
-                              isTipPinned('kpi05')
+                              isTipPinned('kpi07')
                                 ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
                                 : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
                             "
                           >
-                            {{ isTipPinned('kpi05') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                            {{ isTipPinned('kpi07') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
                           </span>
                         </div>
                         <button
-                          v-if="isTipPinned('kpi05')"
+                          v-if="isTipPinned('kpi07')"
                           type="button"
                           class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
                           title="Cerrar guía fija"
-                          @click.stop="closeTip('kpi05')"
+                          @click.stop="closeTip('kpi07')"
                         >
                           <X class="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
-                        <p class="text-xs text-slate-200 leading-relaxed font-semibold">
-                          Mide el balance entre la creación de nuevas funcionalidades e inversión en corrección de incidencias.
+                      <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
+                        <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                          Detalla la cantidad de bugs abiertos vs. resueltos, tiempo de respuesta y la colaboración del equipo para asegurar la estabilidad del producto.
                         </p>
-                        <p class="text-[11.5px] text-slate-400 leading-relaxed">
-                          Construcción alta indica foco en generar nuevas capacidades; incidencias altas señala desvío de capacidad a estabilizar entregas previas.
+                        <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
+                          ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
                         </p>
                       </div>
                     </div>
                   </div>
-                </div>
-                <p class="text-xs text-slate-400 leading-relaxed">
-                  Esfuerzo dedicado a construir nuevas capacidades frente a corregir incidencias reportadas.
-                </p>
-              </div>
-
-              <div
-                class="bento-unit-group rounded-xl border border-white/[0.06] bg-[#182235] font-semibold"
-                @click.stop
-              >
-                <button
-                  v-if="isHoursModeActive"
-                  type="button"
-                  class="bento-unit-btn cursor-pointer rounded-lg transition"
-                  :class="unitModes.kpi05Pills === 'hours' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'"
-                  @click.stop="unitModes.kpi05Pills = 'hours'"
-                >
-                  Horas
-                </button>
-                <button
-                  type="button"
-                  class="bento-unit-btn cursor-pointer rounded-lg transition"
-                  :class="unitModes.kpi05Pills === 'count' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
-                  @click.stop="unitModes.kpi05Pills = 'count'"
-                >
-                  Cantidad
-                </button>
-                <button
-                  type="button"
-                  class="bento-unit-btn cursor-pointer rounded-lg transition"
-                  :class="unitModes.kpi05Pills === 'pct' ? 'bg-[#111827] text-white font-bold' : 'text-slate-400 hover:text-white'"
-                  @click.stop="unitModes.kpi05Pills = 'pct'"
-                >
-                  %
-                </button>
-              </div>
-            </div>
-
-            <!-- MARCADOR EJECUTIVO AMPLIO: Tareas de Construcción vs. Bugs del Sprint -->
-            <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-4 sm:p-5 space-y-4">
-              <div class="flex items-center justify-between gap-2 text-xs font-semibold text-slate-300 flex-wrap">
-                <span class="inline-flex items-center gap-2">
-                  <Scale class="w-4 h-4 text-cyan-400" />
-                  <span>Marcador de Esfuerzo del Sprint</span>
-                </span>
-                <span class="font-kpi text-slate-400">
-                  <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
-                    {{ kpi04View.totalHoursFormatted }} netas · {{ workBalanceComparison.total }} entregables
-                  </template>
-                  <template v-else>
-                    {{ workBalanceComparison.total }} entregables evaluados
-                  </template>
-                </span>
-              </div>
-
-              <div class="grid grid-cols-1 lg:grid-cols-11 gap-4 items-center">
-                <!-- Lado Izquierdo: Tareas de Construcción -->
-                <button
-                  type="button"
-                  class="lg:col-span-5 cursor-pointer rounded-xl bg-[#111827] border border-white/[0.06] hover:bg-[#161f33] p-4 text-center flex flex-col items-center justify-center transition"
-                  @click="
-                    openKpiModal('kpi05', {
-                      customSubset: {
-                        label: 'Tareas de Construcción y Valor',
-                        tasks: workBalanceComparison.valueTasksItems,
-                        pct: workBalanceComparison.valueTasksPct,
-                        accentHex: '#22D3EE'
-                      }
-                    })
-                  "
-                >
-                  <div class="text-sm font-semibold text-slate-200">
-                    Tareas de Construcción
-                  </div>
-                  <div class="flex items-baseline justify-center gap-2.5 mt-1.5 flex-wrap">
-                    <span class="text-3xl md:text-4xl font-bold font-kpi text-white tracking-tight">
-                      <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
-                        {{ workBalanceComparison.valueHoursFormatted }}
-                      </template>
-                      <template v-else>
-                        {{ workBalanceComparison.valueTasksCount }}
-                      </template>
-                    </span>
-                    <span class="text-lg font-bold font-kpi text-cyan-300">
-                      <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
-                        {{ fmtNum(workBalanceComparison.valueHoursPct) }}%
-                      </template>
-                      <template v-else>
-                        {{ fmtNum(workBalanceComparison.valueTasksPct) }}%
-                      </template>
-                    </span>
-                  </div>
-                  <p class="text-xs text-slate-400 mt-1">
-                    Historias, tareas técnicas y épicas<template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive"> ({{ workBalanceComparison.valueTasksCount }})</template>
-                  </p>
-                </button>
-
-                <!-- VS Central (sin píldora inferior) -->
-                <div class="lg:col-span-1 flex items-center justify-center">
-                  <span class="inline-flex items-center justify-center rounded-full border border-white/[0.08] bg-[#111827] px-3.5 py-1.5 text-xs font-bold font-kpi tracking-widest text-slate-300 shadow-md">
-                    VS
-                  </span>
-                </div>
-
-                <!-- Lado Derecho: Bugs del Sprint -->
-                <button
-                  type="button"
-                  class="lg:col-span-5 cursor-pointer rounded-xl bg-[#111827] border border-white/[0.06] hover:bg-[#161f33] p-4 text-center flex flex-col items-center justify-center transition"
-                  @click="
-                    openKpiModal('kpi05', {
-                      customSubset: {
-                        label: 'Bugs Generales del Sprint',
-                        tasks: workBalanceComparison.bugTasksItems,
-                        pct: workBalanceComparison.bugsPct,
-                        accentHex: '#FB7185'
-                      }
-                    })
-                  "
-                >
-                  <div class="text-sm font-semibold text-slate-200">
-                    Bugs del Sprint
-                  </div>
-                  <div class="flex items-baseline justify-center gap-2.5 mt-1.5 flex-wrap">
-                    <span class="text-3xl md:text-4xl font-bold font-kpi text-white tracking-tight">
-                      <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
-                        {{ workBalanceComparison.bugsHoursFormatted }}
-                      </template>
-                      <template v-else>
-                        {{ workBalanceComparison.bugsCount }}
-                      </template>
-                    </span>
-                    <span class="text-lg font-bold font-kpi text-rose-400">
-                      <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
-                        {{ fmtNum(workBalanceComparison.bugsHoursPct) }}%
-                      </template>
-                      <template v-else>
-                        {{ fmtNum(workBalanceComparison.bugsPct) }}%
-                      </template>
-                    </span>
-                  </div>
-                  <p class="text-xs text-slate-400 mt-1">
-                    Incidencias y correcciones<template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive"> ({{ workBalanceComparison.bugsCount }})</template>
-                  </p>
-                </button>
-              </div>
-
-              <!-- Barra Bicolor Gruesa (h-3.5 rounded-full) -->
-              <div class="space-y-2">
-                <div class="h-3.5 w-full rounded-full bg-[#090D16] overflow-hidden flex">
-                  <div
-                    class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-500"
-                    :style="{
-                      width: `${
-                        unitModes.kpi05Pills === 'hours' && isHoursModeActive
-                          ? totalSprintNetHoursMs > 0
-                            ? workBalanceComparison.valueHoursPct
-                            : workBalanceComparison.valueTasksPct
-                          : workBalanceComparison.valueTasksPct
-                      }%`
-                    }"
-                    :title="
-                      unitModes.kpi05Pills === 'hours' && isHoursModeActive
-                        ? `Tareas de Construcción: ${workBalanceComparison.valueHoursFormatted} (${fmtNum(workBalanceComparison.valueHoursPct)}%)`
-                        : `Tareas de Construcción: ${fmtNum(workBalanceComparison.valueTasksPct)}%`
-                    "
-                  />
-                  <div
-                    class="h-full bg-gradient-to-r from-rose-500 to-red-500 transition-all duration-500"
-                    :style="{
-                      width: `${
-                        unitModes.kpi05Pills === 'hours' && isHoursModeActive
-                          ? totalSprintNetHoursMs > 0
-                            ? workBalanceComparison.bugsHoursPct
-                            : workBalanceComparison.bugsPct
-                          : workBalanceComparison.bugsPct
-                      }%`
-                    }"
-                    :title="
-                      unitModes.kpi05Pills === 'hours' && isHoursModeActive
-                        ? `Bugs del Sprint: ${workBalanceComparison.bugsHoursFormatted} (${fmtNum(workBalanceComparison.bugsHoursPct)}%)`
-                        : `Bugs del Sprint: ${fmtNum(workBalanceComparison.bugsPct)}%`
-                    "
-                  />
-                </div>
-                <div class="flex items-center justify-between text-xs font-medium text-slate-300 flex-wrap gap-2">
-                  <span class="font-kpi text-cyan-300">
-                    <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
-                      Construcción: {{ workBalanceComparison.valueHoursFormatted }} ({{ fmtNum(workBalanceComparison.valueHoursPct) }}%)
+                  <span
+                    class="rounded-lg px-2 py-0.5 text-xs font-semibold font-kpi border border-white/[0.06] bg-[#182235] whitespace-nowrap shrink-0"
+                    :class="kpi07View.totalBugs > 0 ? 'text-rose-300' : 'text-emerald-300'"
+                  >
+                    <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
+                      {{ kpi07View.totalBugsHoursFormatted }} · {{ kpi07View.totalBugs }}
                     </template>
                     <template v-else>
-                      Construcción: {{ fmtNum(workBalanceComparison.valueTasksPct) }}%
-                    </template>
-                  </span>
-                  <span class="font-kpi text-rose-400">
-                    <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
-                      Bugs: {{ workBalanceComparison.bugsHoursFormatted }} ({{ fmtNum(workBalanceComparison.bugsHoursPct) }}%)
-                    </template>
-                    <template v-else>
-                      Bugs: {{ fmtNum(workBalanceComparison.bugsPct) }}%
+                      {{ kpi07View.totalBugs }} bugs
                     </template>
                   </span>
                 </div>
-              </div>
-            </div>
 
-            <!-- 4 Tarjetas de Tipo (Acento Lateral Izquierdo Semántico) -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <button
-                v-for="pill in kpi05View.pills"
-                :key="pill.key"
-                type="button"
-                class="group cursor-pointer rounded-xl p-4 text-left transition-all duration-200 flex flex-col justify-between gap-2.5"
-                :class="resolveKpi05PillUi(pill.key).cardClass"
-                @click.stop="openKpiModal('kpi05', { pill })"
-              >
-                <div class="flex items-center justify-between gap-2 w-full">
-                  <span class="text-sm font-bold text-white truncate">
-                    {{ resolveKpi05PillUi(pill.key).displayLabel }}
-                  </span>
-                  <component
-                    :is="resolveKpi05PillUi(pill.key).icon"
-                    class="w-4 h-4 shrink-0"
-                    :class="resolveKpi05PillUi(pill.key).iconClass"
-                  />
-                </div>
-
-                <div class="flex items-baseline gap-2 font-kpi flex-wrap">
-                  <template v-if="unitModes.kpi05Pills === 'hours' && isHoursModeActive">
-                    <span class="text-2xl font-bold text-white">
-                      {{ pill.hoursFormatted }}
-                    </span>
-                    <span
-                      class="text-sm font-bold"
-                      :class="resolveKpi05PillUi(pill.key).valueTextClass"
-                    >
-                      {{ fmtNum(pill.hoursPct) }}%
-                    </span>
-                    <span class="text-xs text-slate-400 font-normal">
-                      ({{ pill.count }})
-                    </span>
-                  </template>
-                  <template v-else>
-                    <span class="text-2xl font-bold text-white">
-                      {{ unitModes.kpi05Pills === 'count' ? pill.count : `${fmtNum(pill.pct)}%` }}
-                    </span>
-                    <span
-                      class="text-sm font-bold"
-                      :class="resolveKpi05PillUi(pill.key).valueTextClass"
-                    >
-                      {{ unitModes.kpi05Pills === 'count' ? `(${fmtNum(pill.pct)}%)` : `(${pill.count})` }}
-                    </span>
-                  </template>
-                </div>
-
-                <span class="text-xs text-slate-400 leading-snug">
-                  {{ resolveKpi05PillUi(pill.key).hint }}
-                </span>
-              </button>
-            </div>
-          </section>
-          </template>
-        </TransitionGroup>
-
-        <!-- COLUMNA DERECHA: KPI 08 RITMO POR PERSONA (Altura automática + Sin responsable integrado) -->
-        <aside
-          v-else-if="colKey === 'team' && (activeFocusTab === 'all' || activeFocusTab === 'team')"
-          data-bento-dnd-kind="panel"
-          data-dnd-id="kpi08"
-          style="opacity: 1;"
-          class="bg-[#111827] border rounded-[12px] p-5 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] h-full flex flex-col transition-colors duration-200"
-          :class="[
-            activeFocusTab === 'team' ? 'xl:col-span-12' : 'xl:col-span-4',
-            draggingPanelId === 'kpi08' ? 'epic-dnd-placeholder' : 'border-[#1e293b]'
-          ]"
-        >
-          <div class="flex flex-col flex-1 h-full">
-            <!-- Cabecera KPI 08 -->
-            <div class="pb-3 border-b border-white/[0.08] space-y-2">
-              <!-- Fila 1: Tirador + KPI 08 a la izquierda, Selector de unidades a la derecha -->
-              <div class="bento-kpi-header">
-                <div
-                  role="button"
-                  tabindex="0"
-                  class="flex items-center gap-2 cursor-pointer hover:opacity-95 shrink-0"
-                  @click="openKpiModal('kpi06')"
-                  @keydown.enter="openKpiModal('kpi06')"
-                >
-                  <span
-                    class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors"
-                    title="Arrastra desde aquí para reordenar panel"
-                    aria-hidden="true"
-                    @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'kpi08', $event)"
-                    @click.stop.prevent
-                  >
-                    ⋮⋮
-                  </span>
-                  <span class="inline-flex items-center px-2 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-cyan-300 whitespace-nowrap shrink-0">
-                    KPI 08
-                  </span>
-                </div>
-
-                <!-- Selector de Unidades (Horas predeterminado en App Web | % | Cant. | Días) -->
-                <div
-                  class="bento-unit-group rounded-xl border border-white/[0.06] bg-[#182235] font-semibold"
-                  @click.stop
-                >
-                  <!-- Horas EXCLUSIVAMENTE en App Web (primera opción predeterminada) -->
-                  <button
-                    v-if="isHoursModeActive"
-                    type="button"
-                    class="bento-unit-btn cursor-pointer rounded-lg transition"
-                    :class="unitModes.devColumn === 'hours' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
-                    @click.stop="unitModes.devColumn = 'hours'"
-                  >
-                    Horas
-                  </button>
-                  <button
-                    type="button"
-                    class="bento-unit-btn cursor-pointer rounded-lg transition"
-                    :class="unitModes.devColumn === 'pct' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
-                    @click.stop="unitModes.devColumn = 'pct'"
-                  >
-                    %
-                  </button>
-                  <button
-                    type="button"
-                    class="bento-unit-btn cursor-pointer rounded-lg transition"
-                    :class="unitModes.devColumn === 'count' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
-                    @click.stop="unitModes.devColumn = 'count'"
-                  >
-                    Cant.
-                  </button>
-                  <button
-                    type="button"
-                    class="bento-unit-btn cursor-pointer rounded-lg transition"
-                    :class="unitModes.devColumn === 'days' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
-                    @click.stop="unitModes.devColumn = 'days'"
-                  >
-                    Días
-                  </button>
-                </div>
-              </div>
-
-              <!-- Fila 2: Título con Icono + Tooltip ejecutivo fijable (auto-alineado a la derecha en columna derecha) -->
-              <div
-                data-exec-tip-container
-                class="relative inline-flex items-center gap-2"
-                @mouseenter="onTipMouseEnter('kpi08')"
-                @mouseleave="onTipMouseLeave('kpi08')"
-                @click.stop
-              >
-                <button
-                  type="button"
-                  class="cursor-pointer inline-flex items-center gap-2 text-left focus:outline-none group/kpitip"
-                  :aria-expanded="isTipOpen('kpi08') ? 'true' : 'false'"
-                  title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
-                  @click.stop="toggleTipPin('kpi08')"
-                >
-                  <h3
-                    class="text-base font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors"
-                    :class="isTipOpen('kpi08') ? 'text-cyan-300' : 'text-white group-hover/kpitip:text-cyan-300'"
-                  >
-                    <Users class="w-4 h-4 text-cyan-400 shrink-0" />
-                    <span>Ritmo por Persona</span>
-                  </h3>
-                  <span
-                    class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
-                    :class="
-                      isTipPinned('kpi08')
-                        ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
-                        : isTipOpen('kpi08')
-                          ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
-                          : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
-                    "
-                  >
-                    <Info class="w-3 h-3" />
-                  </span>
-                </button>
-
-                <!-- Tooltip Ejecutivo Fijable (Auto-alineado dentro de columna derecha KPI 08) -->
-                <div
-                  v-show="isTipOpen('kpi08')"
-                  role="dialog"
-                  aria-label="KPI 08 Guía Ejecutiva"
-                  class="absolute left-0 xl:left-auto xl:right-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
-                  :class="isTipPinned('kpi08') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
-                  @click.stop
-                >
-                  <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
-                    <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-                      <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 08 · Guía Ejecutiva</span>
-                      <span
-                        class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
-                        :class="
-                          isTipPinned('kpi08')
-                            ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
-                            : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
-                        "
-                      >
-                        {{ isTipPinned('kpi08') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
-                      </span>
-                    </div>
+                <div class="flex items-center gap-2 shrink-0 max-w-full" @click.stop>
+                  <div class="bento-unit-group bg-[#182235] border border-white/[0.06] rounded-xl font-semibold">
                     <button
-                      v-if="isTipPinned('kpi08')"
+                      v-if="isHoursModeActive"
                       type="button"
-                      class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
-                      title="Cerrar guía fija"
-                      @click.stop="closeTip('kpi08')"
+                      class="bento-unit-btn cursor-pointer rounded-lg transition"
+                      :class="unitModes.bugsChart === 'hours' ? 'bg-rose-500 text-white font-bold' : 'text-slate-300 hover:text-white'"
+                      @click.stop="unitModes.bugsChart = 'hours'"
                     >
-                      <X class="w-3.5 h-3.5" />
+                      Horas
+                    </button>
+                    <button
+                      type="button"
+                      class="bento-unit-btn cursor-pointer rounded-lg transition"
+                      :class="unitModes.bugsChart === 'count' ? 'bg-rose-500 text-white font-bold' : 'text-slate-300 hover:text-white'"
+                      @click.stop="unitModes.bugsChart = 'count'"
+                    >
+                      Cantidad
+                    </button>
+                    <button
+                      type="button"
+                      class="bento-unit-btn cursor-pointer rounded-lg transition"
+                      :class="unitModes.bugsChart === 'pct' ? 'bg-rose-500 text-white font-bold' : 'text-slate-300 hover:text-white'"
+                      @click.stop="unitModes.bugsChart = 'pct'"
+                    >
+                      %
                     </button>
                   </div>
-                  <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
-                    <p class="text-xs text-slate-200 leading-relaxed font-semibold">
-                      Refleja el avance efectivo de cada colaborador en función de sus tareas asignadas.
-                    </p>
-                    <p class="text-[11.5px] text-slate-400 leading-relaxed">
-                      Pondera el progreso real a través de las etapas de desarrollo y validación, permitiendo identificar de forma temprana quién mantiene un flujo constante y quién requiere apoyo.
-                    </p>
-                  </div>
                 </div>
               </div>
 
-              <!-- Fila 3: Escala oficial justificada y estilizada (sin 100% Aprobado) -->
-              <div class="rounded-lg bg-[#0e1626] border border-white/[0.06] px-3 py-1.5 flex items-center justify-between flex-wrap gap-1 text-[11px] font-medium">
-                <span class="text-slate-400 font-semibold">Pesos:</span>
-                <span class="inline-flex items-center gap-1 text-amber-400 font-semibold">
-                  <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
-                  Progreso 25%
-                </span>
-                <span class="text-slate-600 font-bold">·</span>
-                <span class="inline-flex items-center gap-1 text-cyan-400 font-semibold">
-                  <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
-                  Rev. 50%
-                </span>
-                <span class="text-slate-600 font-bold">·</span>
-                <span class="inline-flex items-center gap-1 text-sky-400 font-semibold">
-                  <span class="w-1.5 h-1.5 rounded-full bg-sky-400"></span>
-                  PR 70%
-                </span>
-                <span class="text-slate-600 font-bold">·</span>
-                <span class="inline-flex items-center gap-1 text-teal-400 font-semibold">
-                  <span class="w-1.5 h-1.5 rounded-full bg-teal-400"></span>
-                  QA 90%
-                </span>
-              </div>
-            </div>
-
-            <!-- Lista Compacta de Tarjetas de Desarrollador (Drag & Drop con Floating Ghost + FLIP) -->
-            <TransitionGroup
-              v-if="orderedKpi08Developers.length > 0"
-              name="epic-dnd"
-              tag="div"
-              class="mt-3"
-              :class="
-                activeFocusTab === 'team'
-                  ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3'
-                  : 'space-y-2.5'
-              "
-            >
-              <div
-                v-for="(dev, dIdx) in orderedKpi08Developers"
-                :key="dev.key"
-                role="button"
-                tabindex="0"
-                data-bento-dnd-kind="kpi08-dev"
-                :data-dnd-id="dev.key"
-                style="opacity: 1;"
-                class="group relative hover:z-30 cursor-pointer bg-[#182235]/90 border rounded-[12px] px-[14px] py-[12px] hover:bg-[#1e2b42] hover:border-cyan-400/25 hover:shadow-md transition-colors duration-200"
-                :class="[
-                  dev.isUnassignedCard ? 'border-l-4 border-l-amber-400' : '',
-                  draggingDevKey === dev.key ? 'epic-dnd-placeholder' : 'border-[#1e293b]'
-                ]"
-                @click.stop="dev.isUnassignedCard ? openKpiModal('kpi06', { unassignedOnly: true }) : openKpiModal('kpi06', { developer: dev })"
-                @keydown.enter.stop="dev.isUnassignedCard ? openKpiModal('kpi06', { unassignedOnly: true }) : openKpiModal('kpi06', { developer: dev })"
-              >
-                <!-- Fila Superior: [Tirador ⋮⋮] + [Avatar] + [Nombre (+ nota Sin responsable)] + [Porcentaje / Métrica] -->
-                <div class="flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-2 min-w-0">
-                    <span
-                      class="inline-flex items-center justify-center min-w-[24px] h-[24px] px-1.5 rounded-md border border-white/[0.08] bg-[#111827]/85 text-sm font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 group-hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors shrink-0"
-                      title="Arrastra desde aquí para reordenar"
-                      aria-hidden="true"
-                      @pointerdown.stop.prevent="startBentoPointerDnd('kpi08-dev', dev.key, $event)"
-                      @click.stop.prevent
-                    >
-                      ⋮⋮
-                    </span>
-                    <div
-                      v-if="dev.isUnassignedCard"
-                      class="w-7 h-7 rounded-full border border-amber-400/45 bg-amber-500/15 text-xs flex items-center justify-center shrink-0"
-                    >
-                      ⚠️
-                    </div>
-                    <div
-                      v-else
-                      class="w-7 h-7 rounded-full border font-kpi text-[11px] font-bold flex items-center justify-center shrink-0"
-                      :class="getDevAvatarTintClass(dIdx)"
-                    >
-                      {{ dev.initials }}
-                    </div>
-
-                    <div class="min-w-0">
-                      <div class="flex items-baseline gap-1.5 min-w-0">
-                        <span
-                          class="text-sm font-bold truncate"
-                          :class="dev.isUnassignedCard ? 'text-amber-300' : 'text-white'"
-                        >
-                          {{ dev.name }}
-                        </span>
-                        <span
-                          v-if="dev.isUnassignedCard"
-                          class="text-[11px] font-kpi font-semibold text-amber-200/90 shrink-0"
-                        >
-                          {{ dev.totalTasks }} tareas ({{ fmtNum(dev.unassignedPct) }}%)
-                        </span>
-                      </div>
-                      <p v-if="dev.isUnassignedCard" class="text-[10.5px] text-slate-400 leading-tight truncate">
-                        {{ dev.subtitleTag }}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div class="relative inline-flex items-center group/devpct cursor-help shrink-0">
-                    <span
-                      class="text-lg font-bold font-kpi shrink-0 tabular-nums"
-                      :class="dev.isUnassignedCard ? 'text-amber-300' : 'text-cyan-300'"
-                    >
-                      <template v-if="unitModes.devColumn === 'count'">
-                        {{ dev.approvedCount }}/{{ dev.totalTasks }}
-                      </template>
-                      <template v-else-if="unitModes.devColumn === 'days'">
-                        {{ dev.avgBuildDays !== null ? `${fmtNum(dev.avgBuildDays)}d` : '0d' }}
-                      </template>
-                      <template v-else-if="unitModes.devColumn === 'hours' && isHoursModeActive">
-                        {{ dev.formattedHours }}
-                        <span class="text-xs font-semibold text-slate-400">({{ fmtNum(dev.hoursSharePct) }}%)</span>
-                      </template>
-                      <template v-else>
-                        {{ fmtNum(dev.progressPct) }}%
-                      </template>
-                    </span>
-
-                    <div
-                      class="pointer-events-none absolute bottom-full right-0 mb-2 hidden group-hover/devpct:flex flex-col z-50 w-72 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left font-sans font-normal"
-                    >
-                      <div class="flex items-center justify-between border-b border-white/[0.08] pb-1.5 mb-2">
-                        <span class="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
-                          <span class="h-2 w-2 rounded-full bg-cyan-400" />
-                          Escala Oficial Ponderada
-                        </span>
-                        <span class="text-xs font-kpi text-cyan-300 font-bold px-2 py-0.5 rounded bg-[#182235]">
-                          {{ fmtNum(dev.progressPct) }}%
-                        </span>
-                      </div>
-
-                      <div v-if="dev.activeStates && dev.activeStates.length > 0" class="space-y-1 text-[11px] font-kpi">
-                        <div
-                          v-for="st in dev.activeStates"
-                          :key="`k08-tip-${dev.key}-${st.key}`"
-                          class="flex items-center justify-between gap-2 text-slate-200"
-                        >
-                          <span class="flex items-center gap-1.5 truncate">
-                            <span class="h-1.5 w-1.5 rounded-full shrink-0" :style="{ backgroundColor: st.color }" />
-                            <span class="truncate">{{ st.count }} {{ st.label }} × {{ st.progressPct }}%</span>
-                          </span>
-                          <span class="font-bold text-white shrink-0">= {{ st.points }}%</span>
-                        </div>
-
-                        <div class="pt-1.5 mt-1.5 border-t border-white/[0.08] flex items-center justify-between text-xs">
-                          <strong class="text-slate-300">Total:</strong>
-                          <strong class="text-cyan-300">
-                            {{ dev.totalPoints }}% acum. / {{ dev.totalTasks }} {{ dev.totalTasks === 1 ? 'tarea' : 'tareas' }} = {{ fmtNum(dev.progressPct) }}%
-                          </strong>
-                        </div>
-                      </div>
-                      <p v-else class="text-[11px] font-kpi text-slate-400">
-                        Total: 0% acum. / 0 tareas = 0%
-                      </p>
-
-                      <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] text-slate-400 leading-snug">
-                        Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Bloq./Rech.
-                      </p>
-                      <p class="mt-1 text-[10px] text-amber-300/90 leading-snug">
-                        ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Franja Central: 72% Barra Multicolor Segmentada + 28% Mini Gráfico Sparkline -->
-                <div class="flex items-center gap-2.5 my-2 w-full">
-                  <div class="w-[72%] h-2 overflow-hidden rounded-full bg-[#0b0f19] flex gap-[1px]">
-                    <div
-                      v-if="dev.segments.approvedPct > 0"
-                      class="h-full bg-[#22C55E] transition-all duration-300"
-                      :style="{ width: `${dev.segments.approvedPct}%` }"
-                      :title="`Aprobado: ${dev.approvedCount}`"
-                    />
-                    <div
-                      v-if="dev.segments.qaPct > 0"
-                      class="h-full bg-[#14B8A6] transition-all duration-300"
-                      :style="{ width: `${dev.segments.qaPct}%` }"
-                      :title="`Listo QA / En QA: ${dev.qaCount}`"
-                    />
-                    <div
-                      v-if="dev.segments.prRevPct > 0"
-                      class="h-full bg-[#38BDF8] transition-all duration-300"
-                      :style="{ width: `${dev.segments.prRevPct}%` }"
-                      :title="`PR / Revisión: ${dev.prRevCount}`"
-                    />
-                    <div
-                      v-if="dev.segments.inProgressPct > 0"
-                      class="h-full bg-[#F59E0B] transition-all duration-300"
-                      :style="{ width: `${dev.segments.inProgressPct}%` }"
-                      :title="`En Progreso: ${dev.inProgressCount}`"
-                    />
-                    <div
-                      v-if="dev.segments.todoPct > 0"
-                      class="h-full bg-[#64748B] transition-all duration-300"
-                      :style="{ width: `${dev.segments.todoPct}%` }"
-                      :title="`Por Hacer: ${dev.todoCount}`"
-                    />
-                  </div>
-
-                  <div class="w-[28%] flex items-center justify-end">
-                    <svg
-                      viewBox="0 0 72 26"
-                      class="w-full h-[24px] overflow-visible"
-                      preserveAspectRatio="none"
-                      aria-label="Tendencia últimos 30 días"
-                    >
-                      <defs>
-                        <linearGradient :id="`spark-grad-${String(dev.key || dIdx).replace(/[^a-zA-Z0-9_-]/g, '')}`" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" :stop-color="dev.sparkline.strokeHex" stop-opacity="0.32" />
-                          <stop offset="100%" :stop-color="dev.sparkline.strokeHex" stop-opacity="0" />
-                        </linearGradient>
-                      </defs>
-                      <path
-                        :d="dev.sparkline.areaPath"
-                        :fill="`url(#spark-grad-${String(dev.key || dIdx).replace(/[^a-zA-Z0-9_-]/g, '')})`"
-                      />
-                      <path
-                        :d="dev.sparkline.linePath"
-                        fill="none"
-                        :stroke="dev.sparkline.strokeHex"
-                        stroke-width="1.8"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
-                  </div>
-                </div>
-
-                <!-- Pie en Una Sola Línea Horizontal: Contadores a la izquierda + Tiempo Promedio a la derecha -->
-                <div class="flex items-center justify-between gap-2 whitespace-nowrap text-[11px] leading-none pt-1.5 border-t border-white/[0.06] text-slate-300 overflow-hidden">
-                  <div class="inline-flex items-center gap-1.5 whitespace-nowrap min-w-0 truncate">
-                    <span class="inline-flex items-center gap-1">
-                      <span class="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />
-                      <strong class="font-kpi text-white">{{ dev.approvedCount }}</strong> aprob.
-                    </span>
-                    <template v-if="dev.qaCount > 0">
-                      <span class="text-slate-500">·</span>
-                      <span class="inline-flex items-center gap-1">
-                        <span class="w-1.5 h-1.5 rounded-full bg-[#14B8A6] shrink-0" />
-                        <strong class="font-kpi text-white">{{ dev.qaCount }}</strong> QA
-                      </span>
-                    </template>
-                    <span class="text-slate-500">·</span>
-                    <span class="inline-flex items-center gap-1">
-                      <span class="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0" />
-                      <strong class="font-kpi text-white">{{ dev.prRevCount }}</strong> PR/Rev
-                    </span>
-                    <span class="text-slate-500">·</span>
-                    <span class="inline-flex items-center gap-1">
-                      <span class="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0" />
-                      <strong class="font-kpi text-white">{{ dev.inProgressCount }}</strong> en prog.
-                    </span>
-                    <span class="text-slate-500">·</span>
-                    <span class="inline-flex items-center gap-1">
-                      <span class="w-1.5 h-1.5 rounded-full bg-[#64748B] shrink-0" />
-                      <strong class="font-kpi text-white">{{ dev.todoCount }}</strong> por hacer
-                    </span>
-                  </div>
-
-                  <span class="inline-flex items-center gap-1 shrink-0 whitespace-nowrap font-kpi text-slate-300">
-                    <Clock class="w-3 h-3 text-cyan-400 shrink-0" />
-                    <span>{{ dev.avgBuildDays !== null ? `${fmtNum(dev.avgBuildDays)}d prom.` : '0d prom.' }}</span>
-                    <template v-if="isHoursModeActive">
-                      <span class="text-slate-500">·</span>
-                      <strong class="text-cyan-300">{{ dev.formattedHours }}</strong>
-                    </template>
-                  </span>
-                </div>
-              </div>
-            </TransitionGroup>
-
-            <div
-              v-else
-              class="mt-4 flex items-center justify-center rounded-[12px] border border-dashed border-white/[0.1] bg-[#182235]/50 py-10 px-4 text-center text-xs text-slate-400"
-            >
-              Sin integrantes con tareas activas en el corte actual
-            </div>
-
-            <!-- SUB-PANEL EJECUTIVO: RESUMEN OPERATIVO DEL SQUAD (Solo cuando hay <= 3 filas para rellenar el espacio inferior con valor ejecutivo) -->
-            <div
-              v-if="orderedKpi08Developers.length > 0 && orderedKpi08Developers.length <= 3"
-              class="mt-auto pt-[14px]"
-              @click.stop
-            >
-              <div
-                class="rounded-[12px] p-[14px] space-y-3"
-                style="background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(148, 163, 184, 0.12);"
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-[11px] font-kpi font-bold tracking-wider uppercase text-slate-300">
-                    RESUMEN OPERATIVO DEL SQUAD
-                  </span>
-                  <span class="text-[11px] font-kpi text-cyan-300 font-semibold">
-                    {{ orderedKpi08Developers.filter((d) => !d.isUnassignedCard).length }} integrantes activos
-                  </span>
-                </div>
-
-                <!-- Grilla 2x2 de 4 cajas compactas -->
-                <div class="grid grid-cols-2 gap-2.5">
-                  <!-- 1. Avance Equipo -->
-                  <div class="rounded-lg bg-[#111827]/90 border border-white/[0.06] px-3 py-2">
-                    <span class="block text-[11px] font-medium text-slate-400 truncate">
-                      Avance Equipo
-                    </span>
-                    <strong class="block text-base font-bold font-kpi text-emerald-400 mt-0.5 tabular-nums">
-                      {{ fmtNum(kpi08SquadOperationalSummary.weightedPct) }}%
-                    </strong>
-                    <span class="block text-[10.5px] font-kpi text-slate-400 truncate">
-                      {{ kpi08SquadOperationalSummary.approvedCount }}/{{ kpi08SquadOperationalSummary.totalTasks }} aprobadas
-                    </span>
-                  </div>
-
-                  <!-- 2. Volumen / Horas -->
-                  <div class="rounded-lg bg-[#111827]/90 border border-white/[0.06] px-3 py-2">
-                    <span class="block text-[11px] font-medium text-slate-400 truncate">
-                      {{ isHoursModeActive ? 'Horas Netas' : 'Entregables Activos' }}
-                    </span>
-                    <strong class="block text-base font-bold font-kpi text-cyan-300 mt-0.5 tabular-nums">
-                      {{
-                        isHoursModeActive
-                          ? kpi08SquadOperationalSummary.totalHoursFormatted
-                          : kpi08SquadOperationalSummary.totalTasks
-                      }}
-                    </strong>
-                    <span class="block text-[10.5px] font-kpi text-slate-400 truncate">
-                      {{
-                        isHoursModeActive
-                          ? `${kpi08SquadOperationalSummary.totalTasks} entregables`
-                          : `${kpi08SquadOperationalSummary.activeCount} en curso / complet.`
-                      }}
-                    </span>
-                  </div>
-
-                  <!-- 3. En Revisión / PR / QA -->
-                  <div class="rounded-lg bg-[#111827]/90 border border-white/[0.06] px-3 py-2">
-                    <span class="block text-[11px] font-medium text-slate-400 truncate">
-                      En Revisión / PR / QA
-                    </span>
-                    <strong class="block text-base font-bold font-kpi text-amber-300 mt-0.5 tabular-nums">
-                      {{
-                        isHoursModeActive
-                          ? kpi08SquadOperationalSummary.postDevHoursFormatted
-                          : kpi08SquadOperationalSummary.postDevCount
-                      }}
-                    </strong>
-                    <span class="block text-[10.5px] font-kpi text-slate-400 truncate">
-                      <template v-if="isHoursModeActive">
-                        {{ kpi08SquadOperationalSummary.postDevCount }} tareas ({{ fmtNum(kpi08SquadOperationalSummary.postDevHoursPct) }}%)
-                      </template>
-                      <template v-else>
-                        {{ fmtNum(kpi08SquadOperationalSummary.postDevPct) }}% del Sprint
-                      </template>
-                    </span>
-                  </div>
-
-                  <!-- 4. Ciclo Medio -->
-                  <div class="rounded-lg bg-[#111827]/90 border border-white/[0.06] px-3 py-2">
-                    <span class="block text-[11px] font-medium text-slate-400 truncate">
-                      Ciclo Medio
-                    </span>
-                    <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
-                      {{ fmtNum(kpi08SquadOperationalSummary.avgCycleDays) }} d
-                    </strong>
-                    <span class="block text-[10.5px] font-kpi text-slate-400 truncate">
-                      Espera post-dev: {{ fmtNum(kpi08SquadOperationalSummary.avgWaitDays) }} d
-                    </span>
-                  </div>
-                </div>
-
-                <!-- Barra consolidada inferior del equipo -->
-                <div class="space-y-1.5 pt-1">
-                  <div class="h-2 w-full overflow-hidden rounded-full bg-[#0b0f19] flex gap-[1px]">
-                    <div
-                      v-if="kpi08SquadOperationalSummary.buckets.approvedPct > 0"
-                      class="h-full bg-[#22C55E] transition-all duration-300"
-                      :style="{ width: `${kpi08SquadOperationalSummary.buckets.approvedPct}%` }"
-                      :title="`Aprobado: ${kpi08SquadOperationalSummary.buckets.approvedCount}`"
-                    />
-                    <div
-                      v-if="kpi08SquadOperationalSummary.buckets.qaPct > 0"
-                      class="h-full bg-[#14B8A6] transition-all duration-300"
-                      :style="{ width: `${kpi08SquadOperationalSummary.buckets.qaPct}%` }"
-                      :title="`QA: ${kpi08SquadOperationalSummary.buckets.qaCount}`"
-                    />
-                    <div
-                      v-if="kpi08SquadOperationalSummary.buckets.prRevPct > 0"
-                      class="h-full bg-[#38BDF8] transition-all duration-300"
-                      :style="{ width: `${kpi08SquadOperationalSummary.buckets.prRevPct}%` }"
-                      :title="`PR / Revisión: ${kpi08SquadOperationalSummary.buckets.prRevCount}`"
-                    />
-                    <div
-                      v-if="kpi08SquadOperationalSummary.buckets.inProgressPct > 0"
-                      class="h-full bg-[#F59E0B] transition-all duration-300"
-                      :style="{ width: `${kpi08SquadOperationalSummary.buckets.inProgressPct}%` }"
-                      :title="`En Progreso: ${kpi08SquadOperationalSummary.buckets.inProgressCount}`"
-                    />
-                    <div
-                      v-if="kpi08SquadOperationalSummary.buckets.todoPct > 0"
-                      class="h-full bg-[#64748B] transition-all duration-300"
-                      :style="{ width: `${kpi08SquadOperationalSummary.buckets.todoPct}%` }"
-                      :title="`Pendiente: ${kpi08SquadOperationalSummary.buckets.todoCount}`"
-                    />
-                  </div>
-
-                  <div class="flex items-center justify-between gap-1 text-[10.5px] font-kpi text-slate-300 whitespace-nowrap overflow-hidden">
-                    <span class="inline-flex items-center gap-1">
-                      <span class="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                      Aprob. <strong class="text-white">{{ kpi08SquadOperationalSummary.buckets.approvedCount }}</strong>
-                    </span>
-                    <span class="inline-flex items-center gap-1">
-                      <span class="w-1.5 h-1.5 rounded-full bg-[#14B8A6]" />
-                      QA <strong class="text-white">{{ kpi08SquadOperationalSummary.buckets.qaCount }}</strong>
-                    </span>
-                    <span class="inline-flex items-center gap-1">
-                      <span class="w-1.5 h-1.5 rounded-full bg-[#38BDF8]" />
-                      PR/Rev <strong class="text-white">{{ kpi08SquadOperationalSummary.buckets.prRevCount }}</strong>
-                    </span>
-                    <span class="inline-flex items-center gap-1">
-                      <span class="w-1.5 h-1.5 rounded-full bg-[#F59E0B]" />
-                      Prog. <strong class="text-white">{{ kpi08SquadOperationalSummary.buckets.inProgressCount }}</strong>
-                    </span>
-                    <span class="inline-flex items-center gap-1">
-                      <span class="w-1.5 h-1.5 rounded-full bg-[#64748B]" />
-                      Pend. <strong class="text-white">{{ kpi08SquadOperationalSummary.buckets.todoCount }}</strong>
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </aside>
-        </template>
-      </TransitionGroup>
-    </section>
-
-    <!-- ==================================================================== -->
-    <!-- 4. SECCIÓN 3: AUDITORÍA POST-DESARROLLO, COMPLEJIDAD Y ERRORES       -->
-    <!-- ==================================================================== -->
-    <section
-      v-if="activeFocusTab === 'all' || activeFocusTab === 'complexity' || activeFocusTab === 'health'"
-      aria-label="Cuellos de Botella Post-Desarrollo, Complejidad y Resolución de Errores"
-      class="space-y-4 transition-all duration-300 ease-out"
-    >
-      <div class="px-0.5">
-        <h2 class="text-lg font-bold tracking-tight text-white">
-          Espera Post-Desarrollo, Complejidad y Errores (Bugs)
-        </h2>
-        <p class="text-xs text-slate-400 leading-relaxed mt-0.5">
-          Demoras en revisión de código o QA según dificultad y distribución de bugs en el Sprint.
-        </p>
-      </div>
-
-      <TransitionGroup
-        name="epic-dnd"
-        tag="div"
-        class="grid grid-cols-1 xl:grid-cols-2 gap-6 items-stretch"
-      >
-        <template v-for="botId in bottomCardsOrder" :key="botId">
-        <!-- TARJETA IZQUIERDA: KPI 03 — Espera Post-Desarrollo y Dificultad Técnica -->
-        <section
-          v-if="botId === 'bottleneck'"
-          role="button"
-          tabindex="0"
-          data-bento-dnd-kind="panel"
-          data-dnd-id="bottleneck"
-          style="opacity: 1;"
-          class="h-full cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col justify-between gap-4 transition-colors duration-200"
-          :class="draggingPanelId === 'bottleneck' ? 'epic-dnd-placeholder' : 'border-[#1e293b]'"
-          @click="openKpiModal('kpi03')"
-          @keydown.enter="openKpiModal('kpi03')"
-        >
-          <div class="space-y-4">
-            <!-- Cabecera + Selectores en una sola línea -->
-            <div class="flex items-center justify-between gap-2 flex-nowrap pb-3.5 border-b border-white/[0.08]">
-              <div class="flex items-center gap-2 flex-nowrap min-w-0">
-                <span
-                  class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors shrink-0"
-                  title="Arrastra desde aquí para reordenar panel"
-                  aria-hidden="true"
-                  @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'bottleneck', $event)"
-                  @click.stop.prevent
-                >
-                  ⋮⋮
-                </span>
-                <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-amber-300 whitespace-nowrap shrink-0">
-                  KPI 03
-                </span>
-                <div
-                  data-exec-tip-container
-                  class="relative inline-flex items-center gap-1.5 min-w-0"
-                  @mouseenter="onTipMouseEnter('kpi03_bottom')"
-                  @mouseleave="onTipMouseLeave('kpi03_bottom')"
-                  @click.stop
-                >
-                  <button
-                    type="button"
-                    class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip min-w-0"
-                    :aria-expanded="isTipOpen('kpi03_bottom') ? 'true' : 'false'"
-                    title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
-                    @click.stop="toggleTipPin('kpi03_bottom')"
-                  >
-                    <h3
-                      class="text-base sm:text-lg font-bold whitespace-nowrap truncate transition-colors"
-                      :class="isTipOpen('kpi03_bottom') ? 'text-amber-300' : 'text-white group-hover/kpitip:text-amber-300'"
-                    >
-                      Espera Post-Desarrollo
-                    </h3>
-                    <span
-                      class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
-                      :class="
-                        isTipPinned('kpi03_bottom')
-                          ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
-                          : isTipOpen('kpi03_bottom')
-                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
-                            : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
-                      "
-                    >
-                      <Info class="w-3 h-3" />
-                    </span>
-                  </button>
-
-                  <!-- Tooltip Ejecutivo Fijable -->
-                  <div
-                    v-show="isTipOpen('kpi03_bottom')"
-                    role="dialog"
-                    aria-label="KPI 03 Guía Ejecutiva"
-                    class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
-                    :class="isTipPinned('kpi03_bottom') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
-                    @click.stop
-                  >
-                    <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
-                      <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-                        <span class="text-[11px] font-bold font-kpi text-amber-300 uppercase tracking-wider">KPI 03 · Guía Ejecutiva</span>
-                        <span
-                          class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
-                          :class="
-                            isTipPinned('kpi03_bottom')
-                              ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
-                              : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
-                          "
-                        >
-                          {{ isTipPinned('kpi03_bottom') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
-                        </span>
-                      </div>
-                      <button
-                        v-if="isTipPinned('kpi03_bottom')"
-                        type="button"
-                        class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
-                        title="Cerrar guía fija"
-                        @click.stop="closeTip('kpi03_bottom')"
-                      >
-                        <X class="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
-                      <p class="text-xs text-slate-200 leading-relaxed font-semibold">
-                        Registra los días promedio que las tareas permanecen detenidas.
-                      </p>
-                      <p class="text-[11.5px] text-slate-400 leading-relaxed">
-                        Mide la demora en revisión de código y validación técnica, facilitando la detección temprana de cuellos de botella en el ciclo de entrega.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="flex items-center gap-2 shrink-0" @click.stop>
-                <div class="bento-unit-group flex-nowrap bg-[#182235] border border-white/[0.06] rounded-xl font-semibold">
-                  <button
-                    v-if="isHoursModeActive"
-                    type="button"
-                    class="bento-unit-btn cursor-pointer rounded-lg transition"
-                    :class="
-                      unitModes.bottleneckChart === 'hours'
-                        ? 'bg-amber-400 text-slate-950 font-bold'
-                        : 'text-slate-300 hover:text-white'
-                    "
-                    @click.stop="unitModes.bottleneckChart = 'hours'"
-                  >
-                    Horas
-                  </button>
-                  <button
-                    v-for="mOpt in [{ k: 'days', l: 'Días' }, { k: 'count', l: 'Cantidad' }, { k: 'pct', l: '%' }]"
-                    :key="`bn-u-${mOpt.k}`"
-                    type="button"
-                    class="bento-unit-btn cursor-pointer rounded-lg transition"
-                    :class="
-                      unitModes.bottleneckChart === mOpt.k
-                        ? 'bg-[#111827] text-amber-300 font-bold'
-                        : 'text-slate-300 hover:text-white'
-                    "
-                    @click.stop="unitModes.bottleneckChart = mOpt.k"
-                  >
-                    {{ mOpt.l }}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div class="flex items-center justify-between gap-2 text-xs text-slate-400 leading-relaxed">
-              <p class="truncate">
-                Tareas que finalizaron desarrollo y esperan revisión (PR/MR) o pruebas QA, cruzadas por complejidad.
+              <p class="text-xs text-slate-400 leading-relaxed">
+                Supervisa la trazabilidad de las incidencias reportadas y su resolución.
               </p>
-              <span class="font-kpi text-slate-400 whitespace-nowrap shrink-0">
-                Corte {{ kpi03View.cutoffFormatted }}
-              </span>
+
+              <!-- 4 Contadores Superiores Limpios -->
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <button
+                  type="button"
+                  class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3 text-left transition"
+                  @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Resueltos / En QA' })"
+                >
+                  <span class="block text-xs font-medium text-emerald-300 truncate">Resueltos</span>
+                  <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
+                    <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
+                      {{ kpi07View.resolvedHoursFormatted }}
+                      <span class="text-[11px] text-slate-300 font-normal block sm:inline">({{ fmtNum(kpi07View.resolvedHoursPctOfSprint) }}% · {{ kpi07View.resolvedCount }})</span>
+                    </template>
+                    <template v-else>
+                      {{ kpi07View.resolvedCount }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07View.resolvedPct) }}%)</span>
+                    </template>
+                  </strong>
+                </button>
+
+                <button
+                  type="button"
+                  class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3 text-left transition"
+                  @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Abiertos' })"
+                >
+                  <span class="block text-xs font-medium text-rose-300 truncate">Abiertos</span>
+                  <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
+                    <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
+                      {{ kpi07View.openHoursFormatted }}
+                      <span class="text-[11px] text-slate-300 font-normal block sm:inline">({{ fmtNum(kpi07View.openHoursPctOfSprint) }}% · {{ kpi07View.openCount }})</span>
+                    </template>
+                    <template v-else>
+                      {{ kpi07View.openCount }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07View.openPct) }}%)</span>
+                    </template>
+                  </strong>
+                </button>
+
+                <button
+                  type="button"
+                  class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3 text-left transition"
+                  @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Total Reportados' })"
+                >
+                  <span class="block text-xs font-medium text-slate-300 truncate">Bugs / Total</span>
+                  <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
+                    <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
+                      {{ kpi07View.totalBugsHoursFormatted }}
+                      <span class="text-[11px] text-slate-300 font-normal block sm:inline">({{ fmtNum(kpi07View.bugsHoursPctOfSprint) }}% · {{ kpi07View.totalBugs }}/{{ totalDeliverableTasks }})</span>
+                    </template>
+                    <template v-else>
+                      {{ kpi07View.totalBugs }}/{{ totalDeliverableTasks }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07BugsVsTotalPct) }}%)</span>
+                    </template>
+                  </strong>
+                </button>
+
+                <button
+                  type="button"
+                  class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3 text-left transition"
+                  @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Apoyo Cruzado' })"
+                >
+                  <span class="block text-xs font-medium text-amber-300 truncate">Apoyo cruzado</span>
+                  <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
+                    <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
+                      {{ kpi07View.crossSupportHoursFormatted }}
+                      <span class="text-[11px] text-slate-300 font-normal">({{ kpi07View.crossSupportCount }})</span>
+                    </template>
+                    <template v-else>
+                      {{ kpi07View.crossSupportCount }}
+                    </template>
+                  </strong>
+                </button>
+              </div>
+
+              <button
+                v-if="kpi07View.prApprovedBugsCount > 0"
+                type="button"
+                class="cursor-pointer w-full flex items-center justify-between gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-2 text-left text-[11px] font-semibold text-amber-200 transition"
+                :title="PR_APPROVED_GOVERNANCE_NOTE"
+                @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Bugs en PR Aprobado (pend. pasar a QA)' })"
+              >
+                <span class="truncate">
+                  ⚠ {{ kpi07View.prApprovedBugsCount }} {{ kpi07View.prApprovedBugsCount === 1 ? 'bug' : 'bugs' }} en PR Aprobado (pend. pasar a QA)
+                </span>
+                <span class="font-kpi text-amber-300 shrink-0">↗</span>
+              </button>
             </div>
 
-            <!-- Parte 1: Gráfico Superior (Predeterminado en Dona + Selector Local) -->
-            <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5" @click.stop>
-              <div class="flex items-center justify-between gap-2 flex-nowrap text-xs text-slate-300 mb-2.5">
+            <!-- Gráfico Central (Predeterminado en Dona + Selector Local) -->
+            <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 flex-1 flex flex-col justify-between min-h-[290px]" @click.stop>
+              <div class="flex items-center justify-between gap-2 flex-nowrap text-xs text-slate-300 mb-2">
                 <div class="flex items-center gap-2 min-w-0">
                   <span class="font-medium truncate">
                     {{
-                      chartTypeByKpi.bottleneck === 'donut' || kpi03View.complexityDataMissing
-                        ? 'Distribución por etapa de espera'
-                        : 'Espera por etapa y complejidad'
+                      chartTypeByKpi.bugs === 'donut'
+                        ? 'Distribución por responsable'
+                        : 'Resueltos vs. abiertos por persona'
                     }}
                   </span>
                   <button
-                    v-if="legendHighlights.bottleneck"
+                    v-if="legendHighlights.bugs"
                     type="button"
-                    class="cursor-pointer text-xs font-semibold text-amber-300 hover:underline shrink-0"
-                    @click.stop="clearLegendFilter('bottleneck')"
+                    class="cursor-pointer text-xs font-semibold text-rose-300 hover:underline shrink-0"
+                    @click.stop="clearLegendFilter('bugs')"
                   >
                     Ver todos
                   </button>
@@ -8483,22 +8320,22 @@ const bentoCustomMetricCards = computed(() =>
                 <div
                   class="bento-unit-group bg-[#111827] border border-white/[0.06] rounded-xl font-semibold"
                   role="group"
-                  aria-label="Tipo de gráfica KPI 03"
+                  aria-label="Tipo de gráfica KPI 07"
                   @click.stop
                 >
                   <button
                     v-for="cOpt in KPI_LOCAL_CHART_OPTIONS"
-                    :key="`bn-chart-${cOpt.type}`"
+                    :key="`bugs-chart-${cOpt.type}`"
                     type="button"
                     :title="cOpt.title"
-                    :aria-pressed="chartTypeByKpi.bottleneck === cOpt.type ? 'true' : 'false'"
+                    :aria-pressed="chartTypeByKpi.bugs === cOpt.type ? 'true' : 'false'"
                     class="bento-unit-btn cursor-pointer rounded-lg transition inline-flex items-center gap-1"
                     :class="
-                      chartTypeByKpi.bottleneck === cOpt.type
-                        ? 'bg-amber-400 text-slate-950 font-bold'
+                      chartTypeByKpi.bugs === cOpt.type
+                        ? 'bg-rose-500 text-white font-bold'
                         : 'text-slate-300 hover:text-white'
                     "
-                    @click.stop="setKpiChartType('bottleneck', cOpt.type)"
+                    @click.stop="setKpiChartType('bugs', cOpt.type)"
                   >
                     <svg
                       v-if="cOpt.type === 'donut'"
@@ -8550,425 +8387,730 @@ const bentoCustomMetricCards = computed(() =>
                 </div>
               </div>
 
-              <EpicEChart
-                v-if="bottleneckChartConfig.hasData"
-                :height="270"
-                class="bento-chart-canvas"
-                :option="bottleneckChartConfig.option"
-                @select="handleChartSelect('bottleneck', bottleneckLegendItems, $event)"
-              />
-              <div
-                v-else
-                class="w-full rounded-xl border border-dashed border-white/[0.1] bg-[#090D16]/60 py-12 text-center text-xs text-slate-400"
-              >
-                Sin tareas en espera post-desarrollo en este corte
-              </div>
-            </div>
-
-            <!-- Parte 2: Etapas en cola post-desarrollo -->
-            <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 space-y-2.5" @click.stop>
-              <div class="flex items-center justify-between text-xs text-slate-300 border-b border-white/[0.06] pb-2 flex-wrap gap-2">
-                <span class="font-semibold">Frenos en cola post-desarrollo</span>
-                <span class="text-slate-300">
-                  <template v-if="unitModes.bottleneckChart === 'hours' && isHoursModeActive">
-                    Retenidas: <strong class="font-kpi text-amber-300">{{ kpi03View.totalWaitingHoursFormatted }}</strong>
-                    <span class="text-slate-400">({{ fmtNum(kpi03View.waitingHoursPctOfSprint) }}% · {{ fmtNum(kpi03View.avgWaitDays) }}d media)</span>
-                  </template>
-                  <template v-else>
-                    Espera media: <strong class="font-kpi text-white">{{ fmtNum(kpi03View.avgWaitDays) }}d</strong>
-                  </template>
-                </span>
-              </div>
-
-              <div class="space-y-2">
-                <button
-                  v-for="(st, sIdx) in kpi03HorizontalStages"
-                  :key="st.key"
-                  type="button"
-                  class="cursor-pointer w-full rounded-xl border border-white/[0.06] bg-[#111827] hover:bg-[#161f33] px-3.5 py-2.5 text-left transition-all duration-200"
-                  :class="st.isDimmed ? 'opacity-25' : 'opacity-100'"
-                  @click.stop="openKpiModal('kpi03', { stageItem: st })"
-                >
-                  <div class="flex items-center justify-between gap-2 text-xs mb-1.5 flex-wrap">
-                    <span class="font-semibold flex items-center gap-2 text-slate-100">
-                      <span
-                        class="w-2.5 h-2.5 rounded-sm shrink-0"
-                        :class="sIdx === 0 ? 'bg-amber-400' : sIdx === 1 ? 'bg-cyan-400' : 'bg-lime-400'"
-                      />
-                      <span>{{ st.label }}</span>
-                      <span
-                        v-if="st.key === 'en revision' && kpi03View.isMrDataMissing"
-                        class="text-xs font-kpi bg-[#182235] text-amber-300 px-2 py-0.5 rounded border border-white/[0.06]"
-                      >
-                        SIN_DATOS_CSV
-                      </span>
-                      <span
-                        v-else-if="st.key === 'en revision' && st.withoutApproverCount > 0"
-                        class="text-xs font-kpi bg-[#182235] text-amber-300 px-2 py-0.5 rounded border border-white/[0.06]"
-                      >
-                        {{ st.withoutApproverCount }} sin MR
-                      </span>
-                    </span>
-
-                    <span class="font-kpi font-bold text-white text-sm">
-                      <template v-if="unitModes.bottleneckChart === 'hours' && isHoursModeActive">
-                        <span class="text-amber-200">{{ st.primaryValue }}</span>
-                        <span class="text-slate-400 font-normal text-xs"> · {{ st.secondaryValue }}</span>
-                      </template>
-                      <template v-else>
-                        {{ fmtNum(st.avgDays) }}d · {{ st.count }}
-                        {{ st.count === 1 ? 'tarea' : 'tareas' }}
-                        <span class="text-slate-400 font-normal">({{ fmtNum(st.pctOfSprint) }}%)</span>
-                      </template>
-                    </span>
-                  </div>
-
-                  <div class="w-full bg-[#182235] h-1.5 rounded-full overflow-hidden">
-                    <div
-                      class="h-1.5 rounded-full transition-all duration-300"
-                      :class="sIdx === 0 ? 'bg-amber-400' : sIdx === 1 ? 'bg-cyan-400' : 'bg-lime-400'"
-                      :style="{ width: `${st.barPct}%` }"
-                    />
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            <!-- Parte 3: Desglose por Complejidad (4 tarjetas border-l-4 o candado vacío) -->
-            <div class="space-y-2.5 pt-2 border-t border-white/[0.08]" @click.stop>
-              <div class="flex items-center justify-between text-xs font-semibold text-slate-300">
-                <span>Desglose por complejidad</span>
-                <span v-if="kpi03View.isMrDataMissing" class="font-kpi text-amber-300">
-                  MR: SIN_DATOS_CSV
-                </span>
-                <span v-else class="font-kpi">
-                  Cobertura MR: <strong class="text-emerald-300">{{ fmtNum(kpi03View.mrCoveragePercent) }}%</strong>
-                </span>
-              </div>
-
-              <!-- CANDADO OBLIGATORIO cuando complexityDataMissing === true -->
-              <div
-                v-if="kpi03View.complexityDataMissing"
-                class="bg-[#182235]/90 border border-white/[0.06] border-l-4 border-l-amber-400 rounded-xl p-3.5 flex items-start gap-2.5"
-              >
-                <Info class="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
-                <div class="space-y-0.5">
-                  <p class="text-xs font-bold text-amber-200">
-                    Complejidad no cargada en ClickUp
-                  </p>
-                  <p class="text-xs text-slate-300 leading-relaxed">
-                    La columna <span class="font-kpi text-white">Complejidad (drop down)</span> no contiene estimaciones en este corte CSV.
-                  </p>
+              <div class="relative flex-1 min-h-[240px]">
+                <div v-if="bugsChartConfig.hasData" class="absolute inset-0">
+                  <EpicEChart
+                    height="100%"
+                    class="bento-chart-canvas"
+                    :option="bugsChartConfig.option"
+                    @select="handleChartSelect('bugs', bugsLegendItems, $event)"
+                  />
                 </div>
-              </div>
-
-              <!-- Cuadrícula 2x2 con acento lateral izquierdo border-l-4 -->
-              <div v-else class="grid grid-cols-2 gap-3">
-                <button
-                  v-for="comp in kpi03ComplexityGridCards"
-                  :key="comp.complexity"
-                  type="button"
-                  class="cursor-pointer rounded-xl p-3.5 text-left transition-all duration-200"
-                  :class="comp.style.borderClass"
-                  @click.stop="openKpiModal('kpi03', { complexityItem: comp })"
+                <div
+                  v-else
+                  class="h-full flex flex-col items-center justify-center rounded-xl border border-white/[0.06] bg-[#111827] p-6 text-center gap-2"
                 >
-                  <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
-                    <span class="text-sm font-bold inline-flex items-center gap-2" :class="comp.style.labelClass">
-                      <span class="w-2 h-2 rounded-full" :class="comp.style.dotClass" />
-                      <span>{{ comp.complexity }}</span>
-                    </span>
-                    <strong class="text-base sm:text-lg font-bold font-kpi text-white tabular-nums">
-                      <template v-if="unitModes.bottleneckChart === 'hours' && isHoursModeActive">
-                        {{ comp.hoursFormatted }}
-                        <span class="text-xs font-normal text-slate-300">({{ fmtNum(comp.hoursPctOfSprint) }}%)</span>
-                      </template>
-                      <template v-else>
-                        {{ fmtNum(comp.avgWaitDays) }}d
-                      </template>
-                    </strong>
-                  </div>
-
-                  <div class="h-1.5 w-full rounded-full bg-[#090D16] overflow-hidden mb-2">
-                    <div
-                      class="h-full rounded-full transition-all duration-300"
-                      :class="comp.style.barClass"
-                      :style="{ width: `${comp.barPct}%` }"
-                    />
-                  </div>
-
-                  <span class="text-xs text-slate-300 font-kpi block">
-                    <template v-if="unitModes.bottleneckChart === 'hours' && isHoursModeActive">
-                      {{ fmtNum(comp.avgWaitDays) }}d · {{ comp.totalCount }} {{ comp.totalCount === 1 ? 'tarea' : 'tareas' }} · {{ comp.waitingCount }} en cola
+                  <CheckCircle2 class="h-8 w-8 text-emerald-400" />
+                  <div class="text-sm font-bold text-emerald-300">
+                    <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
+                      0h 00m en Bug / Error (0% de horas del Sprint)
                     </template>
                     <template v-else>
-                      {{ comp.totalCount }} {{ comp.totalCount === 1 ? 'tarea' : 'tareas' }} · {{ comp.waitingCount }} en cola
+                      0 Bug / Error reportados en este Sprint
                     </template>
-                  </span>
+                  </div>
+                  <p class="text-xs text-slate-400 max-w-sm">
+                    Estabilidad del 100% en el corte activo: no existen incidencias clasificadas como Bug / Error.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Pie de Tarjeta: Módulo / Tarea Padre de Origen -->
+            <div class="pt-3 border-t border-white/[0.08] text-xs space-y-2" @click.stop>
+              <div class="flex items-center justify-between gap-2 text-slate-300">
+                <span class="font-medium">
+                  {{
+                    kpi07View.totalBugs > 0
+                      ? `Módulo / Padre de origen (${kpi07View.bugsWithParentCount} con tarea padre):`
+                      : 'Módulo / Padre de origen:'
+                  }}
+                </span>
+                <span
+                  v-if="kpi07View.byReporter.length > 0"
+                  class="text-xs text-slate-400 truncate max-w-[200px]"
+                  :title="`Reportado por: ${kpi07View.byReporter.map((r) => `${r.name} (${r.count})`).join(', ')}`"
+                >
+                  Reportó: <strong class="text-slate-200">{{ kpi07View.byReporter[0].name }}</strong>
+                </span>
+              </div>
+
+              <div v-if="kpi07View.byModule.length > 0" class="flex flex-wrap gap-2 text-xs text-slate-200">
+                <button
+                  v-for="mod in kpi07View.byModule.slice(0, 6)"
+                  :key="mod.module"
+                  type="button"
+                  class="cursor-pointer bg-[#182235] px-3 py-1.5 rounded-xl border border-white/[0.06] hover:bg-[#1f2b42] transition font-medium"
+                  @click.stop="openKpiModal('kpi07', { moduleItem: mod })"
+                >
+                  {{ mod.module }}: <strong class="font-kpi text-cyan-300">{{ mod.count }}</strong>
                 </button>
               </div>
+              <span v-else class="text-emerald-300 font-semibold block">
+                Sin bloqueos por defectos en QA / Producción
+              </span>
             </div>
-          </div>
-        </section>
+          </section>
 
-        <!-- TARJETA DERECHA: KPI 07 — Errores (Bugs) y Quién los Resuelve -->
-        <section
-          v-else-if="botId === 'bugs'"
-          role="button"
-          tabindex="0"
-          data-bento-dnd-kind="panel"
-          data-dnd-id="bugs"
-          style="opacity: 1;"
-          class="h-full cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col justify-between gap-4 transition-colors duration-200"
-          :class="draggingPanelId === 'bugs' ? 'epic-dnd-placeholder' : 'border-[#1e293b]'"
-          @click="openKpiModal('kpi07')"
-          @keydown.enter="openKpiModal('kpi07')"
-        >
-          <div class="space-y-4">
-            <!-- Cabecera en una sola línea -->
-            <div class="flex items-center justify-between gap-2 flex-nowrap pb-3.5 border-b border-white/[0.08]">
-              <div class="flex items-center gap-2 flex-nowrap min-w-0">
-                <span
-                  class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors shrink-0"
-                  title="Arrastra desde aquí para reordenar panel"
-                  aria-hidden="true"
-                  @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'bugs', $event)"
-                  @click.stop.prevent
-                >
-                  ⋮⋮
-                </span>
-                <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-rose-300 whitespace-nowrap shrink-0">
-                  KPI 07
-                </span>
+          <!-- KPI 08: Ritmo por Persona (Scroll interno max-h-[440px] + pie operativo integrado) -->
+          <section
+            v-else-if="midId === 'kpi08'"
+            role="button"
+            tabindex="0"
+            data-bento-dnd-kind="panel"
+            data-dnd-id="kpi08"
+            class="h-full cursor-pointer bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] flex flex-col justify-between gap-4 transition-colors duration-200"
+            :class="
+              draggingPanelId === 'kpi08'
+                ? 'opacity-60 epic-dnd-placeholder'
+                : dragOverPanelId === 'kpi08'
+                  ? 'border-cyan-400/70 ring-2 ring-cyan-400/35'
+                  : 'border-[#1e293b]'
+            "
+            @click="openKpiModal('kpi06')"
+            @keydown.enter="openKpiModal('kpi06')"
+          >
+            <div class="flex flex-col flex-1 min-h-0">
+              <!-- Cabecera KPI 08 en una sola línea -->
+              <div class="pb-3.5 border-b border-white/[0.08] space-y-2.5">
                 <div
-                  data-exec-tip-container
-                  class="relative inline-flex items-center gap-1.5"
-                  @mouseenter="onTipMouseEnter('kpi07')"
-                  @mouseleave="onTipMouseLeave('kpi07')"
+                  class="bento-kpi-header cursor-grab active:cursor-grabbing"
+                  @pointerdown="startHeaderBentoDragThreshold('kpi08', $event)"
                   @click.stop
                 >
-                  <button
-                    type="button"
-                    class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip"
-                    :aria-expanded="isTipOpen('kpi07') ? 'true' : 'false'"
-                    title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
-                    @click.stop="toggleTipPin('kpi07')"
-                  >
-                    <h3
-                      class="text-lg font-bold flex items-center gap-2 whitespace-nowrap transition-colors"
-                      :class="isTipOpen('kpi07') ? 'text-rose-300' : 'text-white group-hover/kpitip:text-rose-300'"
-                    >
-                      <Bug class="w-4 h-4 text-rose-400 shrink-0" />
-                      <span>Errores / Bugs</span>
-                    </h3>
+                  <div class="flex items-center gap-2 flex-nowrap min-w-0">
                     <span
-                      class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
-                      :class="
-                        isTipPinned('kpi07')
-                          ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
-                          : isTipOpen('kpi07')
-                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
-                            : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
-                      "
+                      class="inline-flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-md border border-white/[0.08] bg-[#182235]/80 text-base leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors shrink-0"
+                      title="Arrastra desde aquí para reordenar panel"
+                      aria-hidden="true"
+                      @pointerdown.stop.prevent="startBentoPointerDnd('panel', 'kpi08', $event)"
+                      @click.stop.prevent
                     >
-                      <Info class="w-3 h-3" />
+                      ⠿
                     </span>
-                  </button>
-
-                  <!-- Tooltip Ejecutivo Fijable (Auto-alineado a la derecha en la tarjeta derecha KPI 07) -->
-                  <div
-                    v-show="isTipOpen('kpi07')"
-                    role="dialog"
-                    aria-label="KPI 07 Guía Ejecutiva"
-                    class="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
-                    :class="isTipPinned('kpi07') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
-                    @click.stop
-                  >
-                    <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
-                      <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-                        <span class="text-[11px] font-bold font-kpi text-rose-300 uppercase tracking-wider">KPI 07 · Guía Ejecutiva</span>
+                    <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-white/[0.06] text-xs font-semibold font-kpi text-cyan-300 whitespace-nowrap shrink-0">
+                      KPI 08
+                    </span>
+                    <div
+                      data-exec-tip-container
+                      class="relative inline-flex items-center gap-1.5 min-w-0"
+                      @mouseenter="onTipMouseEnter('kpi08')"
+                      @mouseleave="onTipMouseLeave('kpi08')"
+                      @click.stop
+                    >
+                      <button
+                        type="button"
+                        class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip min-w-0"
+                        :aria-expanded="isTipOpen('kpi08') ? 'true' : 'false'"
+                        title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                        @click.stop="toggleTipPin('kpi08')"
+                      >
+                        <h3
+                          class="text-lg font-bold flex items-center gap-1.5 whitespace-nowrap truncate transition-colors"
+                          :class="isTipOpen('kpi08') ? 'text-cyan-300' : 'text-white group-hover/kpitip:text-cyan-300'"
+                        >
+                          <Users class="w-4 h-4 text-cyan-400 shrink-0" />
+                          <span>Ritmo por Persona</span>
+                        </h3>
                         <span
-                          class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                          class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
                           :class="
-                            isTipPinned('kpi07')
-                              ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
-                              : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                            isTipPinned('kpi08')
+                              ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                              : isTipOpen('kpi08')
+                                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                                : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
                           "
                         >
-                          {{ isTipPinned('kpi07') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                          <Info class="w-3 h-3" />
                         </span>
-                      </div>
-                      <button
-                        v-if="isTipPinned('kpi07')"
-                        type="button"
-                        class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
-                        title="Cerrar guía fija"
-                        @click.stop="closeTip('kpi07')"
-                      >
-                        <X class="w-3.5 h-3.5" />
                       </button>
-                    </div>
-                    <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
-                      <p class="text-xs text-slate-200 leading-relaxed font-semibold">
-                        Supervisa la trazabilidad de las incidencias reportadas y su resolución.
-                      </p>
-                      <p class="text-[11.5px] text-slate-400 leading-relaxed">
-                        Detalla la cantidad de bugs abiertos vs. resueltos en QA / Aprobado, tiempo de respuesta y apoyo cruzado.
-                      </p>
-                      <p class="text-[11px] text-amber-300/95 leading-relaxed pt-1.5 border-t border-white/[0.08]">
-                        ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
-                      </p>
+
+                      <!-- Tooltip Ejecutivo Fijable -->
+                      <div
+                        v-show="isTipOpen('kpi08')"
+                        role="dialog"
+                        aria-label="KPI 08 Guía Ejecutiva"
+                        class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                        :class="isTipPinned('kpi08') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                        @click.stop
+                      >
+                        <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                          <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                            <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">KPI 08 · Guía Ejecutiva</span>
+                            <span
+                              class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                              :class="
+                                isTipPinned('kpi08')
+                                  ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                                  : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                              "
+                            >
+                              {{ isTipPinned('kpi08') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                            </span>
+                          </div>
+                          <button
+                            v-if="isTipPinned('kpi08')"
+                            type="button"
+                            class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                            title="Cerrar guía fija"
+                            @click.stop="closeTip('kpi08')"
+                          >
+                            <X class="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
+                          <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                            Pondera el progreso real a través de las etapas de desarrollo y validación, permitiendo identificar de forma temprana quién mantiene un flujo constante y quién requiere apoyo.
+                          </p>
+                        </div>
+                      </div>
                     </div>
                   </div>
+
+                  <!-- Selector de Unidades (Horas predeterminado en App Web | % | Cant. | Días) -->
+                  <div
+                    class="bento-unit-group rounded-xl border border-white/[0.06] bg-[#182235] font-semibold"
+                    @click.stop
+                  >
+                    <button
+                      v-if="isHoursModeActive"
+                      type="button"
+                      class="bento-unit-btn cursor-pointer rounded-lg transition"
+                      :class="unitModes.devColumn === 'hours' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                      @click.stop="unitModes.devColumn = 'hours'"
+                    >
+                      Horas
+                    </button>
+                    <button
+                      type="button"
+                      class="bento-unit-btn cursor-pointer rounded-lg transition"
+                      :class="unitModes.devColumn === 'pct' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                      @click.stop="unitModes.devColumn = 'pct'"
+                    >
+                      %
+                    </button>
+                    <button
+                      type="button"
+                      class="bento-unit-btn cursor-pointer rounded-lg transition"
+                      :class="unitModes.devColumn === 'count' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                      @click.stop="unitModes.devColumn = 'count'"
+                    >
+                      Cant.
+                    </button>
+                    <button
+                      type="button"
+                      class="bento-unit-btn cursor-pointer rounded-lg transition"
+                      :class="unitModes.devColumn === 'days' ? 'bg-cyan-400 text-slate-950 font-bold' : 'text-slate-300 hover:text-white'"
+                      @click.stop="unitModes.devColumn = 'days'"
+                    >
+                      Días
+                    </button>
+                  </div>
                 </div>
-                <span
-                  class="rounded-lg px-2.5 py-0.5 text-xs font-semibold font-kpi border border-white/[0.06] bg-[#182235] whitespace-nowrap"
-                  :class="kpi07View.totalBugs > 0 ? 'text-rose-300' : 'text-emerald-300'"
+
+                <p class="text-xs text-slate-400 leading-relaxed">
+                  Refleja el avance efectivo de cada colaborador en función de sus tareas asignadas.
+                </p>
+
+                <!-- Escala oficial ponderada -->
+                <div class="rounded-lg bg-[#0e1626] border border-white/[0.06] px-3 py-1.5 flex items-center justify-between flex-wrap gap-1 text-[11px] font-medium">
+                  <span class="text-slate-400 font-semibold">Pesos:</span>
+                  <span class="inline-flex items-center gap-1 text-amber-400 font-semibold">
+                    <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+                    Progreso 25%
+                  </span>
+                  <span class="text-slate-600 font-bold">·</span>
+                  <span class="inline-flex items-center gap-1 text-cyan-400 font-semibold">
+                    <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
+                    Rev. 50%
+                  </span>
+                  <span class="text-slate-600 font-bold">·</span>
+                  <span class="inline-flex items-center gap-1 text-sky-400 font-semibold">
+                    <span class="w-1.5 h-1.5 rounded-full bg-sky-400"></span>
+                    PR 70%
+                  </span>
+                  <span class="text-slate-600 font-bold">·</span>
+                  <span class="inline-flex items-center gap-1 text-teal-400 font-semibold">
+                    <span class="w-1.5 h-1.5 rounded-full bg-teal-400"></span>
+                    QA 90%
+                  </span>
+                </div>
+              </div>
+
+              <!-- Contenedor Scrolleable max-h-[440px] para squads grandes (6+ personas) sin deformar la fila 2x2 -->
+              <div
+                v-if="orderedKpi08Developers.length > 0"
+                class="mt-3 max-h-[440px] overflow-y-auto pr-1 custom-bento-scroll"
+                @click.stop
+              >
+                <TransitionGroup
+                  name="epic-dnd"
+                  tag="div"
+                  class="space-y-2.5"
                 >
-                  <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
-                    {{ kpi07View.totalBugsHoursFormatted }} · {{ kpi07View.totalBugs }} bugs
-                  </template>
-                  <template v-else>
-                    {{ kpi07View.totalBugs }} bugs
-                  </template>
+                  <div
+                    v-for="(dev, dIdx) in orderedKpi08Developers"
+                    :key="dev.key"
+                    role="button"
+                    tabindex="0"
+                    data-bento-dnd-kind="kpi08-dev"
+                    :data-dnd-id="dev.key"
+                    class="group relative hover:z-30 cursor-pointer bg-[#182235]/90 border rounded-[12px] px-[14px] py-[12px] hover:bg-[#1e2b42] hover:border-cyan-400/25 hover:shadow-md transition-colors duration-200"
+                    :class="[
+                      dev.isUnassignedCard ? 'border-l-4 border-l-amber-400' : '',
+                      draggingDevKey === dev.key
+                        ? 'opacity-60 epic-dnd-placeholder'
+                        : dragOverDevKey === dev.key
+                          ? 'border-cyan-400/70 ring-1 ring-cyan-400/35'
+                          : 'border-[#1e293b]'
+                    ]"
+                    @click.stop="dev.isUnassignedCard ? openKpiModal('kpi06', { unassignedOnly: true }) : openKpiModal('kpi06', { developer: dev })"
+                    @keydown.enter.stop="dev.isUnassignedCard ? openKpiModal('kpi06', { unassignedOnly: true }) : openKpiModal('kpi06', { developer: dev })"
+                  >
+                    <!-- Fila Superior: [Tirador ⋮⋮] + [Avatar] + [Nombre (+ nota Sin responsable)] + [Porcentaje / Métrica] -->
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <span
+                          class="inline-flex items-center justify-center min-w-[24px] h-[24px] px-1.5 rounded-md border border-white/[0.08] bg-[#111827]/85 text-sm font-bold tracking-[-2px] leading-none select-none touch-none cursor-grab active:cursor-grabbing text-slate-300 group-hover:text-cyan-300 hover:border-cyan-400/45 hover:bg-cyan-500/10 transition-colors shrink-0"
+                          title="Arrastra desde aquí para reordenar"
+                          aria-hidden="true"
+                          @pointerdown.stop.prevent="startBentoPointerDnd('kpi08-dev', dev.key, $event)"
+                          @click.stop.prevent
+                        >
+                          ⋮⋮
+                        </span>
+                        <div
+                          v-if="dev.isUnassignedCard"
+                          class="w-7 h-7 rounded-full border border-amber-400/45 bg-amber-500/15 text-xs flex items-center justify-center shrink-0"
+                        >
+                          ⚠️
+                        </div>
+                        <div
+                          v-else
+                          class="w-7 h-7 rounded-full border font-kpi text-[11px] font-bold flex items-center justify-center shrink-0"
+                          :class="getDevAvatarTintClass(dIdx)"
+                        >
+                          {{ dev.initials }}
+                        </div>
+
+                        <div class="min-w-0">
+                          <div class="flex items-baseline gap-1.5 min-w-0">
+                            <span
+                              class="text-sm font-bold truncate"
+                              :class="dev.isUnassignedCard ? 'text-amber-300' : 'text-white'"
+                            >
+                              {{ dev.name }}
+                            </span>
+                            <span
+                              v-if="dev.isUnassignedCard"
+                              class="text-[11px] font-kpi font-semibold text-amber-200/90 shrink-0"
+                            >
+                              {{ dev.totalTasks }} tareas ({{ fmtNum(dev.unassignedPct) }}%)
+                            </span>
+                          </div>
+                          <p v-if="dev.isUnassignedCard" class="text-[10.5px] text-slate-400 leading-tight truncate">
+                            {{ dev.subtitleTag }}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div class="relative inline-flex items-center group/devpct cursor-help shrink-0">
+                        <span
+                          class="text-lg font-bold font-kpi shrink-0 tabular-nums"
+                          :class="dev.isUnassignedCard ? 'text-amber-300' : 'text-cyan-300'"
+                        >
+                          <template v-if="unitModes.devColumn === 'count'">
+                            {{ dev.approvedCount }}/{{ dev.totalTasks }}
+                          </template>
+                          <template v-else-if="unitModes.devColumn === 'days'">
+                            {{ dev.avgBuildDays !== null ? `${fmtNum(dev.avgBuildDays)}d` : '0d' }}
+                          </template>
+                          <template v-else-if="unitModes.devColumn === 'hours' && isHoursModeActive">
+                            {{ dev.formattedHours }}
+                            <span class="text-xs font-semibold text-slate-400">({{ fmtNum(dev.hoursSharePct) }}%)</span>
+                          </template>
+                          <template v-else>
+                            {{ fmtNum(dev.progressPct) }}%
+                          </template>
+                        </span>
+
+                        <div
+                          class="pointer-events-none absolute bottom-full right-0 mb-2 hidden group-hover/devpct:flex flex-col z-50 w-72 rounded-xl border border-white/[0.12] bg-[#111827] p-3 shadow-2xl text-left font-sans font-normal"
+                        >
+                          <div class="flex items-center justify-between border-b border-white/[0.08] pb-1.5 mb-2">
+                            <span class="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                              <span class="h-2 w-2 rounded-full bg-cyan-400" />
+                              Escala Oficial Ponderada
+                            </span>
+                            <span class="text-xs font-kpi text-cyan-300 font-bold px-2 py-0.5 rounded bg-[#182235]">
+                              {{ fmtNum(dev.progressPct) }}%
+                            </span>
+                          </div>
+
+                          <div v-if="dev.activeStates && dev.activeStates.length > 0" class="space-y-1 text-[11px] font-kpi">
+                            <div
+                              v-for="st in dev.activeStates"
+                              :key="`k08-tip-${dev.key}-${st.key}`"
+                              class="flex items-center justify-between gap-2 text-slate-200"
+                            >
+                              <span class="flex items-center gap-1.5 truncate">
+                                <span class="h-1.5 w-1.5 rounded-full shrink-0" :style="{ backgroundColor: st.color }" />
+                                <span class="truncate">{{ st.count }} {{ st.label }} × {{ st.progressPct }}%</span>
+                              </span>
+                              <span class="font-bold text-white shrink-0">= {{ st.points }}%</span>
+                            </div>
+
+                            <div class="pt-1.5 mt-1.5 border-t border-white/[0.08] flex items-center justify-between text-xs">
+                              <strong class="text-slate-300">Total:</strong>
+                              <strong class="text-cyan-300">
+                                {{ dev.totalPoints }}% acum. / {{ dev.totalTasks }} {{ dev.totalTasks === 1 ? 'tarea' : 'tareas' }} = {{ fmtNum(dev.progressPct) }}%
+                              </strong>
+                            </div>
+                          </div>
+                          <p v-else class="text-[11px] font-kpi text-slate-400">
+                            Total: 0% acum. / 0 tareas = 0%
+                          </p>
+
+                          <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] text-slate-400 leading-snug">
+                            Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Bloq./Rech.
+                          </p>
+                          <p class="mt-1 text-[10px] text-amber-300/90 leading-snug">
+                            ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Franja Central: 72% Barra Multicolor Segmentada + 28% Mini Gráfico Sparkline -->
+                    <div class="flex items-center gap-2.5 my-2 w-full">
+                      <div class="w-[72%] h-2 overflow-hidden rounded-full bg-[#0b0f19] flex gap-[1px]">
+                        <div
+                          v-if="dev.segments.approvedPct > 0"
+                          class="h-full bg-[#22C55E] transition-all duration-300"
+                          :style="{ width: `${dev.segments.approvedPct}%` }"
+                          :title="`Aprobado: ${dev.approvedCount}`"
+                        />
+                        <div
+                          v-if="dev.segments.qaPct > 0"
+                          class="h-full bg-[#14B8A6] transition-all duration-300"
+                          :style="{ width: `${dev.segments.qaPct}%` }"
+                          :title="`Listo QA / En QA: ${dev.qaCount}`"
+                        />
+                        <div
+                          v-if="dev.segments.prRevPct > 0"
+                          class="h-full bg-[#38BDF8] transition-all duration-300"
+                          :style="{ width: `${dev.segments.prRevPct}%` }"
+                          :title="`PR / Revisión: ${dev.prRevCount}`"
+                        />
+                        <div
+                          v-if="dev.segments.inProgressPct > 0"
+                          class="h-full bg-[#F59E0B] transition-all duration-300"
+                          :style="{ width: `${dev.segments.inProgressPct}%` }"
+                          :title="`En Progreso: ${dev.inProgressCount}`"
+                        />
+                        <div
+                          v-if="dev.segments.todoPct > 0"
+                          class="h-full bg-[#64748B] transition-all duration-300"
+                          :style="{ width: `${dev.segments.todoPct}%` }"
+                          :title="`Por Hacer: ${dev.todoCount}`"
+                        />
+                      </div>
+
+                      <div class="w-[28%] flex items-center justify-end">
+                        <svg
+                          viewBox="0 0 72 26"
+                          class="w-full h-[24px] overflow-visible"
+                          preserveAspectRatio="none"
+                          aria-label="Tendencia últimos 30 días"
+                        >
+                          <defs>
+                            <linearGradient :id="`spark-grad-${String(dev.key || dIdx).replace(/[^a-zA-Z0-9_-]/g, '')}`" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" :stop-color="dev.sparkline.strokeHex" stop-opacity="0.32" />
+                              <stop offset="100%" :stop-color="dev.sparkline.strokeHex" stop-opacity="0" />
+                            </linearGradient>
+                          </defs>
+                          <path
+                            :d="dev.sparkline.areaPath"
+                            :fill="`url(#spark-grad-${String(dev.key || dIdx).replace(/[^a-zA-Z0-9_-]/g, '')})`"
+                          />
+                          <path
+                            :d="dev.sparkline.linePath"
+                            fill="none"
+                            :stroke="dev.sparkline.strokeHex"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
+                      </div>
+                    </div>
+
+                    <!-- Pie en Una Sola Línea Horizontal -->
+                    <div class="flex items-center justify-between gap-2 whitespace-nowrap text-[11px] leading-none pt-1.5 border-t border-white/[0.06] text-slate-300 overflow-hidden">
+                      <div class="inline-flex items-center gap-1.5 whitespace-nowrap min-w-0 truncate">
+                        <span class="inline-flex items-center gap-1">
+                          <span class="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />
+                          <strong class="font-kpi text-white">{{ dev.approvedCount }}</strong> aprob.
+                        </span>
+                        <template v-if="dev.qaCount > 0">
+                          <span class="text-slate-500">·</span>
+                          <span class="inline-flex items-center gap-1">
+                            <span class="w-1.5 h-1.5 rounded-full bg-[#14B8A6] shrink-0" />
+                            <strong class="font-kpi text-white">{{ dev.qaCount }}</strong> QA
+                          </span>
+                        </template>
+                        <span class="text-slate-500">·</span>
+                        <span class="inline-flex items-center gap-1">
+                          <span class="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0" />
+                          <strong class="font-kpi text-white">{{ dev.prRevCount }}</strong> PR/Rev
+                        </span>
+                        <span class="text-slate-500">·</span>
+                        <span class="inline-flex items-center gap-1">
+                          <span class="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0" />
+                          <strong class="font-kpi text-white">{{ dev.inProgressCount }}</strong> en prog.
+                        </span>
+                        <span class="text-slate-500">·</span>
+                        <span class="inline-flex items-center gap-1">
+                          <span class="w-1.5 h-1.5 rounded-full bg-[#64748B] shrink-0" />
+                          <strong class="font-kpi text-white">{{ dev.todoCount }}</strong> por hacer
+                        </span>
+                      </div>
+
+                      <span class="inline-flex items-center gap-1 shrink-0 whitespace-nowrap font-kpi text-slate-300">
+                        <Clock class="w-3 h-3 text-cyan-400 shrink-0" />
+                        <span>{{ dev.avgBuildDays !== null ? `${fmtNum(dev.avgBuildDays)}d prom.` : '0d prom.' }}</span>
+                        <template v-if="isHoursModeActive">
+                          <span class="text-slate-500">·</span>
+                          <strong class="text-cyan-300">{{ dev.formattedHours }}</strong>
+                        </template>
+                      </span>
+                    </div>
+                  </div>
+                </TransitionGroup>
+              </div>
+
+              <div
+                v-else
+                class="mt-4 flex items-center justify-center rounded-[12px] border border-dashed border-white/[0.1] bg-[#182235]/50 py-10 px-4 text-center text-xs text-slate-400"
+              >
+                Sin integrantes con tareas activas en el corte actual
+              </div>
+            </div>
+
+            <!-- PIE COMPACTO INTEGRADO DENTRO DE KPI 08 (Solo cuando hay <= 3 filas) -->
+            <div
+              v-if="orderedKpi08Developers.length > 0 && orderedKpi08Developers.length <= 3"
+              class="pt-3 border-t border-white/[0.08] space-y-2.5"
+              @click.stop
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-kpi font-bold tracking-wider uppercase text-slate-300">
+                  Resumen Operativo del Squad
+                </span>
+                <span class="text-[11px] font-kpi text-cyan-300 font-semibold">
+                  {{ orderedKpi08Developers.filter((d) => !d.isUnassignedCard).length }} integrantes activos
                 </span>
               </div>
 
-              <div class="flex items-center gap-2 shrink-0 max-w-full" @click.stop>
-                <div class="bento-unit-group bg-[#182235] border border-white/[0.06] rounded-xl font-semibold">
-                  <button
-                    v-if="isHoursModeActive"
-                    type="button"
-                    class="bento-unit-btn cursor-pointer rounded-lg transition"
-                    :class="unitModes.bugsChart === 'hours' ? 'bg-rose-500 text-white font-bold' : 'text-slate-300 hover:text-white'"
-                    @click.stop="unitModes.bugsChart = 'hours'"
-                  >
-                    Horas
-                  </button>
-                  <button
-                    type="button"
-                    class="bento-unit-btn cursor-pointer rounded-lg transition"
-                    :class="unitModes.bugsChart === 'count' ? 'bg-rose-500 text-white font-bold' : 'text-slate-300 hover:text-white'"
-                    @click.stop="unitModes.bugsChart = 'count'"
-                  >
-                    Cantidad
-                  </button>
-                  <button
-                    type="button"
-                    class="bento-unit-btn cursor-pointer rounded-lg transition"
-                    :class="unitModes.bugsChart === 'pct' ? 'bg-rose-500 text-white font-bold' : 'text-slate-300 hover:text-white'"
-                    @click.stop="unitModes.bugsChart = 'pct'"
-                  >
-                    %
-                  </button>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div class="rounded-lg bg-[#182235]/90 border border-white/[0.06] px-2.5 py-2">
+                  <span class="block text-[10.5px] font-medium text-slate-400 truncate">Avance</span>
+                  <strong class="block text-sm font-bold font-kpi text-emerald-400 tabular-nums">
+                    {{ fmtNum(kpi08SquadOperationalSummary.weightedPct) }}%
+                  </strong>
+                </div>
+                <div class="rounded-lg bg-[#182235]/90 border border-white/[0.06] px-2.5 py-2">
+                  <span class="block text-[10.5px] font-medium text-slate-400 truncate">
+                    {{ isHoursModeActive ? 'Horas Netas' : 'Entregables' }}
+                  </span>
+                  <strong class="block text-sm font-bold font-kpi text-cyan-300 tabular-nums">
+                    {{
+                      isHoursModeActive
+                        ? kpi08SquadOperationalSummary.totalHoursFormatted
+                        : kpi08SquadOperationalSummary.totalTasks
+                    }}
+                  </strong>
+                </div>
+                <div class="rounded-lg bg-[#182235]/90 border border-white/[0.06] px-2.5 py-2">
+                  <span class="block text-[10.5px] font-medium text-slate-400 truncate">Rev. / PR / QA</span>
+                  <strong class="block text-sm font-bold font-kpi text-amber-300 tabular-nums">
+                    {{
+                      isHoursModeActive
+                        ? kpi08SquadOperationalSummary.postDevHoursFormatted
+                        : kpi08SquadOperationalSummary.postDevCount
+                    }}
+                  </strong>
+                </div>
+                <div class="rounded-lg bg-[#182235]/90 border border-white/[0.06] px-2.5 py-2">
+                  <span class="block text-[10.5px] font-medium text-slate-400 truncate">Ciclo Medio</span>
+                  <strong class="block text-sm font-bold font-kpi text-white tabular-nums">
+                    {{ fmtNum(kpi08SquadOperationalSummary.avgCycleDays) }} d
+                  </strong>
                 </div>
               </div>
             </div>
+          </section>
+        </template>
+      </TransitionGroup>
+    </section>
 
-            <p class="text-xs text-slate-400 leading-relaxed">
-              Bugs resueltos frente a abiertos, peso sobre el total del Sprint, responsable y módulo de origen.
-            </p>
-
-            <!-- 4 Contadores Superiores Limpios (sin bordes neón) -->
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <button
-                type="button"
-                class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3 text-left transition"
-                @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Resueltos / En QA' })"
-              >
-                <span class="block text-xs font-medium text-emerald-300 truncate">Resueltos</span>
-                <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
-                  <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
-                    {{ kpi07View.resolvedHoursFormatted }}
-                    <span class="text-[11px] text-slate-300 font-normal block sm:inline">({{ fmtNum(kpi07View.resolvedHoursPctOfSprint) }}% · {{ kpi07View.resolvedCount }})</span>
-                  </template>
-                  <template v-else>
-                    {{ kpi07View.resolvedCount }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07View.resolvedPct) }}%)</span>
-                  </template>
-                </strong>
-              </button>
-
-              <button
-                type="button"
-                class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3 text-left transition"
-                @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Abiertos' })"
-              >
-                <span class="block text-xs font-medium text-rose-300 truncate">Abiertos</span>
-                <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
-                  <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
-                    {{ kpi07View.openHoursFormatted }}
-                    <span class="text-[11px] text-slate-300 font-normal block sm:inline">({{ fmtNum(kpi07View.openHoursPctOfSprint) }}% · {{ kpi07View.openCount }})</span>
-                  </template>
-                  <template v-else>
-                    {{ kpi07View.openCount }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07View.openPct) }}%)</span>
-                  </template>
-                </strong>
-              </button>
-
-              <button
-                type="button"
-                class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3 text-left transition"
-                @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Total Reportados' })"
-              >
-                <span class="block text-xs font-medium text-slate-300 truncate">Bugs / Total</span>
-                <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
-                  <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
-                    {{ kpi07View.totalBugsHoursFormatted }}
-                    <span class="text-[11px] text-slate-300 font-normal block sm:inline">({{ fmtNum(kpi07View.bugsHoursPctOfSprint) }}% · {{ kpi07View.totalBugs }}/{{ totalDeliverableTasks }})</span>
-                  </template>
-                  <template v-else>
-                    {{ kpi07View.totalBugs }}/{{ totalDeliverableTasks }} <span class="text-xs text-slate-300 font-normal">({{ fmtNum(kpi07BugsVsTotalPct) }}%)</span>
-                  </template>
-                </strong>
-              </button>
-
-              <button
-                type="button"
-                class="cursor-pointer bg-[#182235]/90 border border-white/[0.05] hover:bg-[#1f2b42] rounded-xl p-3 text-left transition"
-                @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Apoyo Cruzado' })"
-              >
-                <span class="block text-xs font-medium text-amber-300 truncate">Apoyo cruzado</span>
-                <strong class="block text-base font-bold font-kpi text-white mt-0.5 tabular-nums">
-                  <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
-                    {{ kpi07View.crossSupportHoursFormatted }}
-                    <span class="text-[11px] text-slate-300 font-normal">({{ kpi07View.crossSupportCount }})</span>
-                  </template>
-                  <template v-else>
-                    {{ kpi07View.crossSupportCount }}
-                  </template>
-                </strong>
-              </button>
-            </div>
-
-            <button
-              v-if="kpi07View.prApprovedBugsCount > 0"
-              type="button"
-              class="cursor-pointer w-full flex items-center justify-between gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-2 text-left text-[11px] font-semibold text-amber-200 transition"
-              :title="PR_APPROVED_GOVERNANCE_NOTE"
-              @click.stop="openKpiModal('kpi07', { subFilterLabel: 'Bugs en PR Aprobado (pend. pasar a QA)' })"
+    <!-- ==================================================================== -->
+    <!-- 4. BLOQUE C (CIERRE ANCHO COMPLETO): ANEXO OPERATIVO HORIZONTAL      -->
+    <!-- ==================================================================== -->
+    <section
+      aria-label="Anexo Operativo: Espera Post-Desarrollo y Complejidad"
+      class="w-full col-span-full space-y-4 transition-all duration-300 ease-out"
+    >
+      <div
+        role="button"
+        tabindex="0"
+        class="w-full cursor-pointer bg-[#111827] border border-[#1e293b] rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] hover:bg-[#151e30] space-y-5 transition-colors duration-200"
+        @click="openKpiModal('kpi03')"
+        @keydown.enter="openKpiModal('kpi03')"
+      >
+        <!-- Cabecera Ancho Completo en una sola línea -->
+        <div class="flex items-center justify-between gap-2 flex-nowrap pb-3.5 border-b border-white/[0.08]">
+          <div class="flex items-center gap-2.5 flex-nowrap min-w-0">
+            <span class="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#182235] border border-amber-400/30 text-xs font-semibold font-kpi text-amber-300 whitespace-nowrap shrink-0">
+              ANEXO OPERATIVO
+            </span>
+            <div
+              data-exec-tip-container
+              class="relative inline-flex items-center gap-1.5 min-w-0"
+              @mouseenter="onTipMouseEnter('kpi03_bottom')"
+              @mouseleave="onTipMouseLeave('kpi03_bottom')"
+              @click.stop
             >
-              <span class="truncate">
-                ⚠ {{ kpi07View.prApprovedBugsCount }} {{ kpi07View.prApprovedBugsCount === 1 ? 'bug' : 'bugs' }} en PR Aprobado (pend. pasar a QA)
-              </span>
-              <span class="font-kpi text-amber-300 shrink-0">↗</span>
-            </button>
+              <button
+                type="button"
+                class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/kpitip min-w-0"
+                :aria-expanded="isTipOpen('kpi03_bottom') ? 'true' : 'false'"
+                title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
+                @click.stop="toggleTipPin('kpi03_bottom')"
+              >
+                <h3
+                  class="text-base sm:text-lg font-bold whitespace-nowrap truncate transition-colors"
+                  :class="isTipOpen('kpi03_bottom') ? 'text-amber-300' : 'text-white group-hover/kpitip:text-amber-300'"
+                >
+                  Espera Post-Desarrollo y Complejidad
+                </h3>
+                <span
+                  class="inline-flex items-center justify-center w-4 h-4 rounded-full border transition-all shrink-0"
+                  :class="
+                    isTipPinned('kpi03_bottom')
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                      : isTipOpen('kpi03_bottom')
+                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                        : 'bg-[#111827] text-slate-400 border-white/15 group-hover/kpitip:text-cyan-300 group-hover/kpitip:border-cyan-400/50'
+                  "
+                >
+                  <Info class="w-3 h-3" />
+                </span>
+              </button>
+
+              <!-- Tooltip Ejecutivo Fijable -->
+              <div
+                v-show="isTipOpen('kpi03_bottom')"
+                role="dialog"
+                aria-label="Anexo Operativo Guía Ejecutiva"
+                class="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                :class="isTipPinned('kpi03_bottom') ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+                @click.stop
+              >
+                <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                  <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    <span class="text-[11px] font-bold font-kpi text-amber-300 uppercase tracking-wider">ANEXO OPERATIVO · Guía</span>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                      :class="
+                        isTipPinned('kpi03_bottom')
+                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                          : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                      "
+                    >
+                      {{ isTipPinned('kpi03_bottom') ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                    </span>
+                  </div>
+                  <button
+                    v-if="isTipPinned('kpi03_bottom')"
+                    type="button"
+                    class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                    title="Cerrar guía fija"
+                    @click.stop="closeTip('kpi03_bottom')"
+                  >
+                    <X class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1">
+                  <p class="text-[11.5px] text-slate-200 leading-relaxed">
+                    Detalla en qué etapa post-desarrollo se concentra la espera (En Revisión, PR Aprobado o Listo para QA) y cruza la carga por complejidad para detectar cuellos de botella técnicos.
+                  </p>
+                </div>
+              </div>
+            </div>
           </div>
 
-          <!-- Gráfico Central (Predeterminado en Dona + Selector Local) -->
-          <div class="bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 flex-1 flex flex-col justify-between min-h-[300px]" @click.stop>
-            <div class="flex items-center justify-between gap-2 flex-nowrap text-xs text-slate-300 mb-2.5">
+          <div class="flex items-center gap-2 shrink-0" @click.stop>
+            <div class="bento-unit-group flex-nowrap bg-[#182235] border border-white/[0.06] rounded-xl font-semibold">
+              <button
+                v-if="isHoursModeActive"
+                type="button"
+                class="bento-unit-btn cursor-pointer rounded-lg transition"
+                :class="
+                  unitModes.bottleneckChart === 'hours'
+                    ? 'bg-amber-400 text-slate-950 font-bold'
+                    : 'text-slate-300 hover:text-white'
+                "
+                @click.stop="unitModes.bottleneckChart = 'hours'"
+              >
+                Horas
+              </button>
+              <button
+                v-for="mOpt in [{ k: 'days', l: 'Días' }, { k: 'count', l: 'Cantidad' }, { k: 'pct', l: '%' }]"
+                :key="`bn-u-${mOpt.k}`"
+                type="button"
+                class="bento-unit-btn cursor-pointer rounded-lg transition"
+                :class="
+                  unitModes.bottleneckChart === mOpt.k
+                    ? 'bg-[#111827] text-amber-300 font-bold'
+                    : 'text-slate-300 hover:text-white'
+                "
+                @click.stop="unitModes.bottleneckChart = mOpt.k"
+              >
+                {{ mOpt.l }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 text-xs text-slate-400 leading-relaxed">
+          <p class="truncate">
+            Desglose operativo de entregables en revisión/QA y distribución por nivel de complejidad.
+          </p>
+          <span class="font-kpi text-slate-400 whitespace-nowrap shrink-0">
+            Corte {{ kpi03View.cutoffFormatted }}
+          </span>
+        </div>
+
+        <!-- Disposición Horizontal 3 Columnas (`4 + 4 + 4`) -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch" @click.stop>
+          <!-- Columna 1 (`lg:col-span-4`): Gráfica Dona / Barras / Área + Selector Local -->
+          <div class="lg:col-span-4 bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 flex flex-col justify-between">
+            <div class="flex items-center justify-between gap-2 flex-nowrap text-xs text-slate-300 mb-2">
               <div class="flex items-center gap-2 min-w-0">
                 <span class="font-medium truncate">
                   {{
-                    chartTypeByKpi.bugs === 'donut'
-                      ? 'Distribución por responsable'
-                      : 'Resueltos vs. abiertos por persona'
+                    chartTypeByKpi.bottleneck === 'donut' || kpi03View.complexityDataMissing
+                      ? 'Etapas de espera'
+                      : 'Espera y complejidad'
                   }}
                 </span>
                 <button
-                  v-if="legendHighlights.bugs"
+                  v-if="legendHighlights.bottleneck"
                   type="button"
-                  class="cursor-pointer text-xs font-semibold text-rose-300 hover:underline shrink-0"
-                  @click.stop="clearLegendFilter('bugs')"
+                  class="cursor-pointer text-xs font-semibold text-amber-300 hover:underline shrink-0"
+                  @click.stop="clearLegendFilter('bottleneck')"
                 >
                   Ver todos
                 </button>
@@ -8977,22 +9119,22 @@ const bentoCustomMetricCards = computed(() =>
               <div
                 class="bento-unit-group bg-[#111827] border border-white/[0.06] rounded-xl font-semibold"
                 role="group"
-                aria-label="Tipo de gráfica KPI 07"
+                aria-label="Tipo de gráfica Anexo Operativo"
                 @click.stop
               >
                 <button
                   v-for="cOpt in KPI_LOCAL_CHART_OPTIONS"
-                  :key="`bugs-chart-${cOpt.type}`"
+                  :key="`bn-chart-${cOpt.type}`"
                   type="button"
                   :title="cOpt.title"
-                  :aria-pressed="chartTypeByKpi.bugs === cOpt.type ? 'true' : 'false'"
+                  :aria-pressed="chartTypeByKpi.bottleneck === cOpt.type ? 'true' : 'false'"
                   class="bento-unit-btn cursor-pointer rounded-lg transition inline-flex items-center gap-1"
                   :class="
-                    chartTypeByKpi.bugs === cOpt.type
-                      ? 'bg-rose-500 text-white font-bold'
+                    chartTypeByKpi.bottleneck === cOpt.type
+                      ? 'bg-amber-400 text-slate-950 font-bold'
                       : 'text-slate-300 hover:text-white'
                   "
-                  @click.stop="setKpiChartType('bugs', cOpt.type)"
+                  @click.stop="setKpiChartType('bottleneck', cOpt.type)"
                 >
                   <svg
                     v-if="cOpt.type === 'donut'"
@@ -9044,72 +9186,182 @@ const bentoCustomMetricCards = computed(() =>
               </div>
             </div>
 
-            <div class="relative flex-1 min-h-[250px]">
-              <div v-if="bugsChartConfig.hasData" class="absolute inset-0">
-                <EpicEChart
-                  height="100%"
-                  class="bento-chart-canvas"
-                  :option="bugsChartConfig.option"
-                  @select="handleChartSelect('bugs', bugsLegendItems, $event)"
-                />
-              </div>
+            <div class="flex-1 flex items-center justify-center min-h-[245px]">
+              <EpicEChart
+                v-if="bottleneckChartConfig.hasData"
+                :height="245"
+                class="bento-chart-canvas"
+                :option="bottleneckChartConfig.option"
+                @select="handleChartSelect('bottleneck', bottleneckLegendItems, $event)"
+              />
               <div
                 v-else
-                class="h-full flex flex-col items-center justify-center rounded-xl border border-white/[0.06] bg-[#111827] p-6 text-center gap-2"
+                class="w-full rounded-xl border border-dashed border-white/[0.1] bg-[#090D16]/60 py-12 text-center text-xs text-slate-400"
               >
-                <CheckCircle2 class="h-8 w-8 text-emerald-400" />
-                <div class="text-sm font-bold text-emerald-300">
-                  <template v-if="unitModes.bugsChart === 'hours' && isHoursModeActive">
-                    0h 00m en Bug / Error (0% de horas del Sprint)
-                  </template>
-                  <template v-else>
-                    0 Bug / Error reportados en este Sprint
-                  </template>
+                Sin tareas en espera post-desarrollo en este corte
+              </div>
+            </div>
+          </div>
+
+          <!-- Columna 2 (`lg:col-span-4`): Barras de Tareas en Espera Post-Desarrollo -->
+          <div class="lg:col-span-4 bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 flex flex-col justify-between space-y-2.5">
+            <div class="flex items-center justify-between text-xs text-slate-300 border-b border-white/[0.06] pb-2 flex-wrap gap-2">
+              <span class="font-semibold">Frenos en cola post-desarrollo</span>
+              <span class="text-slate-300">
+                <template v-if="unitModes.bottleneckChart === 'hours' && isHoursModeActive">
+                  Retenidas: <strong class="font-kpi text-amber-300">{{ kpi03View.totalWaitingHoursFormatted }}</strong>
+                  <span class="text-slate-400">({{ fmtNum(kpi03View.waitingHoursPctOfSprint) }}%)</span>
+                </template>
+                <template v-else>
+                  Espera media: <strong class="font-kpi text-white">{{ fmtNum(kpi03View.avgWaitDays) }}d</strong>
+                </template>
+              </span>
+            </div>
+
+            <div class="space-y-2 flex-1 flex flex-col justify-center">
+              <button
+                v-for="(st, sIdx) in kpi03HorizontalStages"
+                :key="st.key"
+                type="button"
+                class="cursor-pointer w-full rounded-xl border border-white/[0.06] bg-[#111827] hover:bg-[#161f33] px-3.5 py-2.5 text-left transition-all duration-200"
+                :class="st.isDimmed ? 'opacity-25' : 'opacity-100'"
+                @click.stop="openKpiModal('kpi03', { stageItem: st })"
+              >
+                <div class="flex items-center justify-between gap-2 text-xs mb-1.5 flex-wrap">
+                  <span class="font-semibold flex items-center gap-2 text-slate-100">
+                    <span
+                      class="w-2.5 h-2.5 rounded-sm shrink-0"
+                      :class="sIdx === 0 ? 'bg-amber-400' : sIdx === 1 ? 'bg-cyan-400' : 'bg-lime-400'"
+                    />
+                    <span>{{ st.label }}</span>
+                    <span
+                      v-if="st.key === 'en revision' && kpi03View.isMrDataMissing"
+                      class="text-[11px] font-kpi bg-[#182235] text-amber-300 px-1.5 py-0.5 rounded border border-white/[0.06]"
+                    >
+                      SIN_DATOS_CSV
+                    </span>
+                    <span
+                      v-else-if="st.key === 'en revision' && st.withoutApproverCount > 0"
+                      class="text-[11px] font-kpi bg-[#182235] text-amber-300 px-1.5 py-0.5 rounded border border-white/[0.06]"
+                    >
+                      {{ st.withoutApproverCount }} sin MR
+                    </span>
+                  </span>
+
+                  <span class="font-kpi font-bold text-white text-xs sm:text-sm tabular-nums">
+                    <template v-if="unitModes.bottleneckChart === 'hours' && isHoursModeActive">
+                      <span class="text-amber-200">{{ st.primaryValue }}</span>
+                      <span class="text-slate-400 font-normal text-xs"> · {{ st.secondaryValue }}</span>
+                    </template>
+                    <template v-else>
+                      {{ fmtNum(st.avgDays) }}d · {{ st.count }}
+                      {{ st.count === 1 ? 'tarea' : 'tareas' }}
+                      <span class="text-slate-400 font-normal">({{ fmtNum(st.pctOfSprint) }}%)</span>
+                    </template>
+                  </span>
                 </div>
-                <p class="text-xs text-slate-400 max-w-sm">
-                  Estabilidad del 100% en el corte activo: no existen incidencias clasificadas como Bug / Error.
+
+                <div class="w-full bg-[#182235] h-1.5 rounded-full overflow-hidden">
+                  <div
+                    class="h-1.5 rounded-full transition-all duration-300"
+                    :class="sIdx === 0 ? 'bg-amber-400' : sIdx === 1 ? 'bg-cyan-400' : 'bg-lime-400'"
+                    :style="{ width: `${st.barPct}%` }"
+                  />
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <!-- Columna 3 (`lg:col-span-4`): Desglose por Complejidad -->
+          <div class="lg:col-span-4 bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5 flex flex-col justify-between space-y-2.5">
+            <div class="flex items-start justify-between gap-2 border-b border-white/[0.06] pb-2">
+              <div class="min-w-0">
+                <h4 class="text-xs font-semibold text-slate-200 leading-snug">
+                  Desglose por complejidad
+                </h4>
+                <p class="text-[11px] text-slate-400 leading-snug mt-0.5">
+                  Nivel de dificultad o estimación de las tareas que están en espera.
+                </p>
+              </div>
+              <span v-if="kpi03View.isMrDataMissing" class="font-kpi text-xs font-semibold text-amber-300 shrink-0 tabular-nums">
+                MR: SIN_DATOS_CSV
+              </span>
+              <span v-else class="font-kpi text-xs font-semibold text-slate-300 shrink-0 tabular-nums">
+                Cobertura MR: <strong class="text-emerald-300">{{ fmtNum(kpi03View.mrCoveragePercent) }}%</strong>
+              </span>
+            </div>
+
+            <!-- CANDADO OBLIGATORIO cuando complexityDataMissing === true -->
+            <div
+              v-if="kpi03View.complexityDataMissing"
+              class="flex-1 bg-[#111827] border border-white/[0.06] border-l-4 border-l-amber-400 rounded-xl p-4 flex items-center gap-3"
+            >
+              <Info class="h-4 w-4 text-amber-300 shrink-0" />
+              <div class="space-y-1">
+                <p class="text-xs font-bold text-amber-200">
+                  {{
+                    kpi03View.isComplexityColumnMissing
+                      ? 'El CSV actual no trae columna de complejidad registrada'
+                      : 'Sin estimación asignada en el CSV'
+                  }}
+                </p>
+                <p class="text-xs text-slate-300 leading-relaxed">
+                  {{
+                    kpi03View.isComplexityColumnMissing
+                      ? 'Exporta la columna Complejidad desde ClickUp para visualizar cómo se reparten las tareas en espera por dificultad.'
+                      : 'Todas las tareas de este corte aparecen sin estimación asignada en la columna de complejidad.'
+                  }}
                 </p>
               </div>
             </div>
-          </div>
 
-          <!-- Pie de Tarjeta: Módulo / Tarea Padre de Origen -->
-          <div class="pt-3 border-t border-white/[0.08] text-xs space-y-2" @click.stop>
-            <div class="flex items-center justify-between gap-2 text-slate-300">
-              <span class="font-medium">
-                {{
-                  kpi07View.totalBugs > 0
-                    ? `Módulo / Padre de origen (${kpi07View.bugsWithParentCount} con tarea padre):`
-                    : 'Módulo / Padre de origen:'
-                }}
-              </span>
-              <span
-                v-if="kpi07View.byReporter.length > 0"
-                class="text-xs text-slate-400 truncate max-w-[200px]"
-                :title="`Reportado por: ${kpi07View.byReporter.map((r) => `${r.name} (${r.count})`).join(', ')}`"
-              >
-                Reportó: <strong class="text-slate-200">{{ kpi07View.byReporter[0].name }}</strong>
-              </span>
-            </div>
-
-            <div v-if="kpi07View.byModule.length > 0" class="flex flex-wrap gap-2 text-xs text-slate-200">
+            <!-- Cuadrícula 2x2 con acento lateral izquierdo border-l-4 -->
+            <div v-else class="grid grid-cols-2 gap-2.5 flex-1 auto-rows-fr">
               <button
-                v-for="mod in kpi07View.byModule.slice(0, 6)"
-                :key="mod.module"
+                v-for="comp in kpi03ComplexityGridCards"
+                :key="comp.complexity"
                 type="button"
-                class="cursor-pointer bg-[#182235] px-3 py-1.5 rounded-xl border border-white/[0.06] hover:bg-[#1f2b42] transition font-medium"
-                @click.stop="openKpiModal('kpi07', { moduleItem: mod })"
+                class="h-full cursor-pointer rounded-xl p-3 text-left transition-all duration-200 flex flex-col justify-between"
+                :class="[comp.style.borderClass, comp.totalCount === 0 ? 'opacity-60' : '']"
+                @click.stop="openKpiModal('kpi03', { complexityItem: comp })"
               >
-                {{ mod.module }}: <strong class="font-kpi text-cyan-300">{{ mod.count }}</strong>
+                <div class="flex items-center justify-between gap-1.5 mb-1.5 flex-wrap">
+                  <span class="text-xs sm:text-sm font-bold inline-flex items-center gap-1.5" :class="comp.style.labelClass">
+                    <span class="w-2 h-2 rounded-full shrink-0" :class="comp.style.dotClass" />
+                    <span>{{ comp.complexity }}</span>
+                  </span>
+                  <strong class="text-sm sm:text-base font-bold font-kpi text-white tabular-nums">
+                    <template v-if="unitModes.bottleneckChart === 'hours' && isHoursModeActive">
+                      {{ comp.hoursFormatted }}
+                      <span class="text-[11px] font-normal text-slate-300">({{ fmtNum(comp.hoursPctOfSprint) }}%)</span>
+                    </template>
+                    <template v-else>
+                      {{ fmtNum(comp.avgWaitDays) }}d
+                    </template>
+                  </strong>
+                </div>
+
+                <div class="h-1.5 w-full rounded-full bg-[#090D16] overflow-hidden mb-1.5">
+                  <div
+                    class="h-full rounded-full transition-all duration-300"
+                    :class="comp.style.barClass"
+                    :style="{ width: `${comp.barPct}%` }"
+                  />
+                </div>
+
+                <span class="text-[11px] text-slate-300 font-kpi block tabular-nums">
+                  <template v-if="unitModes.bottleneckChart === 'hours' && isHoursModeActive">
+                    {{ fmtNum(comp.avgWaitDays) }}d · {{ comp.totalCount }} {{ comp.totalCount === 1 ? 'tarea' : 'tareas' }} · {{ comp.waitingCount }} cola
+                  </template>
+                  <template v-else>
+                    {{ comp.totalCount }} {{ comp.totalCount === 1 ? 'tarea' : 'tareas' }} · {{ comp.waitingCount }} en cola
+                  </template>
+                </span>
               </button>
             </div>
-            <span v-else class="text-emerald-300 font-semibold block">
-              Sin bloqueos por defectos en QA / Producción
-            </span>
           </div>
-        </section>
-        </template>
-      </TransitionGroup>
+        </div>
+      </div>
     </section>
 
     <!-- ==================================================================== -->
@@ -10141,17 +10393,11 @@ select option {
   white-space: nowrap;
 }
 
-/* Split responsivo de KPI 06 + filas analíticas [Ranking | Embudo] sin scroll ni elipsis */
+/* Split vertical limpio dentro de KPI 06 en grilla 2x2 sin comprimir etiquetas de dona ni filas [Ranking | Embudo] */
 .workstate-bento-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 1.15rem;
-}
-
-@media (min-width: 860px) {
-  .workstate-bento-split {
-    grid-template-columns: minmax(0, 1.08fr) minmax(340px, 1fr);
-  }
+  gap: 0.9rem;
 }
 
 .workstate-status-row {
@@ -10178,13 +10424,13 @@ select option {
 }
 
 .epic-dnd-placeholder {
-  border: 1.5px dashed rgba(34, 211, 238, 0.45) !important;
-  background: rgba(15, 23, 42, 0.35) !important;
-  box-shadow: inset 0 0 24px rgba(34, 211, 238, 0.08) !important;
+  border: 1.5px dashed rgba(34, 211, 238, 0.55) !important;
+  background: rgba(15, 23, 42, 0.45) !important;
+  box-shadow: inset 0 0 24px rgba(34, 211, 238, 0.1) !important;
 }
 
 .epic-dnd-placeholder > * {
-  opacity: 0.14 !important;
+  opacity: 0.45 !important;
   pointer-events: none !important;
   transition: opacity 140ms ease;
 }
