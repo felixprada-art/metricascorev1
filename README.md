@@ -18,7 +18,7 @@ EPIC centraliza la salud operativa, velocidad de entrega, cuellos de botella y t
 | **Autenticación Corporativa** | Dominio `@epicapp.io` | Firebase Auth con bypass local 100% en memoria para el backdoor administrativo `admin@epicapp.io`. |
 | **Base de Datos NoSQL** | Google Cloud Firestore | Persistencia en la nube con soporte de sincronización reactiva, auto-siembra y transacciones en lote. |
 
-### Las 7 Reglas de Oro del Sistema
+### Las 7 Reglas del Sistema
 
 > [!IMPORTANT]
 > Toda ingesta, cálculo analítico o visualización en la plataforma debe cumplir estrictamente estas 7 reglas invariantes:
