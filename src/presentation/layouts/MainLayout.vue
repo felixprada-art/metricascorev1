@@ -90,7 +90,7 @@ const isMobileOpen = defineModel('mobileOpen', { type: Boolean, default: false, 
     />
 
     <main
-      class="main-layout-content relative z-10 flex min-w-0 w-full max-w-[1440px] flex-1 flex-col mx-auto overflow-x-hidden box-border px-4 py-5 sm:px-6 lg:px-8"
+      class="main-layout-content relative z-10 flex min-w-0 w-full max-w-none flex-1 flex-col overflow-x-hidden box-border px-4 py-4 lg:px-6"
       :class="mainClass"
     >
       <slot />

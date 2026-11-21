@@ -183,6 +183,7 @@ function getMainSectionOrder(sectionKey) {
 }
 
 function onMainSectionDragStart(sectionKey, event) {
+  if (event?.target !== event?.currentTarget) return
   if (armedMainSectionHandle.value !== sectionKey) {
     event?.preventDefault?.()
     return
@@ -1090,59 +1091,37 @@ const breadcrumbItems = computed(() => [
         text="Cargando Dashboard de KPIs del Sprint..."
       />
 
-      <div class="space-y-5 w-full">
+      <div class="space-y-5 w-full max-w-none">
         <!-- Barra superior de Breadcrumbs unificada -->
         <AppBreadcrumbBar :items="breadcrumbItems" />
 
-        <!-- CONTENEDOR MODULAR PRINCIPAL (Mismo ancho y padding para blindar margen de mascota) -->
+        <!-- CONTENEDOR MODULAR PRINCIPAL (Ancho útil completo 100%) -->
         <div
-          class="flex flex-col w-full"
+          class="flex flex-col w-full max-w-none"
           @mouseup="armedMainSectionHandle = null"
         >
           <!-- ================================================================ -->
-          <!-- BLOQUE SUPERIOR: CABECERA EJECUTIVA + TABLERO DE KPIs (01 – 09)  -->
+          <!-- BLOQUE SUPERIOR: CABECERA EJECUTIVA FIJA + TABLERO DE KPIs       -->
           <!-- ================================================================ -->
-          <div class="flex flex-col gap-[20px] w-full">
-            <!-- BLOQUE 1: DASHBOARD EJECUTIVO DE RENDIMIENTO Y SALUD DE SPRINT -->
-            <section
-              :style="{ order: getMainSectionOrder('header') }"
-              :draggable="armedMainSectionHandle === 'header'"
-              class="space-y-4 transition-all duration-200"
-              :class="[
-                draggingMainSection === 'header' ? 'opacity-60' : '',
-                dragOverMainSection === 'header' ? 'ring-2 ring-cyan-400/45 rounded-[12px]' : ''
-              ]"
-              @dragstart="onMainSectionDragStart('header', $event)"
-              @dragover.prevent="onMainSectionDragOver('header')"
-              @drop.prevent="onMainSectionDrop('header')"
-              @dragend="onMainSectionDragEnd"
-            >
-              <header class="bg-[#111827] border border-[#1e293b] rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
-                <div class="space-y-2.5">
-                  <div class="flex flex-wrap items-center gap-2.5">
-                    <span
-                      class="inline-flex items-center justify-center px-1 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
-                      title="Arrastra desde aquí para reordenar sección"
-                      aria-hidden="true"
-                      @mousedown.stop="armedMainSectionHandle = 'header'"
-                      @mouseup.stop="armedMainSectionHandle = null"
-                      @click.stop
-                    >
-                      ⠿
-                    </span>
-                    <div class="h-2.5 w-2.5 rounded-full bg-cyan-400" />
-                    <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-white">
+          <div class="flex flex-col gap-4 w-full max-w-none">
+            <!-- BLOQUE 1: DASHBOARD EJECUTIVO DE RENDIMIENTO Y SALUD DE SPRINT (FIJO Y LIMPIO) -->
+            <section class="space-y-3">
+              <header class="bg-[#111827] border border-[#1e293b] py-2.5 px-4 rounded-xl shadow-[0_12px_28px_-8px_rgba(0,0,0,0.65)] flex flex-wrap xl:flex-nowrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+                  <div class="inline-flex items-center gap-2 min-w-0">
+                    <div class="h-2.5 w-2.5 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.75)] shrink-0" />
+                    <h1 class="text-base lg:text-lg font-bold tracking-normal text-white truncate">
                       Dashboard Ejecutivo de Rendimiento y Salud de Sprint
                     </h1>
                   </div>
 
-                  <div class="flex flex-wrap items-center gap-2.5 text-xs">
-                    <span class="inline-flex items-center gap-1.5 text-slate-300 bg-[#182235]/90 px-3 py-1.5 rounded-xl border border-white/[0.05]">
-                      <RefreshCw class="w-3.5 h-3.5 text-cyan-400" />
+                  <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span class="inline-flex items-center gap-1.5 text-slate-300 bg-[#182235]/90 px-2.5 py-1 rounded-lg border border-white/[0.05]">
+                      <RefreshCw class="w-3 h-3 text-cyan-400 shrink-0" />
                       <span>Sincronizado vía ClickUp &amp; Web Worker</span>
                     </span>
-                    <span class="inline-flex items-center gap-1.5 bg-[#182235]/90 text-emerald-300 border border-white/[0.05] px-3 py-1.5 rounded-xl font-semibold font-kpi">
-                      <span class="w-2 h-2 rounded-full bg-emerald-400" />
+                    <span class="inline-flex items-center gap-1.5 bg-[#182235]/90 text-emerald-300 border border-white/[0.05] px-2.5 py-1 rounded-lg font-semibold font-kpi">
+                      <span class="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                       <span>{{ currentSprintCycleBadge }}</span>
                     </span>
                     <CsvSchemaBadge
@@ -1151,14 +1130,14 @@ const breadcrumbItems = computed(() => [
                       :audit="activeSprintIngestionAudit"
                       size="sm"
                     />
-                    <span class="text-slate-400 border-l border-white/[0.08] pl-3">
+                    <span class="text-slate-400 border-l border-white/[0.08] pl-2.5 tabular-nums">
                       {{ lastSyncLabel }}
                     </span>
                   </div>
                 </div>
 
-                <!-- Botón Oficial: "Actualizar CSV (Corte Semanal / Viernes)" -->
-                <div class="flex items-center gap-3 self-start xl:self-center shrink-0">
+                <!-- Botón Oficial Compacto: "Actualizar CSV (Corte Semanal / Viernes)" -->
+                <div class="flex items-center gap-2 self-start xl:self-center shrink-0">
                   <input
                     type="file"
                     ref="csvFileInput"
@@ -1170,11 +1149,11 @@ const breadcrumbItems = computed(() => [
                   <button
                     type="button"
                     :disabled="isUpdatingFridayCsv"
-                    class="bg-lime-400 hover:bg-lime-300 text-slate-950 font-bold rounded-xl px-5 py-2.5 shadow-lg transition-all duration-200 active:scale-95 cursor-pointer inline-flex items-center justify-center gap-2 text-xs disabled:opacity-60 disabled:cursor-wait"
+                    class="bg-lime-400 hover:bg-lime-300 text-slate-950 py-1.5 px-3.5 text-xs font-bold rounded-lg shrink-0 shadow-md transition-all duration-200 active:scale-95 cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-wait"
                     @click="triggerCsvUpload"
                   >
-                    <Loader2 v-if="isUpdatingFridayCsv" class="h-4 w-4 animate-spin" />
-                    <FileSpreadsheet v-else class="h-4 w-4 text-slate-950" />
+                    <Loader2 v-if="isUpdatingFridayCsv" class="h-3.5 w-3.5 animate-spin" />
+                    <FileSpreadsheet v-else class="h-3.5 w-3.5 text-slate-950" />
                     <span v-if="isUpdatingFridayCsv">Conciliando corte semanal...</span>
                     <span v-else>Actualizar CSV (Corte Semanal / Viernes)</span>
                   </button>
@@ -1246,53 +1225,8 @@ const breadcrumbItems = computed(() => [
               </div>
             </section>
 
-            <!-- BLOQUE 2: TODOS LOS MÓDULOS DE INDICADORES Y GRÁFICAS (KPI 01-09) -->
-            <section
-              :style="{ order: getMainSectionOrder('kpis') }"
-              :draggable="armedMainSectionHandle === 'kpis'"
-              class="bg-[#111827]/40 border rounded-[12px] p-4 sm:p-5 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] space-y-4 transition-all duration-200"
-              :class="[
-                dragOverMainSection === 'kpis' ? 'border-cyan-400/65 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
-                draggingMainSection === 'kpis' ? 'opacity-60' : ''
-              ]"
-              @dragstart="onMainSectionDragStart('kpis', $event)"
-              @dragover.prevent="onMainSectionDragOver('kpis')"
-              @drop.prevent="onMainSectionDrop('kpis')"
-              @dragend="onMainSectionDragEnd"
-            >
-              <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/[0.06]">
-                <div class="flex items-center gap-2.5 min-w-0">
-                  <span
-                    class="inline-flex items-center justify-center px-1 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
-                    title="Arrastra desde aquí para reordenar todo el bloque de KPIs"
-                    aria-hidden="true"
-                    @mousedown.stop="armedMainSectionHandle = 'kpis'"
-                    @mouseup.stop="armedMainSectionHandle = null"
-                    @click.stop
-                  >
-                    ⠿
-                  </span>
-                  <LayoutGrid class="h-4 w-4 text-cyan-400 shrink-0" />
-                  <span class="text-sm font-bold text-white tracking-tight">
-                    Indicadores y Gráficas del Sprint (KPI 01 – KPI 08)
-                  </span>
-                </div>
-                <div class="flex items-center gap-3 flex-wrap">
-                  <button
-                    v-if="hasCustomKpiOrder"
-                    type="button"
-                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#182235] hover:bg-[#1f2b42] hover:border-cyan-400/45 px-2.5 py-1 text-xs font-semibold text-cyan-300 transition shrink-0"
-                    title="Devolver tarjetas KPI al orden canónico (01–04 y 05–08)"
-                    @click.stop="bentoDashboardRef?.resetCanonicalKpiOrder()"
-                  >
-                    <span>↺ Restaurar orden (01–08)</span>
-                  </button>
-                  <span class="text-xs font-medium text-slate-400">
-                    Arrastra desde ⠿ para mover este módulo o cada tarjeta KPI
-                  </span>
-                </div>
-              </div>
-
+            <!-- BLOQUE 2: TODOS LOS MÓDULOS DE INDICADORES Y GRÁFICAS (KPI 01-08) -->
+            <section class="bg-[#0d1424]/55 border border-[#1e293b] rounded-[12px] p-3 sm:p-4 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)]">
               <SprintBentoKpiDashboard
                 ref="bentoDashboardRef"
                 :rows="activeSprintRows"
@@ -1597,37 +1531,38 @@ const breadcrumbItems = computed(() => [
           </div>
 
           <!-- ================================================================ -->
-          <!-- GRUPO 2 — AUDITORÍA Y CALIDAD DE DATOS                           -->
+          <!-- GRUPO 2 — AUDITORÍA Y CALIDAD DE DATOS (2 COLUMNAS DELGADAS)     -->
           <!-- ================================================================ -->
-          <div class="mt-9 w-full space-y-4">
+          <div class="mt-7 w-full space-y-3">
             <div class="flex items-center gap-3 w-full">
-              <span class="inline-flex items-center gap-2 rounded-lg border border-slate-800/90 bg-[#111827]/90 px-3 py-1 text-[11px] font-kpi font-bold tracking-[0.12em] uppercase text-amber-300/90 shrink-0">
+              <span class="inline-flex items-center gap-2 rounded-lg border border-slate-800/90 bg-[#111827]/90 px-3 py-1 text-[11px] font-kpi font-bold tracking-[0.1em] uppercase text-amber-300/90 shrink-0">
                 <span class="h-1.5 w-1.5 rounded-full bg-amber-400" />
                 <span>AUDITORÍA Y CALIDAD DE DATOS</span>
               </span>
               <div class="h-px flex-1 border-t border-slate-800/80" aria-hidden="true" />
             </div>
 
-            <div class="flex flex-col gap-[20px] w-full">
-              <!-- 1. CONTROL Y CALIDAD DE DATOS DEL TABLERO -->
+            <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-stretch w-full">
+              <!-- 1. CONTROL Y CALIDAD DE DATOS DEL TABLERO (50% compacto) -->
               <section
                 v-if="hasRealSprintCsv || isDemoDataActive"
                 :style="{ order: getMainSectionOrder('quality') }"
                 :draggable="armedMainSectionHandle === 'quality'"
-                class="bg-[#111827] border rounded-[12px] p-6 shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] transition-all duration-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                class="relative bg-[#111827] border rounded-xl py-2.5 px-3.5 shadow-[0_12px_28px_-8px_rgba(0,0,0,0.65)] transition-all duration-200 flex items-center justify-between gap-3 overflow-visible"
                 :class="[
                   incongruentItems.length > 0 ? 'border-l-4 border-l-amber-400' : 'border-l-4 border-l-emerald-400',
-                  dragOverMainSection === 'quality' ? 'border-cyan-400/65 ring-2 ring-cyan-400/30' : 'border-[#1e293b]',
-                  draggingMainSection === 'quality' ? 'opacity-60' : ''
+                  dragOverMainSection === 'quality' ? 'border-cyan-400/65 ring-2 ring-cyan-400/30' : 'border-[#1c2b48]',
+                  draggingMainSection === 'quality' ? 'opacity-60' : '',
+                  isQualityGuideOpen ? 'z-[80]' : 'z-10'
                 ]"
                 @dragstart="onMainSectionDragStart('quality', $event)"
                 @dragover.prevent="onMainSectionDragOver('quality')"
                 @drop.prevent="onMainSectionDrop('quality')"
                 @dragend="onMainSectionDragEnd"
               >
-                <div class="flex items-start gap-3.5 min-w-0">
+                <div class="flex items-center gap-2.5 min-w-0">
                   <span
-                    class="inline-flex items-center justify-center px-1 pt-2 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
+                    class="inline-flex items-center justify-center px-1 text-base leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
                     title="Arrastra desde aquí para reordenar sección"
                     aria-hidden="true"
                     @mousedown.stop="armedMainSectionHandle = 'quality'"
@@ -1638,15 +1573,15 @@ const breadcrumbItems = computed(() => [
                   </span>
 
                   <span
-                    class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.06] bg-[#182235]"
+                    class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-[#182235] text-xs"
                     :class="incongruentItems.length > 0 ? 'text-amber-300' : 'text-emerald-400'"
                   >
-                    <AlertTriangle v-if="incongruentItems.length > 0" class="h-5 w-5" />
-                    <CheckCircle2 v-else class="h-5 w-5" />
+                    <AlertTriangle v-if="incongruentItems.length > 0" class="h-4 w-4" />
+                    <CheckCircle2 v-else class="h-4 w-4" />
                   </span>
 
-                  <div class="min-w-0 space-y-1.5">
-                    <div class="flex items-center gap-2.5 flex-wrap">
+                  <div class="min-w-0 space-y-0.5">
+                    <div class="flex items-center gap-2 flex-wrap">
                       <div
                         ref="qualityGuideRef"
                         class="relative inline-flex items-center gap-1.5"
@@ -1657,77 +1592,75 @@ const breadcrumbItems = computed(() => [
                           type="button"
                           class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/qguide"
                           :aria-expanded="isQualityGuideOpen ? 'true' : 'false'"
-                          title="Pasa el mouse para ver la guía o haz clic en ⓘ para fijarla"
                           @click.stop="toggleQualityGuidePin"
                         >
                           <h3
-                            class="text-base font-bold transition-colors"
+                            class="text-xs font-bold tracking-normal transition-colors"
                             :class="isQualityGuideOpen ? 'text-cyan-300' : 'text-white group-hover/qguide:text-cyan-300'"
                           >
                             Control y Calidad de Datos del Tablero
                           </h3>
                           <span
-                            class="inline-flex items-center justify-center w-4 h-4 rounded-full border text-[10px] font-mono font-bold transition-all shrink-0"
+                            class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border text-[9.5px] font-mono font-bold transition-all shrink-0"
                             :class="
                               isQualityGuidePinned
-                                ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                                ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_8px_rgba(34,211,238,0.45)]'
                                 : isQualityGuideOpen
                                   ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
-                                  : 'bg-[#111827] text-slate-400 border-white/15 group-hover/qguide:text-cyan-300 group-hover/qguide:border-cyan-400/50'
+                                  : 'bg-[#0d1424] text-slate-400 border-white/15 group-hover/qguide:text-cyan-300 group-hover/qguide:border-cyan-400/50'
                             "
                           >
                             ⓘ
                           </span>
                         </button>
 
-                        <!-- Tooltip Ejecutivo Fijable para Control y Calidad de Datos del Tablero -->
+                        <!-- Tooltip Ejecutivo Fijable (Lenguaje Junta Directiva) -->
                         <div
                           v-show="isQualityGuideOpen"
                           role="dialog"
-                          aria-label="Guía Ejecutiva de Control y Calidad de Datos del Tablero"
-                          class="absolute left-0 top-full mt-2 w-80 sm:w-96 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[70] backdrop-blur-md transition-all duration-150 pointer-events-auto"
+                          aria-label="Control y Calidad de Datos del Tablero"
+                          class="absolute left-0 bottom-full mb-2 w-80 sm:w-96 rounded-xl bg-[#0B0F19]/98 border p-3.5 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[95] backdrop-blur-md transition-all duration-150 pointer-events-auto"
                           :class="isQualityGuidePinned ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
                           @click.stop
                         >
                           <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
                             <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-                              <span class="text-[11px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">
-                                Auditoría de Higiene · Guía Ejecutiva
+                              <span class="text-[10.5px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">
+                                Control y Calidad · Lectura Directiva
                               </span>
                               <span
-                                class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold border whitespace-nowrap"
+                                class="rounded px-1.5 py-0.5 text-[9px] font-semibold border whitespace-nowrap"
                                 :class="
                                   isQualityGuidePinned
                                     ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
                                     : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
                                 "
                               >
-                                {{ isQualityGuidePinned ? '📌 Fijo en pantalla' : '💡 Clic en ⓘ para fijar' }}
+                                {{ isQualityGuidePinned ? '📌 Fijo en pantalla' : '📌 Fijar' }}
                               </span>
                             </div>
                             <button
                               v-if="isQualityGuidePinned"
                               type="button"
                               class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
-                              title="Cerrar guía fija"
                               @click.stop="closeQualityGuide"
                             >
                               <X class="w-3.5 h-3.5" />
                             </button>
                           </div>
-                          <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5">
-                            <p class="text-xs text-slate-200 leading-relaxed font-semibold">
-                              Protege la precisión del tablero aislando de los KPIs cualquier registro fuera del alcance oficial del Sprint.
+                          <div class="mt-2.5 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5 text-[11px] leading-relaxed">
+                            <p class="text-slate-200">
+                              <strong class="text-cyan-300">Qué mide:</strong> Identifica desvíos de gobierno (tareas infiltradas de otros equipos, épicas externas, registros de ciclos distintos o archivados).
                             </p>
-                            <ul class="text-[11px] text-slate-300 leading-snug space-y-1">
-                              <li>• <strong class="text-rose-300">Infiltradas de otro Squad / Épica:</strong> Subtareas o tareas nacidas en otro Squad (Multi-Sprint cruzado o carpeta/épica externa).</li>
-                              <li>• <strong class="text-amber-300">Otro Sprint / Sin Sprint / Archivadas:</strong> Tareas de otro ciclo, sin columna Sprints o archivadas en ClickUp.</li>
-                            </ul>
+                            <p class="text-slate-300 pt-1 border-t border-white/[0.06]">
+                              <strong class="text-lime-300">Lectura Directiva:</strong> Blinda la exactitud de las métricas reportadas a Directiva aislando cualquier registro ajeno al compromiso oficial del Sprint.
+                            </p>
                           </div>
                         </div>
                       </div>
+
                       <span
-                        class="rounded-lg px-2.5 py-0.5 text-xs font-kpi font-bold border border-white/[0.06] bg-[#182235]"
+                        class="rounded-md px-2 py-0.5 text-[10.5px] font-kpi font-bold tabular-nums border border-white/[0.06] bg-[#182235]"
                         :class="incongruentItems.length > 0 ? 'text-amber-300' : 'text-emerald-300'"
                       >
                         {{
@@ -1738,20 +1671,16 @@ const breadcrumbItems = computed(() => [
                       </span>
                     </div>
 
-                    <p class="text-xs text-slate-400 leading-relaxed">
-                      Resumen del estado de las tareas registradas y detección de datos faltantes.
-                    </p>
-
-                    <div v-if="incongruentItems.length > 0" class="flex items-center gap-2 flex-wrap pt-1">
+                    <div v-if="incongruentItems.length > 0" class="flex items-center gap-1.5 flex-wrap pt-0.5">
                       <button
                         v-for="rc in incongruenceReasonCards.filter((c) => c.count > 0)"
                         :key="rc.key"
                         type="button"
-                        class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-white/[0.05] bg-[#182235]/90 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#1f2b42] transition"
+                        class="cursor-pointer inline-flex items-center gap-1 rounded-md border border-white/[0.06] bg-[#182235]/90 px-2 py-0.5 text-[10.5px] font-medium text-slate-200 hover:bg-[#1f2b42] transition"
                         @click="openIncongruenceModal(rc.key)"
                       >
-                        <span>{{ rc.label }}:</span>
-                        <strong class="font-kpi text-white">{{ rc.count }}</strong>
+                        <span class="truncate max-w-[200px]">{{ rc.label }}:</span>
+                        <strong class="font-kpi text-white tabular-nums">{{ rc.count }}</strong>
                       </button>
                     </div>
                   </div>
@@ -1760,7 +1689,7 @@ const breadcrumbItems = computed(() => [
                 <div class="flex items-center justify-end shrink-0">
                   <button
                     type="button"
-                    class="cursor-pointer inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold transition-all duration-200"
+                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold shrink-0 transition-all duration-200"
                     :class="
                       incongruentItems.length > 0
                         ? 'border-transparent bg-cyan-400 text-slate-950 hover:bg-cyan-300'
@@ -1768,24 +1697,18 @@ const breadcrumbItems = computed(() => [
                     "
                     @click="openIncongruenceModal('ALL')"
                   >
-                    <AlertTriangle v-if="incongruentItems.length > 0" class="h-4 w-4 shrink-0" />
-                    <CheckCircle2 v-else class="h-4 w-4 shrink-0 text-emerald-400" />
-                    <span>
-                      {{
-                        incongruentItems.length > 0
-                          ? `Ver Detalle y Corregir (${incongruentItems.length})`
-                          : 'Ver Revisión de Datos'
-                      }}
-                    </span>
+                    <AlertTriangle v-if="incongruentItems.length > 0" class="h-3.5 w-3.5 shrink-0" />
+                    <CheckCircle2 v-else class="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    <span class="tabular-nums">Ver Detalle ({{ incongruentItems.length }})</span>
                   </button>
                 </div>
               </section>
 
-              <!-- 2. AUDITORÍA DE CAMPOS E INCONSISTENCIAS DEL CSV -->
+              <!-- 2. AUDITORÍA DE CAMPOS E INCONSISTENCIAS DEL CSV (50% compacto) -->
               <section
                 :style="{ order: getMainSectionOrder('csvAudit') }"
                 :draggable="armedMainSectionHandle === 'csvAudit'"
-                class="transition-all duration-200 rounded-[12px]"
+                class="transition-all duration-200 rounded-xl h-full"
                 :class="[
                   draggingMainSection === 'csvAudit' ? 'opacity-60' : '',
                   dragOverMainSection === 'csvAudit' ? 'ring-2 ring-cyan-400/50' : ''
@@ -1806,7 +1729,7 @@ const breadcrumbItems = computed(() => [
                 >
                   <template #drag-handle>
                     <span
-                      class="inline-flex items-center justify-center px-1 text-lg leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
+                      class="inline-flex items-center justify-center px-1 text-base leading-none select-none cursor-grab active:cursor-grabbing text-[#4a5568] hover:text-slate-200 transition-colors shrink-0"
                       title="Arrastra desde aquí para reordenar sección"
                       aria-hidden="true"
                       @mousedown.stop="armedMainSectionHandle = 'csvAudit'"

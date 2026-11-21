@@ -23,6 +23,7 @@ import {
   ExternalLink,
   FileSpreadsheet,
   Search,
+  Info,
   X
 } from 'lucide-vue-next'
 import {
@@ -72,6 +73,26 @@ const isModalOpen = ref(Boolean(props.isOpen))
 const activeModalViewTab = ref('ALL') // 'ALL' | 'MATRIX' | 'ANOMALIES'
 const activeAnomalyFilter = ref('ALL')
 const searchQuery = ref('')
+const isAuditTipHovered = ref(false)
+const isAuditTipPinned = ref(false)
+const auditTipContainerRef = ref(null)
+const isAuditTipOpen = computed(() => Boolean(isAuditTipHovered.value || isAuditTipPinned.value))
+
+function toggleAuditTipPin() {
+  isAuditTipPinned.value = !isAuditTipPinned.value
+  if (!isAuditTipPinned.value) isAuditTipHovered.value = false
+}
+
+function closeAuditTip() {
+  isAuditTipPinned.value = false
+  isAuditTipHovered.value = false
+}
+
+function onDocClickForAuditTip(e) {
+  if (isAuditTipPinned.value && auditTipContainerRef.value && !auditTipContainerRef.value.contains(e.target)) {
+    closeAuditTip()
+  }
+}
 
 watch(
   () => props.isOpen,
@@ -92,17 +113,23 @@ function closeAuditModal() {
 }
 
 function onKeyDown(e) {
-  if (e.key === 'Escape' && isModalOpen.value) {
-    closeAuditModal()
+  if (e.key === 'Escape') {
+    if (isAuditTipOpen.value) {
+      closeAuditTip()
+    } else if (isModalOpen.value) {
+      closeAuditModal()
+    }
   }
 }
 
 onMounted(() => {
   window.addEventListener('keydown', onKeyDown)
+  document.addEventListener('click', onDocClickForAuditTip)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeyDown)
+  document.removeEventListener('click', onDocClickForAuditTip)
 })
 
 /**
@@ -276,66 +303,132 @@ function getIssueBadgeClass(issueText) {
 
 <template>
   <!-- ====================================================================== -->
-  <!-- BARRA EJECUTIVA MODULAR DE AUDITORÍA CSV CON SLOT DE ARRASTRE (`⠿`)   -->
+  <!-- BARRA EJECUTIVA COMPACTA DE AUDITORÍA CSV CON SLOT DE ARRASTRE (`⠿`)   -->
   <!-- ====================================================================== -->
-  <div class="rounded-[12px] border border-[#1e293b] bg-[#111827] shadow-[0_14px_34px_-6px_rgba(0,0,0,0.65)] px-5 py-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-    <div class="flex items-start sm:items-center gap-3.5 min-w-0">
+  <div
+    class="relative h-full rounded-xl border border-[#1c2b48] bg-[#111827] shadow-[0_12px_28px_-8px_rgba(0,0,0,0.65)] py-2.5 px-3.5 flex items-center justify-between gap-3 overflow-visible"
+    :class="[
+      !effectiveAudit || (columnAlertsTotal === 0 && totalTaskAnomaliesCount === 0)
+        ? 'border-l-4 border-l-emerald-400'
+        : 'border-l-4 border-l-cyan-400',
+      isAuditTipOpen ? 'z-[80]' : 'z-10'
+    ]"
+  >
+    <div class="flex items-center gap-2.5 min-w-0">
       <slot name="drag-handle" />
       <span
-        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border"
+        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border text-xs"
         :class="
           !effectiveAudit
             ? 'border-white/20 bg-white/[0.06] text-slate-200'
             : columnAlertsTotal === 0 && totalTaskAnomaliesCount === 0
-              ? 'border-[#A3E635]/55 bg-[#A3E635]/15 text-[#A3E635]'
-              : 'border-[#22D3EE]/55 bg-[#22D3EE]/15 text-[#22D3EE]'
+              ? 'border-[#a3e635]/50 bg-[#a3e635]/15 text-[#a3e635]'
+              : 'border-[#06b6d4]/50 bg-[#06b6d4]/15 text-[#06b6d4]'
         "
       >
         <ShieldCheck
           v-if="!effectiveAudit || (columnAlertsTotal === 0 && totalTaskAnomaliesCount === 0)"
-          class="h-5 w-5"
+          class="h-4 w-4"
         />
-        <AlertTriangle v-else class="h-5 w-5 text-[#FBBF24]" />
+        <AlertTriangle v-else class="h-4 w-4 text-amber-400" />
       </span>
 
-      <div class="min-w-0 space-y-1">
-        <div class="flex items-center gap-2.5 flex-wrap">
-          <h3 class="text-sm sm:text-base font-extrabold text-white">
-            Auditoría de Campos e Inconsistencias del CSV
-          </h3>
+      <div class="min-w-0 space-y-0.5">
+        <div class="flex items-center gap-2 flex-wrap">
+          <div
+            ref="auditTipContainerRef"
+            class="relative inline-flex items-center gap-1.5"
+            @mouseenter="isAuditTipHovered = true"
+            @mouseleave="isAuditTipHovered = false"
+          >
+            <button
+              type="button"
+              class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none group/audtip"
+              :aria-expanded="isAuditTipOpen ? 'true' : 'false'"
+              @click.stop="toggleAuditTipPin"
+            >
+              <h3 class="text-xs font-bold tracking-normal text-white group-hover/audtip:text-cyan-300">
+                Auditoría de Campos e Inconsistencias del CSV
+              </h3>
+              <span
+                class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border transition-all shrink-0"
+                :class="
+                  isAuditTipPinned
+                    ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_8px_rgba(6,182,212,0.45)]'
+                    : isAuditTipOpen
+                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60'
+                      : 'bg-[#0d1424] text-slate-400 border-white/15 group-hover/audtip:text-cyan-300'
+                "
+              >
+                <Info class="w-2.5 h-2.5" />
+              </span>
+            </button>
+
+            <div
+              v-show="isAuditTipOpen"
+              role="dialog"
+              class="absolute left-0 bottom-full mb-2 w-80 sm:w-96 rounded-xl bg-[#0B0F19]/98 border p-3 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[95] backdrop-blur-md pointer-events-auto"
+              :class="isAuditTipPinned ? 'border-cyan-400/75 ring-1 ring-cyan-400/30' : 'border-cyan-400/40'"
+              @click.stop
+            >
+              <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="text-[10.5px] font-bold font-kpi text-cyan-300 uppercase tracking-wider">Auditoría CSV · Lectura Directiva</span>
+                  <span
+                    class="rounded px-1.5 py-0.5 text-[9px] font-semibold border whitespace-nowrap"
+                    :class="isAuditTipPinned ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45' : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'"
+                  >
+                    {{ isAuditTipPinned ? '📌 Fijo en pantalla' : '📌 Fijar' }}
+                  </span>
+                </div>
+                <button
+                  v-if="isAuditTipPinned"
+                  type="button"
+                  class="cursor-pointer inline-flex items-center justify-center w-5 h-5 rounded text-slate-400 hover:text-white hover:bg-white/10"
+                  @click.stop="closeAuditTip"
+                >
+                  <X class="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div class="mt-2 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5 text-[11px] leading-relaxed">
+                <p class="text-slate-200">
+                  <strong class="text-cyan-300">Qué mide:</strong> Certifica la integridad de los registros exportados de ClickUp (responsables, estados, fechas y estimaciones) en el corte actual.
+                </p>
+                <p class="text-slate-300 pt-1 border-t border-white/[0.06]">
+                  <strong class="text-lime-300">Lectura Directiva:</strong> Asegura trazabilidad confiable y detecta vacíos de captura en origen para respaldar decisiones ejecutivas con datos completos.
+                </p>
+              </div>
+            </div>
+          </div>
 
           <span
             v-if="effectiveAudit"
-            class="inline-flex items-center gap-1.5 rounded-full border-2 border-white bg-white/10 px-2.5 py-0.5 text-[11px] font-mono font-bold text-white uppercase tracking-wide shadow-[0_0_10px_rgba(255,255,255,0.12)]"
+            class="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/10 px-2 py-0.5 text-[10px] font-mono font-bold text-white uppercase tracking-normal"
           >
-            <FileSpreadsheet class="h-3 w-3 shrink-0 text-white" />
+            <FileSpreadsheet class="h-2.5 w-2.5 shrink-0 text-cyan-300" />
             <span>{{ sprintFormatBadgeText }}</span>
           </span>
         </div>
 
-        <p v-if="effectiveAudit" class="text-xs font-mono text-slate-200 flex items-center gap-2 flex-wrap">
+        <p v-if="effectiveAudit" class="text-[11px] font-kpi tabular-nums text-slate-300 flex items-center gap-1.5 flex-wrap">
           <span>
-            <strong class="text-white">{{ effectiveAudit.validRowCount }}/{{ effectiveAudit.rawRowCount }}</strong> filas validadas
+            <strong class="text-white">{{ effectiveAudit.validRowCount }}/{{ effectiveAudit.rawRowCount }}</strong> filas
           </span>
-          <span class="text-white/40">•</span>
-          <span :class="columnAlertsTotal > 0 ? 'text-[#FBBF24] font-bold' : 'text-[#A3E635] font-bold'">
-            {{ columnAlertsTotal }} {{ columnAlertsTotal === 1 ? 'alerta de campo' : 'alertas de campos' }}
+          <span class="text-slate-600">•</span>
+          <span :class="columnAlertsTotal > 0 ? 'text-amber-300 font-semibold' : 'text-lime-300 font-semibold'">
+            {{ columnAlertsTotal }} {{ columnAlertsTotal === 1 ? 'alerta campo' : 'alertas campos' }}
           </span>
-          <span class="text-white/40">•</span>
-          <span :class="totalTaskAnomaliesCount > 0 ? 'text-[#FF2E54] font-bold' : 'text-[#A3E635] font-bold'">
+          <span class="text-slate-600">•</span>
+          <span :class="totalTaskAnomaliesCount > 0 ? 'text-rose-400 font-semibold' : 'text-lime-300 font-semibold'">
             {{
               totalTaskAnomaliesCount > 0
-                ? `${totalTaskAnomaliesCount} ${totalTaskAnomaliesCount === 1 ? 'tarea con observación' : 'tareas con observaciones'}`
-                : '✓ 0 inconsistencias por tarea'
+                ? `${totalTaskAnomaliesCount} obs.`
+                : '✓ 0 inconsistencias'
             }}
           </span>
-          <template v-if="formattedAuditDate">
-            <span class="text-white/40">•</span>
-            <span class="text-slate-200">{{ formattedAuditDate }}</span>
-          </template>
         </p>
-        <p v-else class="text-xs font-mono text-slate-200">
-          Carga un archivo CSV de ClickUp en el Sprint para habilitar el inventario de campos y el log de inconsistencias.
+        <p v-else class="text-[11px] font-kpi text-slate-400 truncate">
+          Carga un CSV de ClickUp para habilitar el inventario de campos.
         </p>
       </div>
     </div>
@@ -344,10 +437,10 @@ function getIssueBadgeClass(issueText) {
       <button
         type="button"
         :disabled="!effectiveAudit"
-        class="w-full sm:w-auto cursor-pointer inline-flex items-center justify-center gap-2 rounded-xl border border-[#22D3EE]/65 bg-[#22D3EE]/15 px-4 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-[0_0_20px_rgba(34,211,238,0.2)] hover:bg-[#22D3EE] hover:text-black transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+        class="cursor-pointer inline-flex items-center justify-center gap-1.5 rounded-lg border border-cyan-400/55 bg-cyan-500/15 px-3 py-1.5 text-xs font-bold text-cyan-200 hover:bg-cyan-400 hover:text-slate-950 transition-all shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
         @click="openAuditModal"
       >
-        <span>🔍 Ver Auditoría de Campos e Inconsistencias (Modal)</span>
+        <span>🔍 Ver Auditoría</span>
       </button>
     </div>
   </div>
