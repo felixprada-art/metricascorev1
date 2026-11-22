@@ -4543,6 +4543,7 @@ function buildClassicSolidPieSeries({
           .map((item) => {
             const numVal = Math.max(0, Number(item?.value || 0))
             const sliceColor = item?.itemStyle?.color || item?.color || '#0ea5e9'
+            const isNadSlice = Boolean(item?.isNad || item?.itemKey === 'Sin estimar')
             return {
               ...item,
               value: numVal,
@@ -4553,24 +4554,27 @@ function buildClassicSolidPieSeries({
               },
               labelLine: {
                 ...(item?.labelLine || {}),
-                show: true
+                show: true,
+                ...(isNadSlice
+                  ? { lineStyle: { color: sliceColor, width: 1.45, opacity: 0.95 } }
+                  : {})
               },
               itemStyle: {
                 ...(item?.itemStyle || {}),
                 color: sliceColor,
-                borderColor: 'transparent',
-                borderWidth: 0,
+                borderColor: isNadSlice ? 'rgba(251, 191, 36, 0.55)' : 'transparent',
+                borderWidth: isNadSlice ? 1 : 0,
                 borderRadius: 5,
-                shadowBlur: 15,
-                shadowColor: hexToRgba(sliceColor, 0.42)
+                shadowBlur: isNadSlice ? 18 : 15,
+                shadowColor: hexToRgba(sliceColor, isNadSlice ? 0.48 : 0.42)
               },
               emphasis: {
                 ...(item?.emphasis || {}),
                 itemStyle: {
                   ...(item?.emphasis?.itemStyle || {}),
                   color: sliceColor,
-                  borderColor: 'transparent',
-                  borderWidth: 0,
+                  borderColor: isNadSlice ? '#fbbf24' : 'transparent',
+                  borderWidth: isNadSlice ? 1.2 : 0,
                   shadowBlur: 24,
                   shadowColor: hexToRgba(sliceColor, 0.62)
                 }
@@ -4665,7 +4669,7 @@ function buildClassicSolidPieSeries({
       shadowBlur: totalPositiveValue > 0 ? 15 : isIncompleteMetricWarning ? 16 : 0,
       shadowColor:
         totalPositiveValue > 0
-          ? 'rgba(14, 165, 233, 0.35)'
+          ? hexToRgba(sliceColors[0] || '#0ea5e9', 0.35)
           : isIncompleteMetricWarning
             ? 'rgba(245, 158, 11, 0.38)'
             : 'transparent'
@@ -5950,15 +5954,27 @@ function onKpi06CanvasSelect(payload) {
 // ============================================================================
 // SECCIÓN 3.A2 — Cuellos de Botella por Dificultad
 // ============================================================================
+const COMPLEXITY_SEMANTIC_COLOR_MAP = Object.freeze({
+  Alta: '#f43f5e',
+  Media: '#0ea5e9',
+  Baja: '#10b981',
+  'Sin estimar': '#f59e0b',
+  NAD: '#f59e0b'
+})
+
+function resolveComplexitySemanticColor(compKey, fallback = '#f59e0b') {
+  return COMPLEXITY_SEMANTIC_COLOR_MAP[compKey] || fallback
+}
+
 const COMP_SERIES_DEFS = Object.freeze([
-  { key: 'Alta', label: 'Difícil (Alta)', shortLabel: 'Alta', color: '#f97316' },
-  { key: 'Media', label: 'Media', shortLabel: 'Media', color: '#eab308' },
+  { key: 'Alta', label: 'Difícil (Alta)', shortLabel: 'Alta', color: '#f43f5e' },
+  { key: 'Media', label: 'Media', shortLabel: 'Media', color: '#0ea5e9' },
   { key: 'Baja', label: 'Fácil (Baja)', shortLabel: 'Baja', color: '#10b981' },
   {
     key: 'Sin estimar',
-    label: 'NAD (No asignado por el Dev)',
+    label: 'No asignada por el dev (NAD)',
     shortLabel: 'NAD',
-    color: '#0ea5e9',
+    color: '#f59e0b',
     isNad: true
   }
 ])
@@ -5995,15 +6011,25 @@ const bottleneckFilterChips = computed(() => {
   const hoursUniverse = kpi02View.value.allHoursTasks || allTasks
   const totAll = Math.max(1, allTasks.length)
   const withCounts = COMP_SERIES_DEFS.map((cd) => {
+    const semColor = resolveComplexitySemanticColor(cd.key, cd.color)
     const subset = allTasks.filter((t) => (t.complexity || 'Sin estimar') === cd.key)
     const hrsSubset = isHours
       ? hoursUniverse.filter((t) => (t.complexity || 'Sin estimar') === cd.key)
       : []
     const hrsMs = isHours ? hrsSubset.reduce((a, t) => a + resolveOwnTaskNetMs(t), 0) : 0
+    const daysArr = subset
+      .map((t) => t.waitDays ?? t.buildDays)
+      .filter((d) => typeof d === 'number' && Number.isFinite(d))
+    const avgD =
+      daysArr.length > 0
+        ? Math.round((daysArr.reduce((a, b) => a + b, 0) / daysArr.length) * 10) / 10
+        : 0
     return {
       ...cd,
+      color: semColor,
       count: subset.length,
       pct: Math.round((subset.length / totAll) * 1000) / 10,
+      avgD,
       hrsFormatted: isHours ? formatHoursFromMs(hrsMs) : ''
     }
   })
@@ -6014,14 +6040,16 @@ const bottleneckFilterChips = computed(() => {
       ? `${cd.hrsFormatted} (${cd.count})`
       : isPct
         ? `${fmtNum(cd.pct)}% (${cd.count})`
-        : `${cd.count}`
+        : mode === 'days'
+          ? `${fmtNum(cd.avgD)}d (${cd.count})`
+          : `${cd.count}`
     return {
       key: cd.key,
       rawLabel: cd.shortLabel,
       fullLabel: cd.label,
       label: `${cd.shortLabel} · ${suffix}`,
       count: cd.count,
-      color: cd.color,
+      color: resolveComplexitySemanticColor(cd.key, cd.color),
       isNad: Boolean(cd.isNad || cd.key === 'Sin estimar'),
       active: !hiddenBottleneckSeriesKeys.value.includes(cd.key)
     }
@@ -6282,10 +6310,22 @@ const bottleneckCompactChartModel = computed(() => {
   ]
 
   const visibleComps = bottleneckFilterChips.value.filter((c) => c.active)
+  const visibleCompKeysSet = new Set(visibleComps.map((c) => c.key))
+  const visibleTasksPool = allTasks.filter((t) =>
+    visibleCompKeysSet.has(t.complexity || 'Sin estimar')
+  )
+  const visibleHoursPool = isHours
+    ? hoursUniverse.filter((t) => visibleCompKeysSet.has(t.complexity || 'Sin estimar'))
+    : visibleTasksPool
+  const denomVisibleTasks = Math.max(1, visibleTasksPool.length)
+  const denomVisibleHoursMs = isHours
+    ? visibleHoursPool.reduce((acc, t) => acc + resolveOwnTaskNetMs(t), 0)
+    : 0
 
   if (type === 'donut') {
     const compSlices = visibleComps
       .map((cd) => {
+        const semColor = resolveComplexitySemanticColor(cd.key, cd.color)
         const subset = allTasks.filter((t) => (t.complexity || 'Sin estimar') === cd.key)
         const hrsSubset = isHours
           ? hoursUniverse.filter((t) => (t.complexity || 'Sin estimar') === cd.key)
@@ -6299,9 +6339,13 @@ const bottleneckCompactChartModel = computed(() => {
           daysArr.length > 0
             ? Math.round((daysArr.reduce((a, b) => a + b, 0) / daysArr.length) * 10) / 10
             : 0
-        const pct = allTasks.length > 0 ? Math.round((subset.length / allTasks.length) * 1000) / 10 : 0
+        const pct =
+          visibleTasksPool.length > 0
+            ? Math.round((subset.length / denomVisibleTasks) * 1000) / 10
+            : 0
         return {
           ...cd,
+          color: semColor,
           count: subset.length,
           pct,
           avgD,
@@ -6311,20 +6355,26 @@ const bottleneckCompactChartModel = computed(() => {
       })
       .filter((x) => x.count > 0 || x.val > 0)
 
-    const rawSlices = compSlices.map((c) => ({
-      name: c.rawLabel,
-      value: Number(c.val || 0),
-      rawCount: c.count,
-      hoursText: isHours ? formatHoursFromMs(c.hrsMs) : '',
-      daysText: mode === 'days' ? `${fmtNum(c.avgD)}d` : '',
-      itemKey: c.key,
-      itemStyle: { color: c.color }
-    }))
+    const rawSlices = compSlices.map((c) => {
+      const sliceColor = resolveComplexitySemanticColor(c.key, c.color)
+      return {
+        name: c.rawLabel,
+        value: Number(c.val || 0),
+        rawCount: c.count,
+        hoursText: isHours ? formatHoursFromMs(c.hrsMs) : '',
+        daysText: mode === 'days' ? `${fmtNum(c.avgD)}d` : '',
+        itemKey: c.key,
+        isNad: Boolean(c.isNad || c.key === 'Sin estimar'),
+        color: sliceColor,
+        itemStyle: { color: sliceColor }
+      }
+    })
     const hasPositiveSlice = rawSlices.some((s) => Number(s.value || 0) > 0)
     const totalRawTasks = rawSlices.reduce((acc, s) => acc + Number(s.rawCount || 0), 0)
     const isIncompleteCompWarning =
       !hasPositiveSlice && totalRawTasks > 0 && (mode === 'days' || isHours)
     const slicesData = rawSlices.length > 0 ? rawSlices : [buildEmptyFilterPieSlice(isHours)]
+    const hasActiveNadSlice = compSlices.some((c) => c.isNad || c.key === 'Sin estimar')
 
     return {
       hasData: true,
@@ -6332,7 +6382,7 @@ const bottleneckCompactChartModel = computed(() => {
         color: isIncompleteCompWarning
           ? ['#f59e0b']
           : hasPositiveSlice
-            ? compSlices.map((c) => c.color)
+            ? compSlices.map((c) => resolveComplexitySemanticColor(c.key, c.color))
             : ['#334155'],
         animationDuration: 850,
         animationDurationUpdate: 500,
@@ -6343,7 +6393,9 @@ const bottleneckCompactChartModel = computed(() => {
         legend: buildClassicBottomLegend(),
         tooltip: buildEpicDarkTooltip({
           trigger: 'item',
-          ...(isIncompleteCompWarning ? { borderColor: 'rgba(245, 158, 11, 0.65)' } : {}),
+          ...(isIncompleteCompWarning || (hasActiveNadSlice && compSlices.length === 1)
+            ? { borderColor: 'rgba(245, 158, 11, 0.65)' }
+            : {}),
           formatter: (p) => {
             if (p?.data?.itemKey === 'empty') {
               if (p?.data?.customSecondLine) {
@@ -6361,16 +6413,16 @@ const bottleneckCompactChartModel = computed(() => {
             }
             const c = compSlices[p?.dataIndex]
             if (!c) return p?.name || ''
-            const title =
-              c.key === 'Sin estimar' || c.isNad
-                ? 'NAD (No asignado por el Dev)'
-                : c.fullLabel || c.rawLabel
+            const isNadItem = Boolean(c.key === 'Sin estimar' || c.isNad)
+            const title = isNadItem
+              ? '<span style="color:#fbbf24">No asignada por el dev (NAD)</span>'
+              : c.fullLabel || c.rawLabel
             const noun = c.count === 1 ? 'tarea' : 'tareas'
             const detail = isHours
               ? `${formatHoursFromMs(c.hrsMs)} · <strong>${fmtNum(p.percent)}%</strong> (${c.count} ${noun})`
               : mode === 'days'
                 ? `${fmtNum(c.avgD)}d · <strong>${fmtNum(p.percent)}%</strong> (${c.count} ${noun})`
-                : `${c.count} ${noun} · <strong>${fmtNum(c.pct)}%</strong> del Sprint (${fmtNum(c.avgD)}d)`
+                : `${c.count} ${noun} · <strong>${fmtNum(p.percent)}%</strong> (${fmtNum(c.avgD)}d)`
             return `<strong>${title}</strong><br/>${detail}`
           }
         }),
@@ -6391,38 +6443,48 @@ const bottleneckCompactChartModel = computed(() => {
 
   if (visibleComps.length === 0) return { hasData: false, option: {} }
 
-  const denomAll = Math.max(1, allTasks.length)
   const multiSeries = visibleComps.map((cd) => {
-    const seriesDisplayName =
-      cd.key === 'Sin estimar' || cd.isNad ? 'NAD (No asignado por el Dev)' : cd.rawLabel
+    const isNadSeries = Boolean(cd.key === 'Sin estimar' || cd.isNad)
+    const seriesColor = resolveComplexitySemanticColor(cd.key, cd.color)
+    const seriesDisplayName = isNadSeries ? 'No asignada por el dev (NAD)' : cd.rawLabel
     const cells = phases.map((ph) => {
       const cellTasks = allTasks.filter(
         (t) => ph.match.includes(t.statusKey) && (t.complexity || 'Sin estimar') === cd.key
       )
       const cnt = cellTasks.length
-      const pct = Math.round((cnt / denomAll) * 1000) / 10
+      const taskPct =
+        visibleTasksPool.length > 0 ? Math.round((cnt / denomVisibleTasks) * 1000) / 10 : 0
+      const dList = cellTasks
+        .map((t) => t.waitDays ?? t.buildDays)
+        .filter((d) => typeof d === 'number' && Number.isFinite(d))
+      const avgDays =
+        dList.length > 0
+          ? Math.round((dList.reduce((a, b) => a + b, 0) / dList.length) * 10) / 10
+          : 0
+
       if (isHours) {
         const hrsTasks = hoursUniverse.filter(
           (t) => ph.match.includes(t.statusKey) && (t.complexity || 'Sin estimar') === cd.key
         )
+        const cellHrsMs = hrsTasks.reduce((a, t) => a + resolveOwnTaskNetMs(t), 0)
+        const cellHrsMin = Math.round(cellHrsMs / 60_000)
+        const hrsPct =
+          denomVisibleHoursMs > 0 ? Math.round((cellHrsMs / denomVisibleHoursMs) * 1000) / 10 : taskPct
         return {
-          val: Math.round(hrsTasks.reduce((a, t) => a + resolveOwnTaskNetMs(t), 0) / 60_000),
+          val: cellHrsMin,
           cnt,
-          pct
+          pct: hrsPct,
+          hrsFormatted: formatHoursFromMs(cellHrsMs),
+          avgDays
         }
       }
-      if (cnt === 0) return { val: 0, cnt: 0, pct: 0 }
-      if (mode === 'days') {
-        const dList = cellTasks
-          .map((t) => t.waitDays ?? t.buildDays)
-          .filter((d) => typeof d === 'number' && Number.isFinite(d))
-        const avg =
-          dList.length > 0
-            ? Math.round((dList.reduce((a, b) => a + b, 0) / dList.length) * 10) / 10
-            : 0
-        return { val: avg, cnt, pct }
+      if (cnt === 0) {
+        return { val: 0, cnt: 0, pct: 0, hrsFormatted: '0h 00m', avgDays: 0 }
       }
-      return { val: mode === 'pct' ? pct : cnt, cnt, pct }
+      if (mode === 'days') {
+        return { val: avgDays, cnt, pct: taskPct, hrsFormatted: '', avgDays }
+      }
+      return { val: mode === 'pct' ? taskPct : cnt, cnt, pct: taskPct, hrsFormatted: '', avgDays }
     })
 
     return type === 'bar'
@@ -6430,33 +6492,59 @@ const bottleneckCompactChartModel = computed(() => {
           id: `bn-bar-${cd.key}`,
           name: seriesDisplayName,
           type: 'bar',
-          universalTransition: true,
+          color: seriesColor,
+          universalTransition: false,
           barMaxWidth: 16,
           barGap: '15%',
           label: {
             show: true,
             valueAnimation: false,
             position: 'top',
-            color: '#f8fafc',
+            color: isNadSeries ? '#fde68a' : '#f8fafc',
             fontSize: 10,
             fontWeight: 700,
             formatter: (p) =>
               Number(p.value) > 0
-                ? mode === 'pct'
+                ? mode === 'pct' && !isHours
                   ? `${fmtNum(p.value)}% (${p.data?.cnt})`
                   : `${fmtVal(p.value)} (${fmtNum(p.data?.pct || 0)}%)`
                 : ''
           },
           labelLayout: { hideOverlap: true },
-          itemStyle: { color: cd.color, borderRadius: [4, 4, 0, 0] },
+          itemStyle: {
+            color: seriesColor,
+            borderRadius: [4, 4, 0, 0],
+            ...(isNadSeries
+              ? {
+                  borderColor: 'rgba(251, 191, 36, 0.5)',
+                  borderWidth: 1,
+                  shadowBlur: 10,
+                  shadowColor: 'rgba(245, 158, 11, 0.28)'
+                }
+              : {})
+          },
           emphasis: { focus: 'series' },
-          data: cells.map((c) => ({ value: c.val, cnt: c.cnt, pct: c.pct, seriesKey: cd.key }))
+          data: cells.map((c) => ({
+            value: c.val,
+            cnt: c.cnt,
+            pct: c.pct,
+            hrsFormatted: c.hrsFormatted,
+            avgDays: c.avgDays,
+            seriesKey: cd.key,
+            isNad: isNadSeries,
+            color: seriesColor,
+            itemStyle: {
+              color: seriesColor,
+              borderRadius: [4, 4, 0, 0]
+            }
+          }))
         }
       : {
           id: `bn-line-${cd.key}`,
           name: seriesDisplayName,
           type: 'line',
-          universalTransition: true,
+          color: seriesColor,
+          universalTransition: false,
           smooth: 0.44,
           symbol: 'circle',
           symbolSize: 7,
@@ -6465,24 +6553,56 @@ const bottleneckCompactChartModel = computed(() => {
             valueAnimation: false,
             position: 'top',
             distance: 5,
-            color: '#e2e8f0',
+            color: isNadSeries ? '#fcd34d' : '#e2e8f0',
             fontSize: 10,
             fontWeight: 600,
-            formatter: (p) => (Number(p.value) > 0 ? fmtVal(p.value) : '')
+            formatter: (p) =>
+              Number(p.value) > 0
+                ? mode === 'pct' && !isHours
+                  ? `${fmtNum(p.value)}% (${p.data?.cnt})`
+                  : fmtVal(p.value)
+                : ''
           },
           labelLayout: { hideOverlap: true },
-          lineStyle: { width: 2.5, color: cd.color },
-          itemStyle: { color: cd.color, borderColor: '#0d1424', borderWidth: 1.5 },
-          areaStyle: { color: makeVerticalAreaGradient(cd.color, 0.34, 0.02) },
+          lineStyle: {
+            width: 2.6,
+            color: seriesColor,
+            ...(isNadSeries
+              ? {
+                  shadowBlur: 12,
+                  shadowColor: 'rgba(245, 158, 11, 0.42)'
+                }
+              : {})
+          },
+          itemStyle: {
+            color: seriesColor,
+            borderColor: isNadSeries ? '#fbbf24' : '#0d1424',
+            borderWidth: 1.5
+          },
+          areaStyle: { color: makeVerticalAreaGradient(seriesColor, 0.36, 0.02) },
           emphasis: { focus: 'series', scale: 1.35 },
-          data: cells.map((c) => ({ value: c.val, cnt: c.cnt, pct: c.pct, seriesKey: cd.key }))
+          data: cells.map((c) => ({
+            value: c.val,
+            cnt: c.cnt,
+            pct: c.pct,
+            hrsFormatted: c.hrsFormatted,
+            avgDays: c.avgDays,
+            seriesKey: cd.key,
+            isNad: isNadSeries,
+            color: seriesColor,
+            itemStyle: {
+              color: seriesColor,
+              borderColor: isNadSeries ? '#fbbf24' : '#0d1424',
+              borderWidth: 1.5
+            }
+          }))
         }
   })
 
   return {
     hasData: true,
     option: {
-      color: visibleComps.map((c) => c.color),
+      color: visibleComps.map((c) => resolveComplexitySemanticColor(c.key, c.color)),
       animationDuration: 850,
       animationDurationUpdate: 500,
       animationEasingUpdate: 'cubicOut',
@@ -6491,7 +6611,40 @@ const bottleneckCompactChartModel = computed(() => {
       grid: { top: 28, left: 42, right: 20, bottom: 26 },
       tooltip: buildEpicDarkTooltip({
         trigger: 'axis',
-        valueFormatter: (val) => fmtVal(val)
+        ...(visibleComps.length === 1 && (visibleComps[0].isNad || visibleComps[0].key === 'Sin estimar')
+          ? { borderColor: 'rgba(245, 158, 11, 0.65)' }
+          : {}),
+        formatter: (params) => {
+          const list = Array.isArray(params) ? params : [params]
+          const stageLabel = list[0]?.axisValueLabel || ''
+          const lines = [`<strong>Etapa: ${stageLabel}</strong>`]
+          for (const item of list) {
+            if (!item) continue
+            const d = item.data || {}
+            const cnt = Number(d.cnt || 0)
+            const noun = cnt === 1 ? 'tarea' : 'tareas'
+            const pctTxt = `${fmtNum(d.pct || 0)}%`
+            const sColor = d.itemStyle?.color || d.color || item.color || '#f59e0b'
+            const sName = d.isNad ? 'No asignada por el dev (NAD)' : item.seriesName
+            const nameSpan = d.isNad
+              ? `<span style="color:#fbbf24">${sName}:</span>`
+              : `<span style="color:#e2e8f0">${sName}:</span>`
+            let detailTxt = ''
+            if (isHours) {
+              detailTxt = `<strong>${d.hrsFormatted || fmtVal(item.value)}</strong> <span style="color:#94a3b8">(${pctTxt} · ${cnt} ${noun})</span>`
+            } else if (mode === 'days') {
+              detailTxt = `<strong>${fmtVal(item.value)}</strong> <span style="color:#94a3b8">(${cnt} ${noun} · ${pctTxt})</span>`
+            } else if (mode === 'pct') {
+              detailTxt = `<strong>${fmtVal(item.value)}</strong> <span style="color:#94a3b8">(${cnt} ${noun})</span>`
+            } else {
+              detailTxt = `<strong>${cnt} ${noun}</strong> <span style="color:#94a3b8">(${pctTxt})</span>`
+            }
+            lines.push(
+              `<span style="color:${sColor}">●</span> ${nameSpan} ${detailTxt}`
+            )
+          }
+          return lines.join('<br/>')
+        }
       }),
       xAxis: {
         id: 'bn-c-x',
@@ -6539,10 +6692,10 @@ const anexoABaseCategories = computed(() =>
         { key: 'bugError', label: 'Bug / Error', fullLabel: 'Bug / Error', isNad: false, color: '#f43f5e', matchTask: (t) => t.typeKey === 'bugError' }
       ]
     : [
-        { key: 'Alta', label: 'Alta', fullLabel: 'Alta', isNad: false, color: '#f97316', matchTask: (t) => (t.complexity || 'Sin estimar') === 'Alta' },
-        { key: 'Media', label: 'Media', fullLabel: 'Media', isNad: false, color: '#eab308', matchTask: (t) => (t.complexity || 'Sin estimar') === 'Media' },
+        { key: 'Alta', label: 'Alta', fullLabel: 'Alta', isNad: false, color: '#f43f5e', matchTask: (t) => (t.complexity || 'Sin estimar') === 'Alta' },
+        { key: 'Media', label: 'Media', fullLabel: 'Media', isNad: false, color: '#0ea5e9', matchTask: (t) => (t.complexity || 'Sin estimar') === 'Media' },
         { key: 'Baja', label: 'Baja', fullLabel: 'Baja', isNad: false, color: '#10b981', matchTask: (t) => (t.complexity || 'Sin estimar') === 'Baja' },
-        { key: 'Sin estimar', label: 'NAD', fullLabel: 'NAD (No asignado por el Dev)', isNad: true, color: '#0ea5e9', matchTask: (t) => (t.complexity || 'Sin estimar') === 'Sin estimar' }
+        { key: 'Sin estimar', label: 'NAD', fullLabel: 'No asignada por el dev (NAD)', isNad: true, color: '#f59e0b', matchTask: (t) => (t.complexity || 'Sin estimar') === 'Sin estimar' }
       ]
 )
 
@@ -6732,6 +6885,8 @@ const anexoAChartModel = computed(() => {
           rawCount: s.rawCount,
           hoursText: isHours ? formatHoursFromMs(s.hrsMs) : '',
           itemKey: s.key,
+          isNad: s.key === 'Sin estimar',
+          color: s.color,
           itemStyle: { color: s.color }
         }))
     : [
@@ -6826,7 +6981,7 @@ const anexoAChartModel = computed(() => {
               }
               const title =
                 p.data?.itemKey === 'Sin estimar'
-                  ? 'NAD (No asignado por el Dev)'
+                  ? 'No asignada por el dev (NAD)'
                   : p.data?.fullName || p.name
               const hrsExtra = isHours && p.data?.hoursText ? ` · ${p.data.hoursText}` : ''
               return `<strong>${title}</strong> (${activePhaseLabel})<br/>${fmtNum(p.percent)}% · <strong>${p.data?.rawCount ?? 0}</strong> tareas${hrsExtra}`
@@ -6836,8 +6991,9 @@ const anexoAChartModel = computed(() => {
         }),
         ...lineMatrix.map((cat) => ({
           id: `anexo-a-line-${cat.key}`,
-          name: cat.key === 'Sin estimar' || cat.isNad ? 'NAD (No asignado por el Dev)' : cat.label,
+          name: cat.key === 'Sin estimar' || cat.isNad ? 'No asignada por el dev (NAD)' : cat.label,
           type: 'line',
+          color: cat.color,
           smooth: 0.42,
           symbol: 'circle',
           symbolSize: 7,
@@ -6859,7 +7015,9 @@ const anexoAChartModel = computed(() => {
           data: cat.cells.map((c) => ({
             value: c.val,
             rawCount: c.cnt,
-            seriesKey: cat.key
+            seriesKey: cat.key,
+            color: cat.color,
+            itemStyle: { color: cat.color, borderColor: '#0d1424', borderWidth: 1.5 }
           }))
         }))
       ]
@@ -9787,10 +9945,12 @@ function onWorkloadCanvasSelect(payload) {
                   :class="[
                     ch.isNad ? 'nad-tip' : '',
                     ch.active
-                      ? 'bg-[#152036] border-white/[0.09] text-slate-200 hover:border-amber-400/45'
+                      ? ch.isNad
+                        ? 'bg-amber-500/12 border-amber-400/50 text-amber-200 hover:border-amber-400/80 shadow-[0_0_10px_rgba(245,158,11,0.18)]'
+                        : 'bg-[#152036] border-white/[0.09] text-slate-200 hover:border-amber-400/45'
                       : 'bg-[#0b111e] border-white/[0.04] text-slate-500 opacity-40 line-through'
                   ]"
-                  :data-nad-tip="ch.isNad ? 'NAD: No asignado por el Dev' : undefined"
+                  :data-nad-tip="ch.isNad ? 'No asignada por el dev (NAD)' : undefined"
                   :title="ch.isNad ? undefined : ch.fullLabel || ch.label"
                   @click.stop="toggleBottleneckChip(ch.key)"
                 >
@@ -9987,10 +10147,12 @@ function onWorkloadCanvasSelect(payload) {
                 :class="[
                   ch.isNad ? 'nad-tip' : '',
                   ch.active
-                    ? 'bg-[#152036] border-white/[0.09] text-slate-200 hover:border-sky-400/45'
+                    ? ch.isNad
+                      ? 'bg-amber-500/12 border-amber-400/50 text-amber-200 hover:border-amber-400/80 shadow-[0_0_10px_rgba(245,158,11,0.18)]'
+                      : 'bg-[#152036] border-white/[0.09] text-slate-200 hover:border-sky-400/45'
                     : 'bg-[#0b111e] border-white/[0.04] text-slate-500 opacity-40 line-through'
                 ]"
-                :data-nad-tip="ch.isNad ? 'NAD: No asignado por el Dev' : undefined"
+                :data-nad-tip="ch.isNad ? 'No asignada por el dev (NAD)' : undefined"
                 :title="ch.isNad ? undefined : ch.fullLabel || ch.label"
                 @click.stop="toggleAnexoAChip(ch.key)"
               >
