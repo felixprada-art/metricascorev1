@@ -5805,14 +5805,26 @@ function buildClassicSolidPieSeries({
         ? [
             {
               ...safeList[0],
-              name:
-                Number(safeList[0]?.rawCount || 0) > 0
+              name: safeList[0]?.customSecondLine
+                ? safeList[0]?.name || 'Sin tareas'
+                : Number(safeList[0]?.rawCount || 0) > 0
                   ? emptyPlaceholderName
                   : safeList[0]?.name || 'Sin tareas',
-              isIncompleteWarning: isIncompleteMetricWarning,
-              color: emptySliceFillColor,
+              isIncompleteWarning: Boolean(
+                !safeList[0]?.customSecondLine && isIncompleteMetricWarning
+              ),
+              color: safeList[0]?.customSecondLine ? '#334155' : emptySliceFillColor,
               itemStyle: {
-                ...emptySliceItemStyle,
+                ...(safeList[0]?.customSecondLine
+                  ? {
+                      color: '#334155',
+                      borderColor: '#475569',
+                      borderWidth: 1,
+                      borderRadius: 5,
+                      shadowBlur: 0,
+                      shadowColor: 'transparent'
+                    }
+                  : emptySliceItemStyle),
                 ...(safeList[0]?.itemStyle || {})
               }
             }
@@ -5895,6 +5907,9 @@ function buildClassicSolidPieSeries({
       formatter: (p) => {
         const d = p.data || {}
         if (d.itemKey === 'empty') {
+          if (d.customSecondLine) {
+            return `{name|${p.name}}\n{val|${d.customSecondLine}}`
+          }
           const cnt = Number(d.rawCount || 0)
           const noun = cnt === 1 ? 'tarea' : 'tareas'
           if (cnt > 0 && unitMode === 'days') {
@@ -7681,12 +7696,31 @@ const anexoAChartModel = computed(() => {
     }
   })
 
-  const pieSum = pieRawSlices.reduce((a, s) => a + s.value, 0)
-  const hasNonZeroSlice = pieSum > 0 || pieRawSlices.some((s) => s.rawCount > 0)
+  const pieSum = pieRawSlices.reduce((a, s) => a + Number(s.value || 0), 0)
+  const pieRawCountSum = pieRawSlices.reduce((a, s) => a + Number(s.rawCount || 0), 0)
+  const hasPositivePieSlice = pieSum > 0
 
-  const pieData = hasNonZeroSlice
+  const emptyAnexoTitle = isHours
+    ? hoveredIdx !== null
+      ? 'Sin horas en etapa'
+      : hiddenAnexoASeriesKeys.value.length > 0
+        ? 'Sin horas en filtro'
+        : 'Sin horas en CSV'
+    : hoveredIdx !== null
+      ? 'Sin datos en etapa'
+      : 'Sin datos en filtro'
+
+  const emptyAnexoSubtitle = isHours
+    ? pieRawCountSum > 0
+      ? `0h 00m (${pieRawCountSum} ${pieRawCountSum === 1 ? 'tarea' : 'tareas'})`
+      : `0h 00m · ${activePhaseLabel}`
+    : hoveredIdx !== null
+      ? `0 tareas · ${activePhaseLabel}`
+      : '0 tareas en filtro activo'
+
+  const pieData = hasPositivePieSlice
     ? pieRawSlices
-        .filter((s) => s.value > 0 || s.rawCount > 0)
+        .filter((s) => s.value > 0)
         .map((s) => ({
           name: s.name,
           fullName: s.fullName,
@@ -7698,11 +7732,20 @@ const anexoAChartModel = computed(() => {
         }))
     : [
         {
-          name: 'Sin tareas',
+          name: emptyAnexoTitle,
           value: 1,
-          rawCount: 0,
+          rawCount: pieRawCountSum,
+          customSecondLine: emptyAnexoSubtitle,
           itemKey: 'empty',
-          itemStyle: { color: '#1e293b' }
+          color: '#334155',
+          itemStyle: {
+            color: '#334155',
+            borderColor: '#475569',
+            borderWidth: 1,
+            borderRadius: 5,
+            shadowBlur: 0,
+            shadowColor: 'transparent'
+          }
         }
       ]
 
@@ -7718,7 +7761,22 @@ const anexoAChartModel = computed(() => {
       legend: buildClassicBottomLegend({ left: '2%' }),
       tooltip: buildEpicDarkTooltip({
         trigger: 'axis',
-        valueFormatter: (v) => fmtVal(v)
+        formatter: (params) => {
+          const list = Array.isArray(params) ? params : [params]
+          const stageLabel = list[0]?.axisValueLabel || activePhaseLabel
+          const lines = [`<strong>Etapa: ${stageLabel}</strong>`]
+          for (const item of list) {
+            if (!item) continue
+            const rc = Number(item?.data?.rawCount ?? 0)
+            const noun = rc === 1 ? 'tarea' : 'tareas'
+            const valFormatted = fmtVal(item?.value)
+            const countExtra = isHours || isPct ? ` <span style="color:#94a3b8">(${rc} ${noun})</span>` : ` <span style="color:#94a3b8">${noun}</span>`
+            lines.push(
+              `<span style="color:${item.color}">●</span> <span style="color:#e2e8f0">${item.seriesName}:</span> <strong style="color:#ffffff">${valFormatted}</strong>${countExtra}`
+            )
+          }
+          return lines.join('<br/>')
+        }
       }),
       grid: {
         left: '41%',
@@ -7756,20 +7814,20 @@ const anexoAChartModel = computed(() => {
           center: ['20%', '51%'],
           unitMode: uMode,
           isHours,
-          tooltip: {
+          tooltip: buildEpicDarkTooltip({
             trigger: 'item',
             formatter: (p) => {
               if (p.data?.itemKey === 'empty') {
-                return `<strong>${activePhaseLabel}</strong><br/>0 tareas en esta etapa`
+                return `<strong>${emptyAnexoTitle}</strong> (${activePhaseLabel})<br/><span style="color:#cbd5e1">${emptyAnexoSubtitle}</span>`
               }
               const title =
                 p.data?.itemKey === 'Sin estimar'
                   ? 'NAD (No asignado por el Dev)'
                   : p.data?.fullName || p.name
               const hrsExtra = isHours && p.data?.hoursText ? ` · ${p.data.hoursText}` : ''
-              return `<strong>${title}</strong> (${activePhaseLabel})<br/>${fmtNum(p.percent)}% · ${p.data?.rawCount ?? 0} tareas${hrsExtra}`
+              return `<strong>${title}</strong> (${activePhaseLabel})<br/>${fmtNum(p.percent)}% · <strong>${p.data?.rawCount ?? 0}</strong> tareas${hrsExtra}`
             }
-          },
+          }),
           data: pieData
         }),
         ...lineMatrix.map((cat) => ({
@@ -7794,7 +7852,11 @@ const anexoAChartModel = computed(() => {
           itemStyle: { color: cat.color, borderColor: '#0d1424', borderWidth: 1.5 },
           areaStyle: { color: makeVerticalAreaGradient(cat.color, 0.22, 0.01) },
           emphasis: { focus: 'series', scale: 1.35 },
-          data: cat.cells.map((c) => ({ value: c.val, seriesKey: cat.key }))
+          data: cat.cells.map((c) => ({
+            value: c.val,
+            rawCount: c.cnt,
+            seriesKey: cat.key
+          }))
         }))
       ]
     }
