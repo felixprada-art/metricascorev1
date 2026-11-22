@@ -5724,17 +5724,31 @@ function buildClassicSolidPieSeries({
       acc + (item?.itemKey === 'empty' ? 0 : Math.max(0, Number(item?.value || 0))),
     0
   )
+  const totalRawCount = safeList.reduce(
+    (acc, item) => acc + Number(item?.rawCount || 0),
+    0
+  )
+  const emptyPlaceholderName =
+    totalRawCount > 0
+      ? unitMode === 'days'
+        ? 'Sin fechas en CSV'
+        : isHours || unitMode === 'hours'
+          ? 'Sin horas en CSV'
+          : 'Sin tareas'
+      : 'Sin tareas'
   const normalizedData =
     totalPositiveValue > 0
       ? safeList.map((item) => {
           const numVal = Math.max(0, Number(item?.value || 0))
           const isZeroSlice = numVal <= 0
-          const sliceColor = item?.itemStyle?.color || '#0ea5e9'
+          const sliceColor = item?.itemStyle?.color || item?.color || '#0ea5e9'
           return {
             ...item,
             value: numVal,
+            color: sliceColor,
             itemStyle: {
               ...(item?.itemStyle || {}),
+              color: sliceColor,
               borderColor: 'transparent',
               borderWidth: 0,
               borderRadius: 5,
@@ -5752,6 +5766,7 @@ function buildClassicSolidPieSeries({
                     ...(item?.emphasis || {}),
                     itemStyle: {
                       ...(item?.emphasis?.itemStyle || {}),
+                      color: sliceColor,
                       borderColor: 'transparent',
                       borderWidth: 0,
                       shadowBlur: 24,
@@ -5762,13 +5777,22 @@ function buildClassicSolidPieSeries({
           }
         })
       : safeList.length === 1 && safeList[0]?.itemKey === 'empty'
-        ? safeList
+        ? [
+            {
+              ...safeList[0],
+              name:
+                Number(safeList[0]?.rawCount || 0) > 0
+                  ? emptyPlaceholderName
+                  : safeList[0]?.name || 'Sin tareas'
+            }
+          ]
         : [
             {
-              name: 'Sin tareas',
+              name: emptyPlaceholderName,
               value: 1,
-              rawCount: safeList.reduce((acc, item) => acc + Number(item?.rawCount || 0), 0),
+              rawCount: totalRawCount,
               itemKey: 'empty',
+              color: '#1e293b',
               itemStyle: {
                 color: '#1e293b',
                 borderColor: 'transparent',
@@ -5778,11 +5802,17 @@ function buildClassicSolidPieSeries({
             }
           ]
 
+  const sliceColors = normalizedData.map(
+    (item) => item?.itemStyle?.color || item?.color || '#0ea5e9'
+  )
+
   return {
     id,
     name,
     type: 'pie',
-    universalTransition: true,
+    colorBy: 'data',
+    color: sliceColors,
+    universalTransition: false,
     radius: resolvedRadius,
     center,
     padAngle: 2,
@@ -5813,10 +5843,17 @@ function buildClassicSolidPieSeries({
         const d = p.data || {}
         if (d.itemKey === 'empty') {
           const cnt = Number(d.rawCount || 0)
+          const noun = cnt === 1 ? 'tarea' : 'tareas'
+          if (cnt > 0 && unitMode === 'days') {
+            return `{name|Sin fechas en CSV}\n{val|0d · ${cnt} ${noun} (métrica incompleta)}`
+          }
+          if (cnt > 0 && (isHours || unitMode === 'hours')) {
+            return `{name|Sin horas en CSV}\n{val|0h 00m · ${cnt} ${noun} (métrica incompleta)}`
+          }
           const unitZero = isHours ? '0h 00m' : unitMode === 'days' ? '0d' : '0%'
           return cnt > 0
-            ? `{name|${p.name}}\n{val|${unitZero} (${cnt} ${cnt === 1 ? 'tarea' : 'tareas'})}`
-            : `{name|${p.name}}\n{val|0 tareas}`
+            ? `{name|${p.name}}\n{val|${unitZero} (${cnt} ${noun})}`
+            : `{name|Sin tareas}\n{val|0 tareas}`
         }
         if (Number(p.value || 0) <= 0) return ''
         if (d.customSecondLine) {
@@ -6019,7 +6056,7 @@ const kpi07CompactChartModel = computed(() => {
     return {
       hasData: true,
       option: {
-        color: EPIC_DARK_PALETTE,
+        color: slicesData.map((s) => s.itemStyle.color),
         animationDuration: 850,
         animationDurationUpdate: 500,
         animationEasingUpdate: 'cubicOut',
@@ -6038,7 +6075,7 @@ const kpi07CompactChartModel = computed(() => {
         }),
         series: [
           buildClassicSolidPieSeries({
-            id: 'kpi07-main',
+            id: 'kpi07-pie',
             name: 'Estado de Errores',
             radius: '62%',
             center: ['50%', '50%'],
@@ -6356,7 +6393,7 @@ const kpi05ComparativeChartModel = computed(() => {
         }),
         series: [
           buildClassicSolidPieSeries({
-            id: 'kpi05-comp-bars',
+            id: 'kpi05-comp-pie',
             name: 'Nuevas Funciones vs. Fallas (Bugs)',
             radius: '67%',
             center: ['50%', '50%'],
@@ -6603,7 +6640,7 @@ const kpi06CompactChartModel = computed(() => {
     return {
       hasData: activeSlices.length > 0,
       option: {
-        color: EPIC_DARK_PALETTE,
+        color: slicesData.map((s) => s.itemStyle.color),
         animationDuration: 850,
         animationDurationUpdate: 500,
         animationEasingUpdate: 'cubicOut',
@@ -6624,7 +6661,7 @@ const kpi06CompactChartModel = computed(() => {
         }),
         series: [
           buildClassicSolidPieSeries({
-            id: 'kpi06-main',
+            id: 'kpi06-pie',
             name: 'Trabajo por Etapa',
             radius: '62%',
             center: ['50%', '50%'],
@@ -7056,6 +7093,17 @@ const bottleneckCompactChartModel = computed(() => {
           tooltip: buildEpicDarkTooltip({
             trigger: 'item',
             formatter: (p) => {
+              if (p?.data?.itemKey === 'empty') {
+                const cnt = Number(p?.data?.rawCount || 0)
+                const noun = cnt === 1 ? 'tarea' : 'tareas'
+                if (cnt > 0 && mode === 'days') {
+                  return `<strong>Sin fechas en CSV</strong><br/>0d · <strong>${cnt} ${noun}</strong> (métrica incompleta)`
+                }
+                if (cnt > 0 && isHours) {
+                  return `<strong>Sin horas en CSV</strong><br/>0h 00m · <strong>${cnt} ${noun}</strong> (métrica incompleta)`
+                }
+                return `<strong>Sin tareas</strong><br/>0 tareas en revisión`
+              }
               const entry = activeSt[p?.dataIndex]
               if (!entry) return p?.name || ''
               const { st } = entry
@@ -7237,6 +7285,17 @@ const bottleneckCompactChartModel = computed(() => {
         tooltip: buildEpicDarkTooltip({
           trigger: 'item',
           formatter: (p) => {
+            if (p?.data?.itemKey === 'empty') {
+              const cnt = Number(p?.data?.rawCount || 0)
+              const noun = cnt === 1 ? 'tarea' : 'tareas'
+              if (cnt > 0 && mode === 'days') {
+                return `<strong>Sin fechas en CSV</strong><br/>0d · <strong>${cnt} ${noun}</strong> (métrica incompleta)`
+              }
+              if (cnt > 0 && isHours) {
+                return `<strong>Sin horas en CSV</strong><br/>0h 00m · <strong>${cnt} ${noun}</strong> (métrica incompleta)`
+              }
+              return `<strong>Sin tareas</strong><br/>0 tareas en el corte actual`
+            }
             const c = compSlices[p?.dataIndex]
             if (!c) return p?.name || ''
             const title =
@@ -7845,7 +7904,8 @@ const kpi08ChartModel = computed(() => {
         prRev: d.prRevCount || 0,
         inProg: inProgOnly,
         blocked: blockedOrPaused,
-        formattedHours: d.formattedHours
+        formattedHours: d.formattedHours,
+        avgBuildDays: d.avgBuildDays
       },
       itemStyle: isZeroHoursStub
         ? {
@@ -7872,6 +7932,22 @@ const kpi08ChartModel = computed(() => {
     return parts.length > 1 ? `${parts[0]} ${parts[1][0]}.` : parts[0]
   }
 
+  const formatDevHoursAndDaysTooltipLine = (m) => {
+    const hasDays =
+      m.avgBuildDays !== null &&
+      m.avgBuildDays !== undefined &&
+      Number(m.avgBuildDays) > 0
+    const daysTxt = hasDays ? `${fmtNum(m.avgBuildDays)}d` : '0d (sin fechas en CSV)'
+    if (isHoursModeActive.value) {
+      const hrsTxt = m.formattedHours || '0h 00m'
+      return `<br/>Horas: <strong>${hrsTxt}</strong> · Días: <strong>${daysTxt}</strong>`
+    }
+    if (mode === 'days') {
+      return `<br/>Días: <strong>${daysTxt}</strong>`
+    }
+    return ''
+  }
+
   if (kpi08ChartOrientation.value === 'pie') {
     const pieSlices = visibleDevs.map((d) => {
       const tier = resolveDevProgressTierColors(d)
@@ -7895,7 +7971,8 @@ const kpi08ChartModel = computed(() => {
           blocked: (d.tasks || []).filter((t) =>
             ['bloqueado', 'pausado', 'rechazado'].includes(t.statusKey)
           ).length,
-          formattedHours: d.formattedHours
+          formattedHours: d.formattedHours,
+          avgBuildDays: d.avgBuildDays
         },
         itemStyle: { color: tier.bright }
       }
@@ -7915,14 +7992,23 @@ const kpi08ChartModel = computed(() => {
         tooltip: buildEpicDarkTooltip({
           trigger: 'item',
           formatter: (p) => {
+            if (p?.data?.itemKey === 'empty') {
+              const cnt = Number(p?.data?.rawCount || 0)
+              const noun = cnt === 1 ? 'tarea' : 'tareas'
+              if (cnt > 0 && mode === 'days') {
+                return `<strong>Sin fechas en CSV</strong><br/>0d · <strong>${cnt} ${noun}</strong> (métrica incompleta)`
+              }
+              if (cnt > 0 && isHours) {
+                return `<strong>Sin horas en CSV</strong><br/>0h 00m · <strong>${cnt} ${noun}</strong> (métrica incompleta)`
+              }
+              return `<strong>Sin tareas</strong><br/>0 tareas en el corte actual`
+            }
             const m = p?.data?.devMeta
             if (!m) return p?.name || ''
-            const hrsLine = isHoursModeActive.value
-              ? `<br/>Tiempo registrado: <strong>${m.formattedHours}</strong>`
-              : ''
+            const timeExtraLine = formatDevHoursAndDaysTooltipLine(m)
             return [
               `<strong>${m.name}</strong> · <span style="color:#38bdf8;font-weight:700">${fmtNum(m.progressPct)}% avance</span>`,
-              `Tareas asignadas: <strong>${m.totalTasks}</strong> (${fmtNum(p.percent)}% del gráfico)${hrsLine}`,
+              `Tareas asignadas: <strong>${m.totalTasks}</strong> (${fmtNum(p.percent)}% del gráfico)${timeExtraLine}`,
               `<span style="color:#10b981">● Aprob.: ${m.approved}</span> · <span style="color:#14b8a6">● QA: ${m.qa}</span> · <span style="color:#22c55e">● Rev./PR: ${m.prRev}</span>`,
               `<span style="color:#eab308">● En Curso: ${m.inProg}</span> · <span style="color:#ec4899">● Detenidas: ${m.blocked}</span>`
             ].join('<br/>')
@@ -7930,7 +8016,7 @@ const kpi08ChartModel = computed(() => {
         }),
         series: [
           buildClassicSolidPieSeries({
-            id: 'kpi08-bars',
+            id: 'kpi08-pie',
             name: 'Avance Individual',
             radius: '65%',
             center: ['50%', '50%'],
@@ -7982,6 +8068,7 @@ const kpi08ChartModel = computed(() => {
   return {
     hasData: true,
     option: {
+      color: visibleDevs.map((d) => resolveDevProgressTierColors(d).bright),
       animationDuration: 850,
       animationDurationUpdate: 500,
       animationEasingUpdate: 'cubicOut',
@@ -7997,10 +8084,10 @@ const kpi08ChartModel = computed(() => {
           const p = Array.isArray(params) ? params[0] : params
           const m = p?.data?.devMeta
           if (!m) return ''
-          const hrsLine = isHoursModeActive.value ? `<br/>Tiempo registrado: <strong>${m.formattedHours}</strong>` : ''
+          const timeExtraLine = formatDevHoursAndDaysTooltipLine(m)
           return [
             `<strong>${m.name}</strong> · <span style="color:#38bdf8;font-weight:700">${fmtNum(m.progressPct)}% avance</span>`,
-            `Tareas asignadas: <strong>${m.totalTasks}</strong>${hrsLine}`,
+            `Tareas asignadas: <strong>${m.totalTasks}</strong>${timeExtraLine}`,
             `<span style="color:#10b981">● Aprob.: ${m.approved}</span> · <span style="color:#14b8a6">● QA: ${m.qa}</span> · <span style="color:#d97706">● Rev./PR: ${m.prRev}</span>`,
             `<span style="color:#eab308">● En Curso: ${m.inProg}</span> · <span style="color:#ec4899">● Detenidas: ${m.blocked}</span>`
           ].join('<br/>')
@@ -8010,10 +8097,10 @@ const kpi08ChartModel = computed(() => {
       yAxis: isHoriz ? categoryAxis : valueAxis,
       series: [
         {
-          id: 'kpi08-bars',
+          id: isHoriz ? 'kpi08-bars-h' : 'kpi08-bars-v',
           name: 'Avance Individual',
           type: 'bar',
-          universalTransition: true,
+          universalTransition: false,
           barMaxWidth: isHoriz ? 16 : 26,
           showBackground: true,
           backgroundStyle: {
@@ -10901,6 +10988,7 @@ function onWorkloadCanvasSelect(payload) {
               <div class="flex-1 min-w-0 flex items-center justify-center">
                 <EpicEChart
                   v-if="kpi08ChartModel.hasData"
+                  :key="`kpi08-chart-${kpi08ChartOrientation}`"
                   :height="284"
                   class="bento-chart-canvas"
                   :option="kpi08ChartModel.option"

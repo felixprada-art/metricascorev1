@@ -71,11 +71,55 @@ const containerRef = ref(null)
 let chartInstance = null
 let resizeObserver = null
 let resizeRafId = 0
+let lastModalitySignature = ''
 
 const containerStyle = computed(() => ({
   height: typeof props.height === 'number' ? `${props.height}px` : props.height,
   width: '100%'
 }))
+
+function resolveModalitySignature(opt) {
+  const seriesList = Array.isArray(opt?.series)
+    ? opt.series
+    : opt?.series
+      ? [opt.series]
+      : []
+  const xAxes = Array.isArray(opt?.xAxis) ? opt.xAxis : opt?.xAxis ? [opt.xAxis] : []
+  const yAxes = Array.isArray(opt?.yAxis) ? opt.yAxis : opt?.yAxis ? [opt.yAxis] : []
+  const rootPalette = Array.isArray(opt?.color) ? opt.color.join(',') : ''
+  const isStandalonePie =
+    seriesList.length === 1 && seriesList[0]?.type === 'pie'
+  const sSig = seriesList
+    .map((s) => {
+      const dataList = Array.isArray(s?.data) ? s.data : []
+      const itemsSig = dataList
+        .map((d) => {
+          const itemKey = d?.itemKey || d?.seriesKey || d?.name || ''
+          const rawColor =
+            typeof d?.itemStyle?.color === 'string'
+              ? d.itemStyle.color
+              : typeof d?.color === 'string'
+                ? d.color
+                : ''
+          const valFlag = isStandalonePie
+            ? String(d?.value ?? '')
+            : Number(d?.value || 0) > 0
+              ? '1'
+              : '0'
+          return `${itemKey}:${rawColor}:${valFlag}`
+        })
+        .join(',')
+      return `${s?.type || ''}:${s?.id || ''}:${s?.name || ''}[${itemsSig}]`
+    })
+    .join('|')
+  const xSig = xAxes
+    .map((x) => `${x?.type || ''}:${x?.id || ''}:${Boolean(x?.inverse)}:${(x?.data || []).join(',')}`)
+    .join('|')
+  const ySig = yAxes
+    .map((y) => `${y?.type || ''}:${y?.id || ''}:${Boolean(y?.inverse)}:${(y?.data || []).join(',')}`)
+    .join('|')
+  return `${rootPalette}__${sSig}__${xSig}__${ySig}`
+}
 
 function buildNormalizedEventPayload(params) {
   const dataObj = params?.data && typeof params.data === 'object' ? params.data : null
@@ -104,9 +148,22 @@ function applyOptionToChart(opt, forceReplay = false) {
     animationEasingUpdate: 'cubicInOut',
     ...opt
   }
-  if (forceReplay) {
+  const seriesList = Array.isArray(normalizedOpt?.series)
+    ? normalizedOpt.series
+    : normalizedOpt?.series
+      ? [normalizedOpt.series]
+      : []
+  const isStandalonePie =
+    seriesList.length === 1 && seriesList[0]?.type === 'pie'
+  const nextSignature = resolveModalitySignature(normalizedOpt)
+  const modalityChanged = Boolean(
+    lastModalitySignature && nextSignature !== lastModalitySignature
+  )
+  lastModalitySignature = nextSignature
+
+  if (forceReplay || modalityChanged || isStandalonePie) {
     chartInstance.clear()
-    chartInstance.setOption(normalizedOpt, true)
+    chartInstance.setOption(normalizedOpt, { notMerge: true, lazyUpdate: false })
     return
   }
   chartInstance.setOption(normalizedOpt, {
