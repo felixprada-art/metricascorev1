@@ -21,13 +21,10 @@
  */
 
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick, defineAsyncComponent } from 'vue'
-import { useRoute, RouterLink } from 'vue-router'
+import { useRoute } from 'vue-router'
 import {
-  ArrowLeft,
   Layers,
-  LayoutGrid,
   Sparkles,
-  Menu,
   CheckCircle2,
   AlertCircle,
   AlertTriangle,
@@ -37,7 +34,6 @@ import {
   Table,
   Users,
   Search,
-  ExternalLink,
   Folder,
   RotateCcw,
   RefreshCw,
@@ -47,7 +43,7 @@ import {
 import { resetGlobalIngestionState } from '../../infrastructure/csv/CsvIngestionAdapter.js'
 import { usePortfolioStore } from '../stores/portfolioStore.js'
 import { useAreasStore } from '../stores/areasStore.js'
-import { useSprintsStore, extractSprintDevelopersFromCsvRows } from '../stores/sprintsStore.js'
+import { useSprintsStore } from '../stores/sprintsStore.js'
 import { useUsersStore } from '../stores/usersStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
@@ -75,7 +71,6 @@ import SprintIngestionAuditSection from '../components/sprints/SprintIngestionAu
 import CsvSchemaBadge from '../components/CsvSchemaBadge.vue'
 import { formatCleanSprintTitle } from '../../application/utils/sprintTitleFormatter.js'
 import AppBreadcrumbBar from '../components/AppBreadcrumbBar.vue'
-import epicLogo from '@/assets/epic-logo.png'
 
 const route = useRoute()
 
@@ -270,7 +265,6 @@ function toggleTasksDropdown() {
 }
 
 const isDemoDataActive = ref(false)
-const DEMO_TASKS_POOL = []
 
 const isTransitioning = ref(false)
 
@@ -384,11 +378,6 @@ const activeSprintRows = computed(() => {
   })
 })
 
-// Desarrolladores del Sprint extraídos única y exclusivamente de la columna Assignee del CSV (totalTasks > 0)
-const sprintCsvDevelopers = computed(() =>
-  extractSprintDevelopersFromCsvRows(activeSprintRows.value)
-)
-
 const isAppWebTimeLogged = computed(() =>
   isTimeLoggedActiveForContext({
     squadName: currentProject.value?.name,
@@ -435,10 +424,6 @@ const effectiveEvaluatedCustomMetrics = computed(() => {
     ? metricsStore.evaluatedCustomMetrics
     : []
 })
-
-const pinnedCustomMetricsCount = computed(
-  () => effectiveEvaluatedCustomMetrics.value.filter((item) => item?.isPinnedGlobal).length
-)
 
 function buildMetricsRecalcConfig(targetId) {
   return {

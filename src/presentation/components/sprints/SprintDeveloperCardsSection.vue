@@ -42,16 +42,13 @@ import {
 } from 'lucide-vue-next'
 import {
   isEpicMilestoneTask,
-  hasExitedDevelopmentStatus,
   PR_APPROVED_GOVERNANCE_NOTE
 } from '../../../domain/schema/clickupStatusVocabulary.js'
 import { enrichRowsWithHierarchy, normalizeTaskId } from '../../../domain/schema/taskHierarchy.js'
 import {
   calculateConstructionDays,
-  parseClickUpDate,
   resolveExplicitDevEndDate,
-  resolveExplicitStartDate,
-  stripOrdinalDateSuffixes
+  resolveExplicitStartDate
 } from '../../../domain/schema/dateResolutionPolicy.js'
 import {
   compareDevelopersByWorkload,
@@ -86,8 +83,6 @@ import {
 import {
   computeUserInitials,
   normalizePersonName,
-  isUserAssignedToSprint,
-  isUserInSquad,
   splitAssignees
 } from '../../../domain/entities/User.js'
 
@@ -777,24 +772,12 @@ const COMPLEXITY_PILL_CLASS = Object.freeze({
   Baja: 'border-emerald-400/40 bg-emerald-500/10 text-emerald-300'
 })
 
-function parseDate(val) {
-  if (!val) return null
-  return parseClickUpDate(stripOrdinalDateSuffixes(val))
-}
-
 function formatDate(d) {
   if (!d) return ''
   const dd = String(d.getDate()).padStart(2, '0')
   const mm = String(d.getMonth() + 1).padStart(2, '0')
   const yyyy = d.getFullYear()
   return `${dd}/${mm}/${yyyy}`
-}
-
-function calculateDaysBetween(start, end) {
-  if (!start || !end) return null
-  const diffMs = end.getTime() - start.getTime()
-  if (diffMs < 0) return 0
-  return Math.round(diffMs / (1000 * 60 * 60 * 24))
 }
 
 const processedData = computed(() => {
