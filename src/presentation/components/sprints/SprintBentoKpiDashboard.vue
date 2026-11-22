@@ -5837,8 +5837,9 @@ function buildClassicSolidPieSeries({
       valueAnimation: false,
       position: 'outside',
       alignTo: 'none',
-      bleedMargin: 6,
-      distanceToLabelLine: 5,
+      bleedMargin: 8,
+      distanceToLabelLine: 6,
+      padding: [3, 2, 3, 2],
       textBorderColor: 'transparent',
       textBorderWidth: 0,
       formatter: (p) => {
@@ -5881,8 +5882,8 @@ function buildClassicSolidPieSeries({
           color: '#f1f5f9',
           fontSize: 11,
           fontWeight: 700,
-          lineHeight: 15,
-          padding: [0, 0, 1, 0],
+          lineHeight: 16,
+          padding: [1, 0, 2, 0],
           textBorderColor: 'transparent',
           textBorderWidth: 0
         },
@@ -5891,7 +5892,8 @@ function buildClassicSolidPieSeries({
           fontSize: 10.5,
           fontWeight: 700,
           fontFamily: "'Space Grotesk', ui-monospace, monospace",
-          lineHeight: 15,
+          lineHeight: 16,
+          padding: [0, 0, 2, 0],
           textBorderColor: 'transparent',
           textBorderWidth: 0
         }
@@ -5899,8 +5901,8 @@ function buildClassicSolidPieSeries({
     },
     labelLine: {
       show: true,
-      length: 12,
-      length2: 12,
+      length: 13,
+      length2: 14,
       smooth: 0.15,
       lineStyle: { width: 1.35, opacity: 0.9 }
     },
@@ -7772,7 +7774,7 @@ const KPI08_DEV_COLOR_PALETTE = Object.freeze([
   { base: '#ca8a04', bright: '#eab308' }, // 2: Gold
   { base: '#0d9488', bright: '#14b8a6' }, // 3: Teal / Turquoise
   { base: '#7e22ce', bright: '#a855f7' }, // 4: Purple
-  { base: '#0369a1', bright: '#38bdf8' }, // 5: Ice Cyan
+  { base: '#e11d48', bright: '#fb7185' }, // 5: Coral / Rose Pink
   { base: '#059669', bright: '#10b981' }, // 6: Emerald
   { base: '#ea580c', bright: '#fb923c' }, // 7: Vibrant Orange
   { base: '#4338ca', bright: '#818cf8' }  // 8: Indigo
