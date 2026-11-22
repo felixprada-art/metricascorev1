@@ -4478,11 +4478,11 @@ const bugsChartConfig = computed(() => {
     detail: isHours
       ? [
           `Horas en bugs: ${d.hoursFormatted} (${fmtNum(d.hoursPctOfSprint)}% de horas del Sprint)`,
-          `${d.total} bugs · ${d.resolved} resueltos · ${d.open} abiertos`,
+          `${d.isUnassigned ? 'Tareas sin asignar' : 'Tareas asignadas'}: ${d.total} (${d.resolved} resueltos · ${d.open} abiertos)`,
           ...(d.crossSupportCount > 0 ? [`Apoyo cruzado: ${d.crossSupportCount}`] : [])
         ]
       : [
-          `${d.total} bugs · ${d.resolved} resueltos · ${d.open} abiertos`,
+          `${d.isUnassigned ? 'Tareas sin asignar' : 'Tareas asignadas'}: ${d.total} (${d.resolved} resueltos · ${d.open} abiertos)`,
           `${fmtNum(d.pctOfBugs)}% del total de errores`,
           ...(d.crossSupportCount > 0 ? [`Apoyo cruzado: ${d.crossSupportCount}`] : [])
         ]
@@ -7899,6 +7899,7 @@ const kpi08ChartModel = computed(() => {
       rightLabel: formatDevBarLabel(d),
       devMeta: {
         name: displayMetaName,
+        isUnassigned: Boolean(d.isUnassignedCard),
         progressPct: d.progressPct,
         totalTasks: d.totalTasks,
         approved: d.approvedCount || 0,
@@ -7950,6 +7951,13 @@ const kpi08ChartModel = computed(() => {
     return ''
   }
 
+  const resolveDevTasksLabel = (m) => {
+    const norm = String(m?.name || '').trim().toLowerCase()
+    return m?.isUnassigned || norm === 'sin asignar' || norm === 'sin responsable' || norm === 'nad'
+      ? 'Tareas sin asignar'
+      : 'Tareas asignadas'
+  }
+
   if (kpi08ChartOrientation.value === 'pie') {
     const pieSlices = visibleDevs.map((d) => {
       const tier = resolveDevProgressTierColors(d)
@@ -7964,6 +7972,7 @@ const kpi08ChartModel = computed(() => {
         itemKey: d.key,
         devMeta: {
           name: displayMetaName,
+          isUnassigned: Boolean(d.isUnassignedCard),
           progressPct: d.progressPct,
           totalTasks: d.totalTasks,
           approved: d.approvedCount || 0,
@@ -8010,7 +8019,7 @@ const kpi08ChartModel = computed(() => {
             const timeExtraLine = formatDevHoursAndDaysTooltipLine(m)
             return [
               `<strong>${m.name}</strong> · <span style="color:#38bdf8;font-weight:700">${fmtNum(m.progressPct)}% avance</span>`,
-              `Tareas asignadas: <strong>${m.totalTasks}</strong> (${fmtNum(p.percent)}% del gráfico)${timeExtraLine}`,
+              `${resolveDevTasksLabel(m)}: <strong>${m.totalTasks}</strong> (${fmtNum(p.percent)}% del gráfico)${timeExtraLine}`,
               `<span style="color:#10b981">● Aprob.: ${m.approved}</span> · <span style="color:#14b8a6">● QA: ${m.qa}</span> · <span style="color:#22c55e">● Rev./PR: ${m.prRev}</span>`,
               `<span style="color:#eab308">● En Curso: ${m.inProg}</span> · <span style="color:#ec4899">● Detenidas: ${m.blocked}</span>`
             ].join('<br/>')
@@ -8089,7 +8098,7 @@ const kpi08ChartModel = computed(() => {
           const timeExtraLine = formatDevHoursAndDaysTooltipLine(m)
           return [
             `<strong>${m.name}</strong> · <span style="color:#38bdf8;font-weight:700">${fmtNum(m.progressPct)}% avance</span>`,
-            `Tareas asignadas: <strong>${m.totalTasks}</strong>${timeExtraLine}`,
+            `${resolveDevTasksLabel(m)}: <strong>${m.totalTasks}</strong>${timeExtraLine}`,
             `<span style="color:#10b981">● Aprob.: ${m.approved}</span> · <span style="color:#14b8a6">● QA: ${m.qa}</span> · <span style="color:#d97706">● Rev./PR: ${m.prRev}</span>`,
             `<span style="color:#eab308">● En Curso: ${m.inProg}</span> · <span style="color:#ec4899">● Detenidas: ${m.blocked}</span>`
           ].join('<br/>')
