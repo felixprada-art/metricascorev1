@@ -62,10 +62,7 @@ import {
   Folder,
   Info,
   TrendingUp,
-  AlertOctagon,
-  Bookmark,
-  Flag,
-  Wrench
+  AlertOctagon
 } from 'lucide-vue-next'
 import { isAppWebSquad } from '../../../domain/schema/clickupSchemaConstants.js'
 import { PR_APPROVED_GOVERNANCE_NOTE } from '../../../domain/schema/clickupStatusVocabulary.js'
@@ -237,7 +234,6 @@ const initialOrdersSnapshot = readInitialSectionOrdersSync(props.productId, prop
 
 const hoveredTipId = ref(null)
 const pinnedTipId = ref(null)
-const storedHiddenKpis = ref([])
 
 const subNavBarRef = ref(null)
 const isScrollTopVisible = ref(false)
@@ -298,12 +294,6 @@ const unitModes = reactive({
   devColumn: initialDefaultUnit,
   anexoA: initialDefaultUnit,
   devWorkload: initialDefaultUnit
-})
-
-const legendHighlights = reactive({
-  workState: null,
-  bottleneck: null,
-  bugs: null
 })
 
 const hiddenWorkStatusKeys = ref([])
@@ -520,12 +510,8 @@ onBeforeUnmount(() => {
   }
 })
 
-// Flags de control desactivados por defecto (oculta controles de quitar/ocultar KPIs y sección de Nuevas Métricas sin borrar lógica)
-const ENABLE_KPI_VISIBILITY_CONTROLS = false
+// Flag de control desactivado por defecto (oculta sección de Nuevas Métricas sin borrar lógica)
 const ENABLE_CUSTOM_METRICS_SECTION = false
-const hiddenKpis = computed(() =>
-  ENABLE_KPI_VISIBILITY_CONTROLS ? storedHiddenKpis.value : []
-)
 
 // ============================================================================
 // 2. BARRA DE CONTROL EJECUTIVA, SCROLL-TO-TOP Y SELECTORES LOCALES DE GRÁFICA
@@ -880,9 +866,6 @@ function toggleWorkStatusSeries(statusKey) {
   } else {
     hiddenWorkStatusKeys.value = [...hiddenWorkStatusKeys.value, statusKey]
   }
-  if (legendHighlights.workState === statusKey) {
-    legendHighlights.workState = null
-  }
 }
 
 const sprintsStore = useSprintsStore()
@@ -1099,9 +1082,6 @@ watch(
     hiddenWorkloadStateKeys.value = []
     hiddenAnexoASeriesKeys.value = []
     anexoAHoveredStatusIdx.value = null
-    legendHighlights.workState = null
-    legendHighlights.bottleneck = null
-    legendHighlights.bugs = null
     syncDefaultChartTypes()
     syncDefaultUnitsForSquad(isWebSquadContext.value)
     if (hasMountedOnce) {
@@ -2032,54 +2012,6 @@ const kpi05View = computed(() => {
   }
 })
 
-function buildDevSparkline(dev, prRevCount, inProgressCount) {
-  const total = Math.max(1, Number(dev.totalTasks || 0))
-  const progress = Number(dev.progressPct || 0)
-  const approved = Number(dev.approvedCount || 0)
-  const nameSeed = Array.from(String(dev.name || 'dev')).reduce(
-    (acc, ch) => acc + ch.charCodeAt(0),
-    0
-  )
-
-  const baseActivity = Math.max(
-    0.18,
-    Math.min(0.92, (progress + prRevCount * 8 + approved * 12) / (total * 28 + 30))
-  )
-  const slope = Math.min(0.52, approved * 0.14 + prRevCount * 0.08 + progress / 220)
-  const waveAmp = 0.14 + (nameSeed % 5) * 0.025
-
-  const rawPoints = [0, 1, 2, 3, 4, 5, 6].map((idx) => {
-    const t = idx / 6
-    const wave = Math.sin(idx * 1.45 + (nameSeed % 7)) * waveAmp
-    const trend = baseActivity * 0.55 + t * slope + wave
-    return Math.max(0.1, Math.min(0.95, trend))
-  })
-
-  const w = 72
-  const h = 26
-  const padY = 3
-  const coords = rawPoints.map((val, idx) => ({
-    x: Math.round((idx / (rawPoints.length - 1)) * (w - 4) + 2),
-    y: Math.round(h - padY - val * (h - padY * 2))
-  }))
-
-  let d = `M ${coords[0].x} ${coords[0].y}`
-  for (let i = 0; i < coords.length - 1; i += 1) {
-    const p0 = coords[i]
-    const p1 = coords[i + 1]
-    const cx = Math.round((p0.x + p1.x) / 2)
-    d += ` C ${cx} ${p0.y}, ${cx} ${p1.y}, ${p1.x} ${p1.y}`
-  }
-
-  const areaD = `${d} L ${coords[coords.length - 1].x} ${h} L ${coords[0].x} ${h} Z`
-  const isHealthy = progress >= 30 || approved > 0 || prRevCount > 0 || inProgressCount > 2
-  return {
-    linePath: d,
-    areaPath: areaD,
-    strokeHex: isHealthy ? '#22D3EE' : '#F59E0B'
-  }
-}
-
 const KPI08_CANONICAL_STAGE_DEFS = Object.freeze([
   { key: 'aprobado', label: 'Aprobado', progressPct: 100, fallbackColor: '#10B981' },
   { key: 'listo para qa', label: 'Listo para QA', progressPct: 90, fallbackColor: '#14B8A6' },
@@ -2208,7 +2140,6 @@ const kpi06View = computed(() => {
       hoursSharePct,
       tasks: adaptedTasks
     }
-    devObj.sparkline = buildDevSparkline(devObj, buckets.prRevCount, buckets.inProgressCount)
     return devObj
   })
 
@@ -2265,11 +2196,6 @@ const kpi06View = computed(() => {
       hoursSharePct: unassignedHoursSharePct,
       tasks: unassignedTasks
     }
-    unassignedCard.sparkline = buildDevSparkline(
-      unassignedCard,
-      uBuckets.prRevCount,
-      uBuckets.inProgressCount
-    )
     mappedDevs.push(unassignedCard)
   }
 
@@ -2348,78 +2274,6 @@ const orderedKpi08Developers = computed(() => {
     const rb = hasB ? rankMap.get(b.key) : Number.MAX_SAFE_INTEGER
     return ra - rb
   })
-})
-
-const kpi08SquadOperationalSummary = computed(() => {
-  const devs = kpi06View.value.developers || []
-  let approvedCount = 0
-  let qaCount = 0
-  let prRevCount = 0
-  let inProgressCount = 0
-  let todoCount = 0
-
-  for (const d of devs) {
-    approvedCount += Number(d.approvedCount || 0)
-    qaCount += Number(d.qaCount || 0)
-    prRevCount += Number(d.prRevCount || 0)
-    inProgressCount += Number(d.inProgressCount || 0)
-    todoCount += Number(d.todoCount || 0)
-  }
-
-  const bucketTotal = Math.max(
-    1,
-    approvedCount + qaCount + prRevCount + inProgressCount + todoCount
-  )
-
-  const allTasks = devs.flatMap((d) => d.tasks || [])
-  const buildDaysList = allTasks
-    .map((t) => t?.buildDays)
-    .filter((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0)
-
-  let avgCycleDays = 0
-  if (buildDaysList.length > 0) {
-    avgCycleDays =
-      Math.round((buildDaysList.reduce((acc, n) => acc + n, 0) / buildDaysList.length) * 10) / 10
-  } else {
-    const devAvgs = devs
-      .filter(
-        (d) =>
-          !d.isUnassignedCard &&
-          typeof d.avgBuildDays === 'number' &&
-          Number.isFinite(d.avgBuildDays)
-      )
-      .map((d) => d.avgBuildDays)
-    if (devAvgs.length > 0) {
-      avgCycleDays =
-        Math.round((devAvgs.reduce((acc, n) => acc + n, 0) / devAvgs.length) * 10) / 10
-    }
-  }
-
-  return {
-    weightedPct: Number(kpi01View.value.weightedPct || 0),
-    approvedCount: Number(kpi02View.value.approvedCount || approvedCount),
-    totalTasks: Number(totalDeliverableTasks.value || 0),
-    activeCount: Number(kpi01View.value.activeCount || 0),
-    totalHoursFormatted: kpi04View.value.totalHoursFormatted || '0h 00m',
-    postDevCount: Number(kpi03View.value.totalWaitingCount || 0),
-    postDevPct: Number(kpi03View.value.waitingPctOfSprint || 0),
-    postDevHoursFormatted: kpi03View.value.totalWaitingHoursFormatted || '0h 00m',
-    postDevHoursPct: Number(kpi03View.value.waitingHoursPctOfSprint || 0),
-    avgCycleDays,
-    avgWaitDays: Number(kpi03View.value.avgWaitDays || 0),
-    buckets: {
-      approvedCount,
-      qaCount,
-      prRevCount,
-      inProgressCount,
-      todoCount,
-      approvedPct: Math.round((approvedCount / bucketTotal) * 1000) / 10,
-      qaPct: Math.round((qaCount / bucketTotal) * 1000) / 10,
-      prRevPct: Math.round((prRevCount / bucketTotal) * 1000) / 10,
-      inProgressPct: Math.round((inProgressCount / bucketTotal) * 1000) / 10,
-      todoPct: Math.round((todoCount / bucketTotal) * 1000) / 10
-    }
-  }
 })
 
 const kpi07View = computed(() => {
@@ -2801,45 +2655,6 @@ const workStateFunnelPhases = computed(() => {
   })
 })
 
-const KPI05_PILL_STYLES = Object.freeze({
-  userStory: {
-    displayLabel: 'Historia de usuario',
-    hint: 'Nuevas funcionalidades',
-    icon: Bookmark,
-    cardClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-cyan-400 hover:bg-[#1f2b42]',
-    valueTextClass: 'text-cyan-300',
-    iconClass: 'text-cyan-400'
-  },
-  epicMilestone: {
-    displayLabel: 'Épica directa',
-    hint: 'Objetivos macro evaluables',
-    icon: Flag,
-    cardClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-lime-400 hover:bg-[#1f2b42]',
-    valueTextClass: 'text-lime-300',
-    iconClass: 'text-lime-400'
-  },
-  technicalTask: {
-    displayLabel: 'Tarea técnica',
-    hint: 'Arquitectura y soporte',
-    icon: Wrench,
-    cardClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-sky-400 hover:bg-[#1f2b42]',
-    valueTextClass: 'text-sky-300',
-    iconClass: 'text-sky-400'
-  },
-  bugError: {
-    displayLabel: 'Bug / Error',
-    hint: 'Corrección de incidencias',
-    icon: Bug,
-    cardClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-rose-500 hover:bg-[#1f2b42]',
-    valueTextClass: 'text-rose-400',
-    iconClass: 'text-rose-400'
-  }
-})
-
-function resolveKpi05PillUi(pillKey) {
-  return KPI05_PILL_STYLES[pillKey] || KPI05_PILL_STYLES.technicalTask
-}
-
 const workBalanceComparison = computed(() => {
   const pills = kpi05View.value.pills || []
   const valuePills = pills.filter((p) =>
@@ -2896,224 +2711,6 @@ const workBalanceComparison = computed(() => {
     valueTasksItems: valuePills.flatMap((p) => p.tasks || []),
     bugTasksItems: bugPill?.tasks || []
   }
-})
-
-const COMPLEXITY_CARD_STYLES = Object.freeze({
-  Alta: {
-    borderClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-orange-500 hover:bg-[#1f2b42]',
-    barClass: 'bg-orange-500',
-    dotClass: 'bg-orange-500',
-    labelClass: 'text-white'
-  },
-  Media: {
-    borderClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-yellow-400 hover:bg-[#1f2b42]',
-    barClass: 'bg-yellow-400',
-    dotClass: 'bg-yellow-400',
-    labelClass: 'text-white'
-  },
-  Baja: {
-    borderClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-emerald-400 hover:bg-[#1f2b42]',
-    barClass: 'bg-emerald-400',
-    dotClass: 'bg-emerald-400',
-    labelClass: 'text-white'
-  },
-  'Sin estimar': {
-    borderClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-slate-500 hover:bg-[#1f2b42]',
-    barClass: 'bg-slate-500',
-    dotClass: 'bg-slate-500',
-    labelClass: 'text-slate-200'
-  }
-})
-
-const kpi03ComplexityGridCards = computed(() => {
-  const rawComp = Array.isArray(activeCoreKpis.value?.kpi03?.complexityBreakdown)
-    ? activeCoreKpis.value.kpi03.complexityBreakdown
-    : []
-  const byLevel = new Map(rawComp.map((c) => [c.level, c]))
-  const compHoursMap = kpi03View.value.compHoursMsMap || new Map()
-  const totalSprintMs = totalSprintNetHoursMs.value
-  const levels = ['Alta', 'Media', 'Baja', 'Sin estimar']
-
-  const entries = levels.map((lvl) => {
-    const src = byLevel.get(lvl) || {}
-    const levelTasksRaw = Array.isArray(src.tasks) ? src.tasks : []
-    const waitingCount = levelTasksRaw.filter((t) =>
-      ['en revision', 'pr aprobado', 'listo para qa'].includes(t.statusKey)
-    ).length
-    const hoursMs = isWebSquadContext.value ? compHoursMap.get(lvl) || 0 : 0
-    return {
-      complexity: lvl,
-      totalCount: Number(src.count || 0),
-      waitingCount,
-      pctOfSprint: Number(src.percentage || 0),
-      avgWaitDays: Number(src.averageWaitDays || 0),
-      hoursMs,
-      hoursFormatted: isWebSquadContext.value ? formatHoursFromMs(hoursMs) : '',
-      hoursPctOfSprint:
-        totalSprintMs > 0 ? Math.round((hoursMs / totalSprintMs) * 1000) / 10 : 0,
-      tasks: adaptTaskCollection(levelTasksRaw),
-      style: COMPLEXITY_CARD_STYLES[lvl] || COMPLEXITY_CARD_STYLES['Sin estimar']
-    }
-  })
-
-  const maxWait = Math.max(1, ...entries.map((e) => e.avgWaitDays || 0))
-  const maxTotal = Math.max(1, ...entries.map((e) => e.totalCount || 0))
-  const maxHoursMs = Math.max(1, ...entries.map((e) => e.hoursMs || 0))
-  const mode = unitModes.bottleneckChart
-
-  return entries.map((e) => ({
-    ...e,
-    barPct:
-      mode === 'hours' && isHoursModeActive.value
-        ? e.hoursMs > 0
-          ? Math.min(100, Math.max(10, Math.round((e.hoursMs / maxHoursMs) * 100)))
-          : 0
-        : mode === 'days'
-          ? e.avgWaitDays > 0
-            ? Math.min(100, Math.max(10, Math.round((e.avgWaitDays / maxWait) * 100)))
-            : 0
-          : mode === 'pct'
-            ? Math.min(100, Math.max(e.totalCount > 0 ? 10 : 0, Math.round(e.pctOfSprint)))
-            : e.totalCount > 0
-              ? Math.min(100, Math.max(10, Math.round((e.totalCount / maxTotal) * 100)))
-              : 0
-  }))
-})
-
-const DEV_AVATAR_TINTS = Object.freeze([
-  'bg-cyan-950 text-cyan-400 border-cyan-700/60',
-  'bg-teal-950 text-teal-400 border-teal-700/60',
-  'bg-sky-950 text-sky-400 border-sky-700/60',
-  'bg-emerald-950 text-emerald-400 border-emerald-700/60',
-  'bg-amber-950 text-amber-400 border-amber-700/60',
-  'bg-rose-950 text-rose-400 border-rose-700/60'
-])
-
-function getDevAvatarTintClass(idx) {
-  return DEV_AVATAR_TINTS[idx % DEV_AVATAR_TINTS.length]
-}
-
-// ============================================================================
-// BARRAS HORIZONTALES CON GLOW NEÓN Y SOMBREADO FILTRO PARA KPI 03
-// ============================================================================
-const kpi03HorizontalStages = computed(() => {
-  const stages = kpi03View.value.stages || []
-  const mode = unitModes.bottleneckChart
-  const isHours = isHoursModeActive.value && mode === 'hours'
-  const theme = activeTheme.value.colors
-  const stagePalette = [theme.warning, theme.primary, theme.success]
-  const maxDays = Math.max(1, ...stages.map((s) => Number(s.avgDays) || 0))
-  const maxCount = Math.max(1, ...stages.map((s) => Number(s.count) || 0))
-  const maxHoursMs = Math.max(1, ...stages.map((s) => Number(s.hoursMs) || 0))
-  const highlight = legendHighlights.bottleneck
-
-  return stages.map((st, idx) => {
-    const baseColor = stagePalette[idx % stagePalette.length]
-    const legendKey = `stage:${st.key}`
-    const isDimmed = Boolean(
-      String(highlight || '').startsWith('stage:') && highlight !== legendKey
-    )
-    const barPct = isHours
-      ? st.hoursMs > 0
-        ? Math.min(100, Math.max(8, Math.round((st.hoursMs / maxHoursMs) * 100)))
-        : 0
-      : mode === 'days'
-        ? st.avgDays > 0
-          ? Math.min(100, Math.max(8, Math.round((st.avgDays / maxDays) * 100)))
-          : 0
-        : mode === 'pct'
-          ? Math.min(100, Math.max(st.count > 0 ? 8 : 0, Math.round(st.pctOfSprint)))
-          : st.count > 0
-            ? Math.min(100, Math.max(8, Math.round((st.count / maxCount) * 100)))
-            : 0
-
-    const primaryValue = isHours
-      ? `${st.hoursFormatted} (${fmtNum(st.hoursPctOfSprint)}%)`
-      : mode === 'days'
-        ? `${fmtNum(st.avgDays)}d`
-        : mode === 'pct'
-          ? `${fmtNum(st.pctOfSprint)}%`
-          : `${st.count} ${st.count === 1 ? 'tarea' : 'tareas'}`
-
-    const secondaryValue = isHours
-      ? `${fmtNum(st.avgDays)}d · ${st.count} ${st.count === 1 ? 'tarea' : 'tareas'}`
-      : mode === 'days'
-        ? `${st.count} ${st.count === 1 ? 'tarea' : 'tareas'} (${fmtNum(st.pctOfSprint)}%)`
-        : `${fmtNum(st.avgDays)}d esp.`
-
-    return {
-      ...st,
-      legendKey,
-      color: baseColor,
-      isDimmed,
-      barPct,
-      primaryValue,
-      secondaryValue
-    }
-  })
-})
-
-const kpi03HorizontalComplexities = computed(() => {
-  if (kpi03View.value.complexityDataMissing) return []
-  const list = kpi03View.value.complexities || []
-  const mode = unitModes.bottleneckChart
-  const isHours = isHoursModeActive.value && mode === 'hours'
-  const theme = activeTheme.value.colors
-  const compColorMap = {
-    Alta: '#F97316',
-    Media: '#EAB308',
-    Baja: '#10B981',
-    'Sin estimar': '#64748B'
-  }
-  const maxDays = Math.max(1, ...list.map((c) => Number(c.avgWaitDays) || 0))
-  const maxCount = Math.max(1, ...list.map((c) => Number(c.totalCount) || 0))
-  const maxHoursMs = Math.max(1, ...list.map((c) => Number(c.hoursMs) || 0))
-  const highlight = legendHighlights.bottleneck
-
-  return list.map((item) => {
-    const baseColor = compColorMap[item.complexity] || theme.primary
-    const legendKey = `comp:${item.complexity}`
-    const isDimmed = Boolean(
-      String(highlight || '').startsWith('comp:') && highlight !== legendKey
-    )
-    const barPct = isHours
-      ? item.hoursMs > 0
-        ? Math.min(100, Math.max(8, Math.round((item.hoursMs / maxHoursMs) * 100)))
-        : 0
-      : mode === 'days'
-        ? item.avgWaitDays > 0
-          ? Math.min(100, Math.max(8, Math.round((item.avgWaitDays / maxDays) * 100)))
-          : 0
-        : mode === 'pct'
-          ? Math.min(100, Math.max(item.totalCount > 0 ? 8 : 0, Math.round(item.pctOfSprint)))
-          : item.totalCount > 0
-            ? Math.min(100, Math.max(8, Math.round((item.totalCount / maxCount) * 100)))
-            : 0
-
-    const primaryValue = isHours
-      ? `${item.hoursFormatted} (${fmtNum(item.hoursPctOfSprint)}%)`
-      : mode === 'days'
-        ? `${fmtNum(item.avgWaitDays)}d`
-        : mode === 'pct'
-          ? `${fmtNum(item.pctOfSprint)}%`
-          : `${item.totalCount}`
-
-    const secondaryValue = isHours
-      ? `${fmtNum(item.avgWaitDays)}d · ${item.totalCount} tareas`
-      : mode === 'days'
-        ? `${item.totalCount} total · ${item.waitingCount} en cola`
-        : `${fmtNum(item.avgWaitDays)}d esp.`
-
-    return {
-      ...item,
-      legendKey,
-      color: baseColor,
-      isDimmed,
-      barPct,
-      primaryValue,
-      secondaryValue
-    }
-  })
 })
 
 // ============================================================================
@@ -11551,16 +11148,6 @@ select option {
   .epic-kpi-progress-bar {
     transition: none !important;
   }
-}
-
-.epic-fab-option-active {
-  background: linear-gradient(135deg, #00D4FF 0%, #0EA5E9 100%);
-  color: #0B0F19;
-  border: 2.5px solid rgba(132, 204, 22, 0.95);
-  box-shadow:
-    0 0 0 3px rgba(132, 204, 22, 0.28),
-    0 0 18px 4px rgba(132, 204, 22, 0.65),
-    0 0 34px 8px rgba(14, 165, 233, 0.38);
 }
 
 .epic-fab-option-idle {
