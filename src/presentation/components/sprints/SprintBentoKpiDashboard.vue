@@ -44,7 +44,6 @@ import {
   reactive,
   computed,
   watch,
-  nextTick,
   onMounted,
   onBeforeUnmount
 } from 'vue'
@@ -52,34 +51,21 @@ import { useRoute } from 'vue-router'
 import { graphic } from 'echarts/core'
 import {
   ChevronDown,
-  Check,
   Search,
   X,
-  AlertTriangle,
   Clock,
-  Users,
   Bug,
-  Gauge,
   CheckCircle2,
   Calendar,
-  ArrowUp,
   ArrowUpRight,
-  Layers,
-  ShieldAlert,
   RotateCcw,
   Folder,
-  Pin,
-  PinOff,
-  Sparkles,
-  Trash2,
   Info,
   TrendingUp,
   AlertOctagon,
   Bookmark,
   Flag,
-  Wrench,
-  Scale,
-  Play
+  Wrench
 } from 'lucide-vue-next'
 import { isAppWebSquad } from '../../../domain/schema/clickupSchemaConstants.js'
 import { PR_APPROVED_GOVERNANCE_NOTE } from '../../../domain/schema/clickupStatusVocabulary.js'
@@ -176,9 +162,6 @@ const CANONICAL_TOP_KPIS_ORDER = Object.freeze(['kpi01', 'kpi02', 'kpi03', 'kpi0
 const CANONICAL_SECTION2_KPIS_ORDER = Object.freeze(['kpi07', 'kpi05'])
 const CANONICAL_SECTION3A_KPIS_ORDER = Object.freeze(['kpi06', 'bottleneck'])
 const CANONICAL_SECTION4_KPIS_ORDER = Object.freeze(['kpi08', 'workload'])
-const CANONICAL_LEVEL2_KPIS_ORDER = Object.freeze(['kpi06', 'kpi07', 'bottleneck'])
-const CANONICAL_LEVEL3_KPIS_ORDER = Object.freeze(['kpi05', 'kpi08'])
-const CANONICAL_MIDDLE_KPIS_ORDER = Object.freeze(['kpi05', 'kpi06', 'kpi07', 'kpi08'])
 
 function resolveStorageSuffixSync(productId, squadLabel) {
   return String(productId || normalizePersonName(squadLabel) || 'default').trim()
@@ -254,12 +237,9 @@ const initialOrdersSnapshot = readInitialSectionOrdersSync(props.productId, prop
 
 const hoveredTipId = ref(null)
 const pinnedTipId = ref(null)
-const workStateGuideRef = ref(null)
 const storedHiddenKpis = ref([])
 
-const activeFocusTab = ref('all')
 const subNavBarRef = ref(null)
-const isScrolledPast = ref(false)
 const isScrollTopVisible = ref(false)
 
 const chartTypeByKpi = reactive({
@@ -276,15 +256,12 @@ const hiddenKpi06TypeKeys = ref([])
 const kpi07CompactView = ref('chart') // 'chart' | 'ranking' | 'origin'
 const hiddenKpi07SeriesKeys = ref([])
 
-const hoveredKpi05Segment = ref(null)
-
 const bottleneckAxisMode = ref('complexity') // 'complexity' | 'queues'
 const hiddenBottleneckSeriesKeys = ref([])
 
 const kpi08ChartOrientation = ref('pie') // 'pie' | 'horizontal' | 'vertical'
 const hiddenKpi08DevKeys = ref([])
 
-const devWorkloadOrientation = ref('horizontal') // 'horizontal' | 'vertical'
 const hiddenWorkloadStateKeys = ref([])
 const carreraReplayKey = ref(1)
 
@@ -292,21 +269,11 @@ const anexoADimension = ref('types') // 'types' | 'complexity'
 const anexoAHoveredStatusIdx = ref(null)
 const hiddenAnexoASeriesKeys = ref([])
 
-const hoveredDonutSlice = reactive({
-  kpi06: null,
-  kpi07: null,
-  bottleneck: null,
-  anexoA: null
-})
-
 // Inicialización 100% síncrona dentro de ref() (CERO mutación de orden en onMounted)
 const topKpisOrder = ref(initialOrdersSnapshot.top)
 const section2KpisOrder = ref(initialOrdersSnapshot.sec2)
 const section3AKpisOrder = ref(initialOrdersSnapshot.sec3a)
 const section4KpisOrder = ref(initialOrdersSnapshot.sec4)
-const level2KpisOrder = ref([...CANONICAL_LEVEL2_KPIS_ORDER])
-const level3KpisOrder = ref([...CANONICAL_LEVEL3_KPIS_ORDER])
-const middleKpisOrder = ref([...CANONICAL_MIDDLE_KPIS_ORDER])
 const customDevOrderKeys = ref([])
 
 const armedDragId = ref(null)
@@ -338,10 +305,6 @@ const legendHighlights = reactive({
 })
 
 const hiddenWorkStatusKeys = ref([])
-const workStatePanelMode = ref('ranking')
-const hoveredWorkStatusKey = ref(null)
-const hoveredWorkPhaseKeys = ref([])
-const chartHoveredStatusKey = ref(null)
 
 const dateFilterFrom = ref('')
 const dateFilterTo = ref('')
@@ -491,26 +454,6 @@ function closeTip(id = null) {
   }
 }
 
-const isWorkStateGuideOpen = computed(() => isTipOpen('workstate_guide'))
-const isWorkStateGuidePinned = computed(() => isTipPinned('workstate_guide'))
-
-function toggleWorkStateGuidePin() {
-  toggleTipPin('workstate_guide')
-}
-
-function closeWorkStateGuide() {
-  closeTip('workstate_guide')
-}
-
-function handleWorkStatePanelBackgroundClick(e) {
-  if (pinnedTipId.value || hoveredTipId.value) {
-    const insideTip = e.target?.closest?.('[data-exec-tip-container]')
-    if (!insideTip) {
-      closeTip()
-    }
-  }
-}
-
 function handleDocumentClick(e) {
   if (pinnedTipId.value || hoveredTipId.value) {
     const insideTip = e.target?.closest?.('[data-exec-tip-container]')
@@ -620,7 +563,6 @@ function resolveCurrentScrollTop(eventTarget = null) {
 function handleWindowScroll(event = null) {
   const currentY = resolveCurrentScrollTop(event?.target || null)
   isScrollTopVisible.value = currentY > 400
-  isScrolledPast.value = currentY > 350
 }
 
 function scrollToTop() {
@@ -647,7 +589,6 @@ function scrollToTop() {
     activeScrollContainerEl.scrollTop = 0
   }
   isScrollTopVisible.value = false
-  isScrolledPast.value = false
 }
 
 const KPI_LOCAL_CHART_OPTIONS = Object.freeze([
@@ -692,14 +633,6 @@ watch(
   },
   { immediate: true }
 )
-
-function isValidSameSet(arr, expected) {
-  return (
-    Array.isArray(arr) &&
-    arr.length === expected.length &&
-    expected.every((k) => arr.includes(k))
-  )
-}
 
 function purgeStaleKpi08LocalOrderKeys() {
   if (typeof localStorage === 'undefined') return
@@ -758,10 +691,6 @@ function resetCanonicalKpiOrder() {
 }
 
 defineExpose({ resetCanonicalKpiOrder })
-
-function savePersistedKpi08DevsOrder(nextKeys) {
-  customDevOrderKeys.value = Array.isArray(nextKeys) ? nextKeys : []
-}
 
 // Sin immediate: true para jamás reordenar tarjetas post-mount (orden inicial ya cargado síncronamente)
 watch(
@@ -925,85 +854,6 @@ function syncDefaultUnitsForSquad(isWeb = false) {
   unitModes.devWorkload = target
 }
 
-function applyDefaultUnitModesForSquad(isWeb) {
-  syncDefaultUnitsForSquad(Boolean(isWeb))
-}
-
-/**
- * Estado de sombreado tipo filtro en las leyendas inferiores de las gráficas:
- * Al hacer clic en una etiqueta de leyenda se activa al 100% de opacidad y el
- * resto de series/barras/tajadas pasa al 25% (`0.25`). Un segundo clic restablece.
- */
-// legendHighlights inicializado en bloque 0 superior (Anti-TDZ)
-
-// El tipo de gráfica cambia el universo de la leyenda (tramos vs complejidad, series vs
-// desarrolladores): limpia el resaltado para no dejar el sombreado 25% "huérfano".
-watch(
-  () => chartTypeByKpi.bottleneck,
-  () => {
-    legendHighlights.bottleneck = null
-  }
-)
-watch(
-  () => chartTypeByKpi.bugs,
-  () => {
-    legendHighlights.bugs = null
-  }
-)
-
-function toggleLegendFilter(chartKey, seriesId) {
-  legendHighlights[chartKey] = legendHighlights[chartKey] === seriesId ? null : seriesId
-}
-
-/**
- * Filtro dinámico desde la propia gráfica: al tocar una barra, punto o tajada se
- * aplica el mismo resaltado 100% / 25% que las leyendas inferiores (segundo toque
- * lo restablece). Resuelve la clave contra los ids o nombres reales de la leyenda activa.
- */
-function handleChartSelect(chartKey, legendItems, selection) {
-  const list = Array.isArray(legendItems) ? legendItems : []
-  if (list.length === 0 || !selection) return
-  const ids = list.map((item) => item.id)
-  const directKey = [selection?.seriesKey, selection?.itemKey].find((k) => k && ids.includes(k))
-  if (directKey) {
-    toggleLegendFilter(chartKey, directKey)
-    return
-  }
-
-  const normLabel = (str) =>
-    String(str || '')
-      .replace(/\s*\([^)]*\)\s*/g, '')
-      .trim()
-      .toLowerCase()
-
-  const candidates = [selection?.seriesName, selection?.itemName].map(normLabel).filter(Boolean)
-  for (const cand of candidates) {
-    const matched = list.find(
-      (item) =>
-        normLabel(item.label) === cand ||
-        normLabel(item.fullLabel) === cand ||
-        normLabel(item.shortName) === cand ||
-        normLabel(item.id) === cand
-    )
-    if (matched?.id) {
-      toggleLegendFilter(chartKey, matched.id)
-      return
-    }
-  }
-}
-
-function handleCustomChartSelect(recipeId, legendItems, selection) {
-  const labels = (legendItems || []).map((item) => item.label)
-  const label = [selection?.seriesName, selection?.itemName].find((l) => l && labels.includes(l))
-  if (label) toggleCustomBentoLegend(recipeId, label)
-}
-
-function clearLegendFilter(chartKey) {
-  legendHighlights[chartKey] = null
-}
-
-// Toggles en vivo para KPI 06 declarados en bloque 0 superior (Anti-TDZ)
-
 function isWorkStatusVisible(statusKey) {
   return !hiddenWorkStatusKeys.value.includes(statusKey)
 }
@@ -1021,113 +871,6 @@ function toggleWorkStatusSeries(statusKey) {
   if (legendHighlights.workState === statusKey) {
     legendHighlights.workState = null
   }
-}
-
-function toggleWorkPhaseSeries(phase) {
-  const keys = Array.isArray(phase?.statusKeys) ? phase.statusKeys : []
-  if (keys.length === 0) return
-
-  const allStatusKeys = (kpi02View.value.statuses || []).map((s) => s.key)
-  const otherKeys = allStatusKeys.filter((k) => !keys.includes(k))
-  const isAlreadyIsolated =
-    keys.every((k) => !hiddenWorkStatusKeys.value.includes(k)) &&
-    otherKeys.length > 0 &&
-    otherKeys.every((k) => hiddenWorkStatusKeys.value.includes(k))
-
-  if (isAlreadyIsolated) {
-    hiddenWorkStatusKeys.value = []
-    legendHighlights.workState = null
-    return
-  }
-
-  hiddenWorkStatusKeys.value = otherKeys
-  if (legendHighlights.workState && !keys.includes(legendHighlights.workState)) {
-    legendHighlights.workState = null
-  }
-}
-
-function onWorkStatusRowEnter(statusKey) {
-  hoveredWorkStatusKey.value = statusKey
-  hoveredWorkPhaseKeys.value = []
-}
-
-function onWorkStatusRowLeave() {
-  hoveredWorkStatusKey.value = null
-}
-
-function onWorkPhaseRowEnter(phase) {
-  hoveredWorkPhaseKeys.value = Array.isArray(phase?.statusKeys) ? phase.statusKeys : []
-  hoveredWorkStatusKey.value = null
-}
-
-function onWorkPhaseRowLeave() {
-  hoveredWorkPhaseKeys.value = []
-}
-
-function onWorkStateChartHover(selection) {
-  if (!selection) return
-  const norm = (str) =>
-    String(str || '')
-      .replace(/\s*\([^)]*\)\s*/g, '')
-      .trim()
-      .toLowerCase()
-  const candKey = String(selection.itemKey || '').trim().toLowerCase()
-  const candName = norm(selection.itemName)
-  const matched = (kpi02View.value.statuses || []).find(
-    (s) =>
-      (candKey && s.key === candKey) ||
-      (candName &&
-        (resolveCleanAxisStatusName(s).toLowerCase() === candName ||
-          String(s.shortLabel || '').toLowerCase() === candName ||
-          String(s.label || '').toLowerCase() === candName ||
-          String(s.key || '').toLowerCase() === candName))
-  )
-  chartHoveredStatusKey.value = matched ? matched.key : null
-}
-
-function onWorkStateChartMouseLeave() {
-  chartHoveredStatusKey.value = null
-}
-
-function isWorkStatusRowHighlighted(statusKey) {
-  return (
-    hoveredWorkStatusKey.value === statusKey ||
-    chartHoveredStatusKey.value === statusKey ||
-    legendHighlights.workState === statusKey ||
-    (Array.isArray(hoveredWorkPhaseKeys.value) && hoveredWorkPhaseKeys.value.includes(statusKey))
-  )
-}
-
-function isWorkPhaseRowHighlighted(phase) {
-  const keys = Array.isArray(phase?.statusKeys) ? phase.statusKeys : []
-  if (keys.length === 0) return false
-  if (hoveredWorkPhaseKeys.value.length > 0) {
-    return keys.some((k) => hoveredWorkPhaseKeys.value.includes(k))
-  }
-  return (
-    (hoveredWorkStatusKey.value && keys.includes(hoveredWorkStatusKey.value)) ||
-    (chartHoveredStatusKey.value && keys.includes(chartHoveredStatusKey.value)) ||
-    (legendHighlights.workState && keys.includes(legendHighlights.workState))
-  )
-}
-
-/**
- * Filtro dinámico desde la lista de estados: asegura que el estado esté visible en la
- * gráfica y alterna el resaltado 100% / 25% (segundo toque lo restablece).
- */
-function selectWorkStatusFilter(statusKey) {
-  if (!isWorkStatusVisible(statusKey)) {
-    hiddenWorkStatusKeys.value = hiddenWorkStatusKeys.value.filter((k) => k !== statusKey)
-  }
-  toggleLegendFilter('workState', statusKey)
-}
-
-function resetWorkStatusSeries() {
-  hiddenWorkStatusKeys.value = []
-  hoveredWorkStatusKey.value = null
-  hoveredWorkPhaseKeys.value = []
-  chartHoveredStatusKey.value = null
-  legendHighlights.workState = null
 }
 
 const sprintsStore = useSprintsStore()
@@ -1338,11 +1081,6 @@ watch(
     hiddenKpi08DevKeys.value = []
     hiddenWorkloadStateKeys.value = []
     hiddenAnexoASeriesKeys.value = []
-    hoveredKpi05Segment.value = null
-    hoveredDonutSlice.kpi06 = null
-    hoveredDonutSlice.kpi07 = null
-    hoveredDonutSlice.bottleneck = null
-    hoveredDonutSlice.anexoA = null
     kpi06CompactView.value = 'chart'
     kpi07CompactView.value = 'chart'
     anexoAHoveredStatusIdx.value = null
@@ -2827,70 +2565,6 @@ const isWorkStateHoursMode = computed(() =>
   Boolean(isHoursModeActive.value && unitModes.workStateChart === 'hours')
 )
 
-const hasWorkStateActiveFilters = computed(
-  () => hiddenWorkStatusKeys.value.length > 0 || Boolean(legendHighlights.workState)
-)
-
-const workStateActiveFilterLabel = computed(() => {
-  const statuses = workStateRankingStatuses.value || []
-  const focusedKey = legendHighlights.workState
-  const hiddenCount = hiddenWorkStatusKeys.value.length
-
-  if (focusedKey) {
-    const matched = statuses.find((s) => s.key === focusedKey)
-    const name = matched?.cleanLabel || CLEAN_AXIS_STATUS_LABELS[focusedKey] || focusedKey
-    return `Mostrando: ${name}`
-  }
-
-  if (hiddenCount === 0) return ''
-
-  const visible = statuses.filter((s) => !hiddenWorkStatusKeys.value.includes(s.key))
-  if (visible.length === 0) return 'Mostrando: Ningún estado'
-  if (visible.length === 1) {
-    return `Mostrando: ${visible[0].cleanLabel}`
-  }
-
-  const visibleKeysSet = new Set(visible.map((s) => s.key))
-  const matchedPhase = WORKSTATE_FUNNEL_PHASE_DEFS.find((def) => {
-    const phaseKeys = statuses
-      .filter((s) => def.keys.includes(s.key))
-      .map((s) => s.key)
-    return (
-      phaseKeys.length > 0 &&
-      phaseKeys.length === visible.length &&
-      phaseKeys.every((k) => visibleKeysSet.has(k))
-    )
-  })
-  if (matchedPhase) {
-    return `Mostrando: ${matchedPhase.label}`
-  }
-
-  if (visible.length <= 2) {
-    return `Mostrando: ${visible.map((s) => s.cleanLabel).join(', ')}`
-  }
-
-  const hiddenList = statuses.filter((s) => hiddenWorkStatusKeys.value.includes(s.key))
-  if (hiddenList.length <= 2) {
-    return `Mostrando: ${visible.length} estados (sin ${hiddenList.map((s) => s.cleanLabel).join(', ')})`
-  }
-  return `Mostrando: ${visible.length} de ${statuses.length} estados`
-})
-
-const workStatePeakStatus = computed(() => {
-  const allStatuses = kpi02View.value.statuses || []
-  const visibleStatuses = allStatuses.filter((st) => isWorkStatusVisible(st.key))
-  const pool = visibleStatuses.length > 0 ? visibleStatuses : allStatuses
-  if (isWorkStateHoursMode.value) {
-    const withHours = pool.filter((st) => st.hoursMs > 0)
-    if (withHours.length > 0) {
-      return withHours.reduce((best, cur) => (cur.hoursMs > best.hoursMs ? cur : best), withHours[0])
-    }
-  }
-  const list = pool.filter((st) => st.count > 0)
-  if (list.length === 0) return null
-  return list.reduce((best, cur) => (cur.count > best.count ? cur : best), list[0])
-})
-
 /**
  * Vista 1 (Por Defecto): Ranking de Estados ordenados estrictamente de Mayor a Menor
  * - En App Web (modo Horas): ordena y dimensiona barras 100% por tiempo neto invertido (hoursMs), desempate por tareas.
@@ -3208,12 +2882,6 @@ const workBalanceComparison = computed(() => {
   }
 })
 
-const kpi07BugsVsTotalPct = computed(() => {
-  const total = totalDeliverableTasks.value
-  if (total <= 0) return 0
-  return Math.round((kpi07View.value.totalBugs / total) * 1000) / 10
-})
-
 const COMPLEXITY_CARD_STYLES = Object.freeze({
   Alta: {
     borderClass: 'bg-[#182235] border border-white/[0.06] border-l-4 border-l-orange-500 hover:bg-[#1f2b42]',
@@ -3433,26 +3101,8 @@ const kpi03HorizontalComplexities = computed(() => {
 })
 
 // ============================================================================
-// 4. GRÁFICAS ESTILO VIDEO (NEON GLOW, CURVAS SUAVES Y SOMBREADO FILTRO 100%/25%)
+// 4. HELPERS DE ETIQUETAS DE EJE Y PULIDO DE OPCIONES ECHARTS
 // ============================================================================
-/**
- * Leyenda interactiva inferior de KPI 02 (Estado del Trabajo).
- */
-const workStateLegendItems = computed(() => {
-  const visible = (kpi02View.value.statuses || []).filter((st) => isWorkStatusVisible(st.key))
-  return visible.map((st) => ({
-    id: st.key,
-    label: st.shortLabel,
-    fullLabel: st.label,
-    count: st.count,
-    color: resolveStatusThemeColor(st.key)
-  }))
-})
-
-/**
- * Gráfica Principal (KPI 06): Estado del Trabajo con los 9 estados reales de ClickUp.
- * En App Web soporta modo `Horas` predeterminado (`Xh Ym` y `% de horas` sobre el total neto del Sprint).
- */
 const CLEAN_AXIS_STATUS_LABELS = Object.freeze({
   aprobado: 'Aprobado',
   'listo para qa': 'Listo para QA',
@@ -3581,8 +3231,8 @@ function polishBentoDonutOption(
           }
         },
         label: {
-      show: true,
-      valueAnimation: false,
+          show: true,
+          valueAnimation: false,
           position: 'outside',
           alignTo: 'none',
           bleedMargin: 6,
@@ -3773,878 +3423,6 @@ function polishBentoCartesianOption(opt, { extraBottom = 28, itemsMeta = null } 
 
   return next
 }
-
-const workStateChartConfig = computed(() => {
-  const theme = activeTheme.value.colors
-  const type = chartTypeByKpi.workState
-  const isHours = isHoursModeActive.value && unitModes.workStateChart === 'hours'
-  const isPct = unitModes.workStateChart === 'pct'
-  const visibleStatuses = (kpi02View.value.statuses || []).filter((st) =>
-    isWorkStatusVisible(st.key)
-  )
-  const totalSprint = kpi02View.value.totalCount
-  const visibleSum = visibleStatuses.reduce((acc, st) => acc + st.count, 0)
-  const visibleHoursMs = visibleStatuses.reduce((acc, st) => acc + (st.hoursMs || 0), 0)
-  const useCountFallbackForZeroHours = isHours && visibleHoursMs <= 0 && visibleSum > 0
-  const hoverKeysSet = new Set(
-    hoveredWorkStatusKey.value
-      ? [hoveredWorkStatusKey.value]
-      : Array.isArray(hoveredWorkPhaseKeys.value) && hoveredWorkPhaseKeys.value.length > 0
-        ? hoveredWorkPhaseKeys.value
-        : legendHighlights.workState
-          ? [legendHighlights.workState]
-          : []
-  )
-  const hasHighlight = hoverKeysSet.size > 0
-
-  const buildStatusDetail = (st) => {
-    const lines = isHours
-      ? [
-          `${st.hoursFormatted} · ${fmtNum(st.hoursPct)}% de las horas del Sprint`,
-          `${st.count} ${st.count === 1 ? 'tarea' : 'tareas'} en este estado`
-        ]
-      : [
-          `${st.count} ${st.count === 1 ? 'tarea' : 'tareas'} · ${fmtNum(st.pct)}% del Sprint`,
-          `${visibleSum} visibles de ${totalSprint} tareas`
-        ]
-    if (st.key === 'pr aprobado') {
-      lines.push(`ⓘ ${PR_APPROVED_GOVERNANCE_NOTE}`)
-    }
-    return lines
-  }
-
-  const items = visibleStatuses.map((st) => ({
-    key: st.key,
-    name: resolveCleanAxisStatusName(st),
-    fullName: st.key === 'pr aprobado' ? 'PR Aprobado (Pend. pasar a QA)' : st.label,
-    color: resolveStatusThemeColor(st.key),
-    dimmed: hasHighlight && !hoverKeysSet.has(st.key),
-    focused: hasHighlight && hoverKeysSet.has(st.key),
-    detail: buildStatusDetail(st)
-  }))
-
-  const values = visibleStatuses.map((st) =>
-    useCountFallbackForZeroHours
-      ? st.count
-      : isHours
-        ? st.hoursMinutes
-        : isPct
-          ? st.pct
-          : st.count
-  )
-  const maxVal = Math.max(0, ...values)
-  const yStep =
-    isHours && !useCountFallbackForZeroHours
-      ? maxVal > 2400
-        ? 600
-        : maxVal > 600
-          ? 180
-          : 60
-      : isPct && !isHours
-        ? maxVal > 40
-          ? 20
-          : maxVal > 15
-            ? 10
-            : 5
-        : maxVal > 40
-          ? 20
-          : maxVal > 16
-            ? 5
-            : maxVal > 6
-              ? 2
-              : 1
-  const rawYMax = Math.max(yStep * 2, Math.ceil((maxVal * 1.18) / yStep) * yStep)
-  const yMax = isPct && !isHours && maxVal <= 100 && rawYMax > 100 ? 100 : rawYMax
-
-  const activeDonutStatuses = isHours
-    ? (() => {
-        const withHours = visibleStatuses.filter((st) => st.hoursMinutes > 0)
-        return withHours.length > 0 ? withHours : visibleStatuses.filter((st) => st.count > 0)
-      })()
-    : visibleStatuses.filter((st) => st.count > 0)
-
-  const donutItems = activeDonutStatuses.map((st) => ({
-    key: st.key,
-    name: resolveCleanAxisStatusName(st),
-    fullName: st.key === 'pr aprobado' ? 'PR Aprobado (Pend. pasar a QA)' : st.label,
-    color: resolveStatusThemeColor(st.key),
-    dimmed: hasHighlight && !hoverKeysSet.has(st.key),
-    focused: hasHighlight && hoverKeysSet.has(st.key),
-    detail: buildStatusDetail(st)
-  }))
-
-  const donutSliceValues = isHours
-    ? activeDonutStatuses.some((st) => st.hoursMinutes > 0)
-      ? activeDonutStatuses.map((st) => st.hoursMinutes)
-      : activeDonutStatuses.map((st) => st.count)
-    : activeDonutStatuses.map((st) => st.count)
-
-  const visiblePctOfSprint =
-    totalSprint > 0 ? Math.round((visibleSum / totalSprint) * 1000) / 10 : 0
-  const isFilteredSubset = hiddenWorkStatusKeys.value.length > 0
-
-  const centerCfg = isHours
-    ? {
-        value: formatHoursFromMs(visibleHoursMs),
-        label: isFilteredSubset ? 'Horas filtradas' : 'Horas propias'
-      }
-    : isPct
-      ? {
-          value: isFilteredSubset ? `${fmtNum(visiblePctOfSprint)}%` : `${fmtNum(kpi02View.value.readyPct)}%`,
-          label: isFilteredSubset ? `${visibleSum} de ${totalSprint} tareas` : `${totalSprint} tareas`
-        }
-      : {
-          value: `${visibleSum}`,
-          label: isFilteredSubset ? `de ${totalSprint} tareas` : 'Total tareas'
-        }
-
-  const baseOpt = buildEChartOption({
-    mode: type,
-    items: type === 'donut' ? donutItems : items,
-    series: [
-      {
-        key: 'estado',
-        name: useCountFallbackForZeroHours
-          ? 'Tareas (0h registradas)'
-          : isHours
-            ? 'Horas propias'
-            : isPct
-              ? '% del Sprint'
-              : 'Tareas',
-        color: theme.primary,
-        values:
-          type === 'donut'
-            ? activeDonutStatuses.map((st) =>
-                useCountFallbackForZeroHours
-                  ? st.count
-                  : isHours
-                    ? st.hoursMinutes
-                    : isPct
-                      ? st.pct
-                      : st.count
-              )
-            : values
-      }
-    ],
-    distributed: true,
-    rotateLabels: type !== 'donut' && visibleStatuses.length > 4,
-    donutValues: donutSliceValues,
-    donutCenter: centerCfg,
-    yMax,
-    formatValue: (v, ctx) => {
-      if (useCountFallbackForZeroHours) {
-        return ctx?.label ? `0h 00m (${Math.round(Number(v) || 0)})` : `0h 00m · ${Math.round(Number(v) || 0)} tareas`
-      }
-      if (isHours) {
-        if (visibleHoursMs <= 0) return '0h 00m'
-        return formatHoursFromMs(Number(v || 0) * 60_000)
-      }
-      if (ctx?.label) return isPct ? `${fmtNum(v)}%` : `${Math.round(Number(v) || 0)}`
-      if (ctx?.percent !== undefined) return `${Math.round(Number(v) || 0)} tareas`
-      return isPct ? `${fmtNum(v)}%` : `${Math.round(Number(v) || 0)}`
-    },
-    formatAxis: (v) => {
-      if (useCountFallbackForZeroHours) return `${Math.round(Number(v) || 0)}`
-      if (isHours) return `${Math.round(Number(v || 0) / 60)}h`
-      return isPct ? `${Math.round(v)}%` : `${Math.round(v)}`
-    }
-  })
-
-  const attachWorkStateHoverSync = (opt) => {
-    if (!opt || typeof opt !== 'object') return opt
-    const origFormatter = opt.tooltip?.formatter
-    return {
-      ...opt,
-      tooltip: {
-        ...(opt.tooltip || {}),
-        formatter: (params) => {
-          const p = Array.isArray(params) ? params[0] : params
-          const rawName = String(p?.name || p?.axisValueLabel || p?.axisValue || '')
-            .replace(/\s*\([^)]*\)\s*/g, '')
-            .trim()
-            .toLowerCase()
-          if (rawName) {
-            const matched = (kpi02View.value.statuses || []).find(
-              (s) =>
-                resolveCleanAxisStatusName(s).toLowerCase() === rawName ||
-                String(s.shortLabel || '').toLowerCase() === rawName ||
-                String(s.label || '').toLowerCase() === rawName ||
-                String(s.key || '').toLowerCase() === rawName
-            )
-            if (matched && chartHoveredStatusKey.value !== matched.key) {
-              chartHoveredStatusKey.value = matched.key
-            }
-          }
-          return typeof origFormatter === 'function' ? origFormatter(params) : undefined
-        }
-      }
-    }
-  }
-
-  if (type === 'donut') {
-    const totalDonutVal = donutSliceValues.reduce((acc, v) => acc + Number(v || 0), 0)
-    const richSlices = activeDonutStatuses.map((st, idx) => {
-      const pctVal =
-        totalDonutVal > 0 ? ((donutSliceValues[idx] / totalDonutVal) * 100).toFixed(1) : '0.0'
-      const pctComma = pctVal.replace('.', ',')
-      return {
-        cleanTitle: resolveCleanAxisStatusName(st),
-        focused: Boolean(donutItems[idx]?.focused),
-        dimmed: Boolean(donutItems[idx]?.dimmed),
-        secondLine: isHours
-          ? `${st.hoursFormatted} · ${pctComma}%`
-          : `${st.count} · ${pctComma}%`
-      }
-    })
-    return {
-      hasData: activeDonutStatuses.length > 0 && donutSliceValues.some((v) => Number(v || 0) > 0),
-      option: attachWorkStateHoverSync(
-        polishBentoDonutOption(baseOpt, {
-          centerValue: centerCfg.value,
-          centerLabel: centerCfg.label,
-          richSlices,
-          isHoursMode: isHours
-        })
-      )
-    }
-  }
-
-  return {
-    hasData: (visibleSum > 0 || visibleHoursMs > 0) && visibleStatuses.length > 0,
-    option: attachWorkStateHoverSync(
-      polishBentoCartesianOption(baseOpt, { extraBottom: 28, itemsMeta: items })
-    )
-  }
-})
-
-/**
- * Leyenda interactiva inferior de KPI 03 (Espera y Dificultad) con candado cuando
- * `complexityDataMissing === true` (evita exponer series mudas de `'Sin estimar'`).
- */
-const bottleneckLegendItems = computed(() => {
-  const theme = activeTheme.value.colors
-  const isHours = isHoursModeActive.value && unitModes.bottleneckChart === 'hours'
-  const stages = kpi03View.value.stages || []
-  const stageColors = [theme.warning, theme.primary, theme.success]
-  const stageItems = stages.map((st, idx) => ({
-    id: `stage:${st.key}`,
-    label: st.label,
-    shortName: st.shortLabel,
-    color: stageColors[idx % stageColors.length]
-  }))
-
-  const hasWaitingStageData = stages.some((st) =>
-    isHours ? st.hoursMinutes > 0 || st.count > 0 : st.count > 0
-  )
-
-  const compColorMap = {
-    Alta: '#F97316',
-    Media: '#EAB308',
-    Baja: '#10B981',
-    'Sin estimar': '#64748B'
-  }
-  const compItems = (kpi03View.value.complexities || []).map((c) => ({
-    id: `comp:${c.complexity}`,
-    label: c.complexity,
-    fullLabel: `Complejidad ${c.complexity}`,
-    color: compColorMap[c.complexity] || theme.primary
-  }))
-
-  if (kpi03View.value.complexityDataMissing) {
-    return stageItems
-  }
-
-  if (!hasWaitingStageData) {
-    return compItems
-  }
-
-  if (chartTypeByKpi.bottleneck === 'donut') {
-    return stageItems
-  }
-
-  return compItems
-})
-
-/**
- * Gráfica Inferior Izquierda (KPI 03): Espera y Dificultad (ECharts).
- */
-const bottleneckChartConfig = computed(() => {
-  const theme = activeTheme.value.colors
-  const type = chartTypeByKpi.bottleneck
-  const mode = unitModes.bottleneckChart
-  const isHours = isHoursModeActive.value && mode === 'hours'
-  const stages = kpi03View.value.stages || []
-  const complexityMissing = kpi03View.value.complexityDataMissing
-  const activeHighlight = legendHighlights.bottleneck
-  const stagePalette = [theme.warning, theme.primary, theme.success]
-  const compColorMap = {
-    Alta: '#F97316',
-    Media: '#EAB308',
-    Baja: '#10B981',
-    'Sin estimar': '#64748B'
-  }
-
-  const stageHighlight = String(activeHighlight || '').startsWith('stage:')
-  const compHighlight = String(activeHighlight || '').startsWith('comp:')
-  const hasWaitingCount = stages.some((s) => s.count > 0)
-  const hasWaitingHours = stages.some((s) => (s.hoursMinutes || 0) > 0)
-  const useWaitingCountFallback = isHours && !hasWaitingHours && hasWaitingCount
-
-  const fmtMode = (v) => {
-    if (useWaitingCountFallback) return `${Math.round(Number(v) || 0)} tareas`
-    if (isHours) return formatHoursFromMs(Number(v || 0) * 60_000)
-    return mode === 'days'
-      ? `${fmtNum(v)}d`
-      : mode === 'pct'
-        ? `${fmtNum(v)}%`
-        : `${Math.round(Number(v) || 0)}`
-  }
-
-  const fmtAxisMode = (v) => {
-    if (useWaitingCountFallback) return `${Math.round(Number(v) || 0)}`
-    if (isHours) return `${Math.round(Number(v || 0) / 60)}h`
-    return fmtMode(v)
-  }
-
-  const stageItems = stages.map((s, idx) => ({
-    key: `stage:${s.key}`,
-    name: s.shortLabel,
-    fullName: s.label,
-    color: stagePalette[idx % stagePalette.length],
-    dimmed: stageHighlight && activeHighlight !== `stage:${s.key}`,
-    focused: stageHighlight && activeHighlight === `stage:${s.key}`,
-    detail: isHours
-      ? [
-          `Horas retenidas: ${s.hoursFormatted} (${fmtNum(s.hoursPctOfSprint)}% del Sprint)`,
-          `${s.count} ${s.count === 1 ? 'tarea' : 'tareas'} · Espera media: ${fmtNum(s.avgDays)}d`,
-          ...(!kpi03View.value.isMrDataMissing && s.withoutApproverCount > 0
-            ? [`${s.withoutApproverCount} sin aprobador MR`]
-            : [])
-        ]
-      : [
-          `${s.count} ${s.count === 1 ? 'tarea' : 'tareas'} (${fmtNum(s.pctOfSprint)}% del Sprint)`,
-          `Espera promedio: ${fmtNum(s.avgDays)}d`,
-          ...(!kpi03View.value.isMrDataMissing && s.withoutApproverCount > 0
-            ? [`${s.withoutApproverCount} sin aprobador MR`]
-            : [])
-        ]
-  }))
-
-  const stageValue = (s) =>
-    useWaitingCountFallback
-      ? s.count
-      : isHours
-        ? s.hoursMinutes
-        : mode === 'days'
-          ? s.avgDays
-          : mode === 'pct'
-            ? s.pctOfSprint
-            : s.count
-
-  const activeCompsFallback = !complexityMissing
-    ? (kpi03View.value.complexities || []).filter((c) =>
-        isHours ? c.hoursMinutes > 0 || c.totalCount > 0 : c.totalCount > 0
-      )
-    : []
-
-  if (type === 'donut') {
-    const stageSlices = stages
-      .map((s, idx) => ({ s, item: stageItems[idx], val: stageValue(s) }))
-      .filter((x) => x.val > 0 || x.s.count > 0)
-
-    let items = stageSlices.map((x) => x.item)
-    let donutValues = stageSlices.map((x) => (x.val > 0 ? x.val : x.s.count))
-    let center = isHours
-      ? {
-          value: kpi03View.value.totalWaitingHoursFormatted || '0h 00m',
-          label: 'Horas retenidas'
-        }
-      : {
-          value: `${fmtNum(kpi03View.value.avgWaitDays)}d`,
-          label: 'Espera media'
-        }
-
-    if (stageSlices.length === 0 && activeCompsFallback.length > 0) {
-      const compHasHours = isHours && activeCompsFallback.some((c) => c.hoursMinutes > 0)
-      items = activeCompsFallback.map((c) => ({
-        key: `comp:${c.complexity}`,
-        name: c.complexity,
-        fullName: `Complejidad ${c.complexity}`,
-        color: compColorMap[c.complexity] || theme.primary,
-        dimmed: compHighlight && activeHighlight !== `comp:${c.complexity}`,
-        focused: compHighlight && activeHighlight === `comp:${c.complexity}`,
-        detail: isHours
-          ? [
-              `Horas invertidas: ${c.hoursFormatted} (${fmtNum(c.hoursPctOfSprint)}%)`,
-              `${c.totalCount} tareas · Espera media: ${fmtNum(c.avgWaitDays)}d`
-            ]
-          : [
-              `${c.totalCount} tareas (${fmtNum(c.pctOfSprint)}% del Sprint)`,
-              `Espera promedio: ${fmtNum(c.avgWaitDays)}d`
-            ]
-      }))
-      donutValues = activeCompsFallback.map((c) =>
-        compHasHours ? c.hoursMinutes : mode === 'pct' ? c.pctOfSprint : c.totalCount
-      )
-      center = isHours
-        ? { value: kpi04View.value.totalHoursFormatted || '0h 00m', label: 'Horas estimadas' }
-        : { value: `${totalDeliverableTasks.value}`, label: 'Estimadas' }
-    }
-
-    const totalDonutVal = donutValues.reduce((acc, v) => acc + Number(v || 0), 0)
-    const richSlices = items.map((it, idx) => {
-      const pctVal =
-        totalDonutVal > 0 ? ((donutValues[idx] / totalDonutVal) * 100).toFixed(1) : '0.0'
-      const pctComma = pctVal.replace('.', ',')
-      const cleanTitle = String(it.fullName || it.name || '')
-        .replace(/\s*\([^)]*\)\s*/g, '')
-        .trim()
-      const valText =
-        isHours && stageSlices.length === 0 && !activeCompsFallback.some((c) => c.hoursMinutes > 0)
-          ? '0h 00m'
-          : fmtMode(donutValues[idx])
-      return {
-        cleanTitle,
-        focused: Boolean(it.focused),
-        dimmed: Boolean(it.dimmed),
-        secondLine: mode === 'days' && !isHours ? valText : `${valText} · ${pctComma}%`
-      }
-    })
-
-    const baseDonutOpt = buildEChartOption({
-      mode: 'donut',
-      items,
-      series: [{ key: 'tramos', name: 'Tramos', color: theme.primary, values: donutValues }],
-      donutValues,
-      donutCenter: center,
-      donutShowPercent: mode !== 'days' || isHours,
-      formatValue: (v) => fmtMode(v)
-    })
-
-    return {
-      hasData: donutValues.some((v) => v > 0),
-      option: polishBentoDonutOption(baseDonutOpt, {
-        centerValue: center.value,
-        centerLabel: center.label,
-        richSlices,
-        isHoursMode: isHours
-      })
-    }
-  }
-
-  // Barras | Área cuando no hay tareas en espera pero sí desglose por complejidad
-  if (!hasWaitingCount && !hasWaitingHours && activeCompsFallback.length > 0) {
-    const compHasHours = isHours && activeCompsFallback.some((c) => c.hoursMinutes > 0)
-    const compItemsCartesian = activeCompsFallback.map((c) => ({
-      key: `comp:${c.complexity}`,
-      name: c.complexity,
-      fullName: `Complejidad ${c.complexity}`,
-      color: compColorMap[c.complexity] || theme.primary,
-      dimmed: compHighlight && activeHighlight !== `comp:${c.complexity}`,
-      focused: compHighlight && activeHighlight === `comp:${c.complexity}`,
-      detail: isHours
-        ? [
-            `Horas invertidas: ${c.hoursFormatted} (${fmtNum(c.hoursPctOfSprint)}%)`,
-            `${c.totalCount} tareas · Espera media: ${fmtNum(c.avgWaitDays)}d`
-          ]
-        : [
-            `${c.totalCount} tareas (${fmtNum(c.pctOfSprint)}% del Sprint)`,
-            `Espera promedio: ${fmtNum(c.avgWaitDays)}d`
-          ]
-    }))
-    const compVals = activeCompsFallback.map((c) =>
-      compHasHours
-        ? c.hoursMinutes
-        : mode === 'days' && !isHours
-          ? c.avgWaitDays || c.totalCount
-          : mode === 'pct' && !isHours
-            ? c.pctOfSprint
-            : c.totalCount
-    )
-    const compMax = Math.max(0, ...compVals)
-    const fmtCompVal = (v) => {
-      if (isHours) return compHasHours ? formatHoursFromMs(Number(v || 0) * 60_000) : `${Math.round(Number(v) || 0)} tareas`
-      if (mode === 'pct') return `${fmtNum(v)}%`
-      return `${Math.round(Number(v) || 0)}`
-    }
-    const baseFallbackOpt = buildEChartOption({
-      mode: type,
-      items: compItemsCartesian,
-      series: [
-        {
-          key: 'complejidad',
-          name: isHours ? (compHasHours ? 'Horas invertidas' : 'Tareas estimadas') : 'Tareas estimadas',
-          color: theme.primary,
-          values: compVals
-        }
-      ],
-      distributed: true,
-      yMax: compMax > 0 ? compMax + Math.max(1, Math.ceil(compMax * 0.32)) : 5,
-      formatValue: fmtCompVal,
-      formatAxis: (v) => (compHasHours ? `${Math.round(Number(v || 0) / 60)}h` : fmtCompVal(v))
-    })
-    return {
-      hasData: compVals.some((v) => v > 0),
-      option: polishBentoCartesianOption(baseFallbackOpt, {
-        extraBottom: 24,
-        itemsMeta: compItemsCartesian
-      })
-    }
-  }
-
-  // Barras | Área sin columna Complejidad en CSV
-  if (complexityMissing) {
-    const values = stages.map(stageValue)
-    const maxVal = Math.max(0, ...values)
-    const cleanStageItems = stageItems.map((it) => ({
-      ...it,
-      name: String(it.fullName || it.name || '').replace(/\s*\([^)]*\)\s*/g, '').trim()
-    }))
-    const baseMissingOpt = buildEChartOption({
-      mode: type,
-      items: cleanStageItems,
-      series: [
-        {
-          key: 'espera',
-          name: useWaitingCountFallback
-            ? 'Tareas en espera (0h reg.)'
-            : isHours
-              ? 'Horas retenidas'
-              : mode === 'days'
-                ? 'Días de espera'
-                : mode === 'pct'
-                  ? '% del Sprint'
-                  : 'Tareas en espera',
-          color: theme.primary,
-          values
-        }
-      ],
-      distributed: true,
-      yMax:
-        maxVal > 0
-          ? maxVal + Math.max(1, Math.ceil(maxVal * 0.32))
-          : isHours && !useWaitingCountFallback
-            ? 60
-            : 5,
-      formatValue: fmtMode,
-      formatAxis: fmtAxisMode
-    })
-    return {
-      hasData: hasWaitingCount || hasWaitingHours,
-      option: polishBentoCartesianOption(baseMissingOpt, {
-        extraBottom: 24,
-        itemsMeta: cleanStageItems
-      })
-    }
-  }
-
-  const activeCompLevels = (kpi03View.value.complexities || []).map((c) => c.complexity)
-  const series = activeCompLevels.map((comp) => ({
-    key: `comp:${comp}`,
-    name: comp,
-    color: compColorMap[comp] || theme.primary,
-    dimmed: compHighlight && activeHighlight !== `comp:${comp}`,
-    values: stages.map((st) => {
-      const cell = st.byComplexity?.[comp]
-      if (!cell) return 0
-      if (useWaitingCountFallback) return cell.count || 0
-      if (isHours) return cell.hoursMinutes || 0
-      if (mode === 'days') return cell.avgDays
-      if (mode === 'pct') return cell.pctOfBottleneck
-      return cell.count
-    })
-  }))
-  const maxVal = Math.max(
-    0,
-    ...(series.some((s) => !s.dimmed) ? series.filter((s) => !s.dimmed) : series).flatMap(
-      (s) => s.values
-    )
-  )
-
-  const baseCompOpt = buildEChartOption({
-    mode: type,
-    items: stageItems.map((it) => ({
-      ...it,
-      name: String(it.fullName || it.name || '').replace(/\s*\([^)]*\)\s*/g, '').trim(),
-      dimmed: false
-    })),
-    series,
-    yMax:
-      maxVal > 0
-        ? maxVal + Math.max(1, Math.ceil(maxVal * 0.32))
-        : isHours && !useWaitingCountFallback
-          ? 60
-          : 5,
-    formatValue: fmtMode,
-    formatAxis: fmtAxisMode
-  })
-
-  return {
-    hasData: hasWaitingCount || hasWaitingHours,
-    option: polishBentoCartesianOption(baseCompOpt, { extraBottom: 24 })
-  }
-})
-
-/**
- * Leyenda interactiva inferior de KPI 07 (Errores y Quién los Resuelve).
- */
-const bugsLegendItems = computed(() => {
-  const theme = activeTheme.value.colors
-  const devEntries = kpi07View.value.byDeveloper || []
-  if (kpi07View.value.totalBugs === 0 || devEntries.length === 0) return []
-
-  const shortDevName = (fullName) => {
-    if (fullName === 'Sin responsable' || fullName === 'Sin asignar' || fullName === 'NAD') {
-      return 'Sin asignar'
-    }
-    const parts = String(fullName).split(' ').filter(Boolean)
-    if (parts.length <= 1) return fullName
-    return `${parts[0]} ${parts[1][0]}.`
-  }
-
-  if (chartTypeByKpi.bugs === 'donut') {
-    const palette = [
-      theme.primary,
-      theme.danger,
-      theme.success,
-      theme.warning,
-      theme.secondary,
-      theme.tertiary,
-      '#14B8A6',
-      '#94A3B8'
-    ]
-    return devEntries.map((d, idx) => ({
-      id: `dev:${d.name}`,
-      label: d.fullName || d.name,
-      shortName: shortDevName(d.name),
-      color: d.isUnassigned ? '#64748b' : palette[idx % palette.length]
-    }))
-  }
-
-  return [
-    { id: 'series:resolved', label: 'Resueltos / QA', color: theme.success },
-    { id: 'series:open', label: 'Abiertos', color: theme.danger }
-  ]
-})
-
-/**
- * Gráfica Inferior Derecha (KPI 07): Errores y Quién los Resuelve (ECharts).
- */
-const bugsChartConfig = computed(() => {
-  const theme = activeTheme.value.colors
-  const type = chartTypeByKpi.bugs
-  const isHours = isHoursModeActive.value && unitModes.bugsChart === 'hours'
-  const isPct = unitModes.bugsChart === 'pct'
-  const devEntries = kpi07View.value.byDeveloper || []
-  const totalBugs = kpi07View.value.totalBugs
-  const activeHighlight = legendHighlights.bugs
-  const devHighlight = String(activeHighlight || '').startsWith('dev:')
-  const seriesHighlight = String(activeHighlight || '').startsWith('series:')
-
-  if (totalBugs === 0 || devEntries.length === 0) {
-    return { hasData: false, option: {} }
-  }
-
-  const shortDevName = (fullName) => {
-    if (fullName === 'Sin responsable' || fullName === 'Sin asignar' || fullName === 'NAD') {
-      return 'Sin asignar'
-    }
-    const parts = String(fullName).split(' ').filter(Boolean)
-    if (parts.length <= 1) return fullName
-    return `${parts[0]} ${parts[1][0]}.`
-  }
-
-  const palette = [
-    theme.primary,
-    theme.danger,
-    theme.success,
-    theme.warning,
-    theme.secondary,
-    theme.tertiary,
-    '#14B8A6',
-    '#94A3B8'
-  ]
-
-  const hasAnyBugHours = isHours && devEntries.some((d) => d.hoursMinutes > 0)
-  const useBugCountFallbackForZeroHours = isHours && !hasAnyBugHours
-
-  const items = devEntries.map((d, idx) => ({
-    key: `dev:${d.name}`,
-    name: shortDevName(d.name),
-    fullName: d.isUnassigned ? 'Sin asignar' : d.name,
-    color: d.isUnassigned ? '#64748b' : palette[idx % palette.length],
-    dimmed: devHighlight && activeHighlight !== `dev:${d.name}`,
-    focused: devHighlight && activeHighlight === `dev:${d.name}`,
-    detail: isHours
-      ? [
-          `Horas en bugs: ${d.hoursFormatted} (${fmtNum(d.hoursPctOfSprint)}% de horas del Sprint)`,
-          `${d.isUnassigned ? 'Tareas sin asignar' : 'Tareas asignadas'}: ${d.total} (${d.resolved} resueltos · ${d.open} abiertos)`,
-          ...(d.crossSupportCount > 0 ? [`Apoyo cruzado: ${d.crossSupportCount}`] : [])
-        ]
-      : [
-          `${d.isUnassigned ? 'Tareas sin asignar' : 'Tareas asignadas'}: ${d.total} (${d.resolved} resueltos · ${d.open} abiertos)`,
-          `${fmtNum(d.pctOfBugs)}% del total de errores`,
-          ...(d.crossSupportCount > 0 ? [`Apoyo cruzado: ${d.crossSupportCount}`] : [])
-        ]
-  }))
-
-  if (type === 'donut') {
-    const donutValues = isHours
-      ? hasAnyBugHours
-        ? devEntries.map((d) => d.hoursMinutes)
-        : devEntries.map((d) => d.total)
-      : devEntries.map((d) => (isPct ? d.pctOfBugs : d.total))
-    const bugsCenter = isHours
-      ? {
-          value: kpi07View.value.totalBugsHoursFormatted || '0h 00m',
-          label: `${fmtNum(kpi07View.value.bugsHoursPctOfSprint)}% hrs sprint`
-        }
-      : {
-          value: isPct ? `${fmtNum(kpi07View.value.resolvedPct)}%` : `${totalBugs}`,
-          label: isPct ? 'Resueltos' : 'Total Bugs'
-        }
-    const totalBugDonut = donutValues.reduce((acc, v) => acc + Number(v || 0), 0)
-    const richSlices = devEntries.map((d, idx) => {
-      const pctVal =
-        totalBugDonut > 0 ? ((donutValues[idx] / totalBugDonut) * 100).toFixed(1) : '0.0'
-      const pctComma = pctVal.replace('.', ',')
-      return {
-        cleanTitle: shortDevName(d.name),
-        focused: Boolean(items[idx]?.focused),
-        dimmed: Boolean(items[idx]?.dimmed),
-        secondLine: isHours
-          ? `${hasAnyBugHours ? d.hoursFormatted : '0h 00m'} · ${pctComma}%`
-          : `${d.total} · ${pctComma}%`
-      }
-    })
-    const baseBugsDonut = buildEChartOption({
-      mode: 'donut',
-      items,
-      series: [{ key: 'bugs', name: 'Bugs', color: theme.danger, values: donutValues }],
-      donutValues,
-      donutCenter: bugsCenter,
-      formatValue: (v) => {
-        if (isHours) {
-          return hasAnyBugHours
-            ? formatHoursFromMs(Number(v || 0) * 60_000)
-            : `0h 00m (${Math.round(Number(v) || 0)} bugs)`
-        }
-        return isPct ? `${fmtNum(v)}%` : `${Math.round(Number(v) || 0)} bugs`
-      }
-    })
-    return {
-      hasData: true,
-      option: polishBentoDonutOption(baseBugsDonut, {
-        centerValue: bugsCenter.value,
-        centerLabel: bugsCenter.label,
-        richSlices,
-        isHoursMode: isHours
-      })
-    }
-  }
-
-  const resolvedData = devEntries.map((d) =>
-    useBugCountFallbackForZeroHours
-      ? d.resolved
-      : isHours
-        ? d.resolvedHoursMinutes
-        : isPct
-          ? d.resolvedPctOfBugs
-          : d.resolved
-  )
-  const openData = devEntries.map((d) =>
-    useBugCountFallbackForZeroHours
-      ? d.open
-      : isHours
-        ? d.openHoursMinutes
-        : isPct
-          ? d.openPctOfBugs
-          : d.open
-  )
-  const stackedTotals = devEntries.map((d) =>
-    useBugCountFallbackForZeroHours
-      ? d.total
-      : isHours
-        ? d.hoursMinutes
-        : isPct
-          ? d.pctOfBugs
-          : d.total
-  )
-  const maxVal = Math.max(0, ...resolvedData, ...openData, ...stackedTotals)
-  const yMax =
-    isHours && !useBugCountFallbackForZeroHours
-      ? maxVal > 0
-        ? maxVal + Math.max(15, Math.ceil(maxVal * 0.28))
-        : 60
-      : isPct && !isHours
-        ? Math.min(115, Math.max(25, Math.ceil(maxVal * 1.28)))
-        : maxVal > 0
-          ? maxVal + Math.max(1, Math.ceil(maxVal * 0.28))
-          : 4
-
-  const option = buildEChartOption({
-    mode: type,
-    items: items.map((it) => ({ ...it, dimmed: false })),
-    series: [
-      {
-        key: 'series:resolved',
-        name: 'Resueltos / QA',
-        color: theme.success,
-        dimmed: seriesHighlight && activeHighlight !== 'series:resolved',
-        values: resolvedData
-      },
-      {
-        key: 'series:open',
-        name: 'Abiertos',
-        color: theme.danger,
-        dimmed: seriesHighlight && activeHighlight !== 'series:open',
-        values: openData
-      }
-    ],
-    stacked: type === 'bar',
-    yMax,
-    formatValue: (v, ctx) => {
-      if (useBugCountFallbackForZeroHours) {
-        return ctx?.label
-          ? `${Math.round(Number(v) || 0)}`
-          : `0h 00m · ${Math.round(Number(v) || 0)} bugs`
-      }
-      return isHours
-        ? formatHoursFromMs(Number(v || 0) * 60_000)
-        : isPct
-          ? `${Math.round(Number(v) || 0)}%`
-          : `${Math.round(Number(v) || 0)}`
-    },
-    formatAxis: (v) =>
-      useBugCountFallbackForZeroHours
-        ? `${Math.round(Number(v) || 0)}`
-        : isHours
-          ? `${Math.round(Number(v || 0) / 60)}h`
-          : isPct
-            ? `${Math.round(v)}%`
-            : `${Math.round(v)}`
-  })
-
-  if (type === 'bar' && Array.isArray(option.series)) {
-    option.series = option.series.map((s, idx) => ({
-      ...s,
-      label: {
-        ...(s.label || {}),
-        backgroundColor: idx === 1 ? 'rgba(136, 19, 55, 0.85)' : 'rgba(6, 78, 59, 0.85)',
-        borderColor: idx === 1 ? 'rgba(244, 63, 94, 0.7)' : 'rgba(52, 211, 153, 0.7)',
-        borderWidth: 1,
-        borderRadius: 5,
-        padding: [2, 6],
-        textBorderWidth: 0
-      }
-    }))
-  }
-
-  return {
-    hasData: true,
-    option: polishBentoCartesianOption(option, { extraBottom: 24 })
-  }
-})
 
 // ============================================================================
 // 5. MODAL EJECUTIVO AUDITABLE CON ETIQUETAS OFICIALES KPI 01 A KPI 07
@@ -5391,12 +4169,6 @@ function statusBadgeInlineStyle(task) {
 // ============================================================================
 // 8. MOTOR VISUAL PARA MÉTRICAS PERSONALIZADAS / FIJADAS EN EL BENTO GRID
 // ============================================================================
-const CUSTOM_CHART_MODALITIES = Object.freeze([
-  { key: 'bar', label: 'Barras' },
-  { key: 'area', label: 'Área' },
-  { key: 'doughnut', label: 'Torta' }
-])
-
 // customBentoChartModes y customBentoLegendHighlights inicializados en bloque 0 superior
 
 function resolveCustomBentoMode(metric) {
@@ -5406,18 +4178,6 @@ function resolveCustomBentoMode(metric) {
   if (pref === 'bar') return 'bar'
   if (pref === 'area' || pref === 'line') return 'area'
   return 'doughnut'
-}
-
-function setCustomBentoMode(recipeId, mode) {
-  if (customBentoChartModes[recipeId] !== mode) {
-    customBentoChartModes[recipeId] = mode
-    customBentoLegendHighlights[recipeId] = null
-  }
-}
-
-function toggleCustomBentoLegend(recipeId, label) {
-  customBentoLegendHighlights[recipeId] =
-    customBentoLegendHighlights[recipeId] === label ? null : label
 }
 
 function buildCustomBentoChartModel(metric, mode, highlightedLabel = null) {
