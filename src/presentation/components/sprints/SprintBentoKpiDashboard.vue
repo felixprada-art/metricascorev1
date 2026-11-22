@@ -243,8 +243,8 @@ const subNavBarRef = ref(null)
 const isScrollTopVisible = ref(false)
 
 const chartTypeByKpi = reactive({
-  workState: 'area',
-  bottleneck: 'area',
+  workState: 'donut',
+  bottleneck: 'donut',
   bugs: 'donut',
   kpi05: 'donut'
 })
@@ -255,6 +255,8 @@ const hiddenKpi06TypeKeys = ref([])
 
 const kpi07CompactView = ref('chart') // 'chart' | 'ranking' | 'origin'
 const hiddenKpi07SeriesKeys = ref([])
+
+const hiddenKpi05Keys = ref([])
 
 const bottleneckAxisMode = ref('complexity') // 'complexity' | 'queues'
 const hiddenBottleneckSeriesKeys = ref([])
@@ -854,6 +856,19 @@ function syncDefaultUnitsForSquad(isWeb = false) {
   unitModes.devWorkload = target
 }
 
+function syncDefaultChartTypes() {
+  chartTypeByKpi.workState = 'donut'
+  chartTypeByKpi.bottleneck = 'donut'
+  chartTypeByKpi.bugs = 'donut'
+  chartTypeByKpi.kpi05 = 'donut'
+  kpi08ChartOrientation.value = 'pie'
+  kpi06CompactView.value = 'chart'
+  kpi06SeriesSplit.value = 'types'
+  kpi07CompactView.value = 'chart'
+  bottleneckAxisMode.value = 'complexity'
+  anexoADimension.value = 'types'
+}
+
 function isWorkStatusVisible(statusKey) {
   return !hiddenWorkStatusKeys.value.includes(statusKey)
 }
@@ -863,10 +878,7 @@ function toggleWorkStatusSeries(statusKey) {
   if (idx >= 0) {
     hiddenWorkStatusKeys.value = hiddenWorkStatusKeys.value.filter((k) => k !== statusKey)
   } else {
-    const totalSeries = kpi02View.value.statuses?.length || 9
-    if (hiddenWorkStatusKeys.value.length < totalSeries - 1) {
-      hiddenWorkStatusKeys.value = [...hiddenWorkStatusKeys.value, statusKey]
-    }
+    hiddenWorkStatusKeys.value = [...hiddenWorkStatusKeys.value, statusKey]
   }
   if (legendHighlights.workState === statusKey) {
     legendHighlights.workState = null
@@ -899,9 +911,13 @@ const isWebSquadContext = computed(() =>
         productId: props.productId,
         squadId: props.productId,
         squadName: props.squadLabel
-      })
+      }) ||
+      props.coreKpis?.kpi04?.isHoursEnabled ||
+      props.coreKpis?.kpi06?.isHoursEnabled
   )
 )
+
+const defaultUnitMode = computed(() => (isWebSquadContext.value ? 'hours' : 'pct'))
 
 const universeRows = computed(() =>
   Array.isArray(props.allRows) && props.allRows.length > 0 ? props.allRows : props.rows
@@ -1078,15 +1094,15 @@ watch(
     hiddenKpi06TypeKeys.value = []
     hiddenBottleneckSeriesKeys.value = []
     hiddenKpi07SeriesKeys.value = []
+    hiddenKpi05Keys.value = []
     hiddenKpi08DevKeys.value = []
     hiddenWorkloadStateKeys.value = []
     hiddenAnexoASeriesKeys.value = []
-    kpi06CompactView.value = 'chart'
-    kpi07CompactView.value = 'chart'
     anexoAHoveredStatusIdx.value = null
     legendHighlights.workState = null
     legendHighlights.bottleneck = null
     legendHighlights.bugs = null
+    syncDefaultChartTypes()
     syncDefaultUnitsForSquad(isWebSquadContext.value)
     if (hasMountedOnce) {
       triggerTopKpiCountUp()
@@ -4761,15 +4777,33 @@ function buildClassicBottomLegend(extra = {}) {
   }
 }
 
-function toggleKeyInHiddenList(listRef, key, allAvailableKeys = []) {
+function toggleKeyInHiddenList(listRef, key) {
   if (!key) return
   const cur = listRef.value
   if (cur.includes(key)) {
     listRef.value = cur.filter((k) => k !== key)
   } else {
-    const activeRemaining = allAvailableKeys.filter((k) => k !== key && !cur.includes(k))
-    if (allAvailableKeys.length === 0 || activeRemaining.length >= 1) {
-      listRef.value = [...cur, key]
+    listRef.value = [...cur, key]
+  }
+}
+
+function buildEmptyFilterPieSlice(isHours = false, customSubtitle = '') {
+  const title = isHours ? 'Sin horas en filtro' : 'Sin datos en filtro'
+  const subtitle = customSubtitle || (isHours ? '0h 00m · 0 tareas' : '0 tareas en filtro activo')
+  return {
+    name: title,
+    value: 1,
+    rawCount: 0,
+    customSecondLine: subtitle,
+    itemKey: 'empty',
+    color: '#334155',
+    itemStyle: {
+      color: '#334155',
+      borderColor: '#475569',
+      borderWidth: 1,
+      borderRadius: 5,
+      shadowBlur: 0,
+      shadowColor: 'transparent'
     }
   }
 }
@@ -4854,6 +4888,21 @@ function resetKpi07SeriesChips() {
   hiddenKpi07SeriesKeys.value = []
 }
 
+const isKpi07CardModified = computed(
+  () =>
+    hiddenKpi07SeriesKeys.value.length > 0 ||
+    kpi07CompactView.value !== 'chart' ||
+    chartTypeByKpi.bugs !== 'donut' ||
+    unitModes.bugsChart !== defaultUnitMode.value
+)
+
+function resetKpi07Card() {
+  hiddenKpi07SeriesKeys.value = []
+  kpi07CompactView.value = 'chart'
+  chartTypeByKpi.bugs = 'donut'
+  unitModes.bugsChart = defaultUnitMode.value
+}
+
 const kpi07CompactChartModel = computed(() => {
   const type = chartTypeByKpi.bugs
   const uMode = unitModes.bugsChart
@@ -4869,9 +4918,7 @@ const kpi07CompactChartModel = computed(() => {
     const visibleSlices = kpi07RawStatusSlices.value.filter(
       (s) => !hiddenKpi07SeriesKeys.value.includes(s.key)
     )
-    if (visibleSlices.length === 0) return { hasData: false, option: {} }
-
-    const slicesData = visibleSlices.map((sl) => ({
+    const rawSlices = visibleSlices.map((sl) => ({
       name: sl.label,
       value: isHours
         ? Math.round((sl.hoursMs || 0) / 60_000)
@@ -4885,11 +4932,22 @@ const kpi07CompactChartModel = computed(() => {
       itemKey: sl.key,
       itemStyle: { color: sl.color }
     }))
+    const hasPositiveSlice = rawSlices.some((s) => Number(s.value || 0) > 0)
+    const totalRawTasks = rawSlices.reduce((acc, s) => acc + Number(s.rawCount || 0), 0)
+    const slicesData =
+      rawSlices.length > 0
+        ? rawSlices
+        : [buildEmptyFilterPieSlice(isHours, isHours ? '0h 00m · 0 errores' : '0 errores en filtro activo')]
+    const isIncompleteHoursWarning = !hasPositiveSlice && totalRawTasks > 0 && isHours
 
     return {
       hasData: true,
       option: {
-        color: slicesData.map((s) => s.itemStyle.color),
+        color: isIncompleteHoursWarning
+          ? ['#f59e0b']
+          : hasPositiveSlice
+            ? slicesData.map((s) => s.itemStyle.color)
+            : ['#334155'],
         animationDuration: 850,
         animationDurationUpdate: 500,
         animationEasingUpdate: 'cubicOut',
@@ -4899,7 +4957,19 @@ const kpi07CompactChartModel = computed(() => {
         legend: buildClassicBottomLegend(),
         tooltip: buildEpicDarkTooltip({
           trigger: 'item',
+          ...(isIncompleteHoursWarning ? { borderColor: 'rgba(245, 158, 11, 0.65)' } : {}),
           formatter: (p) => {
+            if (p?.data?.itemKey === 'empty') {
+              if (p?.data?.customSecondLine) {
+                return `<strong>${p.name}</strong><br/><span style="color:#cbd5e1">${p.data.customSecondLine}</span>`
+              }
+              const cnt = Number(p?.data?.rawCount || 0)
+              const noun = cnt === 1 ? 'error' : 'errores'
+              if (cnt > 0 && isHours) {
+                return `<span style="color:#fbbf24;font-weight:700">⚠️ Sin horas en CSV</span><br/><span style="color:#fde68a">0h 00m</span> · <strong>${cnt} ${noun}</strong> <span style="color:#cbd5e1">(métrica incompleta)</span>`
+              }
+              return `<strong>Sin datos en filtro</strong><br/>0 errores en filtro activo`
+            }
             const sl = visibleSlices[p.dataIndex]
             if (!sl) return p.name
             const hrsLine = isHours ? `<br/>Tiempo invertido: <strong>${formatHoursFromMs(sl.hoursMs)}</strong>` : ''
@@ -5157,6 +5227,56 @@ const kpi05CompactBoxes = computed(() => {
   })
 })
 
+const kpi05FilterChips = computed(() => {
+  const boxes = kpi05CompactBoxes.value || []
+  const isHours = isHoursModeActive.value && unitModes.kpi05Pills === 'hours'
+  const isCount = unitModes.kpi05Pills === 'count' && !isHours
+  return boxes.map((b) => {
+    const suffix = isHours
+      ? `${b.hoursFormatted || '0h 00m'} (${b.count})`
+      : isCount
+        ? `${b.count}`
+        : `${fmtNum(b.pct)}% (${b.count})`
+    return {
+      key: b.key,
+      shortTitle: b.shortTitle,
+      label: `${b.shortTitle} · ${suffix}`,
+      count: b.count,
+      color: b.hex,
+      active: !hiddenKpi05Keys.value.includes(b.key)
+    }
+  })
+})
+
+function toggleKpi05Chip(key) {
+  const allKeys = kpi05FilterChips.value.map((c) => c.key)
+  toggleKeyInHiddenList(hiddenKpi05Keys, key, allKeys)
+}
+
+function resetKpi05Chips() {
+  hiddenKpi05Keys.value = []
+}
+
+const isKpi05CardModified = computed(
+  () =>
+    hiddenKpi05Keys.value.length > 0 ||
+    chartTypeByKpi.kpi05 !== 'donut' ||
+    unitModes.kpi05Pills !== defaultUnitMode.value
+)
+
+function resetKpi05Card() {
+  hiddenKpi05Keys.value = []
+  chartTypeByKpi.kpi05 = 'donut'
+  unitModes.kpi05Pills = defaultUnitMode.value
+}
+
+function onKpi05CanvasSelect(payload) {
+  const ik = payload?.itemKey
+  if (ik && ik !== 'empty' && kpi05FilterChips.value.some((c) => c.key === ik)) {
+    toggleKpi05Chip(ik)
+  }
+}
+
 const kpi05ComparativeChartModel = computed(() => {
   const uMode = unitModes.kpi05Pills
   const isHours = isHoursModeActive.value && uMode === 'hours'
@@ -5169,44 +5289,59 @@ const kpi05ComparativeChartModel = computed(() => {
     return { hasData: false, option: {} }
   }
 
+  const visibleBoxes = boxes.filter((b) => !hiddenKpi05Keys.value.includes(b.key))
+  const visibleTotalCount = visibleBoxes.reduce((acc, b) => acc + Number(b.count || 0), 0)
+  const visibleTotalHoursMs = visibleBoxes.reduce((acc, b) => acc + Number(b.hoursMs || 0), 0)
+
   const measureBox = (b) => {
     if (isHours) return Math.round(Number(b.hoursMs || 0) / 60_000)
     if (isCount) return Number(b.count || 0)
-    return Number(b.pct || 0)
+    return visibleTotalCount > 0 ? Math.round((Number(b.count || 0) / visibleTotalCount) * 1000) / 10 : 0
   }
 
   const formatBoxDoubleLabel = (b) => {
     const cnt = Number(b.count || 0)
     const noun = cnt === 1 ? 'tarea' : 'tareas'
-    const pctVal = isHours ? b.hoursPct : b.pct
+    const visTasksPct = visibleTotalCount > 0 ? Math.round((cnt / visibleTotalCount) * 1000) / 10 : 0
+    const visHoursPct =
+      visibleTotalHoursMs > 0 ? Math.round((Number(b.hoursMs || 0) / visibleTotalHoursMs) * 1000) / 10 : 0
+    const pctVal = isHours ? visHoursPct : visTasksPct
     if (isHours) {
       return `${b.hoursFormatted || '0h 00m'} (${fmtNum(pctVal)}% · ${cnt})`
     }
     if (isCount) {
-      return `${cnt} ${noun} (${fmtNum(b.pct)}%)`
+      return `${cnt} ${noun} (${fmtNum(visTasksPct)}%)`
     }
-    return `${fmtNum(b.pct)}% (${cnt} ${noun})`
+    return `${fmtNum(visTasksPct)}% (${cnt} ${noun})`
   }
 
   if (chartMode === 'donut') {
-    const activeBoxes = boxes.filter((b) => measureBox(b) > 0 || b.count > 0)
-    const sourceBoxes = activeBoxes.length > 0 ? activeBoxes : boxes
+    const activeBoxes = visibleBoxes.filter((b) => measureBox(b) > 0 || b.count > 0)
+    const hasPositiveSlice = activeBoxes.some((b) => Number(measureBox(b) || 0) > 0)
+    const isIncompleteHoursWarning = !hasPositiveSlice && visibleTotalCount > 0 && isHours
 
-    const pieSlices = sourceBoxes.map((b) => ({
-      name: b.shortTitle,
-      value: Number(measureBox(b) || 0),
-      rawCount: b.count,
-      hoursText: isHours ? b.hoursFormatted || '0h 00m' : '',
-      customSecondLine: formatBoxDoubleLabel(b),
-      itemKey: b.key,
-      boxRef: b,
-      itemStyle: { color: b.hex }
-    }))
+    const pieSlices =
+      activeBoxes.length > 0 && (hasPositiveSlice || isIncompleteHoursWarning)
+        ? activeBoxes.map((b) => ({
+            name: b.shortTitle,
+            value: Number(measureBox(b) || 0),
+            rawCount: b.count,
+            hoursText: isHours ? b.hoursFormatted || '0h 00m' : '',
+            ...(hasPositiveSlice ? { customSecondLine: formatBoxDoubleLabel(b) } : {}),
+            itemKey: b.key,
+            boxRef: b,
+            itemStyle: { color: b.hex }
+          }))
+        : [buildEmptyFilterPieSlice(isHours)]
 
     return {
       hasData: true,
       option: {
-        color: pieSlices.map((s) => s.itemStyle.color),
+        color: isIncompleteHoursWarning
+          ? ['#f59e0b']
+          : hasPositiveSlice
+            ? pieSlices.map((s) => s.itemStyle.color)
+            : ['#334155'],
         animationDuration: 750,
         animationDurationUpdate: 480,
         animationEasingUpdate: 'cubicInOut',
@@ -5216,7 +5351,19 @@ const kpi05ComparativeChartModel = computed(() => {
         legend: buildClassicBottomLegend(),
         tooltip: buildEpicDarkTooltip({
           trigger: 'item',
+          ...(isIncompleteHoursWarning ? { borderColor: 'rgba(245, 158, 11, 0.65)' } : {}),
           formatter: (p) => {
+            if (p?.data?.itemKey === 'empty') {
+              if (p?.data?.customSecondLine) {
+                return `<strong>${p.name}</strong><br/><span style="color:#cbd5e1">${p.data.customSecondLine}</span>`
+              }
+              const cnt = Number(p?.data?.rawCount || 0)
+              const noun = cnt === 1 ? 'tarea' : 'tareas'
+              if (cnt > 0 && isHours) {
+                return `<span style="color:#fbbf24;font-weight:700">⚠️ Sin horas en CSV</span><br/><span style="color:#fde68a">0h 00m</span> · <strong>${cnt} ${noun}</strong> <span style="color:#cbd5e1">(métrica incompleta)</span>`
+              }
+              return `<strong>Sin datos en filtro</strong><br/>0 tareas en filtro activo`
+            }
             const b = p?.data?.boxRef
             if (!b) return p?.name || ''
             const roleTxt =
@@ -5239,51 +5386,55 @@ const kpi05ComparativeChartModel = computed(() => {
     }
   }
 
-  // Modo 'bar': 2 Barras comparativas ('Nuevas Funciones' vs 'Fallas (Bugs)')
-  const wb = workBalanceComparison.value
-  const valPct = isHours ? wb.valueHoursPct : wb.valueTasksPct
-  const bugPct = isHours ? wb.bugsHoursPct : wb.bugsPct
-  const valLabel = isHours
-    ? `${wb.valueHoursFormatted || '0h 00m'} · ${fmtNum(valPct)}% (${wb.valueTasksCount}t)`
-    : isCount
-      ? `${wb.valueTasksCount} ${wb.valueTasksCount === 1 ? 'tarea' : 'tareas'} (${fmtNum(valPct)}%)`
-      : `${fmtNum(valPct)}% · ${wb.valueTasksCount} ${wb.valueTasksCount === 1 ? 'tarea' : 'tareas'}`
-  const bugLabel = isHours
-    ? `${wb.bugsHoursFormatted || '0h 00m'} · ${fmtNum(bugPct)}% (${wb.bugsCount}t)`
-    : isCount
-      ? `${wb.bugsCount} ${wb.bugsCount === 1 ? 'falla' : 'fallas'} (${fmtNum(bugPct)}%)`
-      : `${fmtNum(bugPct)}% · ${wb.bugsCount} ${wb.bugsCount === 1 ? 'falla' : 'fallas'}`
+  // Modo 'bar': Barras horizontales por categoría activa conservando color fijo por categoría
+  const barCategories =
+    visibleBoxes.length > 0
+      ? visibleBoxes
+      : [
+          {
+            key: 'empty',
+            shortTitle: isHours ? 'Sin horas en filtro' : 'Sin datos en filtro',
+            count: 0,
+            hoursMs: 0,
+            hoursFormatted: '0h 00m',
+            hex: '#334155'
+          }
+        ]
 
-  const barData = [
-    {
-      name: 'Nuevas Funciones',
-      value: isCount ? wb.valueTasksCount : valPct,
-      topLabel: valLabel,
+  const barData = barCategories.map((b) => {
+    const cnt = Number(b.count || 0)
+    const visTasksPct = visibleTotalCount > 0 ? Math.round((cnt / visibleTotalCount) * 1000) / 10 : 0
+    const visHoursPct =
+      visibleTotalHoursMs > 0 ? Math.round((Number(b.hoursMs || 0) / visibleTotalHoursMs) * 1000) / 10 : 0
+    const pctVal = isHours ? visHoursPct : visTasksPct
+    const topLabel =
+      b.key === 'empty'
+        ? isHours
+          ? '0h 00m · 0 tareas'
+          : '0 tareas en filtro activo'
+        : formatBoxDoubleLabel(b)
+    return {
+      name: b.shortTitle,
+      value: b.key === 'empty' ? 0 : isCount ? cnt : pctVal,
+      itemKey: b.key,
+      topLabel,
       itemStyle: {
-        color: makeHorizontalBarGradient('#0ea5e9', '#84cc16'),
-        borderRadius: [0, 6, 6, 0]
-      }
-    },
-    {
-      name: 'Fallas (Bugs)',
-      value: isCount ? wb.bugsCount : bugPct,
-      topLabel: bugLabel,
-      itemStyle: {
-        color: makeHorizontalBarGradient('#e11d48', '#f43f5e'),
+        color: b.hex,
         borderRadius: [0, 6, 6, 0]
       }
     }
-  ]
+  })
 
   return {
     hasData: true,
     option: {
+      color: barCategories.map((b) => b.hex),
       animationDuration: 750,
       animationDurationUpdate: 480,
       animationEasingUpdate: 'cubicInOut',
       title: { show: false },
       legend: [],
-      grid: { top: 14, bottom: 18, left: 8, right: 162, containLabel: true },
+      grid: { top: 10, bottom: 18, left: 8, right: 162, containLabel: true },
       tooltip: buildEpicDarkTooltip({
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
@@ -5309,7 +5460,7 @@ const kpi05ComparativeChartModel = computed(() => {
         id: 'kpi05-y-val',
         type: 'category',
         inverse: true,
-        data: ['Nuevas Funciones', 'Fallas (Bugs)'],
+        data: barCategories.map((b) => b.shortTitle),
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: { color: '#e2e8f0', fontSize: 11, fontWeight: 700 }
@@ -5319,7 +5470,7 @@ const kpi05ComparativeChartModel = computed(() => {
           id: 'kpi05-comp-bars',
           name: 'Nuevas Funciones vs. Fallas (Bugs)',
           type: 'bar',
-          barWidth: 22,
+          barMaxWidth: 20,
           universalTransition: true,
           showBackground: true,
           backgroundStyle: {
@@ -5426,6 +5577,25 @@ function resetKpi06AllFilters() {
   hiddenWorkStatusKeys.value = []
 }
 
+const isKpi06CardModified = computed(
+  () =>
+    hiddenWorkStatusKeys.value.length > 0 ||
+    hiddenKpi06TypeKeys.value.length > 0 ||
+    kpi06CompactView.value !== 'chart' ||
+    kpi06SeriesSplit.value !== 'types' ||
+    chartTypeByKpi.workState !== 'donut' ||
+    unitModes.workStateChart !== defaultUnitMode.value
+)
+
+function resetKpi06Card() {
+  hiddenWorkStatusKeys.value = []
+  hiddenKpi06TypeKeys.value = []
+  kpi06CompactView.value = 'chart'
+  kpi06SeriesSplit.value = 'types'
+  chartTypeByKpi.workState = 'donut'
+  unitModes.workStateChart = defaultUnitMode.value
+}
+
 const kpi06CompactChartModel = computed(() => {
   const type = chartTypeByKpi.workState
   const uMode = unitModes.workStateChart
@@ -5461,7 +5631,7 @@ const kpi06CompactChartModel = computed(() => {
 
   if (type === 'donut') {
     const activeSlices = visible.filter((s) => getVal(s) > 0 || s.count > 0)
-    const slicesData = activeSlices.map((st) => ({
+    const rawSlices = activeSlices.map((st) => ({
       name: resolveCleanAxisStatusName(st),
       value: Number(getVal(st) || 0),
       rawCount: st.count,
@@ -5469,11 +5639,19 @@ const kpi06CompactChartModel = computed(() => {
       itemKey: st.key,
       itemStyle: { color: resolveStatusThemeColor(st.key) }
     }))
+    const hasPositiveSlice = rawSlices.some((s) => Number(s.value || 0) > 0)
+    const totalRawTasks = rawSlices.reduce((acc, s) => acc + Number(s.rawCount || 0), 0)
+    const isIncompleteHoursWarning = !hasPositiveSlice && totalRawTasks > 0 && isHours
+    const slicesData = rawSlices.length > 0 ? rawSlices : [buildEmptyFilterPieSlice(isHours)]
 
     return {
-      hasData: activeSlices.length > 0,
+      hasData: true,
       option: {
-        color: slicesData.map((s) => s.itemStyle.color),
+        color: isIncompleteHoursWarning
+          ? ['#f59e0b']
+          : hasPositiveSlice
+            ? slicesData.map((s) => s.itemStyle.color)
+            : ['#334155'],
         animationDuration: 850,
         animationDurationUpdate: 500,
         animationEasingUpdate: 'cubicOut',
@@ -5483,7 +5661,19 @@ const kpi06CompactChartModel = computed(() => {
         legend: buildClassicBottomLegend(),
         tooltip: buildEpicDarkTooltip({
           trigger: 'item',
+          ...(isIncompleteHoursWarning ? { borderColor: 'rgba(245, 158, 11, 0.65)' } : {}),
           formatter: (p) => {
+            if (p?.data?.itemKey === 'empty') {
+              if (p?.data?.customSecondLine) {
+                return `<strong>${p.name}</strong><br/><span style="color:#cbd5e1">${p.data.customSecondLine}</span>`
+              }
+              const cnt = Number(p?.data?.rawCount || 0)
+              const noun = cnt === 1 ? 'tarea' : 'tareas'
+              if (cnt > 0 && isHours) {
+                return `<span style="color:#fbbf24;font-weight:700">⚠️ Sin horas en CSV</span><br/><span style="color:#fde68a">0h 00m</span> · <strong>${cnt} ${noun}</strong> <span style="color:#cbd5e1">(métrica incompleta)</span>`
+              }
+              return `<strong>Sin datos en filtro</strong><br/>0 tareas en filtro activo`
+            }
             const st = activeSlices[p.dataIndex]
             if (!st) return p.name
             const metric = isHours
@@ -5853,6 +6043,21 @@ function resetBottleneckChips() {
   hiddenBottleneckSeriesKeys.value = []
 }
 
+const isBottleneckCardModified = computed(
+  () =>
+    hiddenBottleneckSeriesKeys.value.length > 0 ||
+    bottleneckAxisMode.value !== 'complexity' ||
+    chartTypeByKpi.bottleneck !== 'donut' ||
+    unitModes.bottleneckChart !== defaultUnitMode.value
+)
+
+function resetBottleneckCard() {
+  hiddenBottleneckSeriesKeys.value = []
+  bottleneckAxisMode.value = 'complexity'
+  chartTypeByKpi.bottleneck = 'donut'
+  unitModes.bottleneckChart = defaultUnitMode.value
+}
+
 const bottleneckCompactChartModel = computed(() => {
   const type = chartTypeByKpi.bottleneck
   const mode = unitModes.bottleneckChart
@@ -5885,8 +6090,6 @@ const bottleneckCompactChartModel = computed(() => {
       .map((st, idx) => ({ st, color: QUEUE_SERIES_Colors[idx % QUEUE_SERIES_Colors.length] }))
       .filter((x) => !hiddenBottleneckSeriesKeys.value.includes(x.st.key))
 
-    if (visStages.length === 0) return { hasData: false, option: {} }
-
     const qVals = visStages.map(({ st }) =>
       isHours
         ? st.hoursMinutes || 0
@@ -5902,7 +6105,7 @@ const bottleneckCompactChartModel = computed(() => {
         .map((x, idx) => ({ ...x, val: Number(qVals[idx] || 0) }))
         .filter((x) => x.val > 0 || x.st.count > 0)
 
-      const slicesData = activeSt.map(({ st, color, val }) => ({
+      const rawSlices = activeSt.map(({ st, color, val }) => ({
         name: st.label,
         value: Number(val || 0),
         rawCount: st.count,
@@ -5911,11 +6114,20 @@ const bottleneckCompactChartModel = computed(() => {
         itemKey: st.key,
         itemStyle: { color }
       }))
+      const hasPositiveSlice = rawSlices.some((s) => Number(s.value || 0) > 0)
+      const totalRawTasks = rawSlices.reduce((acc, s) => acc + Number(s.rawCount || 0), 0)
+      const isIncompleteQueueWarning =
+        !hasPositiveSlice && totalRawTasks > 0 && (mode === 'days' || isHours)
+      const slicesData = rawSlices.length > 0 ? rawSlices : [buildEmptyFilterPieSlice(isHours)]
 
       return {
-        hasData: slicesData.length > 0,
+        hasData: true,
         option: {
-          color: activeSt.map((x) => x.color),
+          color: isIncompleteQueueWarning
+            ? ['#f59e0b']
+            : hasPositiveSlice
+              ? activeSt.map((x) => x.color)
+              : ['#334155'],
           animationDuration: 850,
           animationDurationUpdate: 500,
           animationEasingUpdate: 'cubicOut',
@@ -5925,15 +6137,19 @@ const bottleneckCompactChartModel = computed(() => {
           legend: buildClassicBottomLegend(),
           tooltip: buildEpicDarkTooltip({
             trigger: 'item',
+            ...(isIncompleteQueueWarning ? { borderColor: 'rgba(245, 158, 11, 0.65)' } : {}),
             formatter: (p) => {
               if (p?.data?.itemKey === 'empty') {
+                if (p?.data?.customSecondLine) {
+                  return `<strong>${p.name}</strong><br/><span style="color:#cbd5e1">${p.data.customSecondLine}</span>`
+                }
                 const cnt = Number(p?.data?.rawCount || 0)
                 const noun = cnt === 1 ? 'tarea' : 'tareas'
                 if (cnt > 0 && mode === 'days') {
-                  return `<strong>Sin fechas en CSV</strong><br/>0d · <strong>${cnt} ${noun}</strong> (métrica incompleta)`
+                  return `<span style="color:#fbbf24;font-weight:700">⚠️ Sin fechas en CSV</span><br/><span style="color:#fde68a">0d</span> · <strong>${cnt} ${noun}</strong> <span style="color:#cbd5e1">(métrica incompleta)</span>`
                 }
                 if (cnt > 0 && isHours) {
-                  return `<strong>Sin horas en CSV</strong><br/>0h 00m · <strong>${cnt} ${noun}</strong> (métrica incompleta)`
+                  return `<span style="color:#fbbf24;font-weight:700">⚠️ Sin horas en CSV</span><br/><span style="color:#fde68a">0h 00m</span> · <strong>${cnt} ${noun}</strong> <span style="color:#cbd5e1">(métrica incompleta)</span>`
                 }
                 return `<strong>Sin tareas</strong><br/>0 tareas en revisión`
               }
@@ -5963,6 +6179,8 @@ const bottleneckCompactChartModel = computed(() => {
         }
       }
     }
+
+    if (visStages.length === 0) return { hasData: false, option: {} }
 
     return {
       hasData: true,
@@ -6064,7 +6282,6 @@ const bottleneckCompactChartModel = computed(() => {
   ]
 
   const visibleComps = bottleneckFilterChips.value.filter((c) => c.active)
-  if (visibleComps.length === 0) return { hasData: false, option: {} }
 
   if (type === 'donut') {
     const compSlices = visibleComps
@@ -6094,7 +6311,7 @@ const bottleneckCompactChartModel = computed(() => {
       })
       .filter((x) => x.count > 0 || x.val > 0)
 
-    const slicesData = compSlices.map((c) => ({
+    const rawSlices = compSlices.map((c) => ({
       name: c.rawLabel,
       value: Number(c.val || 0),
       rawCount: c.count,
@@ -6103,11 +6320,20 @@ const bottleneckCompactChartModel = computed(() => {
       itemKey: c.key,
       itemStyle: { color: c.color }
     }))
+    const hasPositiveSlice = rawSlices.some((s) => Number(s.value || 0) > 0)
+    const totalRawTasks = rawSlices.reduce((acc, s) => acc + Number(s.rawCount || 0), 0)
+    const isIncompleteCompWarning =
+      !hasPositiveSlice && totalRawTasks > 0 && (mode === 'days' || isHours)
+    const slicesData = rawSlices.length > 0 ? rawSlices : [buildEmptyFilterPieSlice(isHours)]
 
     return {
-      hasData: compSlices.length > 0,
+      hasData: true,
       option: {
-        color: compSlices.map((c) => c.color),
+        color: isIncompleteCompWarning
+          ? ['#f59e0b']
+          : hasPositiveSlice
+            ? compSlices.map((c) => c.color)
+            : ['#334155'],
         animationDuration: 850,
         animationDurationUpdate: 500,
         animationEasingUpdate: 'cubicOut',
@@ -6117,15 +6343,19 @@ const bottleneckCompactChartModel = computed(() => {
         legend: buildClassicBottomLegend(),
         tooltip: buildEpicDarkTooltip({
           trigger: 'item',
+          ...(isIncompleteCompWarning ? { borderColor: 'rgba(245, 158, 11, 0.65)' } : {}),
           formatter: (p) => {
             if (p?.data?.itemKey === 'empty') {
+              if (p?.data?.customSecondLine) {
+                return `<strong>${p.name}</strong><br/><span style="color:#cbd5e1">${p.data.customSecondLine}</span>`
+              }
               const cnt = Number(p?.data?.rawCount || 0)
               const noun = cnt === 1 ? 'tarea' : 'tareas'
               if (cnt > 0 && mode === 'days') {
-                return `<strong>Sin fechas en CSV</strong><br/>0d · <strong>${cnt} ${noun}</strong> (métrica incompleta)`
+                return `<span style="color:#fbbf24;font-weight:700">⚠️ Sin fechas en CSV</span><br/><span style="color:#fde68a">0d</span> · <strong>${cnt} ${noun}</strong> <span style="color:#cbd5e1">(métrica incompleta)</span>`
               }
               if (cnt > 0 && isHours) {
-                return `<strong>Sin horas en CSV</strong><br/>0h 00m · <strong>${cnt} ${noun}</strong> (métrica incompleta)`
+                return `<span style="color:#fbbf24;font-weight:700">⚠️ Sin horas en CSV</span><br/><span style="color:#fde68a">0h 00m</span> · <strong>${cnt} ${noun}</strong> <span style="color:#cbd5e1">(métrica incompleta)</span>`
               }
               return `<strong>Sin tareas</strong><br/>0 tareas en el corte actual`
             }
@@ -6158,6 +6388,8 @@ const bottleneckCompactChartModel = computed(() => {
       }
     }
   }
+
+  if (visibleComps.length === 0) return { hasData: false, option: {} }
 
   const denomAll = Math.max(1, allTasks.length)
   const multiSeries = visibleComps.map((cd) => {
@@ -6360,6 +6592,21 @@ function resetAnexoAChips() {
   hiddenAnexoASeriesKeys.value = []
 }
 
+const isAnexoACardModified = computed(
+  () =>
+    hiddenAnexoASeriesKeys.value.length > 0 ||
+    anexoADimension.value !== 'types' ||
+    anexoAHoveredStatusIdx.value !== null ||
+    unitModes.anexoA !== defaultUnitMode.value
+)
+
+function resetAnexoACard() {
+  hiddenAnexoASeriesKeys.value = []
+  anexoADimension.value = 'types'
+  anexoAHoveredStatusIdx.value = null
+  unitModes.anexoA = defaultUnitMode.value
+}
+
 const anexoAChartModel = computed(() => {
   const allTasks = kpi02View.value.allTasks || []
   const hoursUniverse = kpi02View.value.allHoursTasks || allTasks
@@ -6383,9 +6630,6 @@ const anexoAChartModel = computed(() => {
   const visibleCats = anexoABaseCategories.value.filter(
     (c) => !hiddenAnexoASeriesKeys.value.includes(c.key)
   )
-  if (visibleCats.length === 0) {
-    return { hasData: false, activePhaseLabel: 'Todo el Sprint', option: {} }
-  }
 
   const totalSprintCount = Math.max(1, allTasks.length)
 
@@ -6513,7 +6757,7 @@ const anexoAChartModel = computed(() => {
     hasData: true,
     activePhaseLabel,
     option: {
-      color: visibleCats.map((c) => c.color),
+      color: hasPositivePieSlice ? visibleCats.map((c) => c.color) : ['#334155'],
       animationDuration: 850,
       animationDurationUpdate: 500,
       animationEasingUpdate: 'cubicOut',
@@ -6710,6 +6954,21 @@ function resetKpi08DevChips() {
   hiddenKpi08DevKeys.value = []
 }
 
+const isKpi08CardModified = computed(
+  () =>
+    hiddenKpi08DevKeys.value.length > 0 ||
+    kpi08ChartOrientation.value !== 'pie' ||
+    unitModes.devColumn !== defaultUnitMode.value ||
+    customDevOrderKeys.value.length > 0
+)
+
+function resetKpi08Card() {
+  hiddenKpi08DevKeys.value = []
+  kpi08ChartOrientation.value = 'pie'
+  unitModes.devColumn = defaultUnitMode.value
+  customDevOrderKeys.value = []
+}
+
 const kpi08ChartModel = computed(() => {
   const allDevs = orderedKpi08Developers.value || []
   const visibleDevs = allDevs.filter((d) => !hiddenKpi08DevKeys.value.includes(d.key))
@@ -6717,7 +6976,7 @@ const kpi08ChartModel = computed(() => {
   const isHours = isHoursModeActive.value && mode === 'hours'
   const isHoriz = kpi08ChartOrientation.value === 'horizontal'
 
-  if (visibleDevs.length === 0) {
+  if (allDevs.length === 0 || (visibleDevs.length === 0 && kpi08ChartOrientation.value !== 'pie')) {
     return { hasData: false, option: {} }
   }
 
@@ -6877,13 +7136,17 @@ const kpi08ChartModel = computed(() => {
     )
     const isKpi08IncompleteMetric =
       totalPiePositive <= 0 && totalPieRawTasks > 0 && (mode === 'days' || isHours)
+    const effectivePieData =
+      pieSlices.length > 0 ? pieSlices : [buildEmptyFilterPieSlice(isHours)]
 
     return {
-      hasData: pieSlices.length > 0,
+      hasData: effectivePieData.length > 0,
       option: {
         color: isKpi08IncompleteMetric
           ? ['#f59e0b']
-          : pieSlices.map((s) => s.itemStyle.color),
+          : totalPiePositive > 0
+            ? pieSlices.map((s) => s.itemStyle.color)
+            : ['#334155'],
         animationDuration: 750,
         animationDurationUpdate: 480,
         animationEasingUpdate: 'cubicInOut',
@@ -6898,6 +7161,9 @@ const kpi08ChartModel = computed(() => {
             : {}),
           formatter: (p) => {
             if (p?.data?.itemKey === 'empty') {
+              if (p?.data?.customSecondLine) {
+                return `<strong>${p.name}</strong><br/><span style="color:#cbd5e1">${p.data.customSecondLine}</span>`
+              }
               const cnt = Number(p?.data?.rawCount || 0)
               const noun = cnt === 1 ? 'tarea' : 'tareas'
               if (cnt > 0 && mode === 'days') {
@@ -6927,7 +7193,7 @@ const kpi08ChartModel = computed(() => {
             center: ['50%', '50%'],
             unitMode: mode,
             isHours,
-            data: pieSlices
+            data: effectivePieData
           })
         ]
       }
@@ -7170,6 +7436,18 @@ function toggleWorkloadStateChip(devKey) {
 
 function resetWorkloadStateChips() {
   hiddenWorkloadStateKeys.value = []
+}
+
+const isWorkloadCardModified = computed(
+  () =>
+    hiddenWorkloadStateKeys.value.length > 0 ||
+    unitModes.devWorkload !== defaultUnitMode.value
+)
+
+function resetWorkloadCard() {
+  hiddenWorkloadStateKeys.value = []
+  unitModes.devWorkload = defaultUnitMode.value
+  carreraReplayKey.value += 1
 }
 
 function replayCarreraChart() {
@@ -8540,6 +8818,21 @@ function onWorkloadCanvasSelect(payload) {
                       Cant.
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold transition-colors"
+                    :class="
+                      isKpi07CardModified
+                        ? 'border-rose-400/50 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25 shadow-[0_0_10px_rgba(244,63,94,0.18)]'
+                        : 'border-white/[0.07] bg-[#162137]/80 text-slate-400 hover:text-slate-200 hover:border-white/15'
+                    "
+                    title="Restablecer gráfica a su vista y unidad por defecto"
+                    @click.stop="resetKpi07Card"
+                  >
+                    <RotateCcw class="h-2.5 w-2.5 shrink-0" />
+                    <span>Reset</span>
+                  </button>
                 </div>
               </div>
 
@@ -8783,7 +9076,7 @@ function onWorkloadCanvasSelect(payload) {
                   </button>
                 </div>
 
-                <div class="inline-flex items-center gap-1 shrink-0">
+                <div class="inline-flex items-center gap-1 flex-wrap shrink-0" @click.stop>
                   <div class="inline-flex items-center rounded bg-[#162137] border border-white/[0.06] p-0.5 text-[10px] font-semibold">
                     <button
                       type="button"
@@ -8830,6 +9123,21 @@ function onWorkloadCanvasSelect(payload) {
                       Cant.
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold transition-colors"
+                    :class="
+                      isKpi05CardModified
+                        ? 'border-sky-400/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 shadow-[0_0_10px_rgba(14,165,233,0.18)]'
+                        : 'border-white/[0.07] bg-[#162137]/80 text-slate-400 hover:text-slate-200 hover:border-white/15'
+                    "
+                    title="Restablecer gráfica a su vista y unidad por defecto"
+                    @click.stop="resetKpi05Card"
+                  >
+                    <RotateCcw class="h-2.5 w-2.5 shrink-0" />
+                    <span>Reset</span>
+                  </button>
                 </div>
               </div>
 
@@ -8848,6 +9156,33 @@ function onWorkloadCanvasSelect(payload) {
                   </strong>
                 </span>
               </div>
+
+              <!-- Fila 2: Cápsulas interactivas de filtro por categoría en KPI 05 -->
+              <div class="flex flex-wrap items-center gap-1.5 min-h-[22px]">
+                <button
+                  v-for="ch in kpi05FilterChips"
+                  :key="`k05-ch-${ch.key}`"
+                  type="button"
+                  class="cursor-pointer inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold border whitespace-nowrap tabular-nums transition-colors"
+                  :class="
+                    ch.active
+                      ? 'bg-[#152036] border-white/[0.09] text-slate-200 hover:border-sky-400/45'
+                      : 'bg-[#0b111e] border-white/[0.04] text-slate-500 opacity-40 line-through'
+                  "
+                  @click.stop="toggleKpi05Chip(ch.key)"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full shrink-0" :style="{ backgroundColor: ch.color }" />
+                  <span>{{ ch.label }}</span>
+                </button>
+                <button
+                  v-if="hiddenKpi05Keys.length > 0"
+                  type="button"
+                  class="cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-bold bg-sky-500/15 border border-sky-400/45 text-sky-300 whitespace-nowrap"
+                  @click.stop="resetKpi05Chips"
+                >
+                  ↺ Todos
+                </button>
+              </div>
             </div>
 
             <div class="flex-1 min-h-[228px] w-full flex items-center justify-center py-1 my-0.5" @click.stop>
@@ -8856,6 +9191,7 @@ function onWorkloadCanvasSelect(payload) {
                 :height="224"
                 class="bento-chart-canvas"
                 :option="kpi05ComparativeChartModel.option"
+                @select="onKpi05CanvasSelect"
               />
               <div v-else class="text-xs text-slate-400">
                 Sin entregables clasificados en el corte actual
@@ -9074,6 +9410,21 @@ function onWorkloadCanvasSelect(payload) {
                       Cant.
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold transition-colors"
+                    :class="
+                      isKpi06CardModified
+                        ? 'border-sky-400/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 shadow-[0_0_10px_rgba(14,165,233,0.18)]'
+                        : 'border-white/[0.07] bg-[#162137]/80 text-slate-400 hover:text-slate-200 hover:border-white/15'
+                    "
+                    title="Restablecer gráfica a su vista y unidad por defecto"
+                    @click.stop="resetKpi06Card"
+                  >
+                    <RotateCcw class="h-2.5 w-2.5 shrink-0" />
+                    <span>Reset</span>
+                  </button>
                 </div>
               </div>
 
@@ -9405,6 +9756,21 @@ function onWorkloadCanvasSelect(payload) {
                       {{ mOpt.l }}
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold transition-colors"
+                    :class="
+                      isBottleneckCardModified
+                        ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 shadow-[0_0_10px_rgba(245,158,11,0.18)]'
+                        : 'border-white/[0.07] bg-[#162137]/80 text-slate-400 hover:text-slate-200 hover:border-white/15'
+                    "
+                    title="Restablecer gráfica a su vista y unidad por defecto"
+                    @click.stop="resetBottleneckCard"
+                  >
+                    <RotateCcw class="h-2.5 w-2.5 shrink-0" />
+                    <span>Reset</span>
+                  </button>
                 </div>
               </div>
 
@@ -9589,6 +9955,21 @@ function onWorkloadCanvasSelect(payload) {
                   Cant.
                 </button>
               </div>
+
+              <button
+                type="button"
+                class="cursor-pointer inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold transition-colors"
+                :class="
+                  isAnexoACardModified
+                    ? 'border-sky-400/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 shadow-[0_0_10px_rgba(14,165,233,0.18)]'
+                    : 'border-white/[0.07] bg-[#162137]/80 text-slate-400 hover:text-slate-200 hover:border-white/15'
+                "
+                title="Restablecer gráfica a su vista y unidad por defecto"
+                @click.stop="resetAnexoACard"
+              >
+                <RotateCcw class="h-2.5 w-2.5 shrink-0" />
+                <span>Reset</span>
+              </button>
             </div>
           </div>
 
@@ -9834,6 +10215,21 @@ function onWorkloadCanvasSelect(payload) {
                       Días
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold transition-colors"
+                    :class="
+                      isKpi08CardModified
+                        ? 'border-sky-400/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 shadow-[0_0_10px_rgba(14,165,233,0.18)]'
+                        : 'border-white/[0.07] bg-[#162137]/80 text-slate-400 hover:text-slate-200 hover:border-white/15'
+                    "
+                    title="Restablecer gráfica a su vista y unidad por defecto"
+                    @click.stop="resetKpi08Card"
+                  >
+                    <RotateCcw class="h-2.5 w-2.5 shrink-0" />
+                    <span>Reset</span>
+                  </button>
                 </div>
               </div>
 
@@ -10035,6 +10431,21 @@ function onWorkloadCanvasSelect(payload) {
                       Cant.
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    class="cursor-pointer inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold transition-colors"
+                    :class="
+                      isWorkloadCardModified
+                        ? 'border-lime-400/50 bg-lime-500/15 text-lime-200 hover:bg-lime-500/25 shadow-[0_0_10px_rgba(132,204,22,0.18)]'
+                        : 'border-white/[0.07] bg-[#162137]/80 text-slate-400 hover:text-slate-200 hover:border-white/15'
+                    "
+                    title="Restablecer gráfica a su vista y unidad por defecto"
+                    @click.stop="resetWorkloadCard"
+                  >
+                    <RotateCcw class="h-2.5 w-2.5 shrink-0" />
+                    <span>Reset</span>
+                  </button>
                 </div>
               </div>
 
