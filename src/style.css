@@ -54,39 +54,30 @@ select:-webkit-autofill {
 }
 
 /* ============================================================================
- * Badge 'N/C' (campo no cargado) con tooltip flotante oscuro inmediato.
- * Uso: <span class="nc-badge ..." data-tip="No cargado por el DEV">N/C</span>
+ * Badge 'NAD' (No asignado por el Dev) con micro-tooltip global fixed en <body>.
+ * Uso: <span class="nc-badge ..." data-nad-tip="NAD: No asignado por el Dev">NAD</span>
  * ============================================================================ */
-.nc-badge {
-  position: relative;
+.nc-badge,
+.nad-tip {
+  cursor: help;
 }
-.nc-badge::after {
-  content: attr(data-tip);
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 6px);
-  transform: translateX(-50%) translateY(3px);
-  z-index: 10000;
+
+.epic-global-nad-tooltip {
+  position: fixed;
+  z-index: 99999;
   padding: 5px 9px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  background: #0b0f17;
-  color: #ffffff;
+  border: 1px solid #1c2b48;
+  background: #0B0F19;
+  color: #F8FAFC;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
   font-weight: 600;
   line-height: 1.2;
   white-space: nowrap;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
-  opacity: 0;
-  visibility: hidden;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.85);
   pointer-events: none;
-  transition: opacity 60ms ease-out, transform 60ms ease-out;
-}
-.nc-badge:hover::after {
-  opacity: 1;
-  visibility: visible;
-  transform: translateX(-50%) translateY(0);
+  transition: opacity 60ms ease-out;
 }
 
 /* ============================================================================

@@ -88,19 +88,19 @@ export const OFFICIAL_AGILE_WORK_TYPES = Object.freeze([
     key: 'userStory',
     legacyKey: 'features',
     label: 'Historia de Usuario',
-    colorHex: '#00E5FF',
+    colorHex: '#84CC16',
   }),
   Object.freeze({
     key: 'epicMilestone',
     legacyKey: 'milestones',
     label: 'Épica / Hito',
-    colorHex: '#BBF900',
+    colorHex: '#0EA5E9',
   }),
   Object.freeze({
     key: 'technicalTask',
     legacyKey: 'tasks',
     label: 'Tarea Técnica',
-    colorHex: '#38BDF8',
+    colorHex: '#F59E0B',
   }),
   Object.freeze({
     key: 'bugError',
@@ -218,8 +218,8 @@ function resolveCapitalizedAssignees(row) {
   const approverTokens = Array.isArray(rawApprovers)
     ? rawApprovers
     : String(rawApprovers)
-        .replace(/[\[\]{}]/g, '')
-        .split(',')
+      .replace(/[\[\]{}]/g, '')
+      .split(',')
   const approverNorms = new Set()
   for (const ap of approverTokens) {
     const capAp = capitalizeActorName(ap)
@@ -267,8 +267,8 @@ function resolveCapitalizedAssignees(row) {
   const rawTokens = Array.isArray(rawValue)
     ? rawValue
     : String(rawValue)
-        .replace(/[\[\]{}]/g, '')
-        .split(',')
+      .replace(/[\[\]{}]/g, '')
+      .split(',')
 
   const seenNormalized = new Set()
   let uniqueNames = []
@@ -332,8 +332,8 @@ function resolveCreatedByReporter(row) {
   const rawTokens = Array.isArray(rawCreatedBy)
     ? rawCreatedBy
     : String(rawCreatedBy)
-        .replace(/[\[\]{}]/g, '')
-        .split(',')
+      .replace(/[\[\]{}]/g, '')
+      .split(',')
 
   const reporters = rawTokens.map((t) => capitalizeActorName(t)).filter(Boolean)
   if (reporters.length === 0) {
@@ -501,8 +501,8 @@ function computeTaskBuildDays(row) {
   const hasExplicitCompletionTimestamp = Boolean(
     parseClickUpDate(
       row['Fecha de Fin (DES) (date)'] ||
-        row['Fecha de Fin (DES)'] ||
-        row['fecha_de_fin_des']
+      row['Fecha de Fin (DES)'] ||
+      row['fecha_de_fin_des']
     ) || parseClickUpDate(row['Date Done'] || row['date_done'] || row['Date Closed'])
   )
 
@@ -528,8 +528,8 @@ export function extractNormalizedRowTags(rawTags) {
   const rawArray = Array.isArray(rawTags)
     ? rawTags
     : String(rawTags)
-        .replace(/[\[\]]/g, '')
-        .split(',')
+      .replace(/[\[\]]/g, '')
+      .split(',')
 
   const cleaned = rawArray
     .map((token) =>
@@ -614,7 +614,7 @@ export function calculateKpi05WorkTypeDistribution(rows = []) {
     if (tid) rowMapById.set(tid, row)
   }
 
-  for (const row of allRows) {
+  for (const row of deliverableRows) {
     const rawId = String(row['Task ID'] ?? row.taskId ?? row.id ?? '')
       .replace(/^#+/, '')
       .trim()
@@ -629,10 +629,10 @@ export function calculateKpi05WorkTypeDistribution(rows = []) {
     const parentName =
       String(
         row['Parent Name'] ??
-          row.parentName ??
-          parentRow?.['Task Name'] ??
-          parentRow?.taskName ??
-          ''
+        row.parentName ??
+        parentRow?.['Task Name'] ??
+        parentRow?.taskName ??
+        ''
       ).trim() || null
 
     const taskName = String(row['Task Name'] ?? row.taskName ?? '').trim()
@@ -670,7 +670,7 @@ export function calculateKpi05WorkTypeDistribution(rows = []) {
     bucket.push(itemSummary)
   }
 
-  const totalTasksCount = allRows.length
+  const totalTasksCount = deliverableRows.length
   const categories = []
   const byCategory = {}
 
@@ -852,10 +852,10 @@ export function calculateKpi06DeveloperRhythmAndLoad(
     const parentName =
       String(
         row['Parent Name'] ??
-          row.parentName ??
-          parentRow?.['Task Name'] ??
-          parentRow?.taskName ??
-          ''
+        row.parentName ??
+        parentRow?.['Task Name'] ??
+        parentRow?.taskName ??
+        ''
       ).trim() || null
     const parentUrl =
       String(row['Parent URL'] ?? row.parentUrl ?? '').trim() ||
@@ -959,19 +959,19 @@ export function calculateKpi06DeveloperRhythmAndLoad(
     const filteredExecutors =
       assigneeInfo.allAssignees.length > 1
         ? assigneeInfo.allAssignees.filter((devName) => {
-            const normDev = devName
-              .normalize('NFD')
-              .replace(/[\u0300-\u036f]/g, '')
-              .toLowerCase()
-              .trim()
-            if (rowApproverKeys.size > 0) {
-              return !rowApproverKeys.has(normDev)
-            }
-            if (datasetApproverKeys.has(normDev) && !soloAssignedDevKeys.has(normDev)) {
-              return false
-            }
-            return true
-          })
+          const normDev = devName
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .trim()
+          if (rowApproverKeys.size > 0) {
+            return !rowApproverKeys.has(normDev)
+          }
+          if (datasetApproverKeys.has(normDev) && !soloAssignedDevKeys.has(normDev)) {
+            return false
+          }
+          return true
+        })
         : assigneeInfo.allAssignees
     const effectiveExecutors =
       filteredExecutors.length > 0 ? filteredExecutors : assigneeInfo.allAssignees
@@ -1240,10 +1240,10 @@ export function calculateKpi07BugTraceabilityAndResolution(rows = [], options = 
       originTaskName =
         String(
           parentRow?.['Task Name'] ??
-            parentRow?.taskName ??
-            bugRow['Parent Name'] ??
-            bugRow.parentName ??
-            `Tarea Padre #${originTaskId}`
+          parentRow?.taskName ??
+          bugRow['Parent Name'] ??
+          bugRow.parentName ??
+          `Tarea Padre #${originTaskId}`
         ).trim()
       originTaskUrl =
         String(bugRow['Parent URL'] ?? bugRow.parentUrl ?? '').trim() ||
@@ -1681,9 +1681,9 @@ export function calculateAdv06ReworkIndexByComplexity(rows = []) {
     const hasPostDevDates = Boolean(
       parseClickUpDate(
         row['Fecha de Fin (DES) (date)'] ||
-          row['Fecha de Fin (DES)'] ||
-          row['Date Done'] ||
-          row['Date Closed']
+        row['Fecha de Fin (DES)'] ||
+        row['Date Done'] ||
+        row['Date Closed']
       )
     )
 
@@ -1837,8 +1837,8 @@ export function calculateAdv07PostDevValidationGap(rows = []) {
 
     const desFinishDate = parseClickUpDate(
       row['Fecha de Fin (DES) (date)'] ||
-        row['Fecha de Fin (DES)'] ||
-        row['fecha_de_fin_des']
+      row['Fecha de Fin (DES)'] ||
+      row['fecha_de_fin_des']
     )
 
     if (!desFinishDate) {
@@ -2006,10 +2006,10 @@ export function calculateAdv08QueueTimeAndOriginMatrix(rows = []) {
     )
     const explicitStartDate = parseClickUpDate(
       row['Start Date'] ||
-        row['start_date'] ||
-        row['Start Date Text'] ||
-        row['Date Started'] ||
-        row['date_started']
+      row['start_date'] ||
+      row['Start Date Text'] ||
+      row['Date Started'] ||
+      row['date_started']
     )
 
     let queueDays = null
@@ -2245,9 +2245,9 @@ export function buildSprintMultiChartDatasets(rows = [], options = {}) {
 
     const weight = Number(
       weightsMap[complexity] ??
-        (complexity === 'Crítica' ? weightsMap.Alta : null) ??
-        DEFAULT_COMPLEXITY_WEIGHTS['Sin especificar'] ??
-        1
+      (complexity === 'Crítica' ? weightsMap.Alta : null) ??
+      DEFAULT_COMPLEXITY_WEIGHTS['Sin especificar'] ??
+      1
     )
     totalScopePoints += weight
 
@@ -2428,11 +2428,11 @@ export function buildSprintMultiChartDatasets(rows = [], options = {}) {
           statusBuckets.pending,
         ],
         backgroundColor: [
-          EPIC_CHART_PALETTE.emerald,
+          '#10B981',
           '#14B8A6',
-          EPIC_CHART_PALETTE.amber,
-          EPIC_CHART_PALETTE.cyan,
-          EPIC_CHART_PALETTE.rose,
+          '#22C55E',
+          '#EAB308',
+          '#F97316',
           EPIC_CHART_PALETTE.slate,
         ],
         borderColor: EPIC_CHART_PALETTE.darkBorder,
@@ -2444,10 +2444,10 @@ export function buildSprintMultiChartDatasets(rows = [], options = {}) {
         labels: [...CANONICAL_COMPLEXITY_LEVELS],
         data: CANONICAL_COMPLEXITY_LEVELS.map((lvl) => complexityCounts[lvl] || 0),
         backgroundColor: [
-          EPIC_CHART_PALETTE.emerald,
-          EPIC_CHART_PALETTE.cyan,
-          EPIC_CHART_PALETTE.amber,
-          EPIC_CHART_PALETTE.rose,
+          '#10B981',
+          '#EAB308',
+          '#F97316',
+          '#D97706',
           EPIC_CHART_PALETTE.slate,
         ],
       },

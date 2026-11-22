@@ -1846,6 +1846,7 @@ export function consolidateAppWebSprintHours({
         carryOverMs,
         netMinutes,
         carryOverMinutes,
+        shareDivisor: Math.max(1, executors.length),
         formattedNetHours,
         formattedCarryOver,
         formattedCurrentHours: formatMsAsHoursMinutes(currentSprintMs)

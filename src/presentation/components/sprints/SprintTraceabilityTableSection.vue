@@ -73,10 +73,10 @@ const sortAscending = ref(false)
 const NC_BADGE_CLASS =
   'nc-badge inline-flex items-center rounded border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300/90 cursor-help'
 
-/** Píldora semántica de complejidad (idéntica en Grilla y Modales). */
+/** Píldora semántica de complejidad (idéntica en Grilla y Modales, rojo reservado a Bugs). */
 const COMPLEXITY_PILL_CLASS = Object.freeze({
-  Alta: 'border-rose-400/40 bg-rose-500/10 text-rose-300',
-  Media: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+  Alta: 'border-orange-400/40 bg-orange-500/10 text-orange-300',
+  Media: 'border-yellow-500/40 bg-yellow-500/10 text-yellow-300',
   Baja: 'border-emerald-400/40 bg-emerald-500/10 text-emerald-300'
 })
 
@@ -195,21 +195,30 @@ function classifyRowType(row) {
 function statusBadgeClass(statusLabel) {
   const stage = resolveClickUpStatusDescriptor(statusLabel)
   if (stage.isDeliveredToProduction) {
-    return 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.2)]'
+    return 'border-emerald-500/45 bg-emerald-950/50 text-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.2)]'
+  }
+  if (stage.isQaStage) {
+    return 'border-teal-500/45 bg-teal-950/50 text-teal-300 shadow-[0_0_10px_rgba(20,184,166,0.2)]'
   }
   if (stage.isWaitingManualQaMove) {
-    return 'border-sky-500/40 bg-sky-950/50 text-sky-300 shadow-[0_0_10px_rgba(56,189,248,0.2)]'
+    return 'border-green-500/45 bg-green-950/50 text-green-300 shadow-[0_0_10px_rgba(34,197,94,0.2)]'
   }
-  if (stage.isQaStage || stage.isInPrPipeline) {
-    return 'border-cyan-500/40 bg-cyan-950/50 text-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.2)]'
+  if (stage.isInPrPipeline) {
+    return 'border-amber-600/45 bg-amber-950/50 text-amber-300 shadow-[0_0_10px_rgba(217,119,6,0.2)]'
   }
-  if (stage.isInDevelopment || stage.isPaused) {
-    return 'border-amber-500/40 bg-amber-950/50 text-amber-300 shadow-[0_0_10px_rgba(245,158,11,0.2)]'
+  if (stage.isInDevelopment) {
+    return 'border-yellow-500/45 bg-yellow-950/50 text-yellow-300 shadow-[0_0_10px_rgba(234,179,8,0.2)]'
+  }
+  if (stage.isPaused) {
+    return 'border-purple-500/45 bg-purple-950/50 text-purple-300 shadow-[0_0_10px_rgba(168,85,247,0.2)]'
+  }
+  if (stage.isBlocked) {
+    return 'border-pink-500/45 bg-pink-950/50 text-pink-300 shadow-[0_0_10px_rgba(236,72,153,0.2)]'
   }
   if (stage.isRejected) {
-    return 'border-rose-500/40 bg-rose-950/50 text-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.2)]'
+    return 'border-orange-500/45 bg-orange-950/50 text-orange-300 shadow-[0_0_10px_rgba(249,115,22,0.2)]'
   }
-  return 'border-slate-400/40 bg-slate-400/10 text-slate-400'
+  return 'border-slate-500/40 bg-slate-800/50 text-slate-300'
 }
 
 const sourceRows = computed(() => {
@@ -315,7 +324,7 @@ const complexityFilterOptions = computed(() => {
     { value: 'alta', label: 'Alta', count: counts.alta },
     { value: 'media', label: 'Media', count: counts.media },
     { value: 'baja', label: 'Baja', count: counts.baja },
-    { value: 'nc', label: 'N/C', count: counts.nc }
+    { value: 'nc', label: 'NAD', count: counts.nc }
   ]
 })
 
@@ -330,7 +339,7 @@ const approverFilterOptions = computed(() => {
   const named = Array.from(counts.entries())
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'es'))
     .map(([name, count]) => ({ value: name, label: name, count }))
-  return [...named, { value: '__NC__', label: 'N/C', count: ncCount }]
+  return [...named, { value: '__NC__', label: 'NAD', count: ncCount }]
 })
 
 const hasActiveFilters = computed(
@@ -632,7 +641,7 @@ const rangeEnd = computed(() => {
           >
             {{ devOpt }}
           </option>
-          <option value="Sin responsable" class="bg-[#0B0F17] text-[#F1F5F9] py-1.5">Sin responsable</option>
+          <option value="Sin responsable" class="bg-[#0B0F17] text-[#F1F5F9] py-1.5">Sin asignar</option>
         </select>
 
         <select v-model="selectedTypeFilter" class="h-10 rounded-xl border border-white/[0.07] bg-[#0B0F17] px-3 text-xs font-mono text-[#F1F5F9] focus:border-[#22D3EE] focus:outline-none focus:ring-1 focus:ring-[#22D3EE] cursor-pointer shadow-inner">
@@ -810,13 +819,15 @@ const rangeEnd = computed(() => {
 
               <!-- 2. DEV -->
               <td class="px-2 py-2.5 text-center">
+                <span
+                  v-if="row.isUnassigned"
+                  class="inline-flex items-center rounded border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300/90"
+                >
+                  Sin asignar
+                </span>
                 <div
-                  class="inline-flex max-w-full items-center justify-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px]"
-                  :class="
-                    row.isUnassigned
-                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 font-bold'
-                      : 'border-white/[0.07] bg-black/40 text-slate-200'
-                  "
+                  v-else
+                  class="inline-flex max-w-full items-center justify-center gap-1 rounded-md border border-white/[0.07] bg-black/40 text-slate-200 px-1.5 py-0.5 text-[11px]"
                   :title="row.dev"
                 >
                   <span class="truncate min-w-0">{{ row.devPrimary }}</span>
@@ -845,7 +856,7 @@ const rangeEnd = computed(() => {
                     +{{ row.approverExtraCount }}
                   </span>
                 </div>
-                <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
+                <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
               </td>
 
               <!-- 4. COMPLEJIDAD -->
@@ -857,7 +868,7 @@ const rangeEnd = computed(() => {
                 >
                   {{ row.complexity }}
                 </span>
-                <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
+                <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
               </td>
 
               <!-- 5. ESTADO · % -->
@@ -883,25 +894,25 @@ const rangeEnd = computed(() => {
               <!-- 6. INICIO -->
               <td class="px-1 py-2.5 text-center text-slate-300 whitespace-nowrap text-[10px]">
                 <template v-if="row.startDate">{{ row.startDate }}</template>
-                <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
+                <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
               </td>
 
               <!-- 7. FIN -->
               <td class="px-1 py-2.5 text-center text-slate-300 whitespace-nowrap text-[10px]">
                 <template v-if="row.endDate">{{ row.endDate }}</template>
-                <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
+                <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
               </td>
 
               <!-- 8. FECHA PR -->
               <td class="px-1 py-2.5 text-center text-slate-300 whitespace-nowrap text-[10px]">
                 <template v-if="row.prDate">{{ row.prDate }}</template>
-                <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
+                <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
               </td>
 
               <!-- 9. FECHA QA -->
               <td class="px-1 py-2.5 text-center text-slate-300 whitespace-nowrap text-[10px]">
                 <template v-if="row.qaDate">{{ row.qaDate }}</template>
-                <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
+                <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
               </td>
 
               <!-- 10. HIGIENE / RUTA (sin truncar) -->

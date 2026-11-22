@@ -83,7 +83,7 @@ function buildNormalizedEventPayload(params) {
     seriesName: params?.seriesName || '',
     seriesId: params?.seriesId || '',
     seriesType: params?.seriesType || '',
-    seriesKey: dataObj?.seriesKey || params?.seriesId || '',
+    seriesKey: dataObj?.seriesKey || '',
     itemName: params?.name || dataObj?.name || '',
     itemKey: dataObj?.itemKey || dataObj?.key || '',
     dataIndex: typeof params?.dataIndex === 'number' ? params.dataIndex : -1,
@@ -111,7 +111,7 @@ function applyOptionToChart(opt, forceReplay = false) {
   }
   chartInstance.setOption(normalizedOpt, {
     notMerge: false,
-    replaceMerge: ['series', 'xAxis', 'yAxis', 'legend'],
+    replaceMerge: ['series', 'xAxis', 'yAxis', 'legend', 'tooltip'],
     lazyUpdate: false
   })
 }
@@ -145,10 +145,6 @@ function mountEChart() {
 
   chartInstance.on('mouseover', (params) => {
     emit('hover', buildNormalizedEventPayload(params))
-  })
-
-  chartInstance.on('mouseout', () => {
-    emit('hover-out')
   })
 
   chartInstance.on('globalout', () => {

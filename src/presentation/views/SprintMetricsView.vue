@@ -716,9 +716,12 @@ const filteredIncongruentItems = computed(() => {
   })
 })
 
+let isHydratingSprintDataset = false
+
 watch(
   () => activeSprintRows.value,
   async (newRows) => {
+    if (isHydratingSprintDataset) return
     if (hasRealSprintCsv.value && sprintId.value) {
       try {
         const res = await metricsStore.recalculateMetricsFromRows(
@@ -761,52 +764,14 @@ async function hydrateActiveSprintIfNeeded() {
   const targetHydrateSprintId = sprintId.value
   if (!targetHydrateSprintId) return
 
-  const activatedFromCache = schemaStore.activateSprintDataset(targetHydrateSprintId, {
-    squadId: productId.value,
-    squadName: currentProject.value?.name || '',
-    productId: productId.value
-  })
-  if (activatedFromCache) {
-    if (schemaStore.prunedRows && schemaStore.prunedRows.length > 0) {
-      usersStore
-        .syncDevelopersFromCsv(
-          schemaStore.prunedRows,
-          currentSprintName.value,
-          productId.value,
-          { sprintId: targetHydrateSprintId, forceRegisterFromCsv: true }
-        )
-        .catch((err) =>
-          console.warn('Error sincronizando usuarios en hidratación desde caché:', err)
-        )
-    }
-    const res = await metricsStore.recalculateMetricsFromRows(
-      activeSprintRows.value,
-      buildMetricsRecalcConfig(targetHydrateSprintId)
-    )
-    if (res?.executiveSummary) {
-      sprintsStore.syncSprintLiveExecutiveSummary(
-        targetHydrateSprintId,
-        res.executiveSummary,
-        activeSprintRows.value.length
-      )
-    }
-    return
-  }
-
-  const sprintRecord =
-    currentSprint.value || sprintsStore.getSprintById(productId.value, targetHydrateSprintId)
-  if (sprintRecord?.compressedDatasetBase64) {
-    try {
-      await schemaStore.hydrateSprintFromFirestorePayload(
-        targetHydrateSprintId,
-        sprintRecord.compressedDatasetBase64,
-        {
-          sprintName: sprintRecord.name || currentSprintName.value,
-          squadId: productId.value,
-          squadName: currentProject.value?.name || '',
-          productId: productId.value
-        }
-      )
+  isHydratingSprintDataset = true
+  try {
+    const activatedFromCache = schemaStore.activateSprintDataset(targetHydrateSprintId, {
+      squadId: productId.value,
+      squadName: currentProject.value?.name || '',
+      productId: productId.value
+    })
+    if (activatedFromCache) {
       if (schemaStore.prunedRows && schemaStore.prunedRows.length > 0) {
         usersStore
           .syncDevelopersFromCsv(
@@ -816,7 +781,7 @@ async function hydrateActiveSprintIfNeeded() {
             { sprintId: targetHydrateSprintId, forceRegisterFromCsv: true }
           )
           .catch((err) =>
-            console.warn('Error sincronizando usuarios en hidratación desde Firestore:', err)
+            console.warn('Error sincronizando usuarios en hidratación desde caché:', err)
           )
       }
       const res = await metricsStore.recalculateMetricsFromRows(
@@ -830,11 +795,54 @@ async function hydrateActiveSprintIfNeeded() {
           activeSprintRows.value.length
         )
       }
-    } catch (err) {
-      console.warn('Error hidratando payload CSV comprimido desde Firestore:', err)
+      return
     }
-  } else if (schemaStore.activeSprintId && schemaStore.activeSprintId !== targetHydrateSprintId) {
-    schemaStore.activeSprintId = ''
+
+    const sprintRecord =
+      currentSprint.value || sprintsStore.getSprintById(productId.value, targetHydrateSprintId)
+    if (sprintRecord?.compressedDatasetBase64) {
+      try {
+        await schemaStore.hydrateSprintFromFirestorePayload(
+          targetHydrateSprintId,
+          sprintRecord.compressedDatasetBase64,
+          {
+            sprintName: sprintRecord.name || currentSprintName.value,
+            squadId: productId.value,
+            squadName: currentProject.value?.name || '',
+            productId: productId.value
+          }
+        )
+        if (schemaStore.prunedRows && schemaStore.prunedRows.length > 0) {
+          usersStore
+            .syncDevelopersFromCsv(
+              schemaStore.prunedRows,
+              currentSprintName.value,
+              productId.value,
+              { sprintId: targetHydrateSprintId, forceRegisterFromCsv: true }
+            )
+            .catch((err) =>
+              console.warn('Error sincronizando usuarios en hidratación desde Firestore:', err)
+            )
+        }
+        const res = await metricsStore.recalculateMetricsFromRows(
+          activeSprintRows.value,
+          buildMetricsRecalcConfig(targetHydrateSprintId)
+        )
+        if (res?.executiveSummary) {
+          sprintsStore.syncSprintLiveExecutiveSummary(
+            targetHydrateSprintId,
+            res.executiveSummary,
+            activeSprintRows.value.length
+          )
+        }
+      } catch (err) {
+        console.warn('Error hidratando payload CSV comprimido desde Firestore:', err)
+      }
+    } else if (schemaStore.activeSprintId && schemaStore.activeSprintId !== targetHydrateSprintId) {
+      schemaStore.activeSprintId = ''
+    }
+  } finally {
+    isHydratingSprintDataset = false
   }
 }
 

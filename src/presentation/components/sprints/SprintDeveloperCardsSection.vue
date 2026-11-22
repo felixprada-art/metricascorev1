@@ -609,7 +609,7 @@ function resolveTaskFlowState(rawStatus) {
       progressPct: 100,
       isApproved: true,
       hasCheck: true,
-      color: '#22C55E',
+      color: '#10B981',
       textClass: 'text-emerald-400',
       badgeClass: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
       iconBox: '🟩',
@@ -654,10 +654,10 @@ function resolveTaskFlowState(rawStatus) {
       isPrApproved: true,
       governanceTip: PR_APPROVED_GOVERNANCE_NOTE,
       hasCheck: false,
-      color: '#38BDF8',
-      textClass: 'text-sky-400',
-      badgeClass: 'border-sky-500/40 bg-sky-500/10 text-sky-300',
-      iconBox: '🟦',
+      color: '#22C55E',
+      textClass: 'text-green-400',
+      badgeClass: 'border-green-500/40 bg-green-500/10 text-green-300',
+      iconBox: '🟩',
       iconType: 'box'
     }
   }
@@ -671,9 +671,9 @@ function resolveTaskFlowState(rawStatus) {
       progressPct: 50,
       isApproved: false,
       hasCheck: false,
-      color: '#F97316',
-      textClass: 'text-orange-400',
-      badgeClass: 'border-orange-500/40 bg-orange-500/10 text-orange-300',
+      color: '#D97706',
+      textClass: 'text-amber-500',
+      badgeClass: 'border-amber-600/45 bg-amber-600/15 text-amber-300',
       iconBox: '🟧',
       iconType: 'box'
     }
@@ -689,8 +689,8 @@ function resolveTaskFlowState(rawStatus) {
       isApproved: false,
       hasCheck: false,
       color: '#EAB308',
-      textClass: 'text-amber-400',
-      badgeClass: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+      textClass: 'text-yellow-400',
+      badgeClass: 'border-yellow-500/40 bg-yellow-500/10 text-yellow-300',
       iconBox: '🟨',
       iconType: 'box'
     }
@@ -705,9 +705,9 @@ function resolveTaskFlowState(rawStatus) {
       progressPct: 0,
       isApproved: false,
       hasCheck: false,
-      color: '#F59E0B',
-      textClass: 'text-amber-400',
-      badgeClass: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+      color: '#A855F7',
+      textClass: 'text-purple-400',
+      badgeClass: 'border-purple-500/40 bg-purple-500/10 text-purple-300',
       iconBox: '⏸️',
       iconType: 'box'
     }
@@ -722,9 +722,9 @@ function resolveTaskFlowState(rawStatus) {
       progressPct: 0,
       isApproved: false,
       hasCheck: false,
-      color: '#FB7185',
-      textClass: 'text-rose-400',
-      badgeClass: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
+      color: '#EC4899',
+      textClass: 'text-pink-400',
+      badgeClass: 'border-pink-500/40 bg-pink-500/10 text-pink-300',
       iconBox: '⛔',
       iconType: 'box'
     }
@@ -739,10 +739,10 @@ function resolveTaskFlowState(rawStatus) {
       progressPct: 0,
       isApproved: false,
       hasCheck: false,
-      color: '#EF4444',
-      textClass: 'text-rose-400',
-      badgeClass: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
-      iconBox: '🟥',
+      color: '#F97316',
+      textClass: 'text-orange-400',
+      badgeClass: 'border-orange-500/40 bg-orange-500/10 text-orange-300',
+      iconBox: '🟧',
       iconType: 'box'
     }
   }
@@ -755,7 +755,7 @@ function resolveTaskFlowState(rawStatus) {
     progressPct: 0,
     isApproved: false,
     hasCheck: false,
-    color: '#94A3B8',
+    color: '#64748B',
     textClass: 'text-slate-400',
     badgeClass: 'border-slate-400/40 bg-slate-400/10 text-slate-400',
     iconBox: '⚪',
@@ -770,10 +770,10 @@ function resolveTaskFlowState(rawStatus) {
 const NC_BADGE_CLASS =
   'nc-badge inline-flex items-center rounded border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300/90 cursor-help'
 
-/** Píldora semántica de complejidad (idéntica a la Grilla de Trazabilidad). */
+/** Píldora semántica de complejidad (idéntica a la Grilla de Trazabilidad, rojo reservado a Bugs). */
 const COMPLEXITY_PILL_CLASS = Object.freeze({
-  Alta: 'border-rose-400/40 bg-rose-500/10 text-rose-300',
-  Media: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+  Alta: 'border-orange-400/40 bg-orange-500/10 text-orange-300',
+  Media: 'border-yellow-500/40 bg-yellow-500/10 text-yellow-300',
   Baja: 'border-emerald-400/40 bg-emerald-500/10 text-emerald-300'
 })
 
@@ -1238,20 +1238,27 @@ const processedData = computed(() => {
 
   const sortedList = [...developersBuilt]
     .filter((d) => d.totalDeliverables > 0)
-    .sort((a, b) =>
-    compareDevelopersByWorkload(
-      {
-        name: a.isUnassigned ? 'Sin asignar' : a.name,
-        total: a.totalDeliverables,
-        completionPct: a.percentage
-      },
-      {
-        name: b.isUnassigned ? 'Sin asignar' : b.name,
-        total: b.totalDeliverables,
-        completionPct: b.percentage
+    .sort((a, b) => {
+      if (Boolean(a.isUnassigned) !== Boolean(b.isUnassigned)) {
+        return a.isUnassigned ? 1 : -1
       }
-    )
-  )
+      if (isTimeLoggedMode.value) {
+        const diffMins = Number(b.totalMinutes || 0) - Number(a.totalMinutes || 0)
+        if (diffMins !== 0) return diffMins
+      }
+      return compareDevelopersByWorkload(
+        {
+          name: a.isUnassigned ? 'Sin asignar' : a.name,
+          total: a.totalDeliverables,
+          completionPct: a.percentage
+        },
+        {
+          name: b.isUnassigned ? 'Sin asignar' : b.name,
+          total: b.totalDeliverables,
+          completionPct: b.percentage
+        }
+      )
+    })
 
   const maxDeveloperTasks = computeMaxDeveloperTasks(
     sortedList.map((d) => ({
@@ -1374,21 +1381,37 @@ function barFillPct(dev) {
 const chartDevelopers = computed(() => developers.value)
 const totalBars = computed(() => (chartDevelopers.value || []).length)
 const workloadChartColSpan = computed(() => {
-  if (totalBars.value <= 3) return 2
-  if (totalBars.value <= 5) return 3
+  if (totalBars.value <= 4) return 2
+  if (totalBars.value <= 8) return 3
   return 4
 })
-const isCompactWorkloadBars = computed(
-  () => totalBars.value > 0 && totalBars.value <= 4
-)
-const activeChartDevs = computed(() =>
-  (chartDevelopers.value || []).filter((d) => !d?.isUnassigned && !isAlertDev(d))
-)
-const unassignedChartDev = computed(
-  () => (chartDevelopers.value || []).find((d) => d?.isUnassigned || isAlertDev(d)) || null
-)
 const isHoursChartMode = computed(() =>
   Boolean(isTimeLoggedMode.value && workloadChartMode.value === 'hours')
+)
+const activeChartDevs = computed(() => {
+  const list = (chartDevelopers.value || []).filter((d) => !d?.isUnassigned && !isAlertDev(d))
+  const byHours = isHoursChartMode.value
+  return [...list].sort((a, b) => {
+    if (byHours) {
+      const diffMins = Number(b.totalMinutes || 0) - Number(a.totalMinutes || 0)
+      if (diffMins !== 0) return diffMins
+      const diffTasks = Number(b.totalDeliverables || 0) - Number(a.totalDeliverables || 0)
+      if (diffTasks !== 0) return diffTasks
+      const diffPct = Number(b.percentage || 0) - Number(a.percentage || 0)
+      if (diffPct !== 0) return diffPct
+    } else {
+      const diffTasks = Number(b.totalDeliverables || 0) - Number(a.totalDeliverables || 0)
+      if (diffTasks !== 0) return diffTasks
+      const diffPct = Number(b.percentage || 0) - Number(a.percentage || 0)
+      if (diffPct !== 0) return diffPct
+      const diffMins = Number(b.totalMinutes || 0) - Number(a.totalMinutes || 0)
+      if (diffMins !== 0) return diffMins
+    }
+    return String(a.name || '').localeCompare(String(b.name || ''), 'es')
+  })
+})
+const unassignedChartDev = computed(
+  () => (chartDevelopers.value || []).find((d) => d?.isUnassigned || isAlertDev(d)) || null
 )
 const idealSharePct = computed(() =>
   activeChartDevs.value.length > 0 ? Math.round(100 / activeChartDevs.value.length) : 0
@@ -1436,8 +1459,10 @@ const workloadBalanceDiagnosis = computed(() => {
     }
   }
 
-  const topDevInitials = topDev?.initials || '—'
   const topDevName = topDev?.name || 'Sin datos'
+  const topDevShortName = topDev ? getShortFirstName(topDev) : 'Sin datos'
+  const topDevTasksCount = Number(topDev?.totalDeliverables ?? topDev?.totalTasks ?? 0)
+  const topDevHoursFormatted = topDev?.totalHoursFormatted || '0h 0m'
   const topDevSharePct = String(Math.round(topShareNum * 10) / 10).replace('.', ',')
   const isHighDependency = count >= 2 && topShareNum >= ideal * 1.5
 
@@ -1464,9 +1489,12 @@ const workloadBalanceDiagnosis = computed(() => {
       : '0'
 
   return {
+    activeDevsCount: count,
     idealSharePct: ideal,
-    topDevInitials,
+    topDevShortName,
     topDevName,
+    topDevTasksCount,
+    topDevHoursFormatted,
     topDevSharePct,
     isHighDependency,
     avgHoursFormatted,
@@ -1788,64 +1816,50 @@ const modalFilteredDeliverables = computed(() => {
           </p>
         </div>
 
-        <!-- CUERPO DEL PANEL: 2 ZONAS (TUBOS + DIAGNÓSTICO DE BALANCE) CUANDO SPAN >= 3, O TUBOS + TIRA COMPACTA CUANDO SPAN === 2 -->
-        <div
-          class="flex-1 my-1.5"
-          :class="workloadChartColSpan >= 3 ? 'workload-split-body' : 'flex flex-col justify-between gap-2.5'"
-        >
-          <!-- ZONA IZQUIERDA: CÁPSULAS / TUBOS VERTICALES (ALTURA GARANTIZADA 175PX + LÍNEA EQUILIBRIO IDEAL) -->
+        <!-- CUERPO DEL PANEL: BARRAS DISTRIBUIDAS PROPORCIONALMENTE EN EL ANCHO ÚTIL + 3 TARJETAS INFERIORES DE BALANCE -->
+        <div class="flex-1 my-1.5 flex flex-col justify-between gap-3">
+          <!-- ZONA SUPERIOR: CÁPSULAS / TUBOS VERTICALES REPARTIDOS EN EL ANCHO ÚTIL (SCROLL SOLO SI SUPERA EL ANCHO) -->
           <div
-            class="flex items-start justify-center"
-            :class="
-              workloadChartColSpan === 2
-                ? 'w-full max-w-[360px] mx-auto justify-evenly gap-5 px-1'
-                : 'w-full justify-between gap-2 sm:gap-3 px-1'
-            "
+            class="w-full"
+            :class="totalBars > 8 ? 'overflow-x-auto custom-scrollbar pb-1' : 'overflow-visible'"
           >
-            <!-- Sub-contenedor de Desarrolladores Activos (la línea de Equilibrio ideal solo cruza esta zona) -->
-            <div
-              class="relative flex-1 flex items-start pt-[42px] pb-1"
-              :class="
-                workloadChartColSpan === 2
-                  ? 'justify-evenly gap-5'
-                  : totalBars <= 5
-                    ? 'justify-around gap-3'
-                    : 'justify-between gap-1.5 sm:gap-2.5'
-              "
-            >
-              <!-- Línea Horizontal Punteada de Equilibrio Ideal (ajustada a la escala de 175px de las barras) -->
+            <div class="w-full flex items-start justify-between gap-2 sm:gap-3 px-1">
+              <!-- Sub-contenedor de Desarrolladores Activos (la línea de Equilibrio ideal cubre exactamente el ancho de las barras activas) -->
               <div
-                v-if="activeChartDevs.length > 0 && idealSharePct > 0"
-                class="pointer-events-none absolute inset-x-0 z-20"
-                style="top: 42px; height: 175px;"
+                class="relative flex-1 flex items-start justify-around pt-[42px] pb-1 gap-2 sm:gap-3"
               >
+                <!-- Línea Horizontal Punteada de Equilibrio Ideal (ajustada a la escala de 175px de las barras) -->
                 <div
-                  class="absolute inset-x-0 flex items-center justify-end"
-                  :style="{
-                    bottom: `${idealLineHeightPct}%`,
-                    borderTop: '1.5px dashed rgba(34, 211, 238, 0.38)'
-                  }"
+                  v-if="activeChartDevs.length > 0 && idealSharePct > 0"
+                  class="pointer-events-none absolute inset-x-0 z-20"
+                  style="top: 42px; height: 175px;"
                 >
-                  <span
-                    class="font-kpi select-none -translate-y-1/2"
-                    style="font-size: 10.5px; color: #38bdf8; background: rgba(7, 11, 20, 0.88); padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.22); white-space: nowrap;"
+                  <div
+                    class="absolute inset-x-0 flex items-center justify-end"
+                    :style="{
+                      bottom: `${idealLineHeightPct}%`,
+                      borderTop: '1.5px dashed rgba(34, 211, 238, 0.38)'
+                    }"
                   >
-                    Equilibrio ideal · {{ idealSharePct }}%
-                  </span>
+                    <span
+                      class="font-kpi select-none -translate-y-1/2"
+                      style="font-size: 10.5px; color: #38bdf8; background: rgba(7, 11, 20, 0.88); padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.22); white-space: nowrap;"
+                    >
+                      Equilibrio ideal · {{ idealSharePct }}%
+                    </span>
+                  </div>
                 </div>
-              </div>
 
-              <!-- Tubos de Desarrolladores Activos -->
-              <div
-                v-for="dev in activeChartDevs"
-                :key="`bar-${dev?.id || Math.random()}`"
-                role="button"
-                tabindex="0"
-                @click="openDevModal(dev)"
-                @keydown.enter="openDevModal(dev)"
-                class="flex flex-col items-center cursor-pointer group/bar relative hover:z-30 flex-1 min-w-0"
-                :class="workloadChartColSpan === 2 ? 'max-w-[82px]' : 'max-w-[70px]'"
-              >
+                <!-- Tubos de Desarrolladores Activos -->
+                <div
+                  v-for="dev in activeChartDevs"
+                  :key="`bar-${dev?.id || Math.random()}`"
+                  role="button"
+                  tabindex="0"
+                  @click="openDevModal(dev)"
+                  @keydown.enter="openDevModal(dev)"
+                  class="flex flex-col items-center cursor-pointer group/bar relative hover:z-30 flex-1 min-w-[60px] max-w-[110px]"
+                >
                 <!-- Pista vertical de 175px con valores superiores en 2 niveles -->
                 <div class="tube-stage relative w-full shrink-0" style="height: 175px; min-height: 165px;">
                   <div
@@ -1913,8 +1927,8 @@ const modalFilteredDeliverables = computed(() => {
                   </div>
 
                   <span
-                    class="select-none truncate max-w-[72px]"
-                    style="font-size: 11.5px; color: #e2e8f0; font-weight: 500; white-space: nowrap;"
+                    class="select-none truncate max-w-[72px] text-[11px] leading-[16px] whitespace-nowrap"
+                    style="color: #e2e8f0; font-weight: 500;"
                     :title="dev.name"
                   >
                     {{ getShortFirstName(dev) }}
@@ -1974,7 +1988,7 @@ const modalFilteredDeliverables = computed(() => {
               tabindex="0"
               @click="openDevModal(unassignedChartDev)"
               @keydown.enter="openDevModal(unassignedChartDev)"
-              class="flex flex-col items-center cursor-pointer group/bar relative hover:z-30 shrink-0 pt-[42px] pb-1 ml-1 pl-3 border-l border-dashed border-white/[0.15] max-w-[82px]"
+              class="flex flex-col items-center cursor-pointer group/bar relative hover:z-30 shrink-0 pt-[42px] pb-1 pl-3 sm:pl-4 border-l border-dashed border-white/[0.15] w-[74px] sm:w-[82px]"
             >
               <div class="tube-stage relative w-full shrink-0" style="height: 175px; min-height: 165px;">
                 <div
@@ -2013,8 +2027,8 @@ const modalFilteredDeliverables = computed(() => {
                 </div>
 
                 <span
-                  class="select-none"
-                  style="font-size: 11.5px; color: #fcd34d; font-weight: 500; white-space: nowrap;"
+                  class="select-none whitespace-nowrap text-[11px] leading-[16px]"
+                  style="color: #fcd34d; font-weight: 500;"
                 >
                   Sin asignar
                 </span>
@@ -2050,103 +2064,96 @@ const modalFilteredDeliverables = computed(() => {
                 </div>
               </div>
             </div>
+            </div>
           </div>
 
-          <!-- ZONA DERECHA (SOLO CUANDO SPAN >= 3): SUB-PANEL EJECUTIVO "DIAGNÓSTICO DE BALANCE" -->
+          <!-- FILA HORIZONTAL INFERIOR DE 3 TARJETAS DE BALANCE -->
           <div
-            v-if="workloadChartColSpan >= 3"
-            class="workload-diagnosis-panel flex flex-col justify-center"
+            class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-white/[0.06]"
           >
-            <div
-              class="font-kpi"
-              style="font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; color: #94a3b8; font-weight: 700; margin-bottom: 8px;"
-            >
-              DIAGNÓSTICO DE BALANCE
+            <!-- Tarjeta 1 · Mayor carga actual -->
+            <div class="workload-diagnosis-box">
+              <span class="text-[11px] font-medium text-slate-400 leading-tight">
+                Mayor carga actual
+              </span>
+              <div
+                class="font-kpi leading-snug flex flex-wrap items-baseline gap-x-1"
+                style="font-size: 14px; font-weight: 800; color: #f8fafc;"
+                :title="workloadBalanceDiagnosis.topDevName"
+              >
+                <span>{{ workloadBalanceDiagnosis.topDevShortName }}</span>
+                <span class="text-slate-500">·</span>
+                <span style="color: #22d3ee;">{{ workloadBalanceDiagnosis.topDevSharePct }}%</span>
+                <span class="text-xs font-medium text-slate-400 whitespace-nowrap">
+                  ({{
+                    isHoursChartMode
+                      ? workloadBalanceDiagnosis.topDevHoursFormatted
+                      : `${workloadBalanceDiagnosis.topDevTasksCount} ${workloadBalanceDiagnosis.topDevTasksCount === 1 ? 'tarea' : 'tareas'}`
+                  }})
+                </span>
+              </div>
+              <div>
+                <span
+                  v-if="workloadBalanceDiagnosis.isHighDependency"
+                  class="inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30"
+                >
+                  Supera el ideal ({{ workloadBalanceDiagnosis.idealSharePct }}%)
+                </span>
+                <span
+                  v-else
+                  class="inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30"
+                >
+                  Carga equilibrada (Ideal {{ workloadBalanceDiagnosis.idealSharePct }}%)
+                </span>
+              </div>
             </div>
 
-            <div class="flex flex-col gap-2">
-              <!-- Caja 1 · Pico de Concentración -->
-              <div class="workload-diagnosis-box">
-                <span class="text-[11px] font-medium text-slate-400 leading-tight">
-                  Pico de Concentración
-                </span>
-                <div
-                  class="font-kpi leading-snug"
-                  style="font-size: 15px; font-weight: 800; color: #f8fafc;"
-                  :title="workloadBalanceDiagnosis.topDevName"
-                >
-                  <span>{{ workloadBalanceDiagnosis.topDevInitials }}</span>
-                  <span class="text-slate-500 mx-1">·</span>
-                  <span style="color: #22d3ee;">{{ workloadBalanceDiagnosis.topDevSharePct }}%</span>
-                </div>
-                <div>
-                  <span
-                    v-if="workloadBalanceDiagnosis.isHighDependency"
-                    class="inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30"
-                  >
-                    Alta dependencia (Ideal {{ workloadBalanceDiagnosis.idealSharePct }}%)
-                  </span>
-                  <span
-                    v-else
-                    class="inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30"
-                  >
-                    Carga equilibrada (Ideal {{ workloadBalanceDiagnosis.idealSharePct }}%)
-                  </span>
-                </div>
+            <!-- Tarjeta 2 · Promedio por persona -->
+            <div class="workload-diagnosis-box">
+              <span class="text-[11px] font-medium text-slate-400 leading-tight">
+                Promedio por persona
+              </span>
+              <div class="font-kpi text-[14.5px] font-extrabold text-white leading-snug">
+                <template v-if="isHoursChartMode">
+                  {{ workloadBalanceDiagnosis.avgHoursFormatted }}
+                </template>
+                <template v-else>
+                  {{ workloadBalanceDiagnosis.avgTasksPerDev }} {{ workloadBalanceDiagnosis.avgTasksPerDev === '1' ? 'tarea' : 'tareas' }}
+                </template>
               </div>
+              <span class="text-[11px] font-kpi text-slate-400 leading-tight">
+                <template v-if="isHoursChartMode">
+                  {{ workloadBalanceDiagnosis.totalTeamHoursFormatted }} repartidas en {{ workloadBalanceDiagnosis.activeDevsCount }} {{ workloadBalanceDiagnosis.activeDevsCount === 1 ? 'persona' : 'personas' }}
+                </template>
+                <template v-else>
+                  {{ workloadBalanceDiagnosis.totalAssignedTasks }} {{ workloadBalanceDiagnosis.totalAssignedTasks === 1 ? 'tarea repartida' : 'tareas repartidas' }} en {{ workloadBalanceDiagnosis.activeDevsCount }} {{ workloadBalanceDiagnosis.activeDevsCount === 1 ? 'persona' : 'personas' }}
+                </template>
+              </span>
+            </div>
 
-              <!-- Caja 2 · Promedio Asignado -->
-              <div class="workload-diagnosis-box">
-                <span class="text-[11px] font-medium text-slate-400 leading-tight">
-                  Promedio Asignado
-                </span>
-                <div class="font-kpi text-[14.5px] font-extrabold text-white leading-snug">
-                  <template v-if="isHoursChartMode">
-                    {{ workloadBalanceDiagnosis.avgHoursFormatted }} <span class="text-xs font-semibold text-cyan-300">/ dev</span>
-                  </template>
-                  <template v-else>
-                    {{ workloadBalanceDiagnosis.avgTasksPerDev }} tareas <span class="text-xs font-semibold text-cyan-300">/ dev</span>
-                  </template>
-                </div>
-                <span class="text-[11px] font-kpi text-slate-400 leading-tight">
-                  <template v-if="isHoursChartMode">
-                    {{ workloadBalanceDiagnosis.totalTeamHoursFormatted }} netas en equipo
-                  </template>
-                  <template v-else>
-                    {{ workloadBalanceDiagnosis.totalAssignedTasks }} activas en equipo
-                  </template>
-                </span>
+            <!-- Tarjeta 3 · Pendientes sin responsable -->
+            <div class="workload-diagnosis-box">
+              <span class="text-[11px] font-medium text-slate-400 leading-tight">
+                Pendientes sin responsable
+              </span>
+              <div
+                v-if="workloadBalanceDiagnosis.unassignedCount > 0"
+                class="font-kpi text-[14.5px] font-extrabold leading-snug"
+                style="color: #fbbf24;"
+              >
+                {{ workloadBalanceDiagnosis.unassignedCount }}
+                {{ workloadBalanceDiagnosis.unassignedCount === 1 ? 'tarea' : 'tareas' }} ({{ workloadBalanceDiagnosis.unassignedPctSobreSprint }}%)
               </div>
-
-              <!-- Caja 3 · Bolsa Sin Asignar -->
-              <div class="workload-diagnosis-box">
-                <span class="text-[11px] font-medium text-slate-400 leading-tight">
-                  Bolsa Sin Asignar
-                </span>
-                <div
-                  v-if="workloadBalanceDiagnosis.unassignedCount > 0"
-                  class="font-kpi text-[14px] font-extrabold leading-snug"
-                  style="color: #fbbf24;"
-                >
-                  {{ workloadBalanceDiagnosis.unassignedCount }}
-                  {{ workloadBalanceDiagnosis.unassignedCount === 1 ? 'tarea' : 'tareas' }} · {{ workloadBalanceDiagnosis.unassignedPctSobreSprint }}%
-                </div>
-                <div
-                  v-else
-                  class="font-kpi text-[14px] font-extrabold leading-snug"
-                  style="color: #34d399;"
-                >
-                  0 tareas · 100% asignado
-                </div>
-                <span class="text-[11px] font-kpi text-slate-400 leading-tight">
-                  <template v-if="workloadBalanceDiagnosis.unassignedCount > 0">
-                    Sobre {{ workloadBalanceDiagnosis.totalSprintTasks }} totales del Sprint
-                  </template>
-                  <template v-else>
-                    Backlog con dueño completo
-                  </template>
-                </span>
+              <div
+                v-else
+                class="font-kpi text-[14.5px] font-extrabold leading-snug"
+                style="color: #34d399;"
+              >
+                0 tareas (0%)
               </div>
+              <span class="text-[11px] font-kpi text-slate-400 leading-tight">
+                De {{ workloadBalanceDiagnosis.totalSprintTasks }} {{ workloadBalanceDiagnosis.totalSprintTasks === 1 ? 'tarea total' : 'tareas totales' }} del Sprint
+              </span>
             </div>
           </div>
         </div>
@@ -2175,9 +2182,6 @@ const modalFilteredDeliverables = computed(() => {
               <span>{{ workloadChartColSpan === 2 ? 'Capacidad Ref.' : 'Capacidad Máxima de Referencia' }}</span>
             </span>
           </div>
-          <span class="text-xs text-slate-400 shrink-0 whitespace-nowrap hidden sm:inline">
-            Clic para auditar
-          </span>
         </div>
       </article>
 
@@ -2254,7 +2258,7 @@ const modalFilteredDeliverables = computed(() => {
 
               <div class="flex-1 min-w-0">
                 <h4
-                  class="text-[14.5px] font-bold tracking-tight leading-[1.25] truncate group-hover:text-cyan-300 transition-colors"
+                  class="text-[14.5px] font-bold tracking-tight leading-[1.25] group-hover:text-cyan-300 transition-colors truncate"
                   :class="isAlertDev(dev) ? 'text-amber-300' : 'text-white'"
                   :title="dev?.isUnassigned ? 'Sin asignar' : dev?.name"
                 >
@@ -2537,21 +2541,21 @@ const modalFilteredDeliverables = computed(() => {
             <div class="flex items-center gap-3.5 mb-3">
               <div
                 class="flex h-12 w-12 items-center justify-center rounded-full text-base font-bold font-mono border relative overflow-hidden shrink-0"
-                :class="selectedDev.avatarColor"
+                :class="selectedDev.isUnassigned ? 'text-amber-300 bg-[#182235] border-amber-400/50' : selectedDev.avatarColor"
               >
+                <AlertTriangle v-if="selectedDev.isUnassigned" class="h-6 w-6 text-amber-300" />
                 <img
-                  v-if="selectedDev.avatar || selectedDev.avatarUrl"
+                  v-else-if="selectedDev.avatar || selectedDev.avatarUrl"
                   :src="selectedDev.avatar || selectedDev.avatarUrl"
                   :alt="selectedDev.name"
                   class="absolute inset-0 h-full w-full object-cover"
                   @error="$event.target.style.display = 'none'"
                 />
-                <Users v-else-if="selectedDev.isUnassigned" class="h-6 w-6 text-slate-300" />
                 <span v-else>{{ selectedDev.initials }}</span>
               </div>
               <div class="min-w-0">
                 <h3 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2.5 flex-wrap">
-                  <span>{{ selectedDev.name }}</span>
+                  <span>{{ selectedDev.isUnassigned ? 'Sin asignar' : selectedDev.name }}</span>
                   <div class="relative inline-flex items-center group/modalpct cursor-help">
                     <span class="text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-300">
                       {{ selectedDev.percentage }}% Avance Oficial
@@ -2839,7 +2843,7 @@ const modalFilteredDeliverables = computed(() => {
 
                       <!-- 5. Complejidad / Aprobador MR -->
                       <td class="px-2 py-2.5 text-[11px] min-w-0">
-                        <div class="flex items-center gap-1 truncate">
+                        <div class="flex items-center gap-1">
                           <span class="text-slate-500">C:</span>
                           <span
                             v-if="item.complexity"
@@ -2848,11 +2852,11 @@ const modalFilteredDeliverables = computed(() => {
                           >
                             {{ item.complexity }}
                           </span>
-                          <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
+                          <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
                         </div>
-                        <div class="mt-1 text-[10px] text-slate-400 truncate" :title="item.approver || 'N/C'">
-                          <template v-if="item.approver">{{ item.approver }}</template>
-                          <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
+                        <div class="mt-1 text-[10px] text-slate-400" :title="item.approver || undefined">
+                          <span v-if="item.approver" class="truncate block">{{ item.approver }}</span>
+                          <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
                         </div>
                       </td>
 
@@ -2860,15 +2864,15 @@ const modalFilteredDeliverables = computed(() => {
                       <td class="px-2 py-2.5 text-[10.5px] text-slate-300 min-w-0">
                         <div class="flex items-center gap-1 whitespace-nowrap">
                           <span v-if="item.startDateFormatted">{{ item.startDateFormatted }}</span>
-                          <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
+                          <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
                           <span class="text-slate-500">→</span>
                           <span v-if="item.endDateFormatted">{{ item.endDateFormatted }}</span>
-                          <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
+                          <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
                         </div>
                         <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
                           <span class="text-slate-400">
                             <template v-if="item.cycleDays !== null">{{ item.cycleDays }}d</template>
-                            <span v-else :class="NC_BADGE_CLASS" data-tip="No cargado por el DEV">N/C</span>
+                            <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
                           </span>
                           <span
                             v-if="isTimeLoggedMode && item.taskMinutes > 0"
@@ -3096,7 +3100,7 @@ const modalFilteredDeliverables = computed(() => {
                   <span v-else>{{ getInitials(name) }}</span>
                 </div>
                 <span class="text-xs font-bold text-white">
-                  {{ name.toLowerCase() === 'sin asignar' ? 'Sin responsable' : capitalizePersonName(name) || name }}
+                  {{ name.toLowerCase() === 'sin asignar' ? 'Sin asignar' : capitalizePersonName(name) || name }}
                 </span>
               </div>
 
@@ -3165,33 +3169,6 @@ select option {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.workload-split-body {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.workload-diagnosis-panel {
-  border-top: 1px solid rgba(148, 163, 184, 0.12);
-  padding-top: 14px;
-}
-
-@media (min-width: 1200px) {
-  .workload-split-body {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 255px;
-    gap: 20px;
-    align-items: stretch;
-  }
-
-  .workload-diagnosis-panel {
-    border-top: none;
-    padding-top: 0;
-    border-left: 1px solid rgba(148, 163, 184, 0.12);
-    padding-left: 20px;
-  }
 }
 
 .workload-diagnosis-box {

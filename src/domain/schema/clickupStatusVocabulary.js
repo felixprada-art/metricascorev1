@@ -109,8 +109,8 @@ export const CLICKUP_FLOW_STAGE_CATALOG = Object.freeze({
     hasExitedDevelopment: false,
     isDeliveredToProduction: false,
     isUnmapped: false,
-    colorHex: '#0090FF',
-    tone: 'blue',
+    colorHex: '#EAB308',
+    tone: 'yellow',
   }),
 
   [FLOW_STAGE_KEYS.PAUSED]: Object.freeze({
@@ -132,8 +132,8 @@ export const CLICKUP_FLOW_STAGE_CATALOG = Object.freeze({
     hasExitedDevelopment: false,
     isDeliveredToProduction: false,
     isUnmapped: false,
-    colorHex: '#F59E0B',
-    tone: 'amber',
+    colorHex: '#A855F7',
+    tone: 'purple',
   }),
 
   [FLOW_STAGE_KEYS.BLOCKED]: Object.freeze({
@@ -156,8 +156,8 @@ export const CLICKUP_FLOW_STAGE_CATALOG = Object.freeze({
     hasExitedDevelopment: false,
     isDeliveredToProduction: false,
     isUnmapped: false,
-    colorHex: '#F97316',
-    tone: 'orange',
+    colorHex: '#EC4899',
+    tone: 'pink',
   }),
 
   [FLOW_STAGE_KEYS.CODE_REVIEW]: Object.freeze({
@@ -179,7 +179,7 @@ export const CLICKUP_FLOW_STAGE_CATALOG = Object.freeze({
     hasExitedDevelopment: true,
     isDeliveredToProduction: false,
     isUnmapped: false,
-    colorHex: '#FBBF24',
+    colorHex: '#D97706',
     tone: 'amber',
   }),
 
@@ -202,8 +202,8 @@ export const CLICKUP_FLOW_STAGE_CATALOG = Object.freeze({
     hasExitedDevelopment: true,
     isDeliveredToProduction: false,
     isUnmapped: false,
-    colorHex: '#38BDF8',
-    tone: 'sky',
+    colorHex: '#22C55E',
+    tone: 'green',
   }),
 
   [FLOW_STAGE_KEYS.READY_FOR_QA]: Object.freeze({
@@ -225,8 +225,8 @@ export const CLICKUP_FLOW_STAGE_CATALOG = Object.freeze({
     hasExitedDevelopment: true,
     isDeliveredToProduction: false,
     isUnmapped: false,
-    colorHex: '#00E5FF',
-    tone: 'cyan',
+    colorHex: '#14B8A6',
+    tone: 'teal',
   }),
 
   [FLOW_STAGE_KEYS.IN_QA]: Object.freeze({
@@ -271,8 +271,8 @@ export const CLICKUP_FLOW_STAGE_CATALOG = Object.freeze({
     hasExitedDevelopment: false,
     isDeliveredToProduction: false,
     isUnmapped: false,
-    colorHex: '#F43F5E',
-    tone: 'rose',
+    colorHex: '#F97316',
+    tone: 'orange',
   }),
 
   [FLOW_STAGE_KEYS.APPROVED]: Object.freeze({
