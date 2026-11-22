@@ -5736,6 +5736,30 @@ function buildClassicSolidPieSeries({
           ? 'Sin horas en CSV'
           : 'Sin tareas'
       : 'Sin tareas'
+  const isIncompleteMetricWarning =
+    totalPositiveValue <= 0 &&
+    totalRawCount > 0 &&
+    (unitMode === 'days' || isHours || unitMode === 'hours')
+  const emptySliceFillColor = isIncompleteMetricWarning
+    ? 'rgba(245, 158, 11, 0.32)'
+    : '#334155'
+  const emptySliceItemStyle = isIncompleteMetricWarning
+    ? {
+        color: 'rgba(245, 158, 11, 0.32)',
+        borderColor: '#f59e0b',
+        borderWidth: 1.5,
+        borderRadius: 5,
+        shadowBlur: 16,
+        shadowColor: 'rgba(245, 158, 11, 0.38)'
+      }
+    : {
+        color: '#334155',
+        borderColor: '#475569',
+        borderWidth: 1,
+        borderRadius: 5,
+        shadowBlur: 0,
+        shadowColor: 'transparent'
+      }
   const normalizedData =
     totalPositiveValue > 0
       ? safeList
@@ -5784,7 +5808,13 @@ function buildClassicSolidPieSeries({
               name:
                 Number(safeList[0]?.rawCount || 0) > 0
                   ? emptyPlaceholderName
-                  : safeList[0]?.name || 'Sin tareas'
+                  : safeList[0]?.name || 'Sin tareas',
+              isIncompleteWarning: isIncompleteMetricWarning,
+              color: emptySliceFillColor,
+              itemStyle: {
+                ...emptySliceItemStyle,
+                ...(safeList[0]?.itemStyle || {})
+              }
             }
           ]
         : [
@@ -5793,18 +5823,33 @@ function buildClassicSolidPieSeries({
               value: 1,
               rawCount: totalRawCount,
               itemKey: 'empty',
-              color: '#1e293b',
-              itemStyle: {
-                color: '#1e293b',
-                borderColor: 'transparent',
-                borderWidth: 0,
-                borderRadius: 5
-              }
+              isIncompleteWarning: isIncompleteMetricWarning,
+              color: emptySliceFillColor,
+              itemStyle: emptySliceItemStyle,
+              ...(isIncompleteMetricWarning
+                ? {
+                    labelLine: {
+                      show: true,
+                      lineStyle: { color: '#f59e0b', width: 1.5, opacity: 0.95 }
+                    },
+                    emphasis: {
+                      itemStyle: {
+                        color: 'rgba(245, 158, 11, 0.44)',
+                        borderColor: '#fbbf24',
+                        borderWidth: 1.5,
+                        shadowBlur: 22,
+                        shadowColor: 'rgba(245, 158, 11, 0.55)'
+                      }
+                    }
+                  }
+                : {})
             }
           ]
 
-  const sliceColors = normalizedData.map(
-    (item) => item?.itemStyle?.color || item?.color || '#0ea5e9'
+  const sliceColors = normalizedData.map((item) =>
+    item?.isIncompleteWarning
+      ? '#f59e0b'
+      : item?.itemStyle?.color || item?.color || '#0ea5e9'
   )
 
   return {
@@ -5829,8 +5874,13 @@ function buildClassicSolidPieSeries({
       borderColor: 'transparent',
       borderWidth: 0,
       borderRadius: 5,
-      shadowBlur: 15,
-      shadowColor: 'rgba(14, 165, 233, 0.35)'
+      shadowBlur: totalPositiveValue > 0 ? 15 : isIncompleteMetricWarning ? 16 : 0,
+      shadowColor:
+        totalPositiveValue > 0
+          ? 'rgba(14, 165, 233, 0.35)'
+          : isIncompleteMetricWarning
+            ? 'rgba(245, 158, 11, 0.38)'
+            : 'transparent'
     },
     label: {
       show: true,
@@ -5879,7 +5929,7 @@ function buildClassicSolidPieSeries({
       },
       rich: {
         name: {
-          color: '#f1f5f9',
+          color: isIncompleteMetricWarning ? '#fcd34d' : '#f1f5f9',
           fontSize: 11,
           fontWeight: 700,
           lineHeight: 16,
@@ -5888,7 +5938,11 @@ function buildClassicSolidPieSeries({
           textBorderWidth: 0
         },
         val: {
-          color: isHours ? '#22D3EE' : '#ffffff',
+          color: isIncompleteMetricWarning
+            ? '#fbbf24'
+            : isHours
+              ? '#22D3EE'
+              : '#ffffff',
           fontSize: 10.5,
           fontWeight: 700,
           fontFamily: "'Space Grotesk', ui-monospace, monospace",
@@ -7991,10 +8045,23 @@ const kpi08ChartModel = computed(() => {
       }
     })
 
+    const totalPiePositive = pieSlices.reduce(
+      (acc, s) => acc + Math.max(0, Number(s.value || 0)),
+      0
+    )
+    const totalPieRawTasks = pieSlices.reduce(
+      (acc, s) => acc + Number(s.rawCount || 0),
+      0
+    )
+    const isKpi08IncompleteMetric =
+      totalPiePositive <= 0 && totalPieRawTasks > 0 && (mode === 'days' || isHours)
+
     return {
       hasData: pieSlices.length > 0,
       option: {
-        color: pieSlices.map((s) => s.itemStyle.color),
+        color: isKpi08IncompleteMetric
+          ? ['#f59e0b']
+          : pieSlices.map((s) => s.itemStyle.color),
         animationDuration: 750,
         animationDurationUpdate: 480,
         animationEasingUpdate: 'cubicInOut',
@@ -8004,15 +8071,18 @@ const kpi08ChartModel = computed(() => {
         legend: buildClassicBottomLegend(),
         tooltip: buildEpicDarkTooltip({
           trigger: 'item',
+          ...(isKpi08IncompleteMetric
+            ? { borderColor: 'rgba(245, 158, 11, 0.65)' }
+            : {}),
           formatter: (p) => {
             if (p?.data?.itemKey === 'empty') {
               const cnt = Number(p?.data?.rawCount || 0)
               const noun = cnt === 1 ? 'tarea' : 'tareas'
               if (cnt > 0 && mode === 'days') {
-                return `<strong>Sin fechas en CSV</strong><br/>0d · <strong>${cnt} ${noun}</strong> (métrica incompleta)`
+                return `<span style="color:#fbbf24;font-weight:700">⚠️ Sin fechas en CSV</span><br/><span style="color:#fde68a">0d</span> · <strong>${cnt} ${noun}</strong> <span style="color:#cbd5e1">(métrica incompleta)</span>`
               }
               if (cnt > 0 && isHours) {
-                return `<strong>Sin horas en CSV</strong><br/>0h 00m · <strong>${cnt} ${noun}</strong> (métrica incompleta)`
+                return `<span style="color:#fbbf24;font-weight:700">⚠️ Sin horas en CSV</span><br/><span style="color:#fde68a">0h 00m</span> · <strong>${cnt} ${noun}</strong> <span style="color:#cbd5e1">(métrica incompleta)</span>`
               }
               return `<strong>Sin tareas</strong><br/>0 tareas en el corte actual`
             }
