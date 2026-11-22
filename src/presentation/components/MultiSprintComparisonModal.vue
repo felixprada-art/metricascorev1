@@ -48,6 +48,7 @@ import {
   Pin,
   PinOff,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   TrendingDown,
   TrendingUp,
@@ -62,7 +63,10 @@ import {
   deduplicateRowsByTaskIdForWebCutoff,
   formatMsAsHoursMinutes
 } from '../../application/metrics/appWebHoursConsolidator.js'
-import { evaluateHomologatedStatus } from '../../application/metrics/bentoSprintAnalytics.js'
+import {
+  evaluateHomologatedStatus,
+  classifyHumanizedTaskType
+} from '../../application/metrics/bentoSprintAnalytics.js'
 import { normalizeTaskId } from '../../domain/schema/taskHierarchy.js'
 import { formatCleanSprintTitle } from '../../application/utils/sprintTitleFormatter.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
@@ -163,6 +167,10 @@ const timeLoggedSliceMode = ref('sprint') // 'sprint' | 'developer'
 const barViewVariant = ref('kpis') // 'kpis' | 'webHours'
 const isWebDevHoursTableOpen = ref(true)
 const hiddenBarDatasetIndexes = ref([])
+const hiddenStatusSliceKeys = ref([])
+const hiddenAgileTypeSliceKeys = ref([])
+const hiddenTimeSprintSliceKeys = ref([])
+const hiddenTimeDevSliceKeys = ref([])
 
 const isAnalyzingWithAdvisor = ref(false)
 const advisorAnalysisResult = ref(null)
@@ -207,6 +215,104 @@ function toggleBarDatasetIndex(idx) {
   hiddenBarDatasetIndexes.value = exists
     ? hiddenBarDatasetIndexes.value.filter((i) => i !== idx)
     : [...hiddenBarDatasetIndexes.value, idx]
+}
+
+function resetBarDatasetChips() {
+  hiddenBarDatasetIndexes.value = []
+}
+
+function getActiveDoughnutHiddenRef() {
+  if (
+    isCurrentSquadWeb.value &&
+    activeDoughnutVariant.value === 'timeLogged' &&
+    webMultiSprintHours.value.isAppWeb
+  ) {
+    return timeLoggedSliceMode.value === 'developer'
+      ? hiddenTimeDevSliceKeys
+      : hiddenTimeSprintSliceKeys
+  }
+  if (activeDoughnutVariant.value === 'agileWorkType') {
+    return hiddenAgileTypeSliceKeys
+  }
+  return hiddenStatusSliceKeys
+}
+
+const activeHiddenDoughnutKeys = computed(() => getActiveDoughnutHiddenRef().value)
+
+function toggleDoughnutSliceKey(sliceKey) {
+  if (!sliceKey || sliceKey === 'empty') return
+  const targetRef = getActiveDoughnutHiddenRef()
+  const list = targetRef.value
+  targetRef.value = list.includes(sliceKey)
+    ? list.filter((k) => k !== sliceKey)
+    : [...list, sliceKey]
+}
+
+function resetActiveDoughnutChips() {
+  const targetRef = getActiveDoughnutHiddenRef()
+  targetRef.value = []
+}
+
+function toggleWebSprintHoursChip(sprintKey) {
+  if (!sprintKey) return
+  const list = hiddenTimeSprintSliceKeys.value
+  hiddenTimeSprintSliceKeys.value = list.includes(sprintKey)
+    ? list.filter((k) => k !== sprintKey)
+    : [...list, sprintKey]
+}
+
+function resetWebSprintHoursChips() {
+  hiddenTimeSprintSliceKeys.value = []
+}
+
+const defaultDoughnutVariant = computed(() =>
+  isCurrentSquadWeb.value ? 'timeLogged' : 'status'
+)
+
+const isComparisonChartModified = computed(
+  () =>
+    activeChartType.value !== 'doughnut' ||
+    activeDoughnutVariant.value !== defaultDoughnutVariant.value ||
+    timeLoggedSliceMode.value !== 'sprint' ||
+    barViewVariant.value !== 'kpis' ||
+    hiddenBarDatasetIndexes.value.length > 0 ||
+    hiddenStatusSliceKeys.value.length > 0 ||
+    hiddenAgileTypeSliceKeys.value.length > 0 ||
+    hiddenTimeSprintSliceKeys.value.length > 0 ||
+    hiddenTimeDevSliceKeys.value.length > 0
+)
+
+function resetComparisonChart() {
+  activeChartType.value = 'doughnut'
+  activeDoughnutVariant.value = defaultDoughnutVariant.value
+  timeLoggedSliceMode.value = 'sprint'
+  barViewVariant.value = 'kpis'
+  hiddenBarDatasetIndexes.value = []
+  hiddenStatusSliceKeys.value = []
+  hiddenAgileTypeSliceKeys.value = []
+  hiddenTimeSprintSliceKeys.value = []
+  hiddenTimeDevSliceKeys.value = []
+  hideExecHoverTip()
+}
+
+function onComparisonChartSelect(payload) {
+  if (activeChartType.value === 'doughnut') {
+    const ik = payload?.itemKey
+    if (ik && ik !== 'empty') {
+      toggleDoughnutSliceKey(ik)
+    }
+    return
+  }
+  if (
+    isCurrentSquadWeb.value &&
+    barViewVariant.value === 'webHours' &&
+    webMultiSprintHours.value.isAppWeb
+  ) {
+    const ik = payload?.itemKey
+    if (ik) {
+      toggleWebSprintHoursChip(ik)
+    }
+  }
 }
 
 // ============================================================================
@@ -298,6 +404,10 @@ watch(
       timeLoggedSliceMode.value = 'sprint'
       barViewVariant.value = 'kpis'
       hiddenBarDatasetIndexes.value = []
+      hiddenStatusSliceKeys.value = []
+      hiddenAgileTypeSliceKeys.value = []
+      hiddenTimeSprintSliceKeys.value = []
+      hiddenTimeDevSliceKeys.value = []
       advisorError.value = ''
     } else {
       activeChartType.value = 'doughnut'
@@ -308,6 +418,10 @@ watch(
       advisorAnalysisResult.value = null
       recentlyPinnedIds.value = []
       hiddenBarDatasetIndexes.value = []
+      hiddenStatusSliceKeys.value = []
+      hiddenAgileTypeSliceKeys.value = []
+      hiddenTimeSprintSliceKeys.value = []
+      hiddenTimeDevSliceKeys.value = []
       hideExecHoverTip()
     }
   },
@@ -746,6 +860,12 @@ const liveComparisonGovernance = computed(() => {
       stopped: 0,
       todo: 0
     }
+    const typeCounts = {
+      features: 0,
+      milestones: 0,
+      tasks: 0,
+      bugs: 0
+    }
 
     const rowTaskIds = new Set()
     for (const r of uniqueRows) {
@@ -769,6 +889,12 @@ const liveComparisonGovernance = computed(() => {
       } else {
         counts.todo += 1
       }
+
+      const tt = classifyHumanizedTaskType(r)
+      if (tt.key === 'features') typeCounts.features += 1
+      else if (tt.key === 'milestones') typeCounts.milestones += 1
+      else if (tt.key === 'bugs') typeCounts.bugs += 1
+      else typeCounts.tasks += 1
     }
 
     const totalLive = uniqueRows.length
@@ -794,7 +920,7 @@ const liveComparisonGovernance = computed(() => {
       ? Math.round((counts.prApproved / totalLive) * 1000) / 10
       : fallbackPrPct
 
-    // Horas por estado estrictamente aisladas bajo candado App Web (ID 004)
+    // Horas por estado y categoría estrictamente aisladas bajo candado App Web (ID 004)
     const netMsByBucket = {
       approved: 0,
       controlQa: 0,
@@ -803,6 +929,12 @@ const liveComparisonGovernance = computed(() => {
       inProgress: 0,
       stopped: 0,
       todo: 0
+    }
+    const netMsByTypeBucket = {
+      features: 0,
+      milestones: 0,
+      tasks: 0,
+      bugs: 0
     }
 
     if (isCurrentSquadWeb.value && hasLiveRows) {
@@ -834,6 +966,12 @@ const liveComparisonGovernance = computed(() => {
         } else {
           netMsByBucket.todo += ms
         }
+
+        const tt = classifyHumanizedTaskType(t.row || {})
+        if (tt.key === 'features') netMsByTypeBucket.features += ms
+        else if (tt.key === 'milestones') netMsByTypeBucket.milestones += ms
+        else if (tt.key === 'bugs') netMsByTypeBucket.bugs += ms
+        else netMsByTypeBucket.tasks += ms
       }
     }
 
@@ -843,7 +981,9 @@ const liveComparisonGovernance = computed(() => {
       hasLiveRows,
       totalLive,
       counts,
+      typeCounts,
       netMsByBucket,
+      netMsByTypeBucket,
       rowTaskIds,
       readyToDeliverQaPct,
       prApprovedPct
@@ -879,6 +1019,18 @@ const liveComparisonGovernance = computed(() => {
     stopped: 0,
     todo: 0
   }
+  const consolidatedTypeCounts = {
+    features: 0,
+    milestones: 0,
+    tasks: 0,
+    bugs: 0
+  }
+  const consolidatedTypeMs = {
+    features: 0,
+    milestones: 0,
+    tasks: 0,
+    bugs: 0
+  }
 
   // Carry-Over de tareas repetidas por Task ID entre períodos únicos comparados
   const seenPriorTaskIds = new Set()
@@ -889,6 +1041,10 @@ const liveComparisonGovernance = computed(() => {
     for (const k of Object.keys(consolidatedCounts)) {
       consolidatedCounts[k] += e.counts[k] || 0
       consolidatedMs[k] += e.netMsByBucket[k] || 0
+    }
+    for (const tk of Object.keys(consolidatedTypeCounts)) {
+      consolidatedTypeCounts[tk] += e.typeCounts?.[tk] || 0
+      consolidatedTypeMs[tk] += e.netMsByTypeBucket?.[tk] || 0
     }
     for (const tid of e.rowTaskIds) {
       allUniqueTaskIds.add(tid)
@@ -920,6 +1076,17 @@ const liveComparisonGovernance = computed(() => {
       else if (low.includes('rechazado') || low.includes('frenad')) consolidatedCounts.stopped += val
       else consolidatedCounts.todo += val
     })
+    const wtRaw = pieRaw?.variants?.byAgileWorkType
+    if (wtRaw && Array.isArray(wtRaw.labels)) {
+      wtRaw.labels.forEach((lbl, i) => {
+        const low = String(lbl || '').toLowerCase()
+        const val = Number(wtRaw.data?.[i] || 0)
+        if (low.includes('historia') || low.includes('feature')) consolidatedTypeCounts.features += val
+        else if (low.includes('épica') || low.includes('epica') || low.includes('hito') || low.includes('milestone')) consolidatedTypeCounts.milestones += val
+        else if (low.includes('bug') || low.includes('error') || low.includes('incidencia')) consolidatedTypeCounts.bugs += val
+        else consolidatedTypeCounts.tasks += val
+      })
+    }
   }
 
   const isWeb = isCurrentSquadWeb.value
@@ -975,6 +1142,38 @@ const liveComparisonGovernance = computed(() => {
     }
   ]
 
+  const palette = activeTheme.value.series
+  const agileTypeSlices = [
+    {
+      key: 'features',
+      label: 'Historia de Usuario (Features)',
+      color: palette[1] || '#BEF264',
+      count: consolidatedTypeCounts.features,
+      formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedTypeMs.features) : ''
+    },
+    {
+      key: 'milestones',
+      label: 'Épica / Hito (Milestones)',
+      color: palette[0] || '#22D3EE',
+      count: consolidatedTypeCounts.milestones,
+      formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedTypeMs.milestones) : ''
+    },
+    {
+      key: 'tasks',
+      label: 'Tarea Técnica / Ejecución',
+      color: palette[2] || '#F59E0B',
+      count: consolidatedTypeCounts.tasks,
+      formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedTypeMs.tasks) : ''
+    },
+    {
+      key: 'bugs',
+      label: 'Bug / Error (Incidencias)',
+      color: activeTheme.value.danger || '#F43F5E',
+      count: consolidatedTypeCounts.bugs,
+      formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedTypeMs.bugs) : ''
+    }
+  ]
+
   const carryOverPct =
     allUniqueTaskIds.size > 0
       ? Math.round((carriedTaskIds.size / allUniqueTaskIds.size) * 1000) / 10
@@ -985,6 +1184,7 @@ const liveComparisonGovernance = computed(() => {
     bySprintId,
     anyLiveRows,
     statusSlices,
+    agileTypeSlices,
     carryOverSummary: {
       hasLiveRows: anyLiveRows && allUniqueTaskIds.size > 0,
       pct: carryOverPct,
@@ -1197,35 +1397,50 @@ const barSeriesMeta = computed(() => {
   ]
 })
 
-const reactiveDoughnutChartData = computed(() => {
-  const pieRaw =
-    props.summary?.comparativeCharts?.doughnut ||
-    props.summary?.multiSprintCharts?.pieConsolidated ||
-    null
-  const palette = activeTheme.value.series
+const SPRINT_TIME_LOGGED_PALETTE = Object.freeze([
+  '#00D4FF',
+  '#BEF264',
+  '#14B8A6',
+  '#38BDF8',
+  '#F59E0B',
+  '#FB7185'
+])
 
+const reactiveDoughnutChartData = computed(() => {
   if (
     isCurrentSquadWeb.value &&
     activeDoughnutVariant.value === 'timeLogged' &&
     webMultiSprintHours.value.isAppWeb
   ) {
-    const sprintPalette = ['#00D4FF', '#BEF264', '#14B8A6', '#38BDF8', '#F59E0B', '#94A3B8']
-
     if (timeLoggedSliceMode.value === 'developer') {
       const devs = webMultiSprintHours.value.developers || []
+      let assignedDevIdx = 0
+      const devColors = devs.map((d) => {
+        const isUnassigned =
+          Boolean(d.isUnassigned) ||
+          d.key === '__unassigned__' ||
+          /sin asignar|sin responsable/i.test(String(d.name || ''))
+        if (isUnassigned) return '#64748b'
+        const color = SPRINT_TIME_LOGGED_PALETTE[assignedDevIdx % SPRINT_TIME_LOGGED_PALETTE.length]
+        assignedDevIdx += 1
+        return color
+      })
       return {
         isTimeLogged: true,
         isStatusWithWebHours: false,
-        labels: devs.map((d) => d.name),
+        keys: devs.map((d, idx) => `dev:${d.key || idx}`),
+        labels: devs.map((d) =>
+          d.isUnassigned || /sin asignar|sin responsable/i.test(String(d.name || ''))
+            ? 'Sin asignar'
+            : d.name
+        ),
         subLabels: devs.map(() => ''),
         datasets: [
           {
             label: 'Horas Netas por Desarrollador',
             data: devs.map((d) => d.totalNetMinutes),
             formattedValues: devs.map((d) => d.formattedTotalHours),
-            backgroundColor: devs.map((d, idx) =>
-              d.isUnassigned ? '#F59E0B' : sprintPalette[idx % sprintPalette.length]
-            ),
+            backgroundColor: devColors,
             borderColor: 'transparent',
             borderWidth: 0,
             hoverOffset: 8,
@@ -1243,6 +1458,7 @@ const reactiveDoughnutChartData = computed(() => {
     return {
       isTimeLogged: true,
       isStatusWithWebHours: false,
+      keys: sprintSlices.map((sp, idx) => `sp:${sp.sprintId || sp.periodKey || idx}`),
       labels: sprintSlices.map((sp, idx) =>
         formatCleanSprintTitle(sp.sprintName || `Sprint ${idx + 1}`)
       ),
@@ -1253,7 +1469,7 @@ const reactiveDoughnutChartData = computed(() => {
           data: sprintSlices.map((sp) => Number(sp.netMinutes || 0)),
           formattedValues: sprintSlices.map((sp) => sp.formattedNetHours),
           backgroundColor: sprintSlices.map(
-            (_, idx) => sprintPalette[idx % sprintPalette.length]
+            (_, idx) => SPRINT_TIME_LOGGED_PALETTE[idx % SPRINT_TIME_LOGGED_PALETTE.length]
           ),
           borderColor: 'transparent',
           borderWidth: 0,
@@ -1263,28 +1479,20 @@ const reactiveDoughnutChartData = computed(() => {
     }
   }
 
-  if (
-    activeDoughnutVariant.value === 'agileWorkType' &&
-    pieRaw?.variants?.byAgileWorkType
-  ) {
-    const wt = pieRaw.variants.byAgileWorkType
-    const colors = [
-      palette[1],
-      palette[0],
-      palette[2],
-      activeTheme.value.danger,
-    ]
+  if (activeDoughnutVariant.value === 'agileWorkType') {
+    const agileSlices = liveComparisonGovernance.value.agileTypeSlices || []
     return {
       isTimeLogged: false,
-      isStatusWithWebHours: false,
-      labels: wt.labels || [],
+      isStatusWithWebHours: Boolean(isCurrentSquadWeb.value),
+      keys: agileSlices.map((s) => `agile:${s.key}`),
+      labels: agileSlices.map((s) => s.label),
       subLabels: [],
       datasets: [
         {
           label: 'Consolidado por Categoría Agile',
-          data: wt.data || [],
-          formattedValues: [],
-          backgroundColor: colors,
+          data: agileSlices.map((s) => s.count),
+          formattedValues: agileSlices.map((s) => (isCurrentSquadWeb.value ? s.formattedHours || '' : '')),
+          backgroundColor: agileSlices.map((s) => s.color),
           borderColor: 'transparent',
           borderWidth: 0,
           hoverOffset: 8,
@@ -1298,13 +1506,14 @@ const reactiveDoughnutChartData = computed(() => {
   return {
     isTimeLogged: false,
     isStatusWithWebHours: Boolean(isCurrentSquadWeb.value),
+    keys: slices.map((s) => `status:${s.key}`),
     labels: slices.map((s) => s.label),
     subLabels: [],
     datasets: [
       {
         label: 'Consolidado por Estado ClickUp',
         data: slices.map((s) => s.count),
-        formattedValues: slices.map((s) => s.formattedHours || ''),
+        formattedValues: slices.map((s) => (isCurrentSquadWeb.value ? s.formattedHours || '' : '')),
         backgroundColor: slices.map((s) => s.color),
         borderColor: 'transparent',
         borderWidth: 0,
@@ -1345,40 +1554,109 @@ function splitLongParentheticalLabel(rawLabel) {
 
 const doughnutBreakdownItems = computed(() => {
   const chart = reactiveDoughnutChartData.value
+  const keys = chart.keys || []
   const labels = chart.labels || []
   const subLabels = chart.subLabels || []
   const values = chart.datasets?.[0]?.data || []
   const formattedValues = chart.datasets?.[0]?.formattedValues || []
   const colors = chart.datasets?.[0]?.backgroundColor || []
-  const total = values.reduce((acc, v) => acc + Number(v || 0), 0)
+  const hiddenSet = new Set(activeHiddenDoughnutKeys.value)
 
-  return labels.map((lbl, idx) => {
+  const rawEntries = labels.map((lbl, idx) => {
+    const key = keys[idx] || `slice:${idx}`
     const count = Number(values[idx] || 0)
-    const pct = total > 0 ? ((count / total) * 100).toFixed(1) : '0.0'
+    const active = !hiddenSet.has(key)
     const splitMeta = splitLongParentheticalLabel(lbl)
     return {
+      key,
       label: lbl,
       primaryTitle: splitMeta.primaryTitle,
       parentheticalNote: splitMeta.parentheticalNote,
       subLabel: subLabels[idx] || '',
       count,
+      active,
       isTimeLogged: Boolean(chart.isTimeLogged),
       isStatusWithWebHours: Boolean(chart.isStatusWithWebHours),
       isPrApprovedSlice: splitMeta.isPrApproved,
       formattedHours: formattedValues[idx] || '',
-      pct,
-      pctComma: pct.replace('.', ','),
       color: colors[idx] || '#22D3EE',
+    }
+  })
+
+  const visibleTotal = rawEntries
+    .filter((it) => it.active)
+    .reduce((acc, it) => acc + it.count, 0)
+
+  return rawEntries.map((it) => {
+    const pct = it.active && visibleTotal > 0 ? ((it.count / visibleTotal) * 100).toFixed(1) : '0.0'
+    const pctComma = pct.replace('.', ',')
+    const shortName = it.primaryTitle || it.label
+    const chipSummary = it.isTimeLogged
+      ? `${it.formattedHours || '0h 00m'} (${pctComma}%)`
+      : it.isStatusWithWebHours && it.formattedHours
+        ? `${pctComma}% · ${it.formattedHours} (${it.count})`
+        : `${pctComma}% (${it.count})`
+    return {
+      ...it,
+      pct,
+      pctComma,
+      chipLabel: `${shortName} · ${chipSummary}`
+    }
+  })
+})
+
+const webHoursBarFilterChips = computed(() => {
+  const webSprints = webMultiSprintHours.value.sprints || []
+  const hiddenSet = new Set(hiddenTimeSprintSliceKeys.value)
+  const rawList = webSprints.map((sp, idx) => {
+    const key = `sp:${sp.sprintId || sp.periodKey || idx}`
+    const cleanName = formatCleanSprintTitle(sp.sprintName || `Sprint ${idx + 1}`)
+    const mins = Number(sp.netMinutes || 0)
+    const active = !hiddenSet.has(key)
+    return {
+      key,
+      rawName: cleanName,
+      netMinutes: mins,
+      formattedNetHours: sp.formattedNetHours || '0h 00m',
+      periodLabel: sp.periodLabel || '',
+      stepDeltaMinutes: sp.stepDeltaMinutes || 0,
+      idx,
+      color: SPRINT_TIME_LOGGED_PALETTE[idx % SPRINT_TIME_LOGGED_PALETTE.length],
+      active
+    }
+  })
+  const visibleMins = rawList
+    .filter((it) => it.active)
+    .reduce((acc, it) => acc + it.netMinutes, 0)
+
+  return rawList.map((it) => {
+    const pct =
+      it.active && visibleMins > 0 ? ((it.netMinutes / visibleMins) * 100).toFixed(1) : '0.0'
+    const pctComma = pct.replace('.', ',')
+    return {
+      ...it,
+      pctComma,
+      chipLabel: `${it.rawName} · ${it.formattedNetHours} (${pctComma}%)`
     }
   })
 })
 
 function polishComparisonDonutOption(
   opt,
-  { centerValue = '', centerLabel = '', richSlices = [], isHoursMode = false } = {}
+  {
+    centerValue = '',
+    centerLabel = '',
+    richSlices = [],
+    isHoursMode = false,
+    isEmptyState = false
+  } = {}
 ) {
   if (!opt || typeof opt !== 'object') return opt
   const next = { ...opt }
+
+  if (isEmptyState) {
+    next.color = ['#334155']
+  }
 
   const valLen = String(centerValue || '').length
   const valFontSize = valLen >= 9 ? 16 : valLen >= 7 ? 18 : valLen >= 5 ? 20 : 22
@@ -1391,7 +1669,7 @@ function polishComparisonDonutOption(
     itemGap: 3,
     textStyle: {
       ...(next.title?.textStyle || {}),
-      color: '#FFFFFF',
+      color: isEmptyState ? '#94A3B8' : '#FFFFFF',
       fontSize: valFontSize,
       fontWeight: 800,
       fontFamily: "'Space Grotesk', ui-monospace, sans-serif",
@@ -1417,17 +1695,27 @@ function polishComparisonDonutOption(
             d && typeof d === 'object'
               ? {
                   ...d,
-                  itemStyle: {
-                    ...(d.itemStyle || {}),
-                    borderColor: 'transparent',
-                    borderWidth: 0
-                  },
+                  itemStyle: isEmptyState
+                    ? {
+                        color: '#334155',
+                        borderColor: 'rgba(148, 163, 184, 0.22)',
+                        borderWidth: 1,
+                        shadowBlur: 0,
+                        shadowColor: 'transparent'
+                      }
+                    : {
+                        ...(d.itemStyle || {}),
+                        borderColor: 'transparent',
+                        borderWidth: 0
+                      },
                   emphasis: {
                     ...(d.emphasis || {}),
+                    scale: !isEmptyState,
                     itemStyle: {
                       ...(d.emphasis?.itemStyle || {}),
                       borderColor: 'transparent',
-                      borderWidth: 0
+                      borderWidth: 0,
+                      ...(isEmptyState ? { color: '#334155', shadowBlur: 0 } : {})
                     }
                   }
                 }
@@ -1435,15 +1723,19 @@ function polishComparisonDonutOption(
           )
         : s.data
 
+      const primarySliceColor =
+        !isEmptyState && Array.isArray(next.color) && next.color[0] ? next.color[0] : '#22D3EE'
+
       return {
         ...s,
         data: sanitizedData,
         // Cutout interior ~69% sin bordes negros entre tajadas (separación por padAngle) y etiquetas fuera del aro
         radius: ['42%', '60%'],
         center: ['50%', '50%'],
-        padAngle: 2,
+        padAngle: isEmptyState ? 0 : 2,
+        minAngle: isEmptyState ? 0 : 6,
         avoidLabelOverlap: true,
-        minShowLabelAngle: 2,
+        minShowLabelAngle: 0,
         labelLayout: {
           hideOverlap: false
         },
@@ -1451,12 +1743,14 @@ function polishComparisonDonutOption(
           ...(s.itemStyle || {}),
           borderColor: 'transparent',
           borderWidth: 0,
-          borderRadius: 4
+          borderRadius: 4,
+          shadowBlur: isEmptyState ? 0 : 14,
+          shadowColor: isEmptyState ? 'transparent' : withAlpha(primarySliceColor, 0.28)
         },
         emphasis: {
           ...(s.emphasis || {}),
-          scale: true,
-          scaleSize: 5,
+          scale: !isEmptyState,
+          scaleSize: isEmptyState ? 0 : 5,
           itemStyle: {
             ...(s.emphasis?.itemStyle || {}),
             borderColor: 'transparent',
@@ -1470,11 +1764,13 @@ function polishComparisonDonutOption(
           smooth: 0.15,
           lineStyle: {
             width: 1.35,
-            opacity: 0.9
+            opacity: isEmptyState ? 0.55 : 0.9,
+            ...(isEmptyState ? { color: '#64748b' } : {})
           }
         },
         label: {
           show: true,
+          minMargin: 10,
           position: 'outside',
           alignTo: 'none',
           bleedMargin: 6,
@@ -1501,7 +1797,7 @@ function polishComparisonDonutOption(
             title: {
               fontSize: 11.5,
               fontWeight: 700,
-              color: '#F1F5F9',
+              color: isEmptyState ? '#94A3B8' : '#F1F5F9',
               lineHeight: 15,
               padding: [0, 0, 1, 0],
               textBorderColor: 'transparent',
@@ -1530,7 +1826,7 @@ function polishComparisonDonutOption(
               fontWeight: 700,
               fontFamily:
                 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-              color: isHoursMode ? '#22D3EE' : '#CBD5E1',
+              color: isEmptyState ? '#64748B' : isHoursMode ? '#22D3EE' : '#CBD5E1',
               lineHeight: 15,
               textBorderColor: 'transparent',
               textBorderWidth: 0
@@ -1545,7 +1841,15 @@ function polishComparisonDonutOption(
     next.tooltip = {
       ...next.tooltip,
       confine: true,
-      extraCssText: `${next.tooltip.extraCssText || ''}; max-width: 340px; white-space: normal;`
+      extraCssText: `${next.tooltip.extraCssText || ''}; max-width: 340px; white-space: normal;`,
+      ...(isEmptyState
+        ? {
+            formatter: () =>
+              isHoursMode
+                ? '<div style="font-weight:800;color:#F8FAFC;margin-bottom:2px">Sin horas en filtro</div><div style="color:#94A3B8;font-size:11px">0h 00m en filtro activo</div>'
+                : '<div style="font-weight:800;color:#F8FAFC;margin-bottom:2px">Sin datos en filtro</div><div style="color:#94A3B8;font-size:11px">0 entregables en filtro activo</div>'
+          }
+        : {})
     }
   }
 
@@ -1575,33 +1879,66 @@ const comparisonChartOption = computed(() => {
     webMultiSprintHours.value.isAppWeb
 
   if (mode === 'donut') {
-    const chart = reactiveDoughnutChartData.value
-    const labels = chart.labels || []
-    const values = (chart.datasets?.[0]?.data || []).map((v) => Number(v) || 0)
-    const formattedValues = chart.datasets?.[0]?.formattedValues || []
-    const colors = chart.datasets?.[0]?.backgroundColor || []
-    const total = values.reduce((acc, v) => acc + v, 0)
+    const activePositiveSlices = doughnutBreakdownItems.value.filter(
+      (it) => it.active && Number(it.count || 0) > 0
+    )
+
+    if (activePositiveSlices.length === 0) {
+      const emptyLabel = isWebHoursDonut ? 'Sin horas en filtro' : 'Sin datos en filtro'
+      const emptySecondLine = isWebHoursDonut ? '0h 00m · 0 tareas' : '0 entregables en filtro'
+      const emptyCenterValue = isWebHoursDonut ? '0h 00m' : '0'
+      const emptyCenterLabel = isWebHoursDonut ? 'horas netas' : 'entregables'
+      const baseEmptyOpt = buildEChartOption({
+        mode: 'donut',
+        items: [
+          {
+            key: 'empty',
+            name: emptyLabel,
+            fullName: emptyLabel,
+            color: '#334155',
+            detail: [emptySecondLine]
+          }
+        ],
+        series: [{ key: 'empty', name: emptyLabel, color: '#334155', values: [1] }],
+        donutValues: [1],
+        donutCenter: { value: emptyCenterValue, label: emptyCenterLabel },
+        formatValue: () => emptyCenterValue
+      })
+      return polishComparisonDonutOption(baseEmptyOpt, {
+        centerValue: emptyCenterValue,
+        centerLabel: emptyCenterLabel,
+        richSlices: [{ cleanTitle: emptyLabel, secondLine: emptySecondLine }],
+        isHoursMode: isWebHoursDonut,
+        isEmptyState: true
+      })
+    }
+
+    const visibleTotal = activePositiveSlices.reduce((acc, it) => acc + Number(it.count || 0), 0)
+    const values = activePositiveSlices.map((it) => Number(it.count || 0))
 
     if (isWebHoursDonut) {
+      const centerHoursValue =
+        timeLoggedSliceMode.value === 'sprint' && hiddenTimeSprintSliceKeys.value.length === 0
+          ? webMultiSprintHours.value.formattedTotalNetHours
+          : formatMsAsHoursMinutes(visibleTotal * 60_000)
+
       const richSlices = []
-      const items = labels.map((lbl, idx) => {
-        const pct = total > 0 ? ((values[idx] / total) * 100).toFixed(1) : '0.0'
-        const pctComma = pct.replace('.', ',')
+      const items = activePositiveSlices.map((it) => {
         const hrsText =
-          formattedValues[idx] || formatMsAsHoursMinutes(Number(values[idx] || 0) * 60_000)
-        const cleanTitle = String(lbl || '').trim()
+          it.formattedHours || formatMsAsHoursMinutes(Number(it.count || 0) * 60_000)
+        const cleanTitle = String(it.label || '').trim()
         richSlices.push({
           cleanTitle,
-          secondLine: `${hrsText} · ${pctComma}%`
+          secondLine: `${hrsText} · ${it.pctComma}%`
         })
         return {
-          key: `web-h:${idx}`,
+          key: it.key,
           name: cleanTitle,
           fullName: cleanTitle,
-          color: colors[idx] || '#00D4FF',
+          color: it.color || '#00D4FF',
           detail: [
             `Horas netas: ${hrsText}`,
-            `${pctComma}% del tiempo neto consolidado`
+            `${it.pctComma}% del tiempo neto visible`
           ],
         }
       })
@@ -1611,43 +1948,42 @@ const comparisonChartOption = computed(() => {
         series: [{ key: 'horas', name: 'Horas Netas', color: '#00D4FF', values }],
         donutValues: values,
         donutCenter: {
-          value: webMultiSprintHours.value.formattedTotalNetHours,
+          value: centerHoursValue,
           label: 'horas netas'
         },
         formatValue: (v) => formatMsAsHoursMinutes(Number(v || 0) * 60_000),
       })
       return polishComparisonDonutOption(baseOpt, {
-        centerValue: webMultiSprintHours.value.formattedTotalNetHours,
+        centerValue: centerHoursValue,
         centerLabel: 'horas netas',
         richSlices,
-        isHoursMode: true
+        isHoursMode: true,
+        isEmptyState: false
       })
     }
 
     const richSlices = []
-    const items = labels.map((lbl, idx) => {
-      const pct = total > 0 ? ((values[idx] / total) * 100).toFixed(1) : '0.0'
-      const pctComma = pct.replace('.', ',')
-      const cleanTitle = String(lbl || '').trim()
-      const detail = [`${pctComma}% del consolidado`]
-      if (chart.isStatusWithWebHours && formattedValues[idx]) {
-        detail.push(`Horas netas: ${formattedValues[idx]}`)
+    const items = activePositiveSlices.map((it) => {
+      const cleanTitle = String(it.label || '').trim()
+      const detail = [`${it.pctComma}% del universo visible`]
+      if (it.isStatusWithWebHours && it.formattedHours) {
+        detail.push(`Horas netas: ${it.formattedHours}`)
       }
-      if (/pr aprobado/i.test(cleanTitle)) {
+      if (it.isPrApprovedSlice) {
         detail.push(`ⓘ ${PR_APPROVED_EXEC_TOOLTIP}`)
       }
       richSlices.push({
         cleanTitle,
         secondLine:
-          chart.isStatusWithWebHours && formattedValues[idx]
-            ? `${formattedValues[idx]} · ${pctComma}%`
-            : `${values[idx]} · ${pctComma}%`
+          it.isStatusWithWebHours && it.formattedHours
+            ? `${it.formattedHours} · ${it.pctComma}%`
+            : `${it.count} · ${it.pctComma}%`
       })
       return {
-        key: `slice:${idx}`,
+        key: it.key,
         name: cleanTitle,
         fullName: cleanTitle,
-        color: colors[idx] || '#22D3EE',
+        color: it.color || '#22D3EE',
         detail,
       }
     })
@@ -1656,43 +1992,44 @@ const comparisonChartOption = computed(() => {
       items,
       series: [{ key: 'consolidado', name: 'Entregables', color: '#22D3EE', values }],
       donutValues: values,
-      donutCenter: { value: String(total), label: 'entregables' },
+      donutCenter: { value: String(visibleTotal), label: 'entregables' },
       formatValue: (v) => `${Math.round(Number(v) || 0)} entregables`,
     })
     return polishComparisonDonutOption(baseOpt, {
-      centerValue: String(total),
+      centerValue: String(visibleTotal),
       centerLabel: 'entregables',
       richSlices,
-      isHoursMode: false
+      isHoursMode: false,
+      isEmptyState: false
     })
   }
 
   if (isWebHoursBarsOrArea) {
-    const webSprints = webMultiSprintHours.value.sprints || []
-    const items = webSprints.map((sp, idx) => {
-      const cleanName = formatCleanSprintTitle(sp.sprintName || `Sprint ${idx + 1}`)
+    const activeWebSprintChips = webHoursBarFilterChips.value.filter((ch) => ch.active)
+    const items = activeWebSprintChips.map((ch) => {
       const detailLines = []
-      if (sp.periodLabel) detailLines.push(`Período: ${sp.periodLabel}`)
-      if (idx > 0 && sp.stepDeltaMinutes < 0) {
-        detailLines.push(`ⓘ ${getStepSprintDeltaExecText(idx)}`)
+      if (ch.periodLabel) detailLines.push(`Período: ${ch.periodLabel}`)
+      if (ch.idx > 0 && ch.stepDeltaMinutes < 0) {
+        detailLines.push(`ⓘ ${getStepSprintDeltaExecText(ch.idx)}`)
       }
       return {
-        key: `sp-h:${sp.sprintId ?? idx}`,
-        name: cleanName,
-        fullName: cleanName,
-        color: '#00D4FF',
+        key: ch.key,
+        name: ch.rawName,
+        fullName: ch.rawName,
+        color: ch.color,
         detail: detailLines,
       }
     })
     return buildEChartOption({
       mode,
       items,
+      distributed: mode === 'bar',
       series: [
         {
           key: 'webHours',
           name: 'Horas Netas Invertidas',
           color: '#00D4FF',
-          values: webSprints.map((sp) => sp.netMinutes),
+          values: activeWebSprintChips.map((ch) => ch.netMinutes),
         },
       ],
       rotateLabels: items.length > 4,
@@ -1779,6 +2116,28 @@ const comparisonChartOption = computed(() => {
   }
 
   return baseBarAreaOpt
+})
+
+const comparisonChartRenderKey = computed(() => {
+  if (activeChartType.value === 'doughnut') {
+    const activeSig = doughnutBreakdownItems.value
+      .filter((it) => it.active && it.count > 0)
+      .map((it) => `${it.key}:${it.color}`)
+      .join('|')
+    return `donut#${activeDoughnutVariant.value}#${timeLoggedSliceMode.value}#${activeSig || 'empty'}`
+  }
+  if (
+    isCurrentSquadWeb.value &&
+    barViewVariant.value === 'webHours' &&
+    webMultiSprintHours.value.isAppWeb
+  ) {
+    const spSig = webHoursBarFilterChips.value
+      .filter((ch) => ch.active)
+      .map((ch) => `${ch.key}:${ch.color}`)
+      .join('|')
+    return `${activeChartType.value}#webHours#${spSig || 'empty'}`
+  }
+  return `${activeChartType.value}#kpis#${hiddenBarDatasetIndexes.value.join(',')}`
 })
 </script>
 
@@ -2226,48 +2585,65 @@ const comparisonChartOption = computed(() => {
                   </p>
                 </div>
 
-                <!-- Selector de Modalidad Gráfica: Barras | Área | Torta -->
-                <div class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0B0F17] p-1 self-start md:self-auto">
-                  <button
-                    type="button"
-                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all"
-                    :class="
-                      activeChartType === 'bars'
-                        ? 'bg-[#BEF264] text-[#0B0F17] shadow-[0_0_12px_rgba(190,242,100,0.3)]'
-                        : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
-                    "
-                    @click="activeChartType = 'bars'"
-                  >
-                    <BarChart3 class="h-3.5 w-3.5" />
-                    <span>Barras</span>
-                  </button>
+                <!-- Selector de Modalidad Gráfica: Barras | Área | Torta + Botón Reset Homologado -->
+                <div class="flex items-center gap-2 flex-wrap self-start md:self-auto">
+                  <div class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0B0F17] p-1">
+                    <button
+                      type="button"
+                      class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all"
+                      :class="
+                        activeChartType === 'bars'
+                          ? 'bg-[#BEF264] text-[#0B0F17] shadow-[0_0_12px_rgba(190,242,100,0.3)]'
+                          : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                      "
+                      @click="activeChartType = 'bars'"
+                    >
+                      <BarChart3 class="h-3.5 w-3.5" />
+                      <span>Barras</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all"
+                      :class="
+                        activeChartType === 'area'
+                          ? 'bg-[#22D3EE] text-[#0B0F17] shadow-[0_0_12px_rgba(34,211,238,0.35)]'
+                          : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                      "
+                      @click="activeChartType = 'area'"
+                    >
+                      <Activity class="h-3.5 w-3.5" />
+                      <span>Área</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all"
+                      :class="
+                        activeChartType === 'doughnut'
+                          ? 'bg-[#BEF264] text-[#0B0F17] shadow-[0_0_12px_rgba(190,242,100,0.3)]'
+                          : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                      "
+                      @click="activeChartType = 'doughnut'"
+                    >
+                      <PieChart class="h-3.5 w-3.5" />
+                      <span>Torta</span>
+                    </button>
+                  </div>
 
                   <button
                     type="button"
-                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all"
+                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-mono font-bold transition-colors"
                     :class="
-                      activeChartType === 'area'
-                        ? 'bg-[#22D3EE] text-[#0B0F17] shadow-[0_0_12px_rgba(34,211,238,0.35)]'
-                        : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                      isComparisonChartModified
+                        ? 'border-sky-400/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 shadow-[0_0_12px_rgba(14,165,233,0.2)]'
+                        : 'border-white/10 bg-[#0B0F17] text-slate-400 hover:text-slate-200 hover:border-white/20'
                     "
-                    @click="activeChartType = 'area'"
+                    title="Restablecer gráfica comparativa a su vista, agrupación y cápsulas por defecto"
+                    @click.stop="resetComparisonChart"
                   >
-                    <Activity class="h-3.5 w-3.5" />
-                    <span>Área</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all"
-                    :class="
-                      activeChartType === 'doughnut'
-                        ? 'bg-[#BEF264] text-[#0B0F17] shadow-[0_0_12px_rgba(190,242,100,0.3)]'
-                        : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
-                    "
-                    @click="activeChartType = 'doughnut'"
-                  >
-                    <PieChart class="h-3.5 w-3.5" />
-                    <span>Torta</span>
+                    <RotateCcw class="h-3.5 w-3.5 shrink-0" />
+                    <span>Reset</span>
                   </button>
                 </div>
               </div>
@@ -2308,20 +2684,20 @@ const comparisonChartOption = computed(() => {
               <!-- Toggles interactivos de Series activas para Barras Y Área (Todos los Squads) -->
               <div
                 v-if="(activeChartType === 'bars' || activeChartType === 'area') && !(isCurrentSquadWeb && barViewVariant === 'webHours')"
-                class="flex items-center gap-2 flex-wrap"
+                class="flex items-center gap-1.5 flex-wrap min-h-[24px]"
               >
-                <span class="text-[11px] font-mono text-slate-400">Series activas:</span>
+                <span class="text-[11px] font-mono text-slate-400 mr-0.5">Cápsulas de filtro:</span>
                 <button
                   v-for="(serie, sIdx) in barSeriesMeta"
                   :key="`bar-toggle-${sIdx}`"
                   type="button"
-                  class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-mono font-semibold transition"
+                  class="cursor-pointer inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[10.5px] font-semibold border whitespace-nowrap tabular-nums transition-colors"
                   :class="
                     hiddenBarDatasetIndexes.includes(sIdx)
-                      ? 'border-white/10 bg-[#0B0F17]/60 text-slate-500 line-through'
+                      ? 'bg-[#0b111e] border-white/[0.04] text-slate-500 opacity-40 line-through'
                       : serie.isPrApprovedSeries
                         ? 'border-amber-400/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
-                        : 'border-white/15 bg-[#0B0F17] text-slate-100'
+                        : 'bg-[#152036] border-white/[0.09] text-slate-200 hover:border-sky-400/45'
                   "
                   @click="toggleBarDatasetIndex(sIdx)"
                   @mouseenter="
@@ -2344,7 +2720,7 @@ const comparisonChartOption = computed(() => {
                   @blur="serie.isPrApprovedSeries ? hideExecHoverTip() : null"
                 >
                   <span
-                    class="h-2.5 w-2.5 rounded-full shrink-0"
+                    class="h-2 w-2 rounded-full shrink-0"
                     :style="{ backgroundColor: serie.color }"
                   />
                   <span>{{ serie.label }}</span>
@@ -2360,6 +2736,48 @@ const comparisonChartOption = computed(() => {
                   >
                     <Info class="h-2.5 w-2.5" />
                   </span>
+                </button>
+                <button
+                  v-if="hiddenBarDatasetIndexes.length > 0"
+                  type="button"
+                  class="cursor-pointer rounded px-2 py-1 text-[10.5px] font-bold bg-sky-500/15 border border-sky-400/45 text-sky-300 hover:bg-sky-500/25 whitespace-nowrap transition-colors"
+                  @click.stop="resetBarDatasetChips"
+                >
+                  ↺ Todos
+                </button>
+              </div>
+
+              <!-- Cápsulas de filtro por Sprint en Barras / Área de Horas Netas (Exclusivo App Web) -->
+              <div
+                v-if="(activeChartType === 'bars' || activeChartType === 'area') && isCurrentSquadWeb && barViewVariant === 'webHours' && webMultiSprintHours.isAppWeb"
+                class="flex items-center gap-1.5 flex-wrap min-h-[24px]"
+              >
+                <span class="text-[11px] font-mono text-slate-400 mr-0.5">Cápsulas de filtro:</span>
+                <button
+                  v-for="ch in webHoursBarFilterChips"
+                  :key="`wh-bar-chip-${ch.key}`"
+                  type="button"
+                  class="cursor-pointer inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[10.5px] font-semibold border whitespace-nowrap tabular-nums transition-colors"
+                  :class="
+                    ch.active
+                      ? 'bg-[#152036] border-white/[0.09] text-slate-200 hover:border-sky-400/45'
+                      : 'bg-[#0b111e] border-white/[0.04] text-slate-500 opacity-40 line-through'
+                  "
+                  @click.stop="toggleWebSprintHoursChip(ch.key)"
+                >
+                  <span
+                    class="h-2 w-2 rounded-full shrink-0"
+                    :style="{ backgroundColor: ch.color }"
+                  />
+                  <span>{{ ch.chipLabel }}</span>
+                </button>
+                <button
+                  v-if="hiddenTimeSprintSliceKeys.length > 0"
+                  type="button"
+                  class="cursor-pointer rounded px-2 py-1 text-[10.5px] font-bold bg-sky-500/15 border border-sky-400/45 text-sky-300 hover:bg-sky-500/25 whitespace-nowrap transition-colors"
+                  @click.stop="resetWebSprintHoursChips"
+                >
+                  ↺ Todos
                 </button>
               </div>
 
@@ -2442,6 +2860,42 @@ const comparisonChartOption = computed(() => {
                 </div>
               </div>
 
+              <!-- Fila Homologada de Cápsulas Interactivas de Filtro para Torta (Todas las pestañas y Squads) -->
+              <div
+                v-if="activeChartType === 'doughnut'"
+                class="flex flex-wrap items-center gap-1.5 min-h-[24px]"
+              >
+                <span class="text-[11px] font-mono text-slate-400 mr-0.5">Cápsulas de filtro:</span>
+                <button
+                  v-for="ch in doughnutBreakdownItems"
+                  :key="`donut-chip-${ch.key}`"
+                  type="button"
+                  class="cursor-pointer inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[10.5px] font-semibold border whitespace-nowrap tabular-nums transition-colors"
+                  :class="
+                    ch.active
+                      ? ch.isPrApprovedSlice
+                        ? 'border-amber-400/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                        : 'bg-[#152036] border-white/[0.09] text-slate-200 hover:border-sky-400/45'
+                      : 'bg-[#0b111e] border-white/[0.04] text-slate-500 opacity-40 line-through'
+                  "
+                  @click.stop="toggleDoughnutSliceKey(ch.key)"
+                >
+                  <span
+                    class="h-2 w-2 rounded-full shrink-0"
+                    :style="{ backgroundColor: ch.color }"
+                  />
+                  <span>{{ ch.chipLabel }}</span>
+                </button>
+                <button
+                  v-if="activeHiddenDoughnutKeys.length > 0"
+                  type="button"
+                  class="cursor-pointer rounded px-2 py-1 text-[10.5px] font-bold bg-sky-500/15 border border-sky-400/45 text-sky-300 hover:bg-sky-500/25 whitespace-nowrap transition-colors"
+                  @click.stop="resetActiveDoughnutChips"
+                >
+                  ↺ Todos
+                </button>
+              </div>
+
               <!-- Lienzo Apache ECharts (instancia única con transición universal) -->
               <div
                 class="grid grid-cols-1 gap-5 items-center rounded-xl border border-white/5 bg-[#0B0F17] p-3.5 overflow-visible"
@@ -2456,8 +2910,10 @@ const comparisonChartOption = computed(() => {
                   class="w-full"
                 >
                   <EpicEChart
+                    :key="comparisonChartRenderKey"
                     :height="activeChartType === 'doughnut' ? 320 : 310"
                     :option="comparisonChartOption"
+                    @select="onComparisonChartSelect"
                   />
                 </div>
                 <div
@@ -2465,14 +2921,22 @@ const comparisonChartOption = computed(() => {
                   class="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-2.5"
                 >
                   <div
-                    v-for="(slice, slIdx) in doughnutBreakdownItems"
-                    :key="`slice-${slIdx}`"
-                    class="rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 transition"
+                    v-for="slice in doughnutBreakdownItems"
+                    :key="`slice-${slice.key}`"
+                    role="button"
+                    tabindex="0"
+                    class="cursor-pointer rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 transition"
                     :class="
-                      slice.isPrApprovedSlice
-                        ? 'border-amber-400/40 bg-[#111827] cursor-help hover:border-amber-400/70'
-                        : 'border-white/10 bg-[#111827]'
+                      !slice.active
+                        ? 'border-white/[0.05] bg-[#0B0F17]/60 opacity-45 hover:opacity-70'
+                        : slice.isPrApprovedSlice
+                          ? 'border-amber-400/40 bg-[#111827] hover:border-amber-400/70'
+                          : 'border-white/10 bg-[#111827] hover:border-sky-400/45'
                     "
+                    :title="slice.active ? 'Clic para ocultar de la gráfica' : 'Clic para reactivar en la gráfica'"
+                    @click.stop="toggleDoughnutSliceKey(slice.key)"
+                    @keydown.enter.prevent="toggleDoughnutSliceKey(slice.key)"
+                    @keydown.space.prevent="toggleDoughnutSliceKey(slice.key)"
                     @mouseenter="
                       slice.isPrApprovedSlice
                         ? showExecHoverTip($event, {
@@ -2491,6 +2955,7 @@ const comparisonChartOption = computed(() => {
                       <div class="min-w-0">
                         <span
                           class="inline-flex items-start gap-1.5 text-xs font-semibold text-slate-200 leading-snug max-w-full"
+                          :class="{ 'line-through text-slate-400': !slice.active }"
                           :title="slice.label"
                         >
                           <span class="break-words">
@@ -2763,7 +3228,7 @@ const comparisonChartOption = computed(() => {
                           <span class="inline-flex items-center gap-2">
                             <span
                               class="h-1.5 w-1.5 rounded-full shrink-0"
-                              :class="devRow.isUnassigned ? 'bg-amber-400' : 'bg-[#A3E635]'"
+                              :class="devRow.isUnassigned ? 'bg-[#64748b]' : 'bg-[#A3E635]'"
                             />
                             <span>{{ devRow.name }}</span>
                           </span>
