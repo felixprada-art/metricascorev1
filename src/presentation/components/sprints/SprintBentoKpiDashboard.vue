@@ -5899,9 +5899,10 @@ function buildClassicSolidPieSeries({
       valueAnimation: false,
       position: 'outside',
       alignTo: 'none',
+      minMargin: 10,
       bleedMargin: 8,
       distanceToLabelLine: 6,
-      padding: [3, 2, 3, 2],
+      padding: [2, 2, 2, 2],
       textBorderColor: 'transparent',
       textBorderWidth: 0,
       formatter: (p) => {
@@ -5947,8 +5948,8 @@ function buildClassicSolidPieSeries({
           color: isIncompleteMetricWarning ? '#fcd34d' : '#f1f5f9',
           fontSize: 11,
           fontWeight: 700,
-          lineHeight: 16,
-          padding: [1, 0, 2, 0],
+          lineHeight: 15,
+          padding: [0, 0, 1, 0],
           textBorderColor: 'transparent',
           textBorderWidth: 0
         },
@@ -5961,8 +5962,8 @@ function buildClassicSolidPieSeries({
           fontSize: 10.5,
           fontWeight: 700,
           fontFamily: "'Space Grotesk', ui-monospace, monospace",
-          lineHeight: 16,
-          padding: [0, 0, 2, 0],
+          lineHeight: 15,
+          padding: [0, 0, 1, 0],
           textBorderColor: 'transparent',
           textBorderWidth: 0
         }
@@ -5970,14 +5971,13 @@ function buildClassicSolidPieSeries({
     },
     labelLine: {
       show: true,
-      length: 13,
-      length2: 14,
+      length: 12,
+      length2: 13,
       smooth: 0.15,
       lineStyle: { width: 1.35, opacity: 0.9 }
     },
     labelLayout: {
-      hideOverlap: false,
-      moveOverlap: 'shiftY'
+      hideOverlap: false
     },
     emphasis: {
       scale: true,
@@ -8163,7 +8163,7 @@ const kpi08ChartModel = computed(() => {
           buildClassicSolidPieSeries({
             id: 'kpi08-pie',
             name: 'Avance Individual',
-            radius: '65%',
+            radius: ['40%', '61%'],
             center: ['50%', '50%'],
             unitMode: mode,
             isHours,
