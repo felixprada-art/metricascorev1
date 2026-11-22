@@ -5699,7 +5699,8 @@ function buildEpicDarkTooltip(extra = {}) {
 }
 
 /**
- * Estándar de Torta Sólida Clásica con Líneas Guía y Doble Dato Relevante:
+ * Estándar Homologado de Torta / Dona con Resplandor (Glowing Rounded Donut)
+ * con Líneas Guía Suaves y Doble Dato Relevante (respeta al 100% el color de cada KPI):
  * - En %: {name|Nombre} / {val|XX,X% (N tareas)}
  * - En Horas (App Web): {name|Nombre} / {val|Xh Ym (XX,X% · N)}
  * - En Cant.: {name|Nombre} / {val|N tareas (XX,X%)}
@@ -5715,6 +5716,9 @@ function buildClassicSolidPieSeries({
   isHours = false
 }) {
   const safeList = Array.isArray(data) ? data : []
+  const resolvedRadius = Array.isArray(radius)
+    ? radius
+    : ['42%', typeof radius === 'string' ? radius : '64%']
   const totalPositiveValue = safeList.reduce(
     (acc, item) =>
       acc + (item?.itemKey === 'empty' ? 0 : Math.max(0, Number(item?.value || 0))),
@@ -5725,16 +5729,36 @@ function buildClassicSolidPieSeries({
       ? safeList.map((item) => {
           const numVal = Math.max(0, Number(item?.value || 0))
           const isZeroSlice = numVal <= 0
+          const sliceColor = item?.itemStyle?.color || '#0ea5e9'
           return {
             ...item,
             value: numVal,
+            itemStyle: {
+              ...(item?.itemStyle || {}),
+              borderColor: 'transparent',
+              borderWidth: 0,
+              borderRadius: 5,
+              shadowBlur: isZeroSlice ? 0 : 15,
+              shadowColor: isZeroSlice ? 'transparent' : hexToRgba(sliceColor, 0.42)
+            },
             ...(isZeroSlice
               ? {
                   label: { show: false },
                   labelLine: { show: false },
                   emphasis: { label: { show: false }, labelLine: { show: false } }
                 }
-              : {})
+              : {
+                  emphasis: {
+                    ...(item?.emphasis || {}),
+                    itemStyle: {
+                      ...(item?.emphasis?.itemStyle || {}),
+                      borderColor: 'transparent',
+                      borderWidth: 0,
+                      shadowBlur: 24,
+                      shadowColor: hexToRgba(sliceColor, 0.62)
+                    }
+                  }
+                })
           }
         })
       : safeList.length === 1 && safeList[0]?.itemKey === 'empty'
@@ -5745,7 +5769,12 @@ function buildClassicSolidPieSeries({
               value: 1,
               rawCount: safeList.reduce((acc, item) => acc + Number(item?.rawCount || 0), 0),
               itemKey: 'empty',
-              itemStyle: { color: '#1e293b' }
+              itemStyle: {
+                color: '#1e293b',
+                borderColor: 'transparent',
+                borderWidth: 0,
+                borderRadius: 5
+              }
             }
           ]
 
@@ -5754,8 +5783,9 @@ function buildClassicSolidPieSeries({
     name,
     type: 'pie',
     universalTransition: true,
-    radius,
+    radius: resolvedRadius,
     center,
+    padAngle: 2,
     minShowLabelAngle: 2,
     selectedMode: 'single',
     selectedOffset: 7,
@@ -5764,14 +5794,21 @@ function buildClassicSolidPieSeries({
     animationDuration: 750,
     animationEasing: 'cubicOut',
     itemStyle: {
-      borderColor: '#0d1424',
-      borderWidth: 1.5,
-      borderRadius: 0
+      borderColor: 'transparent',
+      borderWidth: 0,
+      borderRadius: 5,
+      shadowBlur: 15,
+      shadowColor: 'rgba(14, 165, 233, 0.35)'
     },
     label: {
       show: true,
       valueAnimation: false,
       position: 'outside',
+      alignTo: 'none',
+      bleedMargin: 6,
+      distanceToLabelLine: 5,
+      textBorderColor: 'transparent',
+      textBorderWidth: 0,
       formatter: (p) => {
         const d = p.data || {}
         if (d.itemKey === 'empty') {
@@ -5802,35 +5839,43 @@ function buildClassicSolidPieSeries({
       },
       rich: {
         name: {
-          color: '#cbd5e1',
-          fontSize: 10.5,
-          fontWeight: 600,
-          lineHeight: 14
+          color: '#f1f5f9',
+          fontSize: 11,
+          fontWeight: 700,
+          lineHeight: 15,
+          padding: [0, 0, 1, 0],
+          textBorderColor: 'transparent',
+          textBorderWidth: 0
         },
         val: {
-          color: '#ffffff',
+          color: isHours ? '#22D3EE' : '#ffffff',
           fontSize: 10.5,
           fontWeight: 700,
-          fontFamily: "'Space Grotesk', ui-monospace, monospace"
+          fontFamily: "'Space Grotesk', ui-monospace, monospace",
+          lineHeight: 15,
+          textBorderColor: 'transparent',
+          textBorderWidth: 0
         }
       }
     },
     labelLine: {
       show: true,
-      length: 11,
-      length2: 15,
-      smooth: false,
-      lineStyle: { width: 1.5 }
+      length: 12,
+      length2: 12,
+      smooth: 0.15,
+      lineStyle: { width: 1.35, opacity: 0.9 }
     },
     labelLayout: {
-      hideOverlap: true
+      hideOverlap: true,
+      moveOverlap: 'shiftY'
     },
     emphasis: {
       scale: true,
-      scaleSize: 7,
+      scaleSize: 6,
       itemStyle: {
-        shadowBlur: 18,
-        shadowColor: 'rgba(0,0,0,0.55)'
+        borderColor: 'transparent',
+        borderWidth: 0,
+        shadowBlur: 24
       }
     },
     ...(tooltip ? { tooltip } : {}),
