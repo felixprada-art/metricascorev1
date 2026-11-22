@@ -927,7 +927,7 @@ const liveComparisonGovernance = computed(() => {
     {
       key: 'approved',
       label: 'Aprobado / Cerrado',
-      color: '#22C55E',
+      color: '#10B981',
       count: consolidatedCounts.approved,
       formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedMs.approved) : ''
     },
@@ -941,28 +941,28 @@ const liveComparisonGovernance = computed(() => {
     {
       key: 'prApproved',
       label: 'PR Aprobado (Pend. pasar a QA)',
-      color: '#F59E0B',
+      color: '#22C55E',
       count: consolidatedCounts.prApproved,
       formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedMs.prApproved) : ''
     },
     {
       key: 'inReview',
       label: 'En Revisión',
-      color: '#38BDF8',
+      color: '#D97706',
       count: consolidatedCounts.inReview,
       formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedMs.inReview) : ''
     },
     {
       key: 'inProgress',
       label: 'En Desarrollo',
-      color: '#00D4FF',
+      color: '#EAB308',
       count: consolidatedCounts.inProgress,
       formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedMs.inProgress) : ''
     },
     {
       key: 'stopped',
       label: 'Frenado / Rechazado',
-      color: '#F43F5E',
+      color: '#EC4899',
       count: consolidatedCounts.stopped,
       formattedHours: isWeb ? formatZeroPaddedHoursFromMs(consolidatedMs.stopped) : ''
     },
@@ -1165,7 +1165,7 @@ const barSeriesMeta = computed(() => {
     },
     {
       label: 'PR Aprobado (Pend. QA)',
-      color: '#F59E0B',
+      color: '#22C55E',
       isPrApprovedSeries: true,
       execTooltip: PR_APPROVED_EXEC_TOOLTIP,
       data: sprintsMeta.value.map((s, idx) => {
@@ -1184,12 +1184,12 @@ const barSeriesMeta = computed(() => {
     },
     {
       label: 'Resolución de Bugs (%)',
-      color: '#22C55E',
+      color: '#10B981',
       data: sprintsMeta.value.map((s) => Number(s.bugResolutionPercent || 0)),
     },
     {
       label: 'Tareas Frenadas (%)',
-      color: '#F43F5E',
+      color: '#EC4899',
       data: sprintsMeta.value.map((s) =>
         Number(s.stoppedImpedimentsPercent || 0)
       ),

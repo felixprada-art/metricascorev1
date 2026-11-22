@@ -31,6 +31,8 @@ import {
 } from '../../domain/schema/taskHierarchy.js'
 import { FirestorePortfolioRepository } from '../../infrastructure/firebase/FirestorePortfolioRepository.js'
 import { useAreasStore } from './areasStore.js'
+import { useSprintsStore } from './sprintsStore.js'
+import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 
 const LOCAL_STORAGE_USERS_KEY = 'epic_users_v1'
 const LOCAL_STORAGE_ROLES_KEY = 'epic_user_roles_v1'
@@ -1929,16 +1931,11 @@ export const useUsersStore = defineStore('users', () => {
   async function syncAllSprintsWithDatasets() {
     if (isFlushingUsers) return
     try {
-      const { useSprintsStore } = await import('./sprintsStore.js')
-      const schemaMod = await import('../../state/useSchemaCatalogStore.js')
-      const resolveSchemaStore = schemaMod.useSchemaCatalogStore || schemaMod.default
-      if (typeof resolveSchemaStore !== 'function') return
-
       const sprintsStore = useSprintsStore()
       const allSprints = Array.isArray(sprintsStore.sprints) ? sprintsStore.sprints : []
       if (allSprints.length === 0 || isFlushingUsers) return
 
-      const schemaStore = resolveSchemaStore()
+      const schemaStore = useSchemaCatalogStore()
 
       if (Array.isArray(schemaStore.prunedRows) && schemaStore.prunedRows.length > 0 && schemaStore.activeSprintId) {
         const activeSprint = allSprints.find((s) => s.id === schemaStore.activeSprintId)

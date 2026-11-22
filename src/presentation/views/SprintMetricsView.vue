@@ -20,7 +20,7 @@
  * ============================================================================
  */
 
-import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick, defineAsyncComponent } from 'vue'
 import { useRoute, RouterLink } from 'vue-router'
 import {
   ArrowLeft,
@@ -63,8 +63,11 @@ import {
 } from '../../application/metrics/bentoSprintAnalytics.js'
 import MainLayout from '../layouts/MainLayout.vue'
 import NeonTransitionSpinner from '../components/NeonTransitionSpinner.vue'
-import DynamicCrossMetricBuilder from '../components/DynamicCrossMetricBuilder.vue'
 import MetricAdvisorChatModal from '../components/MetricAdvisorChatModal.vue'
+
+const DynamicCrossMetricBuilder = defineAsyncComponent(() =>
+  import('../components/DynamicCrossMetricBuilder.vue')
+)
 import SprintBentoKpiDashboard from '../components/sprints/SprintBentoKpiDashboard.vue'
 import SprintDeveloperCardsSection from '../components/sprints/SprintDeveloperCardsSection.vue'
 import SprintTraceabilityTableSection from '../components/sprints/SprintTraceabilityTableSection.vue'
@@ -1961,7 +1964,7 @@ const breadcrumbItems = computed(() => [
                           class="truncate"
                           :class="item.isUnassigned ? 'text-amber-300 font-bold' : 'text-slate-200 font-sans'"
                         >
-                          {{ item.primaryAssignee }}
+                          {{ item.isUnassigned || item.primaryAssignee === 'Sin responsable' ? 'Sin asignar' : item.primaryAssignee }}
                         </span>
                         <span
                           v-if="item.extraAssigneesCount > 0"

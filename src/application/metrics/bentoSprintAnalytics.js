@@ -215,10 +215,10 @@ export function parseHomologatedAssignees(row) {
   if (effectiveNames.length === 0) {
     return {
       isUnassigned: true,
-      primary: 'Sin responsable',
+      primary: 'Sin asignar',
       extraCount: 0,
       all: [],
-      fullLabel: 'Sin responsable',
+      fullLabel: 'Sin asignar',
     }
   }
 
@@ -791,7 +791,7 @@ export const OFFICIAL_CLICKUP_STATUS_DEFS = Object.freeze([
     progressPct: 100,
     workGroupKey: 'ready',
     colorSlot: 'approved',
-    fallbackHex: '#A3E635',
+    fallbackHex: '#10B981',
   },
   {
     key: 'listo para qa',
@@ -800,7 +800,7 @@ export const OFFICIAL_CLICKUP_STATUS_DEFS = Object.freeze([
     progressPct: 90,
     workGroupKey: 'ready',
     colorSlot: 'readyQa',
-    fallbackHex: '#10B981',
+    fallbackHex: '#14B8A6',
   },
   {
     key: 'pr aprobado',
@@ -809,7 +809,7 @@ export const OFFICIAL_CLICKUP_STATUS_DEFS = Object.freeze([
     progressPct: 70,
     workGroupKey: 'ready',
     colorSlot: 'prApproved',
-    fallbackHex: '#00E5FF',
+    fallbackHex: '#22C55E',
   },
   {
     key: 'en revision',
@@ -818,7 +818,7 @@ export const OFFICIAL_CLICKUP_STATUS_DEFS = Object.freeze([
     progressPct: 50,
     workGroupKey: 'working',
     colorSlot: 'inReview',
-    fallbackHex: '#38BDF8',
+    fallbackHex: '#D97706',
   },
   {
     key: 'en progreso',
@@ -827,7 +827,7 @@ export const OFFICIAL_CLICKUP_STATUS_DEFS = Object.freeze([
     progressPct: 25,
     workGroupKey: 'working',
     colorSlot: 'inProgress',
-    fallbackHex: '#F59E0B',
+    fallbackHex: '#EAB308',
   },
   {
     key: 'por hacer',
@@ -836,7 +836,7 @@ export const OFFICIAL_CLICKUP_STATUS_DEFS = Object.freeze([
     progressPct: 0,
     workGroupKey: 'todo',
     colorSlot: 'todo',
-    fallbackHex: '#94A3B8',
+    fallbackHex: '#64748B',
   },
   {
     key: 'pausado',
@@ -845,7 +845,7 @@ export const OFFICIAL_CLICKUP_STATUS_DEFS = Object.freeze([
     progressPct: 0,
     workGroupKey: 'stopped',
     colorSlot: 'paused',
-    fallbackHex: '#FBBF24',
+    fallbackHex: '#A855F7',
   },
   {
     key: 'bloqueado',
@@ -854,7 +854,7 @@ export const OFFICIAL_CLICKUP_STATUS_DEFS = Object.freeze([
     progressPct: 0,
     workGroupKey: 'stopped',
     colorSlot: 'blocked',
-    fallbackHex: '#F97316',
+    fallbackHex: '#EC4899',
   },
   {
     key: 'rechazado',
@@ -863,7 +863,7 @@ export const OFFICIAL_CLICKUP_STATUS_DEFS = Object.freeze([
     progressPct: 0,
     workGroupKey: 'stopped',
     colorSlot: 'rejected',
-    fallbackHex: '#FF4D6D',
+    fallbackHex: '#F97316',
   },
 ])
 
