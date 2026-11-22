@@ -4417,7 +4417,7 @@ const bugsLegendItems = computed(() => {
       id: `dev:${d.name}`,
       label: d.fullName || d.name,
       shortName: shortDevName(d.name),
-      color: d.isUnassigned ? theme.warning : palette[idx % palette.length]
+      color: d.isUnassigned ? '#64748b' : palette[idx % palette.length]
     }))
   }
 
@@ -4472,7 +4472,7 @@ const bugsChartConfig = computed(() => {
     key: `dev:${d.name}`,
     name: shortDevName(d.name),
     fullName: d.isUnassigned ? 'Sin asignar' : d.name,
-    color: d.isUnassigned ? theme.warning : palette[idx % palette.length],
+    color: d.isUnassigned ? '#64748b' : palette[idx % palette.length],
     dimmed: devHighlight && activeHighlight !== `dev:${d.name}`,
     focused: devHighlight && activeHighlight === `dev:${d.name}`,
     detail: isHours
@@ -5738,44 +5738,45 @@ function buildClassicSolidPieSeries({
       : 'Sin tareas'
   const normalizedData =
     totalPositiveValue > 0
-      ? safeList.map((item) => {
-          const numVal = Math.max(0, Number(item?.value || 0))
-          const isZeroSlice = numVal <= 0
-          const sliceColor = item?.itemStyle?.color || item?.color || '#0ea5e9'
-          return {
-            ...item,
-            value: numVal,
-            color: sliceColor,
-            itemStyle: {
-              ...(item?.itemStyle || {}),
+      ? safeList
+          .filter((item) => item?.itemKey === 'empty' || Number(item?.value || 0) > 0)
+          .map((item) => {
+            const numVal = Math.max(0, Number(item?.value || 0))
+            const sliceColor = item?.itemStyle?.color || item?.color || '#0ea5e9'
+            return {
+              ...item,
+              value: numVal,
               color: sliceColor,
-              borderColor: 'transparent',
-              borderWidth: 0,
-              borderRadius: 5,
-              shadowBlur: isZeroSlice ? 0 : 15,
-              shadowColor: isZeroSlice ? 'transparent' : hexToRgba(sliceColor, 0.42)
-            },
-            ...(isZeroSlice
-              ? {
-                  label: { show: false },
-                  labelLine: { show: false },
-                  emphasis: { label: { show: false }, labelLine: { show: false } }
+              label: {
+                ...(item?.label || {}),
+                show: true
+              },
+              labelLine: {
+                ...(item?.labelLine || {}),
+                show: true
+              },
+              itemStyle: {
+                ...(item?.itemStyle || {}),
+                color: sliceColor,
+                borderColor: 'transparent',
+                borderWidth: 0,
+                borderRadius: 5,
+                shadowBlur: 15,
+                shadowColor: hexToRgba(sliceColor, 0.42)
+              },
+              emphasis: {
+                ...(item?.emphasis || {}),
+                itemStyle: {
+                  ...(item?.emphasis?.itemStyle || {}),
+                  color: sliceColor,
+                  borderColor: 'transparent',
+                  borderWidth: 0,
+                  shadowBlur: 24,
+                  shadowColor: hexToRgba(sliceColor, 0.62)
                 }
-              : {
-                  emphasis: {
-                    ...(item?.emphasis || {}),
-                    itemStyle: {
-                      ...(item?.emphasis?.itemStyle || {}),
-                      color: sliceColor,
-                      borderColor: 'transparent',
-                      borderWidth: 0,
-                      shadowBlur: 24,
-                      shadowColor: hexToRgba(sliceColor, 0.62)
-                    }
-                  }
-                })
-          }
-        })
+              }
+            }
+          })
       : safeList.length === 1 && safeList[0]?.itemKey === 'empty'
         ? [
             {
@@ -5816,7 +5817,8 @@ function buildClassicSolidPieSeries({
     radius: resolvedRadius,
     center,
     padAngle: 2,
-    minShowLabelAngle: 2,
+    minAngle: 6,
+    minShowLabelAngle: 0,
     selectedMode: 'single',
     selectedOffset: 7,
     avoidLabelOverlap: true,
@@ -5903,7 +5905,7 @@ function buildClassicSolidPieSeries({
       lineStyle: { width: 1.35, opacity: 0.9 }
     },
     labelLayout: {
-      hideOverlap: true,
+      hideOverlap: false,
       moveOverlap: 'shiftY'
     },
     emphasis: {
@@ -7773,11 +7775,11 @@ const KPI08_DEV_COLOR_PALETTE = Object.freeze([
   { base: '#0369a1', bright: '#38bdf8' }, // 5: Ice Cyan
   { base: '#059669', bright: '#10b981' }, // 6: Emerald
   { base: '#ea580c', bright: '#fb923c' }, // 7: Vibrant Orange
-  { base: '#475569', bright: '#94a3b8' }  // 8: Cool Slate
+  { base: '#4338ca', bright: '#818cf8' }  // 8: Indigo
 ])
 
 function resolveDevProgressTierColors(dev, explicitIdx = -1) {
-  if (dev?.isUnassignedCard) return { base: '#d97706', bright: '#f59e0b' }
+  if (dev?.isUnassignedCard) return { base: '#475569', bright: '#64748b' }
   const allDevs = orderedKpi08Developers.value || []
   const foundIdx =
     explicitIdx >= 0
@@ -9708,8 +9710,9 @@ function onWorkloadCanvasSelect(payload) {
                 >
                   <span
                     v-if="dev.isUnassigned"
-                    class="inline-flex items-center rounded border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300/90"
+                    class="inline-flex items-center gap-1.5 rounded border border-slate-500/35 bg-slate-500/15 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
                   >
+                    <span class="w-1.5 h-1.5 rounded-full shrink-0 bg-[#64748b]" />
                     Sin asignar
                   </span>
                   <span v-else class="font-medium text-slate-200 truncate">{{ dev.name }}</span>
