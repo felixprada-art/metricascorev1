@@ -2,6 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  EXISTING_FIELD_UNASSIGNED_LABEL,
+  ORIGIN_FIELD_MISSING_LABEL,
+} from '../src/application/metrics/BugQualityDeepIndicatorsCalculator.js'
+import {
   CSV_EXPORT_PROFILE_MODES,
   QUALITY_ORIGIN_FIELD_STATUS,
   buildCsvExportProfile,
@@ -257,33 +261,41 @@ test('Escenario 1: CSVs de Backend sin las 6 columnas QA mantienen Paridad Posit
     )
   )
 
-  // 4. Comportamiento de los 3 indicadores en SECCIÓN 2 (datos vivos + candados NAD sin falsos 0 días)
+  // 4. Comportamiento de los 3 indicadores en SECCIÓN 2 y filas del Modal (Falta campo en origen, jamás NAD cuando no existe la columna)
   const packet = runAllSprintKpis(parsedAll.prunedRows, {}, {
     squadId: 'squad-backend-core',
     squadName: 'Backend Core',
     ingestionAudit: parsedAll.ingestionAudit,
   })
+  const packetVis = runAllSprintKpis(parsedVisible.prunedRows, {}, {
+    squadId: 'squad-backend-core',
+    squadName: 'Backend Core',
+    ingestionAudit: parsedVisible.ingestionAudit,
+  })
   const bq = packet.coreKpis.bugQualityIndicators
+  const bqVis = packetVis.coreKpis.bugQualityIndicators
 
-  // Indicador 1: Conteo real Resueltos/Reportados (2/3 = 66.7%) + NAD en ratio/intervención
+  // Indicador 1: Conteo real Resueltos/Reportados (2/3 = 66.7%) + Falta campo en origen (nunca NAD)
   assert.equal(bq.indicator1.status, 'PENDIENTE DATO ORIGEN')
   assert.equal(bq.indicator1.totalBugs, 3)
   assert.equal(bq.indicator1.resolvedBugsCount, 2)
   assert.equal(bq.indicator1.effectivenessPercent, 66.7)
   assert.equal(bq.indicator1.avgBugsResolvedPerFix, null)
-  assert.equal(bq.indicator1.fixRatioDisplay, 'NAD · Sin campo en ClickUp')
-  assert.equal(bq.indicator1.interventionDisplay, 'NAD · Sin campo en ClickUp')
+  assert.equal(bq.indicator1.fixRatioDisplay, ORIGIN_FIELD_MISSING_LABEL)
+  assert.equal(bq.indicator1.interventionDisplay, ORIGIN_FIELD_MISSING_LABEL)
+  assert.equal(bqVis.indicator1.fixRatioDisplay, ORIGIN_FIELD_MISSING_LABEL)
   assert.deepEqual(bq.indicator1.missingRecommendedFields, [
     'ID de Corrección',
     'N° de Intervención',
   ])
 
-  // Indicador 2: EVIDENCIA VIVA de Complejidad real (Alta: 1, Media: 1, Baja: 1) + Dev leído + NAD en QA (jamás falso 0 días)
+  // Indicador 2: EVIDENCIA VIVA de Complejidad real (Alta: 1, Media: 1, Baja: 1) + Dev leído + Falta campo en origen en QA
   assert.equal(bq.indicator2.status, 'PENDIENTE DATO ORIGEN')
   assert.equal(bq.indicator2.hasPilotComplexityData, true)
   assert.equal(bq.indicator2.bugsWithExplicitComplexityCount, 3)
   assert.equal(bq.indicator2.avgEndToEndDays, null)
-  assert.equal(bq.indicator2.primaryTimeDisplay, 'NAD · Faltan fechas QA en ClickUp')
+  assert.equal(bq.indicator2.primaryTimeDisplay, ORIGIN_FIELD_MISSING_LABEL)
+  assert.equal(bqVis.indicator2.primaryTimeDisplay, ORIGIN_FIELD_MISSING_LABEL)
   assert.equal(bq.indicator2.avgDevBuildDays, 1.5) // (2 días + 1 día) / 2 bugs con fechas Dev
   const compByLevel = Object.fromEntries(
     bq.indicator2.complexityBreakdown.map((c) => [c.level, c])
@@ -292,17 +304,32 @@ test('Escenario 1: CSVs de Backend sin las 6 columnas QA mantienen Paridad Posit
   assert.equal(compByLevel.Media.count, 1)
   assert.equal(compByLevel.Baja.count, 1)
 
-  // Indicador 3: Conteo auditado real + NAD en reiterativos y bloqueos
+  // Indicador 3: Conteo auditado real + Falta campo en origen en reiterativos y bloqueos
   assert.equal(bq.indicator3.status, 'PENDIENTE DATO ORIGEN')
   assert.equal(bq.indicator3.totalAuditedBugs, 3)
   assert.equal(bq.indicator3.bugsLinkedToStoryCount, 2)
   assert.equal(bq.indicator3.recurringBugsCount, null)
   assert.equal(bq.indicator3.totalBlockersCount, null)
-  assert.equal(bq.indicator3.recurringDisplay, 'NAD · Sin campo en ClickUp')
-  assert.equal(bq.indicator3.blockerDisplay, 'NAD · Sin campo en ClickUp')
+  assert.equal(bq.indicator3.recurringDisplay, ORIGIN_FIELD_MISSING_LABEL)
+  assert.equal(bq.indicator3.blockerDisplay, ORIGIN_FIELD_MISSING_LABEL)
+  assert.equal(bq.indicator3.primaryCombinedEmptyDisplay, ORIGIN_FIELD_MISSING_LABEL)
+
+  // Filas de la tabla del Modal (tanto en ALL_COLUMNS como en VISIBLE_ONLY): 0% NAD en campos inexistentes y 'En curso' en bug en progreso
+  for (const modalRows of [bq.bugAuditRows, bqVis.bugAuditRows]) {
+    assert.equal(modalRows.length, 3)
+    for (const row of modalRows) {
+      assert.equal(row.fixFallbackLabel, ORIGIN_FIELD_MISSING_LABEL)
+      assert.equal(row.interventionFallbackLabel, ORIGIN_FIELD_MISSING_LABEL)
+      assert.equal(row.qaTotalFallbackLabel, ORIGIN_FIELD_MISSING_LABEL)
+      assert.equal(row.recurringFallbackLabel, ORIGIN_FIELD_MISSING_LABEL)
+      assert.equal(row.blockerFallbackLabel, ORIGIN_FIELD_MISSING_LABEL)
+    }
+    const openBugRow = modalRows.find((r) => r.taskId === '86a1bug3')
+    assert.equal(openBugRow.devCycleFallbackLabel, 'En curso')
+  }
 })
 
-test('Escenario 2: Clasifica correctamente EMPTY_IN_CLICKUP cuando la columna existe en el CSV pero viene vacía en los Bugs', () => {
+test('Escenario 2: Clasifica correctamente EMPTY_IN_CLICKUP (usa NAD si la columna SÍ existe en el CSV pero está vacía, y Falta campo en origen si NO existe)', () => {
   const csvWithEmptyQaCols = [
     '"Task ID","Task Name","Status","Task Type","Sprints","ID de Corrección (short text)","¿Bug repetitivo? (drop down)"',
     '"b-01","Login - Error al refrescar token","aprobado","Error","[Sprint 14]","",""',
@@ -327,11 +354,31 @@ test('Escenario 2: Clasifica correctamente EMPTY_IN_CLICKUP cuando la columna ex
     QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
   )
   assert.equal(audit.fieldsByKey.qaStartDate.statusReasonLabel, 'No existe en el CSV')
+
+  const packet = runAllSprintKpis(parsed.prunedRows, {}, {
+    squadId: 'squad-backend-core',
+    ingestionAudit: parsed.ingestionAudit,
+  })
+  const bq = packet.coreKpis.bugQualityIndicators
+  // Columnas existentes pero vacías en bug aprobado -> NAD
+  assert.equal(bq.indicator1.fixRatioDisplay, EXISTING_FIELD_UNASSIGNED_LABEL)
+  assert.equal(bq.indicator3.recurringDisplay, EXISTING_FIELD_UNASSIGNED_LABEL)
+  assert.equal(bq.bugAuditRows[0].fixFallbackLabel, EXISTING_FIELD_UNASSIGNED_LABEL)
+  assert.equal(bq.bugAuditRows[0].recurringFallbackLabel, EXISTING_FIELD_UNASSIGNED_LABEL)
+  // Columnas NO existentes en CSV -> Falta campo en origen (jamás NAD)
+  assert.equal(bq.indicator1.interventionDisplay, ORIGIN_FIELD_MISSING_LABEL)
+  assert.equal(bq.indicator2.primaryTimeDisplay, ORIGIN_FIELD_MISSING_LABEL)
+  assert.equal(bq.indicator3.blockerDisplay, ORIGIN_FIELD_MISSING_LABEL)
+  assert.equal(bq.bugAuditRows[0].interventionFallbackLabel, ORIGIN_FIELD_MISSING_LABEL)
+  assert.equal(bq.bugAuditRows[0].qaTotalFallbackLabel, ORIGIN_FIELD_MISSING_LABEL)
+  assert.equal(bq.bugAuditRows[0].blockerFallbackLabel, ORIGIN_FIELD_MISSING_LABEL)
 })
 
 test('Escenario 3: CSV con las 6 columnas nuevas pobladas (usando alias flexibles sin tildes/sufijos) activa los 3 indicadores automáticamente', () => {
   // Verificar homologación flexible de variantes con acentos, signos y sufijos ClickUp
+  assert.equal(matchBugQualityFieldDescriptor('Fix')?.key, 'fixId')
   assert.equal(matchBugQualityFieldDescriptor('PR Fix (short text)')?.key, 'fixId')
+  assert.equal(matchBugQualityFieldDescriptor('Retrabajo')?.key, 'interventionCount')
   assert.equal(matchBugQualityFieldDescriptor('Devoluciones QA (number)')?.key, 'interventionCount')
   assert.equal(matchBugQualityFieldDescriptor('QA Start Date (date)')?.key, 'qaStartDate')
   assert.equal(matchBugQualityFieldDescriptor('Fecha cierre bug QA')?.key, 'qaCloseDate')

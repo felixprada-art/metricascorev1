@@ -148,12 +148,13 @@ export const BUG_QUALITY_CLICKUP_FIELDS = Object.freeze([
     recommendedClickUpName: 'ID de Corrección',
     enablesIndicatorId: 'bug_kpi_1',
     enablesIndicatorNumber: 1,
-    enablesIndicatorTitle: 'Bugs Resueltos por Corrección e Intervención',
+    enablesIndicatorTitle: 'Efectividad de Corrección y Ciclos QA',
     fieldType: 'text',
     acceptedVariants: Object.freeze([
       'id de correccion',
       'id correccion',
       'fix id',
+      'fix',
       'correccion asociada',
       'pr fix',
       'id de fix',
@@ -165,7 +166,7 @@ export const BUG_QUALITY_CLICKUP_FIELDS = Object.freeze([
     recommendedClickUpName: 'N° de Intervención',
     enablesIndicatorId: 'bug_kpi_1',
     enablesIndicatorNumber: 1,
-    enablesIndicatorTitle: 'Bugs Resueltos por Corrección e Intervención',
+    enablesIndicatorTitle: 'Efectividad de Corrección y Ciclos QA',
     fieldType: 'cycle',
     acceptedVariants: Object.freeze([
       'n° de intervencion',
@@ -177,6 +178,8 @@ export const BUG_QUALITY_CLICKUP_FIELDS = Object.freeze([
       'intervencion',
       'ciclo de intervencion',
       'correcciones',
+      'retrabajo',
+      'retrabajos',
       'devoluciones qa',
       'devolucion qa',
     ]),
@@ -186,7 +189,7 @@ export const BUG_QUALITY_CLICKUP_FIELDS = Object.freeze([
     recommendedClickUpName: 'Fecha de inicio de QA',
     enablesIndicatorId: 'bug_kpi_2',
     enablesIndicatorNumber: 2,
-    enablesIndicatorTitle: 'Tiempo de Resolución vs. Complejidad del Bug',
+    enablesIndicatorTitle: 'Tiempos de Saneamiento por Dificultad',
     fieldType: 'date',
     acceptedVariants: Object.freeze([
       'fecha de inicio de qa',
@@ -205,7 +208,7 @@ export const BUG_QUALITY_CLICKUP_FIELDS = Object.freeze([
     recommendedClickUpName: 'Fecha fin de cierre del bug de QA',
     enablesIndicatorId: 'bug_kpi_2',
     enablesIndicatorNumber: 2,
-    enablesIndicatorTitle: 'Tiempo de Resolución vs. Complejidad del Bug',
+    enablesIndicatorTitle: 'Tiempos de Saneamiento por Dificultad',
     fieldType: 'date',
     acceptedVariants: Object.freeze([
       'fecha fin de cierre del bug de qa',
@@ -227,7 +230,7 @@ export const BUG_QUALITY_CLICKUP_FIELDS = Object.freeze([
     recommendedClickUpName: '¿Bug repetitivo?',
     enablesIndicatorId: 'bug_kpi_3',
     enablesIndicatorNumber: 3,
-    enablesIndicatorTitle: 'Bugs Reiterativos y Bloqueos de Salida',
+    enablesIndicatorTitle: 'Reincidencia e Impacto para Salida',
     fieldType: 'boolean',
     acceptedVariants: Object.freeze([
       'bug repetitivo',
@@ -246,7 +249,7 @@ export const BUG_QUALITY_CLICKUP_FIELDS = Object.freeze([
     recommendedClickUpName: 'Impacto de bloqueo para salida',
     enablesIndicatorId: 'bug_kpi_3',
     enablesIndicatorNumber: 3,
-    enablesIndicatorTitle: 'Bugs Reiterativos y Bloqueos de Salida',
+    enablesIndicatorTitle: 'Reincidencia e Impacto para Salida',
     fieldType: 'blocker',
     acceptedVariants: Object.freeze([
       'impacto de bloqueo para salida',

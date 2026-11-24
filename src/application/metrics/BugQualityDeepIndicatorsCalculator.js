@@ -60,6 +60,14 @@ export const BUG_COMPLEXITY_TIERS = Object.freeze([
 ])
 
 /**
+ * Etiquetas canónicas de gobernanza para distinguir:
+ *   - `ORIGIN_FIELD_MISSING_LABEL`: Columna inexistente en el tablero/CSV de ClickUp.
+ *   - `EXISTING_FIELD_UNASSIGNED_LABEL`: Columna existente en ClickUp pero dejada vacía (`NAD`).
+ */
+export const ORIGIN_FIELD_MISSING_LABEL = 'Falta campo en origen'
+export const EXISTING_FIELD_UNASSIGNED_LABEL = 'NAD'
+
+/**
  * Normaliza el campo `Complejidad (drop down)` / `Complejidad` hacia los niveles
  * ejecutivos (`Alta`, `Media`, `Baja`, `Sin estimar`).
  *
@@ -195,6 +203,37 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
   const qualityKpiFieldsAudit = buildQualityKpiFieldsAudit(safeRows, effectiveHeaders)
   const fieldsByKey = qualityKpiFieldsAudit.fieldsByKey
 
+  // Detectar existencia física en el CSV de las 6 columnas nuevas y de las columnas piloto base
+  const lowerHeadersSet = new Set(effectiveHeaders.map((h) => h.toLowerCase()))
+  const hasComplexityColumnInCsv = effectiveHeaders.some((h) =>
+    /complejidad|complexity/i.test(h)
+  )
+  const hasDevStartColumnInCsv =
+    lowerHeadersSet.has('start date') ||
+    lowerHeadersSet.has('start date text') ||
+    effectiveHeaders.some((h) => /^fecha\s*(?:de\s*)?inicio$/i.test(h))
+  const hasDevEndColumnInCsv = effectiveHeaders.some((h) =>
+    /fecha\s*de\s*fin\s*\(?des\)?|fin\s*des/i.test(h)
+  )
+  const hasDevDatesColumnsInCsv = hasDevStartColumnInCsv && hasDevEndColumnInCsv
+
+  const isFixColumnInCsv =
+    fieldsByKey.fixId.status !== QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
+  const isInterventionColumnInCsv =
+    fieldsByKey.interventionCount.status !==
+    QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
+  const isQaStartColumnInCsv =
+    fieldsByKey.qaStartDate.status !== QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
+  const isQaCloseColumnInCsv =
+    fieldsByKey.qaCloseDate.status !== QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
+  const areBothQaDateColumnsInCsv = isQaStartColumnInCsv && isQaCloseColumnInCsv
+  const isRecurringColumnInCsv =
+    fieldsByKey.isRecurringBug.status !==
+    QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
+  const isBlockerColumnInCsv =
+    fieldsByKey.releaseBlockerType.status !==
+    QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
+
   // Índice O(1) por Task ID sobre todo el Sprint para resolver Historia de Usuario / Padre
   const taskByIdMap = new Map()
   for (const r of lookupUniverse) {
@@ -273,6 +312,11 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
       statusDesc.isDeliveredToProduction || statusDesc.isQaStage
     )
     const isStrictlyApproved = Boolean(statusDesc.isDeliveredToProduction)
+    const hasExitedDev = Boolean(
+      statusDesc.hasExitedDevelopment ||
+        statusDesc.isQaStage ||
+        statusDesc.isDeliveredToProduction
+    )
 
     if (isResolved) {
       resolvedBugsCount += 1
@@ -458,30 +502,73 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
       progressPct,
       isResolved,
       isStrictlyApproved,
+      hasExitedDev,
       primaryAssignee,
       complexity: complexityTier,
       hasExplicitComplexity: complexityTier !== 'Sin estimar',
+      complexityFallbackLabel: hasComplexityColumnInCsv
+        ? EXISTING_FIELD_UNASSIGNED_LABEL
+        : ORIGIN_FIELD_MISSING_LABEL,
       devStartDateFormatted: formatAuditShortDate(devStartDate),
       devEndDateFormatted: formatAuditShortDate(devEndDate),
       devBuildDays,
+      devCycleFallbackLabel: !hasDevDatesColumnsInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : !hasExitedDev
+          ? 'En curso'
+          : EXISTING_FIELD_UNASSIGNED_LABEL,
       storyId: rawParentId || null,
       storyName: storyDisplayName,
       storyUrl,
       hasParentStory,
-      // 6 Campos de Calidad/QA (null cuando no existe dato -> renderiza badge NAD en UI)
+      // 6 Campos de Calidad/QA (distingue columna inexistente «Falta campo en origen» vs celda vacía «NAD» / «En curso»)
       fixId: parsedFix ? parsedFix.id : null,
+      isFixOriginMissing: !isFixColumnInCsv,
+      fixFallbackLabel: !isFixColumnInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : !hasExitedDev
+          ? 'En curso'
+          : EXISTING_FIELD_UNASSIGNED_LABEL,
       interventionLabel: parsedIntervention ? parsedIntervention.label : null,
       interventionBucket: parsedIntervention ? parsedIntervention.bucket : null,
       isInterventionRework: parsedIntervention ? parsedIntervention.isRework : null,
+      isInterventionOriginMissing: !isInterventionColumnInCsv,
+      interventionFallbackLabel: !isInterventionColumnInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : EXISTING_FIELD_UNASSIGNED_LABEL,
       qaStartDateFormatted: formatAuditShortDate(parsedQaStart),
       qaCloseDateFormatted: formatAuditShortDate(parsedQaClose),
       qaCycleDays,
       endToEndDays,
+      isQaDatesOriginMissing: !areBothQaDateColumnsInCsv,
+      qaStartFallbackLabel: !isQaStartColumnInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : !isResolved
+          ? 'En curso'
+          : EXISTING_FIELD_UNASSIGNED_LABEL,
+      qaCloseFallbackLabel: !isQaCloseColumnInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : !isStrictlyApproved
+          ? 'En curso'
+          : EXISTING_FIELD_UNASSIGNED_LABEL,
+      qaTotalFallbackLabel: !areBothQaDateColumnsInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : !isStrictlyApproved
+          ? 'En curso'
+          : EXISTING_FIELD_UNASSIGNED_LABEL,
       isRecurring: parsedRecurring ? parsedRecurring.isRecurring : null,
       isRecurringLabel: parsedRecurring ? parsedRecurring.label : null,
+      isRecurringOriginMissing: !isRecurringColumnInCsv,
+      recurringFallbackLabel: !isRecurringColumnInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : EXISTING_FIELD_UNASSIGNED_LABEL,
       releaseBlockerLabel: parsedBlocker ? parsedBlocker.label : null,
       releaseBlockerCategory: parsedBlocker ? parsedBlocker.categoryKey : null,
       isReleaseBlocker: parsedBlocker ? parsedBlocker.isBlocker : null,
+      isBlockerOriginMissing: !isBlockerColumnInCsv,
+      blockerFallbackLabel: !isBlockerColumnInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : EXISTING_FIELD_UNASSIGNED_LABEL,
     })
   }
 
@@ -532,11 +619,15 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
 
   const indicator1 = {
     id: 'bug_kpi_1',
-    title: 'Bugs Resueltos por Corrección e Intervención',
+    title: 'Efectividad de Corrección y Ciclos QA',
+    whatItMeasures:
+      'La proporción de incidencias saneadas sobre el total detectado en el Sprint, cuántas fallas quedan cubiertas por cada entrega correctiva (ID de Corrección) y cuántas aprueban en 1ra validación frente a ciclos adicionales (2da o 3ra+).',
+    directiveReading:
+      'Permite evaluar la precisión técnica de los ajustes enviados a QA: un ratio alto en 1ra validación reduce devoluciones y acelera la estabilización del ciclo.',
     businessQuestion:
-      '¿Cuántos bugs han sido resueltos por cada corrección e intervención del equipo?',
+      'Evalúa la tasa real de defectos cerrados, la cobertura lograda por cada fix entregado y el nivel de aprobación en primera revisión de QA sin retrabajos.',
     formulaText:
-      'Efectividad = (Bugs Resueltos / Reportados) × 100 · Ratio por Corrección = Bugs Cerrados con Fix / IDs de Corrección Únicos · Distribución 1ra vs. Retrabajo (2da / 3ra+)',
+      'Efectividad = (Resueltos / Reportados) × 100 · Densidad por Fix = Defectos Cerrados / IDs de Corrección Únicos · Precisión QA = Validados en 1ra vs. Ciclos 2da / 3ra+',
     status: isInd1Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
     isFullyActive: isInd1Active,
     totalBugs,
@@ -546,17 +637,21 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
     effectivenessPercent,
     liveResolutionSummary: `${resolvedBugsCount} / ${totalBugs}`,
     hasFixData,
+    isFixColumnInCsv,
     uniqueFixesCount: hasFixData ? uniqueFixesCount : null,
     avgBugsResolvedPerFix,
     avgBugsLinkedPerFix,
     multiBugFixesCount: hasFixData ? multiBugFixesCount : null,
     fixRatioDisplay: hasFixData
       ? `${avgBugsResolvedPerFix} bugs / fix`
-      : 'NAD · Sin campo en ClickUp',
+      : !isFixColumnInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : EXISTING_FIELD_UNASSIGNED_LABEL,
     fixGroups: Array.from(fixGroupsMap.values()).sort(
       (a, b) => b.resolvedBugs - a.resolvedBugs || b.totalBugs - a.totalBugs
     ),
     hasInterventionData,
+    isInterventionColumnInCsv,
     bugsWithInterventionCount,
     interventionBreakdown: {
       first: hasInterventionData ? interventionBuckets['1ra'] : null,
@@ -568,7 +663,9 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
     },
     interventionDisplay: hasInterventionData
       ? `1ra: ${interventionBuckets['1ra']} (${firstInterventionPercent ?? 0}%) · Retrabajo: ${reworkInterventionsCount}`
-      : 'NAD · Sin campo en ClickUp',
+      : !isInterventionColumnInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : EXISTING_FIELD_UNASSIGNED_LABEL,
     requiredFieldsChecklist: ind1Fields,
     missingRecommendedFields: ind1MissingFields,
     recommendationNote:
@@ -637,29 +734,46 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
 
   const indicator2 = {
     id: 'bug_kpi_2',
-    title: 'Tiempo de Resolución vs. Complejidad del Bug',
+    title: 'Tiempos de Saneamiento por Dificultad',
+    whatItMeasures:
+      'La duración integral de atención de una incidencia (desde el arranque en desarrollo hasta la certificación final de QA) cruzada contra el nivel de Complejidad asignado (Alta, Media o Baja).',
+    directiveReading:
+      'Contrasta la velocidad real de cierre frente al peso técnico del defecto para distinguir demoras justificadas por alta dificultad de cuellos de botella en validación.',
     businessQuestion:
-      '¿Cuál es el tiempo de resolución integral (Dev + QA) y la complejidad de los bugs reportados en el Sprint?',
+      'Cruza los días reales de construcción y cierre en QA frente a la distribución de Complejidad (Alta, Media, Baja) de las incidencias del Sprint.',
     formulaText:
-      'Tiempo Integral = Fecha fin de cierre QA − mín(Start Date Dev, Fecha inicio QA) [días], desglosado por Complejidad homologada (Alta, Media, Baja)',
+      'Ciclo Integral = Fecha fin cierre QA − mín(Start Date Dev, Fecha inicio QA) [días], segmentado por nivel de Complejidad homologada',
     status: isInd2Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
     isFullyActive: isInd2Active,
     totalBugs,
     hasPilotComplexityData: bugsWithExplicitComplexityCount > 0,
+    hasComplexityColumnInCsv,
     bugsWithExplicitComplexityCount,
     hasPilotDevDatesData: allDevBuildDaysSamples.length > 0,
+    hasDevDatesColumnsInCsv,
     measuredDevBugsCount: allDevBuildDaysSamples.length,
     avgDevBuildDays,
+    devCycleEmptyDisplay: !hasDevDatesColumnsInCsv
+      ? ORIGIN_FIELD_MISSING_LABEL
+      : EXISTING_FIELD_UNASSIGNED_LABEL,
     hasQaResolutionDates,
+    isQaStartColumnInCsv,
+    isQaCloseColumnInCsv,
+    areBothQaDateColumnsInCsv,
     measuredQaEndToEndBugsCount: allEndToEndDaysSamples.length,
     avgEndToEndDays,
     medianEndToEndDays,
     avgQaCycleDays,
+    qaTierFallbackDisplay: !areBothQaDateColumnsInCsv
+      ? ORIGIN_FIELD_MISSING_LABEL
+      : EXISTING_FIELD_UNASSIGNED_LABEL,
     primaryTimeDisplay: hasQaResolutionDates
       ? `${avgEndToEndDays} días`
       : totalBugs === 0 && isInd2Active
         ? '0 bugs en Sprint'
-        : 'NAD · Faltan fechas QA en ClickUp',
+        : !areBothQaDateColumnsInCsv
+          ? ORIGIN_FIELD_MISSING_LABEL
+          : EXISTING_FIELD_UNASSIGNED_LABEL,
     complexityBreakdown,
     requiredFieldsChecklist: ind2Fields,
     missingRecommendedFields: ind2MissingFields,
@@ -710,29 +824,43 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
 
   const indicator3 = {
     id: 'bug_kpi_3',
-    title: 'Bugs Reiterativos y Bloqueos de Salida',
+    title: 'Reincidencia e Impacto para Salida',
+    whatItMeasures:
+      'El volumen de defectos reincidentes asociados a una misma Historia o módulo y cuántos comprometen criterios críticos de liberación (Funcionalidad, Flujo operativo o Regla de negocio).',
+    directiveReading:
+      'Actúa como semáforo preventivo de pase a producción: visibiliza regresiones recurrentes y separa incidencias menores de aquellas que condicionan la salida comercial.',
     businessQuestion:
-      '¿Se ha reportado un bug reiterativamente y afecta una funcionalidad, un flujo o una regla de negocio bloqueante para la operación y aprobación de salida del producto?',
+      'Identifica incidencias con recurrencia en Historias de Usuario y cuantifica su criticidad operativa sobre Funcionalidades, Flujos o Reglas de negocio antes del despliegue.',
     formulaText:
-      '% Reiterativos = (Bugs con ¿Bug repetitivo? = Sí / Total Bugs) × 100 agrupados por Historia de Usuario · Bloqueos de Salida = Funcionalidad + Flujo + Regla de Negocio',
+      '% Reincidencia = (Defectos Repetitivos / Auditados) × 100 por HU · Riesgo de Salida = Σ Bloqueantes (Funcionalidad + Flujo + Regla de Negocio)',
     status: isInd3Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
     isFullyActive: isInd3Active,
     totalAuditedBugs: totalBugs,
     bugsLinkedToStoryCount,
     distinctStoriesWithBugsCount: distinctStoryKeys.size,
     hasRecurringData,
+    isRecurringColumnInCsv,
     recurringBugsCount: hasRecurringData ? recurringBugsCount : null,
     nonRecurringBugsCount: hasRecurringData ? nonRecurringBugsCount : null,
     recurringPercent,
     recurringDisplay: hasRecurringData
       ? `${recurringBugsCount} reiterativos (${recurringPercent}%)`
-      : 'NAD · Sin campo en ClickUp',
+      : !isRecurringColumnInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : EXISTING_FIELD_UNASSIGNED_LABEL,
     hasBlockerData,
+    isBlockerColumnInCsv,
     totalBlockersCount: hasBlockerData ? totalBlockersCount : null,
     blockersPercent,
     blockerDisplay: hasBlockerData
       ? `${totalBlockersCount} bloqueantes (${blockersPercent}%)`
-      : 'NAD · Sin campo en ClickUp',
+      : !isBlockerColumnInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : EXISTING_FIELD_UNASSIGNED_LABEL,
+    primaryCombinedEmptyDisplay:
+      !isRecurringColumnInCsv || !isBlockerColumnInCsv
+        ? ORIGIN_FIELD_MISSING_LABEL
+        : EXISTING_FIELD_UNASSIGNED_LABEL,
     blockerBreakdown: {
       funcionalidad: hasBlockerData ? blockerCategoryCounts.funcionalidad : null,
       flujo: hasBlockerData ? blockerCategoryCounts.flujo : null,
