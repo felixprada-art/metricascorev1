@@ -74,7 +74,11 @@ import {
   exportAppWebMonthlyAuditToPdf
 } from '../utils/appWebMonthlyAuditExporter.js'
 import CsvSchemaBadge from '../components/CsvSchemaBadge.vue'
-import { formatCleanSprintTitle } from '../../application/utils/sprintTitleFormatter.js'
+import {
+  formatCleanSprintTitle,
+  resolveSprintIdentifierBadgeData,
+  buildSprintIdentitySignature
+} from '../../application/utils/sprintTitleFormatter.js'
 import epicLogo from '@/assets/epic-logo.png'
 
 const route = useRoute()
@@ -889,18 +893,25 @@ async function handleSaveSprint(payload) {
     )
   }
   const cleanName = String(sprintPayload.name || '').trim()
+  const candidateSig = buildSprintIdentitySignature({
+    sprint: sprintPayload,
+    name: cleanName,
+    audit: sprintPayload.ingestionAuditSummary || null,
+    exportType: sprintPayload.csvExportType || sprintPayload.ingestionAuditSummary?.exportType || '',
+    columnCount: sprintPayload.csvColumnCount || sprintPayload.ingestionAuditSummary?.rawColumnCount || 0
+  })
 
-  // Validación defensiva anti-duplicados por nombre en el mismo proyecto
+  // Validación defensiva anti-duplicados por identidad (título limpio + esquema CSV) en el mismo proyecto
   const isDuplicate = isNewSprint.value
-    ? productSprints.value.some((s) => s.name && s.name.trim().toLowerCase() === cleanName.toLowerCase())
+    ? productSprints.value.some((s) => s.name && buildSprintIdentitySignature({ sprint: s }) === candidateSig)
     : productSprints.value.some(
-        (s) => s.id !== sprintPayload.id && s.name && s.name.trim().toLowerCase() === cleanName.toLowerCase()
+        (s) => s.id !== sprintPayload.id && s.name && buildSprintIdentitySignature({ sprint: s }) === candidateSig
       )
 
   if (isDuplicate) {
     triggerAlert(
       'Sprint Duplicado',
-      `Ya existe un sprint registrado con el nombre «${cleanName}» en ${currentProject.value.name}. No se permiten nombres duplicados.`,
+      `Ya existe un sprint registrado con el nombre «${cleanName}» y el mismo esquema de columnas en ${currentProject.value.name}.`,
       'error'
     )
     return
@@ -1092,6 +1103,12 @@ async function handleSaveBatchSprints(batchPayloads = []) {
 
     for (const rawItem of batchPayloads) {
       const { openAfterSave: _unusedOpen, ...itemPayload } = rawItem || {}
+      if (itemPayload.name) {
+        itemPayload.name = formatCleanSprintTitle(
+          itemPayload.name,
+          Boolean(itemPayload.startDate || itemPayload.endDate)
+        )
+      }
       const isCrossSquadTestMode = Boolean(itemPayload.isCrossSquadOverride)
       const uploadedRows =
         Array.isArray(itemPayload.prunedRows) && itemPayload.prunedRows.length > 0
@@ -2082,9 +2099,23 @@ const breadcrumbItems = computed(() => [
                   </div>
 
                   <div>
-                    <h3 class="text-lg sm:text-xl font-extrabold text-white tracking-tight">
-                      {{ formatCleanSprintTitle(sprint.name, Boolean(sprint.startDate || sprint.endDate)) }}
-                    </h3>
+                    <div class="flex items-center gap-2.5 flex-wrap">
+                      <h3 class="text-lg sm:text-xl font-extrabold text-white tracking-tight">
+                        {{ formatCleanSprintTitle(sprint.name, Boolean(sprint.startDate || sprint.endDate)) }}
+                      </h3>
+                      <span
+                        v-if="resolveSprintIdentifierBadgeData({ sprint, areaName: currentProject?.name })"
+                        class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-0.5 font-mono text-[11px] font-bold tracking-wider uppercase select-none shrink-0"
+                        :class="
+                          resolveSprintIdentifierBadgeData({ sprint, areaName: currentProject?.name }).isAllColumns
+                            ? 'border-cyan-400/50 bg-cyan-500/12 text-cyan-200 shadow-[0_0_12px_rgba(34,211,238,0.14)]'
+                            : 'border-indigo-400/50 bg-indigo-500/15 text-indigo-200 shadow-[0_0_12px_rgba(129,140,248,0.14)]'
+                        "
+                        title="Identificador único del Sprint y esquema de columnas CSV"
+                      >
+                        <span>[{{ resolveSprintIdentifierBadgeData({ sprint, areaName: currentProject?.name }).label }}]</span>
+                      </span>
+                    </div>
                     <p class="mt-1 text-xs text-slate-200 leading-relaxed">
                       {{ sprint.description || sprint.goal || 'Sin descripción detallada registrada para este sprint.' }}
                     </p>

@@ -39,7 +39,10 @@ import {
   loadSprintParitySnapshotReadOnly,
 } from '@/utils/sprintParityComparator.js'
 import CsvSchemaBadge from './CsvSchemaBadge.vue'
-import { formatCleanSprintTitle } from '@/application/utils/sprintTitleFormatter.js'
+import {
+  formatCleanSprintTitle,
+  resolveSprintIdentifierBadgeData
+} from '@/application/utils/sprintTitleFormatter.js'
 
 const props = defineProps({
   open: {
@@ -490,12 +493,20 @@ function downloadSplitMarkdownFile() {
                     class="w-full h-10 rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm font-medium text-slate-200 focus:border-[#22D3EE] focus:outline-none"
                   >
                     <option v-for="sp in selectableSprints" :key="`sel-l-${sp.id}`" :value="sp.id">
-                      {{ formatCleanSprintTitle(sp.name) }}
+                      {{ formatCleanSprintTitle(sp.name) }}{{ resolveSprintIdentifierBadgeData({ sprint: sp }) ? ` [${resolveSprintIdentifierBadgeData({ sprint: sp }).label}]` : '' }}
                     </option>
                   </select>
-                  <h3 v-else class="text-base sm:text-lg font-medium text-slate-200 break-words leading-snug">
-                    {{ formatCleanSprintTitle(splitComparison.left.name) }}
-                  </h3>
+                  <div v-else class="flex items-center gap-2 flex-wrap">
+                    <h3 class="text-base sm:text-lg font-medium text-slate-200 break-words leading-snug">
+                      {{ formatCleanSprintTitle(splitComparison.left.name) }}
+                    </h3>
+                    <span
+                      v-if="resolveSprintIdentifierBadgeData({ sprintName: splitComparison.left.name, exportType: splitComparison.left.shortFormat, columnCount: splitComparison.left.rawColumnCount })"
+                      class="inline-flex items-center rounded-lg border border-cyan-400/45 bg-cyan-500/12 px-2 py-0.5 font-mono text-[11px] font-bold text-cyan-200 uppercase"
+                    >
+                      [{{ resolveSprintIdentifierBadgeData({ sprintName: splitComparison.left.name, exportType: splitComparison.left.shortFormat, columnCount: splitComparison.left.rawColumnCount }).label }}]
+                    </span>
+                  </div>
                 </div>
 
                 <!-- Identidad Columna Derecha — PARTE 2 -->
@@ -527,12 +538,20 @@ function downloadSplitMarkdownFile() {
                     class="w-full h-10 rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm font-medium text-slate-200 focus:border-[#BBF900] focus:outline-none"
                   >
                     <option v-for="sp in selectableSprints" :key="`sel-r-${sp.id}`" :value="sp.id">
-                      {{ formatCleanSprintTitle(sp.name) }}
+                      {{ formatCleanSprintTitle(sp.name) }}{{ resolveSprintIdentifierBadgeData({ sprint: sp }) ? ` [${resolveSprintIdentifierBadgeData({ sprint: sp }).label}]` : '' }}
                     </option>
                   </select>
-                  <h3 v-else class="text-base sm:text-lg font-medium text-slate-200 break-words leading-snug">
-                    {{ formatCleanSprintTitle(splitComparison.right.name) }}
-                  </h3>
+                  <div v-else class="flex items-center gap-2 flex-wrap">
+                    <h3 class="text-base sm:text-lg font-medium text-slate-200 break-words leading-snug">
+                      {{ formatCleanSprintTitle(splitComparison.right.name) }}
+                    </h3>
+                    <span
+                      v-if="resolveSprintIdentifierBadgeData({ sprintName: splitComparison.right.name, exportType: splitComparison.right.shortFormat, columnCount: splitComparison.right.rawColumnCount })"
+                      class="inline-flex items-center rounded-lg border border-lime-400/45 bg-lime-500/12 px-2 py-0.5 font-mono text-[11px] font-bold text-lime-200 uppercase"
+                    >
+                      [{{ resolveSprintIdentifierBadgeData({ sprintName: splitComparison.right.name, exportType: splitComparison.right.shortFormat, columnCount: splitComparison.right.rawColumnCount }).label }}]
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>

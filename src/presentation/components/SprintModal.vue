@@ -58,7 +58,11 @@ import {
   decompressFromFirestore
 } from '../../infrastructure/compression/PayloadCompressionService.js'
 import CsvSchemaBadge from './CsvSchemaBadge.vue'
-import { formatCleanSprintTitle } from '../../application/utils/sprintTitleFormatter.js'
+import {
+  formatCleanSprintTitle,
+  resolveSprintIdentifierBadgeData,
+  buildSprintIdentitySignature
+} from '../../application/utils/sprintTitleFormatter.js'
 
 const props = defineProps({
   open: {
@@ -545,34 +549,63 @@ function parseClickUpSprintMetadata(rawSprintColText, rawFileName = '') {
 }
 
 /**
- * Desambigua un nombre candidato de Sprint si ya existe uno idéntico en el portafolio
- * (ideal al cargar dos exportaciones del mismo Sprint para comparación A/B).
+ * Mantiene el título limpio del Sprint sin agregar números "(2)" cuando se cargan
+ * las dos vistas CSV del mismo Sprint (Todas las Columnas vs Solo Columnas Visibles).
+ * Si se cargan múltiples cortes con exactamente el mismo esquema y conteo de campos,
+ * desambigua con un código identificador alfanumérico en lugar de números.
  */
 function ensureUniqueSprintCandidate(
   baseCandidate,
   existingSprints = [],
   currentSprintId = '',
   isNew = true,
-  exportModeSuffix = ''
+  exportModeSuffix = '',
+  schemaMeta = {}
 ) {
   const cleanBase = formatCleanSprintTitle(baseCandidate, false)
   if (!cleanBase) return ''
 
-  const existingLowerSet = new Set(
+  const candidateSig = buildSprintIdentitySignature({
+    name: cleanBase,
+    audit: schemaMeta.audit || null,
+    exportType: schemaMeta.exportType || exportModeSuffix || '',
+    columnCount: schemaMeta.columnCount || schemaMeta.audit?.rawColumnCount || 0
+  })
+
+  const existingSigs = new Set(
     (Array.isArray(existingSprints) ? existingSprints : [])
       .filter((s) => s && (isNew || s.id !== currentSprintId) && s.name)
-      .map((s) => formatCleanSprintTitle(s.name, false).toLowerCase())
+      .map((s) => buildSprintIdentitySignature({ sprint: s }))
+      .filter(Boolean)
   )
 
-  if (!existingLowerSet.has(cleanBase.toLowerCase())) {
+  if (!candidateSig || !existingSigs.has(candidateSig)) {
     return cleanBase
   }
 
-  let suffix = 2
-  while (existingLowerSet.has(`${cleanBase} (${suffix})`.toLowerCase())) {
-    suffix += 1
+  const idBadge = resolveSprintIdentifierBadgeData({
+    sprintName: cleanBase,
+    areaName: schemaMeta.areaName || '',
+    audit: schemaMeta.audit || null,
+    exportType: schemaMeta.exportType || exportModeSuffix || '',
+    columnCount: schemaMeta.columnCount || schemaMeta.audit?.rawColumnCount || 0
+  })
+  const baseCode = idBadge ? `${idBadge.sprintCode}-${idBadge.squadCode} · ${idBadge.schemaCode}` : 'CORTE'
+
+  const existingNamesLower = new Set(
+    (Array.isArray(existingSprints) ? existingSprints : [])
+      .filter((s) => s && (isNew || s.id !== currentSprintId) && s.name)
+      .map((s) => String(s.name).trim().toLowerCase())
+  )
+
+  const letters = ['B', 'C', 'D', 'E', 'F', 'G', 'H']
+  for (const letter of letters) {
+    const candidateWithId = `${cleanBase} [${baseCode}-${letter}]`
+    if (!existingNamesLower.has(candidateWithId.toLowerCase())) {
+      return candidateWithId
+    }
   }
-  return `${cleanBase} (${suffix})`
+  return `${cleanBase} [${baseCode}-X]`
 }
 
 /**
@@ -587,7 +620,8 @@ function buildFallbackSprintName(
   exportModeSuffix = '',
   startIso = '',
   endIso = '',
-  exportType = ''
+  exportType = '',
+  audit = null
 ) {
   const canonicalCandidate = buildCanonicalHomologatedSprintName({
     rawSprintText: '',
@@ -603,7 +637,13 @@ function buildFallbackSprintName(
     existingSprints,
     currentSprintId,
     isNew,
-    exportModeSuffix
+    exportModeSuffix,
+    {
+      areaName: projectName,
+      exportType,
+      audit,
+      columnCount: audit?.rawColumnCount || 0
+    }
   )
 }
 
@@ -1312,7 +1352,13 @@ async function stageCsvFileForPreIngestion(file) {
         props.existingSprints,
         props.modelValue?.id,
         props.isNew,
-        exportShortSuffix
+        exportShortSuffix,
+        {
+          areaName: effectiveAreaForNaming,
+          exportType: audit.exportType,
+          audit,
+          columnCount: audit?.rawColumnCount || 0
+        }
       )
       originLabel = audit?.isCorruptBlocked
         ? 'Archivo bloqueado por corrupción estructural'
@@ -1327,7 +1373,8 @@ async function stageCsvFileForPreIngestion(file) {
         exportShortSuffix,
         parsedMeta?.startIso || '',
         parsedMeta?.endIso || '',
-        audit.exportType
+        audit.exportType,
+        audit
       )
       originLabel = audit?.isCorruptBlocked
         ? 'Archivo bloqueado por corrupción estructural'
@@ -1419,12 +1466,19 @@ async function acceptPreIngestionAndSaveSprint() {
     return
   }
 
+  const candidateSig = buildSprintIdentitySignature({
+    name: cleanChosenName,
+    audit: staged.audit,
+    exportType: staged.audit?.exportType || '',
+    columnCount: staged.audit?.rawColumnCount || 0
+  })
+
   const isDuplicate = (props.existingSprints || []).some((s) => {
     if (!props.isNew && s.id === props.modelValue?.id) return false
-    return s.name && s.name.trim().toLowerCase() === cleanChosenName.toLowerCase()
+    return buildSprintIdentitySignature({ sprint: s }) === candidateSig
   })
   if (isDuplicate) {
-    stagedNameError.value = `Ya existe un Sprint llamado «${cleanChosenName}» en este portafolio. Edita el título arriba para diferenciarlo.`
+    stagedNameError.value = `Ya existe un Sprint con el mismo nombre y el mismo esquema de columnas en este portafolio.`
     return
   }
 
@@ -1655,10 +1709,21 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
         virtualExistingSprints,
         '',
         true,
-        exportShortSuffix
+        exportShortSuffix,
+        {
+          areaName: effectiveAreaForNaming,
+          exportType: audit.exportType,
+          audit,
+          columnCount: audit?.rawColumnCount || 0
+        }
       )
       if (!isCorruptBlocked) {
-        virtualExistingSprints.push({ id: `temp-${idx}`, name: uniqueBatchName })
+        virtualExistingSprints.push({
+          id: `temp-${idx}`,
+          name: uniqueBatchName,
+          csvExportType: audit.exportType,
+          csvColumnCount: Number(audit.rawColumnCount || audit.detectedHeaders?.length || 0)
+        })
       }
 
       const assigneeDiagRow =
@@ -1788,9 +1853,9 @@ async function acceptBatchPreIngestionAndSaveAll() {
 
   batchGlobalError.value = ''
   let hasValidationErr = false
-  const existingNamesSet = new Set(
+  const existingSignaturesSet = new Set(
     (props.existingSprints || [])
-      .map((s) => String(s?.name || '').trim().toLowerCase())
+      .map((s) => buildSprintIdentitySignature({ sprint: s }))
       .filter(Boolean)
   )
   const seenInBatch = new Set()
@@ -1804,18 +1869,23 @@ async function acceptBatchPreIngestionAndSaveAll() {
       hasValidationErr = true
       continue
     }
-    const low = clean.toLowerCase()
-    if (existingNamesSet.has(low)) {
-      item.nameError = `Ya existe un Sprint llamado «${clean}» en este portafolio.`
+    const itemSig = buildSprintIdentitySignature({
+      name: clean,
+      audit: item.audit,
+      exportType: item.audit?.exportType || '',
+      columnCount: item.rawColumnCount || 0
+    })
+    if (existingSignaturesSet.has(itemSig)) {
+      item.nameError = `Ya existe un Sprint con el mismo nombre y el mismo esquema CSV en este portafolio.`
       hasValidationErr = true
       continue
     }
-    if (seenInBatch.has(low)) {
-      item.nameError = 'Nombre repetido dentro del mismo lote. Diferéncialo.'
+    if (seenInBatch.has(itemSig)) {
+      item.nameError = 'Esquema y nombre de Sprint repetido dentro del mismo lote.'
       hasValidationErr = true
       continue
     }
-    seenInBatch.add(low)
+    seenInBatch.add(itemSig)
   }
 
   if (hasValidationErr) return
@@ -2292,13 +2362,26 @@ function submitSprintForm(openSprintImmediately = false) {
     return
   }
 
+  const csvBundleForCheck = hydratedCsvBundle.value
+  const hasCsvForCheck = Boolean(csvBundleForCheck && Number(csvBundleForCheck.rowCount) > 0)
+  const auditForCheck = hasCsvForCheck
+    ? csvBundleForCheck.ingestionAudit || schemaStore.ingestionAudit || null
+    : null
+  const candidateSig = buildSprintIdentitySignature({
+    sprint: props.modelValue,
+    name: cleanName,
+    audit: auditForCheck,
+    exportType: auditForCheck?.exportType || props.modelValue?.csvExportType || '',
+    columnCount: auditForCheck?.rawColumnCount || props.modelValue?.csvColumnCount || 0
+  })
+
   const isDuplicate = (props.existingSprints || []).some((s) => {
     if (!props.isNew && s.id === props.modelValue?.id) return false
-    return s.name && s.name.trim().toLowerCase() === cleanName.toLowerCase()
+    return buildSprintIdentitySignature({ sprint: s }) === candidateSig
   })
 
   if (isDuplicate) {
-    nameError.value = `Ya existe un sprint con el nombre «${cleanName}» en este proyecto. No se permiten nombres duplicados.`
+    nameError.value = `Ya existe un sprint con el mismo nombre y el mismo esquema de columnas en este proyecto.`
     return
   }
 
@@ -2953,26 +3036,40 @@ function handleDelete() {
               </span>
             </div>
 
-            <!-- Campo de Nombre del Sprint Homologado (Solo Lectura / No Editable) -->
+            <!-- Campo de Nombre del Sprint Homologado (Solo Lectura / No Editable) + Badge Identificador -->
             <div class="space-y-1.5">
-              <div class="flex items-center gap-3">
+              <div class="flex items-center gap-3 flex-wrap sm:flex-nowrap">
                 <label class="text-xs xl:text-sm font-semibold uppercase tracking-wider text-slate-300 shrink-0">
                   Nombre del Sprint
                 </label>
-                <input
-                  :value="stagedSprintName"
-                  type="text"
-                  readonly
-                  tabindex="-1"
-                  class="flex-1 min-w-0 h-11 rounded-xl border bg-slate-950/90 px-4 text-base font-semibold text-white cursor-default select-all focus:outline-none"
-                  :class="
-                    preIngestionWidescreenModel.isCorruptBlocked
-                      ? 'border-rose-500/60 text-rose-200/90'
-                      : stagedNameError
-                        ? 'border-rose-500'
-                        : 'border-slate-700/90'
-                  "
-                />
+                <div class="flex items-center gap-2 flex-1 min-w-0">
+                  <input
+                    :value="stagedSprintName"
+                    type="text"
+                    readonly
+                    tabindex="-1"
+                    class="flex-1 min-w-0 h-11 rounded-xl border bg-slate-950/90 px-4 text-base font-semibold text-white cursor-default select-all focus:outline-none"
+                    :class="
+                      preIngestionWidescreenModel.isCorruptBlocked
+                        ? 'border-rose-500/60 text-rose-200/90'
+                        : stagedNameError
+                          ? 'border-rose-500'
+                          : 'border-slate-700/90'
+                    "
+                  />
+                  <span
+                    v-if="!preIngestionWidescreenModel.isCorruptBlocked && resolveSprintIdentifierBadgeData({ sprintName: stagedSprintName, areaName: projectName, audit: pendingPreIngestionReview?.audit, exportType: preIngestionWidescreenModel.isAllColumns ? 'all_columns' : 'visible_columns', columnCount: preIngestionWidescreenModel.rawColumnCount })"
+                    class="inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 font-mono text-xs font-bold tracking-wider uppercase shrink-0 select-none"
+                    :class="
+                      preIngestionWidescreenModel.isAllColumns
+                        ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 shadow-[0_0_12px_rgba(34,211,238,0.15)]'
+                        : 'border-indigo-400/50 bg-indigo-500/15 text-indigo-200 shadow-[0_0_12px_rgba(129,140,248,0.15)]'
+                    "
+                    title="Identificador único del esquema y corte del Sprint"
+                  >
+                    <span>[{{ resolveSprintIdentifierBadgeData({ sprintName: stagedSprintName, areaName: projectName, audit: pendingPreIngestionReview?.audit, exportType: preIngestionWidescreenModel.isAllColumns ? 'all_columns' : 'visible_columns', columnCount: preIngestionWidescreenModel.rawColumnCount }).label }}]</span>
+                  </span>
+                </div>
               </div>
 
               <p
@@ -3763,6 +3860,18 @@ function handleDelete() {
                           : 'border-emerald-500/45'
                     "
                   />
+                  <span
+                    v-if="!item.isCorruptBlocked && resolveSprintIdentifierBadgeData({ sprintName: item.sprintName, areaName: item.detectedSquadName || projectName, audit: item.audit, exportType: item.audit?.exportType || item.formatBadgeLabel, columnCount: item.rawColumnCount })"
+                    class="inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 font-mono text-[11px] font-bold tracking-wider uppercase shrink-0 select-none"
+                    :class="
+                      item.isAllColumns
+                        ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
+                        : 'border-indigo-400/50 bg-indigo-500/15 text-indigo-200'
+                    "
+                    title="Identificador único del esquema y corte del Sprint"
+                  >
+                    <span>[{{ resolveSprintIdentifierBadgeData({ sprintName: item.sprintName, areaName: item.detectedSquadName || projectName, audit: item.audit, exportType: item.audit?.exportType || item.formatBadgeLabel, columnCount: item.rawColumnCount }).label }}]</span>
+                  </span>
                 </div>
 
                 <!-- Nombre del archivo CSV origen completo sin truncado agresivo -->
