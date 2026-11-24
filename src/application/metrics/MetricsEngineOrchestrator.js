@@ -62,6 +62,7 @@ import {
   calculateKpi05WorkTypeDistribution,
   calculateKpi06DeveloperRhythmAndLoad,
   calculateKpi07BugTraceabilityAndResolution,
+  calculateDeepBugQualityIndicators,
 } from './CoreAgileMetricsCalculatorPart2.js'
 
 /**
@@ -917,6 +918,12 @@ export function runAllSprintKpis(
   const kpi07 = calculateKpi07BugTraceabilityAndResolution(effectiveRowsForKpis, {
     allSprintRows: safeRows,
   })
+  const bugQualityIndicators = calculateDeepBugQualityIndicators(effectiveRowsForKpis, {
+    allSprintRows: safeRows,
+    rawHeaders: safeConfig.rawHeaders || safeConfig.ingestionAudit?.detectedHeaders,
+    ingestionAudit: safeConfig.ingestionAudit || null,
+    exportFormat: safeConfig.exportFormat || '',
+  })
 
   const coreKpis = {
     kpi01,
@@ -926,6 +933,7 @@ export function runAllSprintKpis(
     kpi05,
     kpi06,
     kpi07,
+    bugQualityIndicators,
   }
 
   const coreSummary = buildScalarCoreKpisSummary(coreKpis)

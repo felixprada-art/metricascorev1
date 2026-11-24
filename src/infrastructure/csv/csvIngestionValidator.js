@@ -21,6 +21,10 @@
 
 import Papa from 'papaparse'
 import {
+  buildCsvExportProfile,
+  buildQualityKpiFieldsAudit,
+} from '../../domain/schema/bugQualityFieldsDictionary.js'
+import {
   CLICKUP_ACTIVE_COLUMNS,
   CLICKUP_BASE_COLUMNS,
   CSV_CORRUPTION_CODES,
@@ -2670,6 +2674,15 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
   })
 
   const nestedLevelAudit = detectNestedMultiListLevel(safeRows)
+  const csvExportProfile = buildCsvExportProfile(headerMeta.detectedHeaders, {
+    rows: safeRows,
+    fallbackColumnCount: headerMeta.rawColumnCount,
+    explicitExportType: headerMeta.exportType,
+  })
+  const qualityKpiFieldsAudit = buildQualityKpiFieldsAudit(
+    safeRows,
+    headerMeta.detectedHeaders
+  )
 
   return {
     auditedAt: options.auditedAt || new Date().toISOString(),
@@ -2677,6 +2690,8 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     detectedSprintName: dominantDetectedSprint,
     squadDetection,
     nestedLevelAudit,
+    csvExportProfile,
+    qualityKpiFieldsAudit,
     isCorruptBlocked: false,
     corruptionCode: null,
     corruptionReport: null,
@@ -3381,6 +3396,12 @@ function buildBlockedCorruptIngestionAudit({
       badgeLabel: '',
       detailLabel: '',
     },
+    csvExportProfile: buildCsvExportProfile(headerMeta.detectedHeaders, {
+      rows: [],
+      fallbackColumnCount: headerMeta.rawColumnCount,
+      explicitExportType: headerMeta.exportType,
+    }),
+    qualityKpiFieldsAudit: buildQualityKpiFieldsAudit([], headerMeta.detectedHeaders),
     isCorruptBlocked: true,
     corruptionCode,
     corruptionReport: {

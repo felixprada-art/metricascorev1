@@ -1384,3 +1384,28 @@ export {
   summarizeRowsByFlowStage,
   summarizeRowsByTaskType,
 } from './clickupStatusVocabulary.js'
+
+// ============================================================================
+// 8. RE-EXPORTACIÓN DEL DICCIONARIO Y AUDITOR DE CAMPOS QA / BUGS (SECCIÓN 2)
+// ============================================================================
+export {
+  QUALITY_ORIGIN_FIELD_STATUS,
+  CSV_EXPORT_PROFILE_MODES,
+  BUG_QUALITY_CLICKUP_FIELDS,
+  BUG_QUALITY_FIELD_BY_KEY,
+  normalizeFlexibleQualityHeader,
+  matchBugQualityFieldDescriptor,
+  isBugQualityDateColumnHeader,
+  hasNonEmptyQualityCellValue,
+  resolveBugQualityHeaderMap,
+  extractBugQualityRawCell,
+  parseFixIdValue,
+  parseInterventionCountValue,
+  parseQaDateValue,
+  parseRecurringBugValue,
+  parseReleaseBlockerValue,
+  resolveEffectiveCsvHeaders,
+  buildCsvExportProfile,
+  isOfficialSprintBugRow,
+  buildQualityKpiFieldsAudit,
+} from './bugQualityFieldsDictionary.js'

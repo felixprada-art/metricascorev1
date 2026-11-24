@@ -51,6 +51,10 @@ import {
 } from '../../domain/schema/clickupSchemaConstants.js'
 import { moveUnassignedLast } from '../../domain/schema/developerOrdering.js'
 import {
+  calculateDeepBugQualityIndicators,
+  BUG_COMPLEXITY_TIERS,
+} from './BugQualityDeepIndicatorsCalculator.js'
+import {
   hasExitedDevelopmentStatus,
   isEpicMilestoneTask,
   isProductionDeliveredStatus,
@@ -2507,10 +2511,12 @@ export function buildSprintMultiChartDatasets(rows = [], options = {}) {
  * Fachada inmutable de la Parte 2 de calculadoras ágiles de aplicación (Core V1 + Avanzadas).
  */
 export const CoreAgileMetricsCalculatorPart2 = Object.freeze({
-  // Calculadoras Core V1 (KPIs 05 al 07)
+  // Calculadoras Core V1 (KPIs 05 al 07 + 3 Indicadores Profundos de Calidad/Bugs)
   calculateKpi05WorkTypeDistribution,
   calculateKpi06DeveloperRhythmAndLoad,
   calculateKpi07BugTraceabilityAndResolution,
+  calculateDeepBugQualityIndicators,
+  BUG_COMPLEXITY_TIERS,
   extractModulePrefixFromTaskName,
   OFFICIAL_AGILE_WORK_TYPES,
   // Calculadoras Avanzadas y series multigráficas preservadas
@@ -2524,4 +2530,5 @@ export const CoreAgileMetricsCalculatorPart2 = Object.freeze({
   EPIC_CHART_PALETTE,
 })
 
+export { calculateDeepBugQualityIndicators, BUG_COMPLEXITY_TIERS }
 export default CoreAgileMetricsCalculatorPart2

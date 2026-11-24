@@ -10,10 +10,11 @@
  * ============================================================================
  */
 
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
 import {
   CheckCircle2,
   AlertTriangle,
+  ChevronDown,
   X,
   ArrowRight,
   FileSpreadsheet
@@ -39,6 +40,18 @@ const emit = defineEmits(['close', 'open-full-comparison'])
 const isParityOk = computed(() => Boolean(props.verdictSummary?.isParityOk))
 
 const meta = computed(() => props.verdictSummary?.meta || {})
+
+const isQualityRecommendationOpen = ref(true)
+
+const qualityKpiFieldsAudit = computed(
+  () => props.verdictSummary?.qualityKpiFieldsAudit || null
+)
+
+const recommendedQualityFields = computed(() =>
+  Array.isArray(qualityKpiFieldsAudit.value?.recommendedClickUpFields)
+    ? qualityKpiFieldsAudit.value.recommendedClickUpFields
+    : []
+)
 
 const pairComparisonLabel = computed(() => {
   if (meta.value.isFormatPair) {
@@ -208,6 +221,43 @@ onUnmounted(() => {
           >
             Nota: Columnas no incluidas en vista corta ({{ omittedColumnsText }}) sin impacto en métricas de avance.
           </p>
+
+          <!-- Alerta Ejecutiva Ámbar (no bloqueante) de Higiene de Origen para Métricas Calidad/QA -->
+          <div
+            v-if="recommendedQualityFields.length > 0"
+            class="rounded-xl border border-amber-400/35 bg-amber-500/[0.08] px-3.5 py-2.5 text-left"
+          >
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+              @click="isQualityRecommendationOpen = !isQualityRecommendationOpen"
+            >
+              <span class="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-300 leading-snug">
+                <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <span>{{ qualityKpiFieldsAudit?.alertTitle }}</span>
+              </span>
+              <ChevronDown
+                class="h-3.5 w-3.5 shrink-0 text-amber-300 transition-transform duration-200"
+                :class="isQualityRecommendationOpen ? 'rotate-180' : ''"
+              />
+            </button>
+
+            <div v-if="isQualityRecommendationOpen" class="mt-2 space-y-2 border-t border-amber-400/20 pt-2">
+              <p class="text-[11px] leading-relaxed text-amber-100/90">
+                {{ qualityKpiFieldsAudit?.recommendationLead }}
+              </p>
+              <div class="flex flex-wrap gap-1.5">
+                <span
+                  v-for="field in recommendedQualityFields"
+                  :key="field.fieldKey"
+                  class="inline-flex items-center gap-1 rounded-md border border-amber-400/35 bg-[#0B0F17]/85 px-2 py-0.5 text-[10.5px] font-medium text-amber-200"
+                >
+                  <strong class="font-semibold text-amber-300">{{ field.recommendedClickUpName }}</strong>
+                  <span class="text-amber-200/75">({{ field.statusReasonLabel }})</span>
+                </span>
+              </div>
+            </div>
+          </div>
 
           <!-- Botonera Verde -->
           <div class="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-1">

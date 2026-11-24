@@ -436,7 +436,9 @@ function buildMetricsRecalcConfig(targetId) {
     schemaCatalog: schemaStore.schemaCatalog,
     columnAvailability: schemaStore.columnAvailability,
     incongruentTasks: schemaStore.incongruentTasks,
-    exportFormat: schemaStore.exportFormat
+    exportFormat: schemaStore.exportFormat,
+    ingestionAudit: schemaStore.ingestionAudit || null,
+    rawHeaders: schemaStore.ingestionAudit?.detectedHeaders || []
   }
 }
 
@@ -1236,6 +1238,7 @@ const breadcrumbItems = computed(() => [
                 :product-id="productId"
                 :sprint-name="formattedSprintDisplayTitle"
                 :last-updated-at="currentSprint?.lastCsvUpdatedAt || ''"
+                :ingestion-audit="activeSprintIngestionAudit"
                 @open-builder-tab="openBuilderSection"
                 @toggle-pin-recipe="handleTogglePinCustomRecipe"
                 @remove-custom-recipe="handleRemoveCustomRecipe"

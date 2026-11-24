@@ -43,6 +43,7 @@ import {
   extractSprintNameAndRange,
   extractSprintNameFromClickUpRows,
   isAppWebSquad,
+  isBugQualityDateColumnHeader,
   isEpicMilestoneTask,
   resolveAgileTaskType,
   validateCsvIntegrity,
@@ -675,6 +676,7 @@ function isUserFieldColumn(columnName) {
 function isDateColumnRequiringOrdinalClean(columnName) {
   if (!columnName) return false
   if (FIELD_UI_GROUPS.DATE_FIELDS.fields.includes(columnName)) return true
+  if (isBugQualityDateColumnHeader(columnName)) return true
   const low = columnName.trim().toLowerCase()
   return (
     low === 'start date' ||
@@ -1781,6 +1783,8 @@ function processParsedCsvResult(parsedResult, options = {}) {
     rawHeaders,
     hasTagsColumn,
     ingestionAudit,
+    csvExportProfile: ingestionAudit.csvExportProfile,
+    qualityKpiFieldsAudit: ingestionAudit.qualityKpiFieldsAudit,
     rowCount: prunedRows.length,
   }
 }
@@ -1891,6 +1895,10 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
 
   const priorAudit = options?.previousAudit || options?.existingAudit || null
   const autoIngestionAudit = buildIngestionAuditFromRows(enrichedRows, {
+    rawColumns:
+      Array.isArray(priorAudit?.detectedHeaders) && priorAudit.detectedHeaders.length > 0
+        ? priorAudit.detectedHeaders
+        : undefined,
     savedHeaderMeta: options?.savedHeaderMeta || priorAudit?.headerMeta || null,
     fileName: options?.fileName || priorAudit?.fileName || '',
     detectedSprintName,

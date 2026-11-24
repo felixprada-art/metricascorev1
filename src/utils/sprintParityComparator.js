@@ -1665,7 +1665,13 @@ export function compareSprintsSplitParity(leftSnap, rightSnap) {
         leftSnap.exportType &&
         rightSnap.exportType &&
         leftSnap.exportType !== rightSnap.exportType,
+      leftExportProfile: leftSnap.audit?.csvExportProfile || null,
+      rightExportProfile: rightSnap.audit?.csvExportProfile || null,
     },
+    qualityKpiFieldsAudit:
+      leftSnap.audit?.qualityKpiFieldsAudit ||
+      rightSnap.audit?.qualityKpiFieldsAudit ||
+      null,
   }
 
   // 6. Semáforo Global (sincronizado con verdictSummary)
