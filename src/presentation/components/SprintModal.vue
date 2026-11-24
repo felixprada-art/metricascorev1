@@ -554,58 +554,8 @@ function parseClickUpSprintMetadata(rawSprintColText, rawFileName = '') {
  * Si se cargan múltiples cortes con exactamente el mismo esquema y conteo de campos,
  * desambigua con un código identificador alfanumérico en lugar de números.
  */
-function ensureUniqueSprintCandidate(
-  baseCandidate,
-  existingSprints = [],
-  currentSprintId = '',
-  isNew = true,
-  exportModeSuffix = '',
-  schemaMeta = {}
-) {
-  const cleanBase = formatCleanSprintTitle(baseCandidate, false)
-  if (!cleanBase) return ''
-
-  const candidateSig = buildSprintIdentitySignature({
-    name: cleanBase,
-    audit: schemaMeta.audit || null,
-    exportType: schemaMeta.exportType || exportModeSuffix || '',
-    columnCount: schemaMeta.columnCount || schemaMeta.audit?.rawColumnCount || 0
-  })
-
-  const existingSigs = new Set(
-    (Array.isArray(existingSprints) ? existingSprints : [])
-      .filter((s) => s && (isNew || s.id !== currentSprintId) && s.name)
-      .map((s) => buildSprintIdentitySignature({ sprint: s }))
-      .filter(Boolean)
-  )
-
-  if (!candidateSig || !existingSigs.has(candidateSig)) {
-    return cleanBase
-  }
-
-  const idBadge = resolveSprintIdentifierBadgeData({
-    sprintName: cleanBase,
-    areaName: schemaMeta.areaName || '',
-    audit: schemaMeta.audit || null,
-    exportType: schemaMeta.exportType || exportModeSuffix || '',
-    columnCount: schemaMeta.columnCount || schemaMeta.audit?.rawColumnCount || 0
-  })
-  const baseCode = idBadge ? `${idBadge.sprintCode}-${idBadge.squadCode} · ${idBadge.schemaCode}` : 'CORTE'
-
-  const existingNamesLower = new Set(
-    (Array.isArray(existingSprints) ? existingSprints : [])
-      .filter((s) => s && (isNew || s.id !== currentSprintId) && s.name)
-      .map((s) => String(s.name).trim().toLowerCase())
-  )
-
-  const letters = ['B', 'C', 'D', 'E', 'F', 'G', 'H']
-  for (const letter of letters) {
-    const candidateWithId = `${cleanBase} [${baseCode}-${letter}]`
-    if (!existingNamesLower.has(candidateWithId.toLowerCase())) {
-      return candidateWithId
-    }
-  }
-  return `${cleanBase} [${baseCode}-X]`
+function ensureUniqueSprintCandidate(baseCandidate) {
+  return formatCleanSprintTitle(baseCandidate, false)
 }
 
 /**
@@ -1466,22 +1416,6 @@ async function acceptPreIngestionAndSaveSprint() {
     return
   }
 
-  const candidateSig = buildSprintIdentitySignature({
-    name: cleanChosenName,
-    audit: staged.audit,
-    exportType: staged.audit?.exportType || '',
-    columnCount: staged.audit?.rawColumnCount || 0
-  })
-
-  const isDuplicate = (props.existingSprints || []).some((s) => {
-    if (!props.isNew && s.id === props.modelValue?.id) return false
-    return buildSprintIdentitySignature({ sprint: s }) === candidateSig
-  })
-  if (isDuplicate) {
-    stagedNameError.value = `Ya existe un Sprint con el mismo nombre y el mismo esquema de columnas en este portafolio.`
-    return
-  }
-
   const {
     rawCsvText,
     fileName,
@@ -1853,12 +1787,6 @@ async function acceptBatchPreIngestionAndSaveAll() {
 
   batchGlobalError.value = ''
   let hasValidationErr = false
-  const existingSignaturesSet = new Set(
-    (props.existingSprints || [])
-      .map((s) => buildSprintIdentitySignature({ sprint: s }))
-      .filter(Boolean)
-  )
-  const seenInBatch = new Set()
 
   for (const item of items) {
     item.nameError = ''
@@ -1867,25 +1795,7 @@ async function acceptBatchPreIngestionAndSaveAll() {
     if (!clean) {
       item.nameError = 'El nombre del Sprint es obligatorio.'
       hasValidationErr = true
-      continue
     }
-    const itemSig = buildSprintIdentitySignature({
-      name: clean,
-      audit: item.audit,
-      exportType: item.audit?.exportType || '',
-      columnCount: item.rawColumnCount || 0
-    })
-    if (existingSignaturesSet.has(itemSig)) {
-      item.nameError = `Ya existe un Sprint con el mismo nombre y el mismo esquema CSV en este portafolio.`
-      hasValidationErr = true
-      continue
-    }
-    if (seenInBatch.has(itemSig)) {
-      item.nameError = 'Esquema y nombre de Sprint repetido dentro del mismo lote.'
-      hasValidationErr = true
-      continue
-    }
-    seenInBatch.add(itemSig)
   }
 
   if (hasValidationErr) return
@@ -2363,26 +2273,25 @@ function submitSprintForm(openSprintImmediately = false) {
   }
 
   const csvBundleForCheck = hydratedCsvBundle.value
-  const hasCsvForCheck = Boolean(csvBundleForCheck && Number(csvBundleForCheck.rowCount) > 0)
-  const auditForCheck = hasCsvForCheck
-    ? csvBundleForCheck.ingestionAudit || schemaStore.ingestionAudit || null
-    : null
-  const candidateSig = buildSprintIdentitySignature({
-    sprint: props.modelValue,
-    name: cleanName,
-    audit: auditForCheck,
-    exportType: auditForCheck?.exportType || props.modelValue?.csvExportType || '',
-    columnCount: auditForCheck?.rawColumnCount || props.modelValue?.csvColumnCount || 0
-  })
+  const hasCsvForCheck = Boolean(
+    (csvBundleForCheck && Number(csvBundleForCheck.rowCount) > 0) ||
+      props.modelValue?.hasCsvDataset
+  )
 
-  const isDuplicate = (props.existingSprints || []).some((s) => {
-    if (!props.isNew && s.id === props.modelValue?.id) return false
-    return buildSprintIdentitySignature({ sprint: s }) === candidateSig
-  })
+  if (!hasCsvForCheck) {
+    const candidateSig = buildSprintIdentitySignature({
+      sprint: props.modelValue,
+      name: cleanName
+    })
+    const isDuplicate = (props.existingSprints || []).some((s) => {
+      if (!props.isNew && s.id === props.modelValue?.id) return false
+      return !s.hasCsvDataset && buildSprintIdentitySignature({ sprint: s }) === candidateSig
+    })
 
-  if (isDuplicate) {
-    nameError.value = `Ya existe un sprint con el mismo nombre y el mismo esquema de columnas en este proyecto.`
-    return
+    if (isDuplicate) {
+      nameError.value = `Ya existe un sprint manual con el nombre «${cleanName}» en este proyecto.`
+      return
+    }
   }
 
   if (!formData.value.startDate) {

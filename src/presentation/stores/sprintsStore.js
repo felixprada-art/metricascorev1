@@ -23,6 +23,7 @@ import { reprocessStoredSprintRows } from '../../infrastructure/csv/CsvIngestion
 import { runAllAdvancedMetrics } from '../../application/metrics/MetricsEngineOrchestrator.js'
 import { normalizePersonName, splitAssignees } from '../../domain/entities/User.js'
 import { useUsersStore } from './usersStore.js'
+import { buildSprintIdentitySignature } from '../../application/utils/sprintTitleFormatter.js'
 
 /**
  * Extrae los desarrolladores de un Sprint desde todas las variantes de la columna
@@ -595,20 +596,28 @@ export const useSprintsStore = defineStore('sprints', () => {
       throw new Error('El ID del proyecto es obligatorio.')
     }
 
-    const isDuplicate = sprints.value.some(
-      (s) =>
-        s.productId === cleanProductId &&
-        s.name &&
-        s.name.trim().toLowerCase() === cleanName.toLowerCase()
-    )
-    if (isDuplicate) {
-      throw new Error(`Ya existe un sprint con el nombre «${cleanName}» en este proyecto. No se permiten nombres duplicados.`)
+    const hasCsvDataset = Boolean(rawSprint.hasCsvDataset)
+
+    if (!hasCsvDataset) {
+      const candidateSig = buildSprintIdentitySignature({
+        sprint: rawSprint,
+        name: cleanName
+      })
+      const isDuplicate = sprints.value.some(
+        (s) =>
+          s.productId === cleanProductId &&
+          !s.hasCsvDataset &&
+          s.name &&
+          buildSprintIdentitySignature({ sprint: s }) === candidateSig
+      )
+      if (isDuplicate) {
+        throw new Error(`Ya existe un sprint manual con el nombre «${cleanName}» en este proyecto.`)
+      }
     }
 
     const sprintId = rawSprint.id || `sprint-${Date.now().toString(36)}`
     const durationDays = Number(rawSprint.durationDays) || 14
     const durationText = rawSprint.durationText || `${durationDays} días`
-    const hasCsvDataset = Boolean(rawSprint.hasCsvDataset)
     const minValidTimestamp = readLastSprintsFlushTimestampMs() + 1
     const createdAtIso = new Date(Math.max(Date.now(), minValidTimestamp)).toISOString()
 
@@ -707,15 +716,25 @@ export const useSprintsStore = defineStore('sprints', () => {
     if (cleanUpdates.name && cleanUpdates.productId) {
       const cleanName = String(cleanUpdates.name).trim()
       const cleanProductId = String(cleanUpdates.productId).trim()
-      const isDuplicate = sprints.value.some(
-        (s) =>
-          s.id !== sprintId &&
-          s.productId === cleanProductId &&
-          s.name &&
-          s.name.trim().toLowerCase() === cleanName.toLowerCase()
-      )
-      if (isDuplicate) {
-        throw new Error(`Ya existe otro sprint con el nombre «${cleanName}» en este proyecto. No se permiten nombres duplicados.`)
+      const currentExisting = sprints.value.find((s) => s.id === sprintId) || {}
+      const mergedForSig = { ...currentExisting, ...cleanUpdates }
+      const isCsvBacked = Boolean(mergedForSig.hasCsvDataset)
+      if (!isCsvBacked) {
+        const candidateSig = buildSprintIdentitySignature({
+          sprint: mergedForSig,
+          name: cleanName
+        })
+        const isDuplicate = sprints.value.some(
+          (s) =>
+            s.id !== sprintId &&
+            s.productId === cleanProductId &&
+            !s.hasCsvDataset &&
+            s.name &&
+            buildSprintIdentitySignature({ sprint: s }) === candidateSig
+        )
+        if (isDuplicate) {
+          throw new Error(`Ya existe otro sprint manual con el nombre «${cleanName}» en este proyecto.`)
+        }
       }
     }
 

@@ -893,28 +893,38 @@ async function handleSaveSprint(payload) {
     )
   }
   const cleanName = String(sprintPayload.name || '').trim()
-  const candidateSig = buildSprintIdentitySignature({
-    sprint: sprintPayload,
-    name: cleanName,
-    audit: sprintPayload.ingestionAuditSummary || null,
-    exportType: sprintPayload.csvExportType || sprintPayload.ingestionAuditSummary?.exportType || '',
-    columnCount: sprintPayload.csvColumnCount || sprintPayload.ingestionAuditSummary?.rawColumnCount || 0
-  })
+  const isCsvSprint = Boolean(
+    sprintPayload.hasCsvDataset ||
+      sprintPayload.compressedDatasetBase64 ||
+      (Array.isArray(sprintPayload.prunedRows) && sprintPayload.prunedRows.length > 0)
+  )
 
-  // Validación defensiva anti-duplicados por identidad (título limpio + esquema CSV) en el mismo proyecto
-  const isDuplicate = isNewSprint.value
-    ? productSprints.value.some((s) => s.name && buildSprintIdentitySignature({ sprint: s }) === candidateSig)
-    : productSprints.value.some(
-        (s) => s.id !== sprintPayload.id && s.name && buildSprintIdentitySignature({ sprint: s }) === candidateSig
+  // Solo bloquear por nombre duplicado si ambos son sprints manuales sin CSV
+  if (!isCsvSprint) {
+    const candidateSig = buildSprintIdentitySignature({
+      sprint: sprintPayload,
+      name: cleanName
+    })
+    const isDuplicate = isNewSprint.value
+      ? productSprints.value.some(
+          (s) => !s.hasCsvDataset && s.name && buildSprintIdentitySignature({ sprint: s }) === candidateSig
+        )
+      : productSprints.value.some(
+          (s) =>
+            s.id !== sprintPayload.id &&
+            !s.hasCsvDataset &&
+            s.name &&
+            buildSprintIdentitySignature({ sprint: s }) === candidateSig
+        )
+
+    if (isDuplicate) {
+      triggerAlert(
+        'Sprint Duplicado',
+        `Ya existe un sprint manual registrado con el nombre «${cleanName}» en ${currentProject.value.name}.`,
+        'error'
       )
-
-  if (isDuplicate) {
-    triggerAlert(
-      'Sprint Duplicado',
-      `Ya existe un sprint registrado con el nombre «${cleanName}» y el mismo esquema de columnas en ${currentProject.value.name}.`,
-      'error'
-    )
-    return
+      return
+    }
   }
 
   const previousSprintSnapshot = isNewSprint.value

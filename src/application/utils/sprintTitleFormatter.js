@@ -250,8 +250,18 @@ export function buildSprintIdentitySignature({
   exportType = '',
   columnCount = 0
 } = {}) {
-  const cleanTitle = formatCleanSprintTitle(name || sprint?.name || '', true).toLowerCase()
+  const rawName = String(name || sprint?.name || '').trim()
+  const cleanTitle = formatCleanSprintTitle(rawName, true).toLowerCase()
   if (!cleanTitle) return ''
+
+  // Si el nombre tiene un sufijo explícito de corte o número desambiguador (ej. "[S10-BC · 15C-B]" o "(2)"), incluirlo en la firma
+  const bracketCutMatch = rawName.match(TRAILING_IDENTIFIER_BRACKET_REGEX)
+  const numericCutMatch = rawName.match(TRAILING_NUMERIC_DISAMBIGUATOR_REGEX)
+  const cutToken = bracketCutMatch
+    ? bracketCutMatch[0].trim().toLowerCase()
+    : numericCutMatch
+      ? numericCutMatch[0].trim().toLowerCase()
+      : ''
 
   const csvBadge = resolveSprintCsvBadgeData({
     sprint,
@@ -261,12 +271,12 @@ export function buildSprintIdentitySignature({
   })
 
   if (!csvBadge) {
-    return `${cleanTitle}::manual`
+    return `${cleanTitle}::manual${cutToken ? `::${cutToken}` : ''}`
   }
 
   const modeKey = csvBadge.isAllColumns ? 'all' : 'vis'
   const colKey = Number(csvBadge.columnCount || 0)
-  return `${cleanTitle}::${modeKey}:${colKey}`
+  return `${cleanTitle}::${modeKey}:${colKey}${cutToken ? `::${cutToken}` : ''}`
 }
 
 /**
