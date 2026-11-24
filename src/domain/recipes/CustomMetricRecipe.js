@@ -34,6 +34,117 @@ export const CHART_TYPES = Object.freeze({
 })
 
 /**
+ * Conjunto canónico de vistas gráficas seleccionables en tarjetas de KPI (uno, varios o todos).
+ */
+export const ALL_SELECTABLE_CHART_TYPES = Object.freeze([
+  CHART_TYPES.DOUGHNUT,
+  CHART_TYPES.BAR,
+  CHART_TYPES.AREA,
+])
+
+/**
+ * Normaliza la selección múltiple de gráficos habilitados para un KPI (`1`, `2` o `3` gráficos).
+ * Si no se especifica (`undefined`), habilita los 3 por retrocompatibilidad.
+ *
+ * @param {unknown} rawEnabled
+ * @param {string} [fallbackPreferred='doughnut']
+ * @returns {Array<'doughnut'|'bar'|'area'>}
+ */
+export function resolveValidEnabledChartTypes(
+  rawEnabled,
+  fallbackPreferred = CHART_TYPES.DOUGHNUT
+) {
+  if (rawEnabled === 'ALL' || rawEnabled === undefined || rawEnabled === null) {
+    return [...ALL_SELECTABLE_CHART_TYPES]
+  }
+  if (Array.isArray(rawEnabled)) {
+    const normalizedSet = new Set()
+    for (const item of rawEnabled) {
+      const clean = String(item || '').trim().toLowerCase()
+      const mapped = clean === 'line' ? 'area' : clean === 'pie' ? 'doughnut' : clean
+      if (ALL_SELECTABLE_CHART_TYPES.includes(mapped)) {
+        normalizedSet.add(mapped)
+      }
+    }
+    if (normalizedSet.size > 0) {
+      return ALL_SELECTABLE_CHART_TYPES.filter((t) => normalizedSet.has(t))
+    }
+  }
+  const cleanFallback = String(fallbackPreferred || '').trim().toLowerCase()
+  const mappedFallback =
+    cleanFallback === 'line'
+      ? CHART_TYPES.AREA
+      : ALL_SELECTABLE_CHART_TYPES.includes(cleanFallback)
+        ? cleanFallback
+        : CHART_TYPES.DOUGHNUT
+  return [mappedFallback]
+}
+
+/**
+ * Clave PIN administrativa requerida para eliminar KPIs existentes.
+ */
+export const KPI_ADMIN_DELETE_PIN = '123456'
+
+/**
+ * Claves canónicas de las 4 secciones del Dashboard Bento de KPIs donde se puede pintar un KPI.
+ */
+export const KPI_DASHBOARD_SECTION_KEYS = Object.freeze({
+  SECTION_1: 'section_1',
+  SECTION_2: 'section_2',
+  SECTION_3: 'section_3',
+  SECTION_4: 'section_4',
+})
+
+/**
+ * Catálogo descriptivo oficial de las 4 secciones del Dashboard de KPIs.
+ */
+export const KPI_DASHBOARD_SECTIONS = Object.freeze([
+  Object.freeze({
+    key: KPI_DASHBOARD_SECTION_KEYS.SECTION_1,
+    shortLabel: 'Sección 1 · Ejecutivos Generales',
+    fullTitle: 'SECCIÓN 1 · INDICADORES EJECUTIVOS GENERALES',
+    subtitle: 'Avance general, entregas listas, esperas y salud global del Sprint',
+    accentKey: 'cyan',
+  }),
+  Object.freeze({
+    key: KPI_DASHBOARD_SECTION_KEYS.SECTION_2,
+    shortLabel: 'Sección 2 · Calidad e Incidencias',
+    fullTitle: 'SECCIÓN 2 · CALIDAD, INCIDENCIAS Y BALANCE DE CONSTRUCCIÓN',
+    subtitle: 'Resolución de bugs, dificultad, ciclos QA y balance de construcción',
+    accentKey: 'lime',
+  }),
+  Object.freeze({
+    key: KPI_DASHBOARD_SECTION_KEYS.SECTION_3,
+    shortLabel: 'Sección 3 · Flujo de Etapas',
+    fullTitle: 'SECCIÓN 3 · FLUJO DE ETAPAS Y REPARTO DEL SPRINT',
+    subtitle: 'Pipeline por estados, cuellos de botella y reparto operativo',
+    accentKey: 'sky',
+  }),
+  Object.freeze({
+    key: KPI_DASHBOARD_SECTION_KEYS.SECTION_4,
+    shortLabel: 'Sección 4 · Carga por Persona',
+    fullTitle: 'SECCIÓN 4 · AVANCE Y CARGA DE TRABAJO POR PERSONA',
+    subtitle: 'Rendimiento individual, ritmo del equipo y carga asignada',
+    accentKey: 'emerald',
+  }),
+])
+
+const VALID_SECTION_KEYS_SET = new Set(Object.values(KPI_DASHBOARD_SECTION_KEYS))
+
+/**
+ * Normaliza y garantiza una clave de sección válida del Dashboard Bento.
+ *
+ * @param {unknown} rawSection
+ * @returns {'section_1'|'section_2'|'section_3'|'section_4'}
+ */
+export function resolveValidTargetSection(rawSection) {
+  const clean = String(rawSection || '').trim().toLowerCase()
+  return VALID_SECTION_KEYS_SET.has(clean)
+    ? clean
+    : KPI_DASHBOARD_SECTION_KEYS.SECTION_1
+}
+
+/**
  * Unidades de medida admitidas para formatear y conmutar el resultado de una receta.
  */
 export const UNIT_TYPES = Object.freeze({
@@ -245,6 +356,15 @@ export function createCustomMetricRecipe(params = {}, context = {}) {
   }
 
   const nowIso = new Date().toISOString()
+  const resolvedEnabledCharts = resolveValidEnabledChartTypes(
+    params.enabledChartTypes,
+    normalizedCandidate.preferredChartType
+  )
+  const resolvedPreferredChart =
+    normalizedCandidate.preferredChartType === CHART_TYPES.LINE ||
+    resolvedEnabledCharts.includes(normalizedCandidate.preferredChartType)
+      ? normalizedCandidate.preferredChartType
+      : resolvedEnabledCharts[0]
 
   const recipe = {
     id:
@@ -257,6 +377,7 @@ export function createCustomMetricRecipe(params = {}, context = {}) {
     secondaryDimensionField: String(params.secondaryDimensionField || '').trim(),
     aggregationType: normalizedCandidate.aggregationType,
     metricTargetField: String(params.metricTargetField || '').trim(),
+    startDateField: String(params.startDateField || '').trim(),
     endDateField: String(params.endDateField || '').trim(),
     compareValues: Array.isArray(params.compareValues)
       ? Object.freeze(params.compareValues.map((v) => String(v ?? '').trim()).filter(Boolean))
@@ -272,8 +393,10 @@ export function createCustomMetricRecipe(params = {}, context = {}) {
           )
         )
       : Object.freeze([]),
-    preferredChartType: normalizedCandidate.preferredChartType,
+    preferredChartType: resolvedPreferredChart,
+    enabledChartTypes: Object.freeze(resolvedEnabledCharts),
     unitType: normalizedCandidate.unitType,
+    targetSection: resolveValidTargetSection(params.targetSection),
     isPinnedGlobal: normalizedCandidate.isPinnedGlobal,
     createdAt: params.createdAt || nowIso,
     updatedAt: params.updatedAt || nowIso,

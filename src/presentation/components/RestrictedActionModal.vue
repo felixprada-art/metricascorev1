@@ -153,7 +153,13 @@ onUnmounted(() => {
               id="restricted-modal-title"
               class="text-lg sm:text-xl font-bold tracking-tight text-white"
             >
-              {{ targetType === 'sprint' ? 'Acción Restringida (Eliminar Sprint)' : title }}
+              {{
+                targetType === 'sprint'
+                  ? 'Acción Restringida (Eliminar Sprint)'
+                  : targetType === 'kpi'
+                    ? 'Confirmar Eliminación de KPI'
+                    : title
+              }}
             </h2>
 
             <!-- Mensaje Descriptivo -->
@@ -166,6 +172,11 @@ onUnmounted(() => {
                 <span class="font-bold text-white">«{{ targetArea?.name || 'Sprint' }}»</span>?
                 Esta acción desvinculará sus métricas y eliminará permanentemente su registro de Cloud Firestore.
               </template>
+              <template v-else-if="targetType === 'kpi'">
+                ¿Estás seguro de que deseas eliminar el indicador
+                <span class="font-bold text-white">«{{ targetArea?.name || 'KPI' }}»</span>?
+                Se retirará inmediatamente de la sección asignada en el Dashboard de KPIs.
+              </template>
               <template v-else>
                 {{ targetType === 'project' || targetArea?.isProject ? 'El proyecto' : 'La célula' }}
                 <span class="font-bold text-white">«{{ targetArea?.name || 'Predeterminado' }}»</span>
@@ -175,7 +186,7 @@ onUnmounted(() => {
 
             <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.02] p-3 text-left">
               <p class="text-[11px] text-slate-400 leading-relaxed">
-                Para {{ targetType === 'sprint' ? 'eliminarlo' : 'eliminarla' }} como <strong class="text-amber-300">Administrador</strong>, ingresa tu clave maestra de seguridad:
+                Para {{ targetType === 'sprint' || targetType === 'kpi' ? 'eliminarlo' : 'eliminarla' }} como <strong class="text-amber-300">Administrador</strong>, ingresa la clave PIN de seguridad:
               </p>
 
               <!-- Input de Clave de Administrador -->
@@ -227,7 +238,7 @@ onUnmounted(() => {
                 @click="handleAdminUnlock"
               >
                 <Lock class="h-3.5 w-3.5" />
-                <span>{{ targetType === 'sprint' ? 'Eliminar' : 'Desbloquear y Eliminar' }}</span>
+                <span>{{ targetType === 'sprint' || targetType === 'kpi' ? 'Eliminar' : 'Desbloquear y Eliminar' }}</span>
               </button>
             </div>
           </div>

@@ -67,6 +67,7 @@ import {
   FileSpreadsheet
 } from 'lucide-vue-next'
 import { isAppWebSquad } from '../../../domain/schema/clickupSchemaConstants.js'
+import { KPI_ADMIN_DELETE_PIN } from '../../../domain/recipes/CustomMetricRecipe.js'
 import { calculateDeepBugQualityIndicators } from '../../../application/metrics/BugQualityDeepIndicatorsCalculator.js'
 import { PR_APPROVED_GOVERNANCE_NOTE } from '../../../domain/schema/clickupStatusVocabulary.js'
 import { calculateConstructionDays } from '../../../domain/schema/dateResolutionPolicy.js'
@@ -74,8 +75,10 @@ import { normalizeTaskId } from '../../../domain/schema/taskHierarchy.js'
 import { normalizePersonName } from '../../../domain/entities/User.js'
 import { useSprintsStore } from '../../stores/sprintsStore.js'
 import { useSchemaCatalogStore } from '../../../state/useSchemaCatalogStore.js'
+import { useDynamicMetricsStore } from '../../../state/useDynamicMetricsStore.js'
 import { useUsersStore } from '../../stores/usersStore.js'
 import { runAllSprintKpis } from '../../../application/metrics/MetricsEngineOrchestrator.js'
+import { executeCustomMetricRecipe } from '../../../application/dynamic-builder/DynamicMetricPipeline.js'
 import { buildEChartOption } from '../../charts/echartsKit.js'
 import {
   CHART_THEMES,
@@ -96,6 +99,8 @@ import {
 } from '../../../application/metrics/appWebHoursConsolidator.js'
 import { formatCleanSprintTitle } from '../../../application/utils/sprintTitleFormatter.js'
 import EpicEChart from '../charts/EpicEChart.vue'
+import RestrictedActionModal from '../RestrictedActionModal.vue'
+import CustomSectionKpiCards from './CustomSectionKpiCards.vue'
 
 const props = defineProps({
   rows: {
@@ -888,6 +893,7 @@ function toggleWorkStatusSeries(statusKey) {
 
 const sprintsStore = useSprintsStore()
 const schemaStore = useSchemaCatalogStore()
+const metricsStore = useDynamicMetricsStore()
 const usersStore = useUsersStore()
 let route = null
 try {
@@ -3674,7 +3680,9 @@ function openKpiModal(kind, payload = {}) {
     auditModal.title = m.name
     auditModal.currentValueBadge = `${m.summaryValue} ${m.unitLabel || ''}`
     auditModal.accentHex = theme.primary
-    auditModal.explanation = `Cruce dinámico sobre ${m.dimensionField}${m.secondaryDimensionField ? ` × ${m.secondaryDimensionField}` : ''} evaluado por el motor limpio.`
+    auditModal.explanation = m.description
+      ? `${m.description} · Cruce sobre ${m.dimensionField}${m.secondaryDimensionField ? ` × ${m.secondaryDimensionField}` : ''}.`
+      : `Cruce dinámico sobre ${m.dimensionField}${m.secondaryDimensionField ? ` × ${m.secondaryDimensionField}` : ''} evaluado por el motor limpio.`
     auditModal.subMetrics = []
     auditModal.baseTasks = matchedAdapted
   }
@@ -3804,15 +3812,24 @@ function statusBadgeInlineStyle(task) {
 // customBentoChartModes y customBentoLegendHighlights inicializados en bloque 0 superior
 
 function resolveCustomBentoMode(metric) {
+  const allowed =
+    Array.isArray(metric?.enabledChartTypes) && metric.enabledChartTypes.length > 0
+      ? metric.enabledChartTypes
+      : ['doughnut', 'bar', 'area']
   const override = customBentoChartModes[metric?.recipeId]
-  if (override) return override
+  if (override && allowed.includes(override)) return override
   const pref = String(metric?.preferredChartType || 'doughnut').toLowerCase()
-  if (pref === 'bar') return 'bar'
-  if (pref === 'area' || pref === 'line') return 'area'
-  return 'doughnut'
+  const normPref = pref === 'line' ? 'area' : pref === 'pie' ? 'doughnut' : pref
+  if (allowed.includes(normPref)) return normPref
+  return allowed[0] || 'doughnut'
 }
 
-function buildCustomBentoChartModel(metric, mode, highlightedLabel = null) {
+function buildCustomBentoChartModel(
+  metric,
+  mode,
+  highlightedLabel = null,
+  hiddenLabels = []
+) {
   const chartBlock = metric?.chartSeries
   const c = activeTheme.value.colors
   const echartMode = mode === 'doughnut' ? 'donut' : mode
@@ -3826,7 +3843,7 @@ function buildCustomBentoChartModel(metric, mode, highlightedLabel = null) {
     c.danger,
     '#94A3B8'
   ]
-  const empty = { hasData: false, option: {}, legendItems: [] }
+  const empty = { hasData: false, option: {}, legendItems: [], hiddenCount: 0 }
 
   if (!chartBlock) return empty
 
@@ -3836,62 +3853,143 @@ function buildCustomBentoChartModel(metric, mode, highlightedLabel = null) {
       datasets: chartBlock.datasets || []
     }
 
-  const labels = Array.isArray(modalityData.labels) ? modalityData.labels : []
-  const datasets = Array.isArray(modalityData.datasets) ? modalityData.datasets : []
+  const allLabels = Array.isArray(modalityData.labels) ? modalityData.labels : []
+  const allDatasets = Array.isArray(modalityData.datasets) ? modalityData.datasets : []
+  const hiddenSet = new Set(Array.isArray(hiddenLabels) ? hiddenLabels : [])
   const hasHighlight = Boolean(highlightedLabel)
 
-  if (labels.length === 0 || datasets.length === 0) return empty
+  if (allLabels.length === 0 || allDatasets.length === 0) return empty
 
-  const isMultiSeries = datasets.length > 1 && echartMode !== 'donut'
-  const series = datasets.map((ds, idx) => ({
-    key: `ds${idx}`,
-    name: ds.label || `Serie ${idx + 1}`,
-    color: customPalette[idx % customPalette.length],
-    values: (ds.data || []).map((v) => Number(v) || 0)
-  }))
-  const firstValues = series[0]?.values || []
-
-  const items = labels.map((lbl, idx) => ({
-    key: `lbl:${idx}`,
-    name: String(lbl),
-    color: customPalette[idx % customPalette.length],
-    dimmed: !isMultiSeries && hasHighlight && highlightedLabel !== lbl,
-    focused: !isMultiSeries && hasHighlight && highlightedLabel === lbl
-  }))
+  const isMultiSeries = allDatasets.length > 1 && echartMode !== 'donut'
 
   if (isMultiSeries) {
-    series.forEach((s) => {
-      s.dimmed = hasHighlight && highlightedLabel !== s.name
+    const allSeriesMeta = allDatasets.map((ds, idx) => ({
+      key: `ds${idx}`,
+      name: ds.label || `Serie ${idx + 1}`,
+      color: customPalette[idx % customPalette.length],
+      values: (ds.data || []).map((v) => Number(v) || 0)
+    }))
+
+    const legendItems = allSeriesMeta.map((s) => ({
+      label: s.name,
+      color: s.color,
+      value: Number(s.values.reduce((acc, n) => acc + n, 0).toFixed(1)),
+      active: !hiddenSet.has(s.name)
+    }))
+
+    const visibleSeries = allSeriesMeta
+      .filter((s) => !hiddenSet.has(s.name))
+      .map((s) => ({
+        ...s,
+        dimmed: hasHighlight && highlightedLabel !== s.name
+      }))
+
+    const items = allLabels.map((lbl, idx) => ({
+      key: `lbl:${idx}`,
+      name: String(lbl),
+      color: customPalette[idx % customPalette.length]
+    }))
+
+    const flatVals = visibleSeries.flatMap((s) => s.values)
+    const maxVal = Math.max(0, ...flatVals)
+    const fmtCustom = (v) => {
+      const n = Number(v) || 0
+      return Number.isInteger(n) ? `${n}` : fmtNum(n)
+    }
+
+    if (visibleSeries.length === 0) {
+      return {
+        hasData: false,
+        legendItems,
+        hiddenCount: hiddenSet.size,
+        option: {}
+      }
+    }
+
+    const baseCustomOpt = buildEChartOption({
+      mode: echartMode,
+      items,
+      series: visibleSeries,
+      distributed: false,
+      donutValues: [],
+      yMax: maxVal > 0 ? maxVal + Math.max(1, Math.ceil(maxVal * 0.25)) : 5,
+      formatValue: fmtCustom,
+      formatAxis: fmtCustom
     })
+
+    return {
+      hasData: flatVals.length > 0,
+      legendItems,
+      hiddenCount: hiddenSet.size,
+      option: polishBentoCartesianOption(baseCustomOpt, {
+        extraBottom: 22,
+        itemsMeta: null
+      })
+    }
   }
 
-  const legendItems = isMultiSeries
-    ? series.map((s) => ({
-        label: s.name,
-        color: s.color,
-        value: s.values.reduce((acc, n) => acc + n, 0)
-      }))
-    : labels.map((lbl, idx) => ({
-        label: lbl,
-        color: customPalette[idx % customPalette.length],
-        value: firstValues[idx] ?? 0
-      }))
+  // Modo 1D (Torta, Barras distribuidas o Área): filtrar dinámicamente las categorías ocultas
+  const rawFirstValues = (allDatasets[0]?.data || []).map((v) => Number(v) || 0)
+  const legendItems = allLabels.map((lbl, idx) => ({
+    label: String(lbl),
+    color: customPalette[idx % customPalette.length],
+    value: rawFirstValues[idx] ?? 0,
+    active: !hiddenSet.has(String(lbl))
+  }))
 
-  const flatVals = series.flatMap((s) => s.values)
-  const maxVal = Math.max(0, ...flatVals)
+  const activeIndices = allLabels
+    .map((lbl, idx) => (!hiddenSet.has(String(lbl)) ? idx : -1))
+    .filter((idx) => idx >= 0)
+
+  if (activeIndices.length === 0) {
+    return {
+      hasData: false,
+      legendItems,
+      hiddenCount: hiddenSet.size,
+      option: {}
+    }
+  }
+
+  const items = activeIndices.map((origIdx) => {
+    const lbl = String(allLabels[origIdx])
+    return {
+      key: `lbl:${origIdx}`,
+      name: lbl,
+      color: customPalette[origIdx % customPalette.length],
+      dimmed: hasHighlight && highlightedLabel !== lbl,
+      focused: hasHighlight && highlightedLabel === lbl
+    }
+  })
+
+  const filteredValues = activeIndices.map((origIdx) => rawFirstValues[origIdx] ?? 0)
+  const series = [
+    {
+      key: 'ds0',
+      name: allDatasets[0]?.label || metric?.name || 'Valor',
+      color: customPalette[0],
+      values: filteredValues
+    }
+  ]
+
+  const maxVal = Math.max(0, ...filteredValues)
   const fmtCustom = (v) => {
     const n = Number(v) || 0
     return Number.isInteger(n) ? `${n}` : fmtNum(n)
   }
 
+  const dynamicCenterTotal =
+    hiddenSet.size > 0
+      ? filteredValues.reduce((acc, n) => acc + (Number(n) || 0), 0)
+      : metric.summaryValue
+
   const baseCustomOpt = buildEChartOption({
     mode: echartMode,
     items,
     series,
-    distributed: !isMultiSeries,
-    donutValues: firstValues,
+    distributed: true,
+    donutValues: filteredValues,
     donutCenter: {
-      value: fmtNum(metric.summaryValue),
+      value: fmtNum(dynamicCenterTotal),
       label: metric.unitLabel || 'Total'
     },
     yMax: maxVal > 0 ? maxVal + Math.max(1, Math.ceil(maxVal * 0.25)) : 5,
@@ -3899,11 +3997,13 @@ function buildCustomBentoChartModel(metric, mode, highlightedLabel = null) {
     formatAxis: fmtCustom
   })
 
-  const totalCustomDonut = firstValues.reduce((acc, n) => acc + (Number(n) || 0), 0)
+  const totalCustomDonut = filteredValues.reduce((acc, n) => acc + (Number(n) || 0), 0)
   const customRichSlices = items.map((it, idx) => {
-    const rawVal = Number(firstValues[idx]) || 0
+    const rawVal = Number(filteredValues[idx]) || 0
     const pctStr =
-      totalCustomDonut > 0 ? ((rawVal / totalCustomDonut) * 100).toFixed(1).replace('.', ',') : '0,0'
+      totalCustomDonut > 0
+        ? ((rawVal / totalCustomDonut) * 100).toFixed(1).replace('.', ',')
+        : '0,0'
     return {
       cleanTitle: it.name,
       focused: Boolean(it.focused),
@@ -3913,33 +4013,117 @@ function buildCustomBentoChartModel(metric, mode, highlightedLabel = null) {
   })
 
   return {
-    hasData: echartMode === 'donut' ? firstValues.some((v) => v > 0) : flatVals.length > 0,
+    hasData: echartMode === 'donut' ? filteredValues.some((v) => v > 0) : filteredValues.length > 0,
     legendItems,
+    hiddenCount: hiddenSet.size,
     option:
       echartMode === 'donut'
         ? polishBentoDonutOption(baseCustomOpt, {
-            centerValue: fmtNum(metric.summaryValue),
+            centerValue: fmtNum(dynamicCenterTotal),
             centerLabel: metric.unitLabel || 'Total',
             richSlices: customRichSlices
           })
         : polishBentoCartesianOption(baseCustomOpt, {
             extraBottom: 22,
-            itemsMeta: !isMultiSeries ? items : null
+            itemsMeta: items
           })
   }
 }
 
+const isCustomKpiDeleteModalOpen = ref(false)
+const customKpiPendingDelete = ref(null)
+
+function openCustomKpiPinDelete(metric) {
+  if (!metric?.recipeId) return
+  customKpiPendingDelete.value = {
+    id: metric.recipeId,
+    name: metric.name || 'KPI Personalizado'
+  }
+  isCustomKpiDeleteModalOpen.value = true
+}
+
+function confirmCustomKpiPinDelete(target) {
+  const idToDelete = target?.id || customKpiPendingDelete.value?.id
+  if (!idToDelete) return
+  const res = metricsStore.deleteCustomRecipeWithPin(
+    idToDelete,
+    KPI_ADMIN_DELETE_PIN,
+    activeSprintId.value
+  )
+  if (res?.ok) {
+    isCustomKpiDeleteModalOpen.value = false
+    customKpiPendingDelete.value = null
+  }
+}
+
+function setCustomBentoChartMode({ recipeId, mode }) {
+  if (!recipeId || !mode) return
+  customBentoChartModes[recipeId] = mode
+}
+
+const customBentoHiddenCategories = reactive({})
+
+function toggleCustomBentoHighlight({ recipeId, label }) {
+  if (!recipeId || !label) return
+  const current = Array.isArray(customBentoHiddenCategories[recipeId])
+    ? customBentoHiddenCategories[recipeId]
+    : []
+  if (current.includes(label)) {
+    customBentoHiddenCategories[recipeId] = current.filter((x) => x !== label)
+  } else {
+    customBentoHiddenCategories[recipeId] = [...current, label]
+  }
+}
+
+function resetCustomBentoCategoryFilters(recipeId) {
+  if (!recipeId) return
+  customBentoHiddenCategories[recipeId] = []
+  customBentoLegendHighlights[recipeId] = null
+}
+
+const liveEvaluatedCustomMetrics = computed(() => {
+  const storeRecipes = metricsStore.getEffectiveRecipesForSprint(activeSprintId.value)
+  if (storeRecipes.length === 0) {
+    return Array.isArray(props.evaluatedCustomMetrics) ? props.evaluatedCustomMetrics : []
+  }
+  const rowsToEvaluate = effectiveFilteredRows.value
+  return storeRecipes.map((recipe) =>
+    executeCustomMetricRecipe(rowsToEvaluate, recipe, {
+      columnAvailability: props.columnAvailability,
+      isWebSquad: isWebSquadContext.value,
+      squadId: props.productId
+    })
+  )
+})
+
 const bentoCustomMetricCards = computed(() =>
-  (props.evaluatedCustomMetrics || []).map((metric) => {
+  liveEvaluatedCustomMetrics.value.map((metric) => {
     const mode = resolveCustomBentoMode(metric)
     const hl = customBentoLegendHighlights[metric.recipeId] || null
+    const hidden = customBentoHiddenCategories[metric.recipeId] || []
     return {
       metric,
       mode,
       highlightedLabel: hl,
-      chartModel: buildCustomBentoChartModel(metric, mode, hl)
+      hiddenCount: hidden.length,
+      chartModel: buildCustomBentoChartModel(metric, mode, hl, hidden)
     }
   })
+)
+
+const customCardsSection1 = computed(() =>
+  bentoCustomMetricCards.value.filter(
+    (c) => !c.metric.targetSection || c.metric.targetSection === 'section_1'
+  )
+)
+const customCardsSection2 = computed(() =>
+  bentoCustomMetricCards.value.filter((c) => c.metric.targetSection === 'section_2')
+)
+const customCardsSection3 = computed(() =>
+  bentoCustomMetricCards.value.filter((c) => c.metric.targetSection === 'section_3')
+)
+const customCardsSection4 = computed(() =>
+  bentoCustomMetricCards.value.filter((c) => c.metric.targetSection === 'section_4')
 )
 
 // ============================================================================
@@ -8764,6 +8948,16 @@ const filteredBugQualityModalRows = computed(() => {
           </article>
         </template>
       </div>
+
+      <CustomSectionKpiCards
+        :cards="customCardsSection1"
+        section-key="section_1"
+        @audit="openKpiModal('custom', { metric: $event })"
+        @request-delete="openCustomKpiPinDelete"
+        @change-mode="setCustomBentoChartMode"
+        @toggle-highlight="toggleCustomBentoHighlight"
+        @reset-filters="resetCustomBentoCategoryFilters"
+      />
     </section>
 
     <!-- ==================================================================== -->
@@ -9879,6 +10073,16 @@ const filteredBugQualityModalRows = computed(() => {
           </div>
         </article>
       </div>
+
+      <CustomSectionKpiCards
+        :cards="customCardsSection2"
+        section-key="section_2"
+        @audit="openKpiModal('custom', { metric: $event })"
+        @request-delete="openCustomKpiPinDelete"
+        @change-mode="setCustomBentoChartMode"
+        @toggle-highlight="toggleCustomBentoHighlight"
+        @reset-filters="resetCustomBentoCategoryFilters"
+      />
     </section>
 
     <!-- ==================================================================== -->
@@ -10681,6 +10885,16 @@ const filteredBugQualityModalRows = computed(() => {
           </div>
         </div>
       </section>
+
+      <CustomSectionKpiCards
+        :cards="customCardsSection3"
+        section-key="section_3"
+        @audit="openKpiModal('custom', { metric: $event })"
+        @request-delete="openCustomKpiPinDelete"
+        @change-mode="setCustomBentoChartMode"
+        @toggle-highlight="toggleCustomBentoHighlight"
+        @reset-filters="resetCustomBentoCategoryFilters"
+      />
     </section>
 
     <!-- ==================================================================== -->
@@ -11151,32 +11365,25 @@ const filteredBugQualityModalRows = computed(() => {
           </section>
         </template>
       </div>
+
+      <CustomSectionKpiCards
+        :cards="customCardsSection4"
+        section-key="section_4"
+        @audit="openKpiModal('custom', { metric: $event })"
+        @request-delete="openCustomKpiPinDelete"
+        @change-mode="setCustomBentoChartMode"
+        @toggle-highlight="toggleCustomBentoHighlight"
+        @reset-filters="resetCustomBentoCategoryFilters"
+      />
     </section>
 
-    <!-- ==================================================================== -->
-    <!-- 5. MÉTRICAS FIJADAS Y PERSONALIZADAS (OCULTO POR FLAG)               -->
-    <!-- ==================================================================== -->
-    <section
-      v-if="ENABLE_CUSTOM_METRICS_SECTION && evaluatedCustomMetrics.length > 0"
-      class="epic-exec-card space-y-3"
-    >
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <article
-          v-for="card in bentoCustomMetricCards"
-          :key="card.metric.recipeId"
-          class="lg:col-span-6 rounded-xl border border-white/[0.06] bg-[#152036]/90 p-3.5 cursor-pointer"
-          @click="openKpiModal('custom', { metric: card.metric })"
-        >
-          <h4 class="text-xs font-bold tracking-normal text-white truncate">{{ card.metric.name }}</h4>
-          <EpicEChart
-            v-if="card.chartModel.hasData"
-            :height="190"
-            class="bento-chart-canvas mt-2"
-            :option="card.chartModel.option"
-          />
-        </article>
-      </div>
-    </section>
+    <!-- Modal de Seguridad PIN 123456 para eliminación de KPI personalizado -->
+    <RestrictedActionModal
+      v-model:open="isCustomKpiDeleteModalOpen"
+      target-type="kpi"
+      :target-area="customKpiPendingDelete"
+      @confirm-admin-delete="confirmCustomKpiPinDelete"
+    />
 
     <!-- ==================================================================== -->
     <!-- 6. MODAL EJECUTIVO AUDITABLE (`z-[9999]`, `max-w-7xl w-[96vw]`)      -->

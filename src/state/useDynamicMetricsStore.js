@@ -30,10 +30,13 @@
 import { defineStore } from 'pinia'
 import { computed, shallowRef } from 'vue'
 import { DEFAULT_ADVISOR_QUICK_PROMPTS } from '../application/dynamic-builder/LocalMetricRecommendationEngine.js'
+import { executeCustomMetricRecipe } from '../application/dynamic-builder/DynamicMetricPipeline.js'
 import { runAllAdvancedMetrics } from '../application/metrics/MetricsEngineOrchestrator.js'
 import {
   CHART_TYPES,
+  KPI_ADMIN_DELETE_PIN,
   createCustomMetricRecipe,
+  resolveValidTargetSection,
 } from '../domain/recipes/CustomMetricRecipe.js'
 import { DEFAULT_COMPLEXITY_WEIGHTS } from '../domain/schema/clickupSchemaConstants.js'
 import {
@@ -203,6 +206,41 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
       return charts.area || charts.burndown || null
     }
     return charts[activeChartModality.value] || charts.burndown || null
+  })
+
+  /**
+   * Catálogo unificado reactivo de todos los KPIs creados por el usuario
+   * (tanto fijados globales como asociados a un Sprint específico).
+   */
+  const allSavedCustomRecipes = computed(() => {
+    const unified = new Map()
+    for (const pinned of pinnedGlobalRecipes.value || []) {
+      if (!pinned?.id) continue
+      unified.set(pinned.id, {
+        ...pinned,
+        targetSection: resolveValidTargetSection(pinned.targetSection),
+        isPinnedGlobal: true,
+        scopeSprintId: '',
+      })
+    }
+    const bySprint = sprintCustomRecipes.value || {}
+    for (const [spId, recipes] of Object.entries(bySprint)) {
+      if (!Array.isArray(recipes)) continue
+      for (const r of recipes) {
+        if (!r?.id || unified.has(r.id)) continue
+        unified.set(r.id, {
+          ...r,
+          targetSection: resolveValidTargetSection(r.targetSection),
+          isPinnedGlobal: false,
+          scopeSprintId: spId,
+        })
+      }
+    }
+    return Array.from(unified.values()).sort((a, b) =>
+      String(b.updatedAt || b.createdAt || '').localeCompare(
+        String(a.updatedAt || a.createdAt || '')
+      )
+    )
   })
 
   /**
@@ -478,26 +516,39 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
    * @param {string} [targetSprintId=''] - Sprint destino si no es global
    * @returns {Promise<Object>} Resultado evaluado de la receta recién guardada
    */
-  async function saveAndEvaluateCustomRecipe(recipeInput, targetSprintId = '') {
+  async function saveAndEvaluateCustomRecipe(
+    recipeInput,
+    targetSprintId = '',
+    contextOptions = {}
+  ) {
     const schemaStore = useSchemaCatalogStore()
     const sprintId = String(
       targetSprintId || schemaStore.activeSprintId || 'sprint-default'
     ).trim()
 
-    const baseEntity = createCustomMetricRecipe({
-      id: recipeInput.id,
-      name: recipeInput.name,
-      description: recipeInput.description || '',
-      dimensionField: recipeInput.dimensionField,
-      aggregationType: recipeInput.aggregationType || 'count',
-      metricTargetField: recipeInput.metricTargetField || '',
-      filterCriteria: recipeInput.filterCriteria || [],
-      preferredChartType: recipeInput.preferredChartType || CHART_TYPES.BAR,
-      isPinnedGlobal: Boolean(recipeInput.isPinnedGlobal),
-    })
+    const resolvedSection = resolveValidTargetSection(recipeInput.targetSection)
+
+    const baseEntity = createCustomMetricRecipe(
+      {
+        id: recipeInput.id,
+        name: recipeInput.name,
+        description: recipeInput.description || '',
+        dimensionField: recipeInput.dimensionField,
+        aggregationType: recipeInput.aggregationType || 'count',
+        metricTargetField: recipeInput.metricTargetField || '',
+        unitType: recipeInput.unitType,
+        targetSection: resolvedSection,
+        enabledChartTypes: recipeInput.enabledChartTypes,
+        filterCriteria: recipeInput.filterCriteria || [],
+        preferredChartType: recipeInput.preferredChartType || CHART_TYPES.BAR,
+        isPinnedGlobal: Boolean(recipeInput.isPinnedGlobal),
+      },
+      contextOptions
+    )
 
     const enrichedRecipe = Object.freeze({
       ...baseEntity,
+      targetSection: resolvedSection,
       secondaryDimensionField: recipeInput.secondaryDimensionField || '',
       compareField: recipeInput.compareField || '',
       compareValues: Array.isArray(recipeInput.compareValues)
@@ -507,46 +558,96 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
       endDateField: recipeInput.endDateField || '',
     })
 
-    if (enrichedRecipe.isPinnedGlobal) {
-      const nextPinned = [
-        ...pinnedGlobalRecipes.value.filter((r) => r.id !== enrichedRecipe.id),
-        enrichedRecipe,
-      ]
-      pinnedGlobalRecipes.value = nextPinned
-      writeCompressedLocalState(PINNED_GLOBAL_RECIPES_STORAGE_KEY, nextPinned)
-      multiSprintComparisonLruCache.clear()
-    } else {
-      const existingSprintList = sprintCustomRecipes.value[sprintId] || []
-      const nextSprintList = [
-        ...existingSprintList.filter((r) => r.id !== enrichedRecipe.id),
-        enrichedRecipe,
-      ]
-      const nextMap = {
-        ...sprintCustomRecipes.value,
-        [sprintId]: nextSprintList,
-      }
-      sprintCustomRecipes.value = nextMap
-      writeCompressedLocalState(SPRINT_CUSTOM_RECIPES_STORAGE_KEY, nextMap)
+    // Limpiar cualquier instancia previa del mismo ID en el otro almacén al editar alcance
+    const cleanedPinned = pinnedGlobalRecipes.value.filter(
+      (r) => r.id !== enrichedRecipe.id
+    )
+    const cleanedSprintMap = {}
+    for (const [spKey, list] of Object.entries(sprintCustomRecipes.value || {})) {
+      cleanedSprintMap[spKey] = Array.isArray(list)
+        ? list.filter((r) => r.id !== enrichedRecipe.id)
+        : []
     }
 
-    const worker = getMetricsWorker()
-    const result = await worker.evaluateCustomRecipe(
-      schemaStore.prunedRows,
-      enrichedRecipe,
-      {
-        complexityWeights: complexityWeights.value,
-        isWebSquad: advancedMetricsResult.value?.isWebSquad,
+    if (enrichedRecipe.isPinnedGlobal) {
+      const nextPinned = [...cleanedPinned, enrichedRecipe]
+      pinnedGlobalRecipes.value = nextPinned
+      sprintCustomRecipes.value = cleanedSprintMap
+      writeCompressedLocalState(PINNED_GLOBAL_RECIPES_STORAGE_KEY, nextPinned)
+      writeCompressedLocalState(SPRINT_CUSTOM_RECIPES_STORAGE_KEY, cleanedSprintMap)
+      sprintMetricsMap.value = {}
+      sprintMetricsLruCache.clear()
+      recipeEvaluationLruCache.clear()
+      multiSprintComparisonLruCache.clear()
+    } else {
+      const existingSprintList = cleanedSprintMap[sprintId] || []
+      const nextMap = {
+        ...cleanedSprintMap,
+        [sprintId]: [...existingSprintList, enrichedRecipe],
       }
-    )
+      pinnedGlobalRecipes.value = cleanedPinned
+      sprintCustomRecipes.value = nextMap
+      writeCompressedLocalState(PINNED_GLOBAL_RECIPES_STORAGE_KEY, cleanedPinned)
+      writeCompressedLocalState(SPRINT_CUSTOM_RECIPES_STORAGE_KEY, nextMap)
+      invalidateSprintCaches(sprintId)
+    }
 
-    evaluatedCustomMetrics.value = [
-      ...evaluatedCustomMetrics.value.filter(
-        (item) => item.recipeId !== enrichedRecipe.id
-      ),
-      result,
-    ]
+    const candidateRows = Array.isArray(contextOptions?.rows)
+      ? contextOptions.rows
+      : schemaStore.prunedRows
 
-    return result
+    const isWebFlag =
+      typeof contextOptions?.isWebSquad === 'boolean'
+        ? contextOptions.isWebSquad
+        : Boolean(advancedMetricsResult.value?.isWebSquad)
+
+    let result
+    if (Array.isArray(candidateRows) && candidateRows.length > 0) {
+      try {
+        const worker = getMetricsWorker()
+        result = await worker.evaluateCustomRecipe(
+          candidateRows,
+          enrichedRecipe,
+          {
+            complexityWeights: complexityWeights.value,
+            isWebSquad: isWebFlag,
+            squadId: contextOptions?.squadId || contextOptions?.productId || '',
+          }
+        )
+      } catch {
+        result = executeCustomMetricRecipe(candidateRows, enrichedRecipe, {
+          complexityWeights: complexityWeights.value,
+          isWebSquad: isWebFlag,
+          squadId: contextOptions?.squadId || contextOptions?.productId || '',
+        })
+      }
+    } else {
+      result = executeCustomMetricRecipe([], enrichedRecipe, {
+        complexityWeights: complexityWeights.value,
+        isWebSquad: isWebFlag,
+      })
+    }
+
+    const normalizedResult = {
+      ...result,
+      targetSection: resolvedSection,
+      description: enrichedRecipe.description,
+    }
+
+    if (
+      enrichedRecipe.isPinnedGlobal ||
+      !schemaStore.activeSprintId ||
+      schemaStore.activeSprintId === sprintId
+    ) {
+      evaluatedCustomMetrics.value = [
+        ...evaluatedCustomMetrics.value.filter(
+          (item) => item.recipeId !== enrichedRecipe.id
+        ),
+        normalizedResult,
+      ]
+    }
+
+    return normalizedResult
   }
 
   /**
@@ -662,36 +763,108 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
    * @param {string} [sprintId=''] - Identificador del Sprint
    */
   function removeCustomRecipe(recipeId, sprintId = '') {
-    const schemaStore = useSchemaCatalogStore()
-    const cleanSprintId = String(
-      sprintId || schemaStore.activeSprintId || ''
-    ).trim()
+    const cleanId = String(recipeId || '').trim()
+    if (!cleanId) return
 
     pinnedGlobalRecipes.value = pinnedGlobalRecipes.value.filter(
-      (r) => r.id !== recipeId
+      (r) => r.id !== cleanId
     )
     writeCompressedLocalState(
       PINNED_GLOBAL_RECIPES_STORAGE_KEY,
       pinnedGlobalRecipes.value
     )
+
+    const nextSprintMap = {}
+    for (const [spKey, list] of Object.entries(sprintCustomRecipes.value || {})) {
+      if (!Array.isArray(list)) continue
+      if (!sprintId || spKey === sprintId) {
+        nextSprintMap[spKey] = list.filter((r) => r.id !== cleanId)
+      } else {
+        nextSprintMap[spKey] = list
+      }
+    }
+    sprintCustomRecipes.value = nextSprintMap
+    writeCompressedLocalState(SPRINT_CUSTOM_RECIPES_STORAGE_KEY, nextSprintMap)
+
+    sprintMetricsMap.value = {}
+    sprintMetricsLruCache.clear()
+    recipeEvaluationLruCache.clear()
     multiSprintComparisonLruCache.clear()
 
-    if (cleanSprintId && sprintCustomRecipes.value[cleanSprintId]) {
-      sprintCustomRecipes.value = {
-        ...sprintCustomRecipes.value,
-        [cleanSprintId]: sprintCustomRecipes.value[cleanSprintId].filter(
-          (r) => r.id !== recipeId
-        ),
-      }
+    evaluatedCustomMetrics.value = evaluatedCustomMetrics.value.filter(
+      (item) => (item.recipeId || item.id) !== cleanId
+    )
+  }
+
+  /**
+   * Elimina un KPI existente validando estrictamente el PIN de seguridad (`123456`).
+   *
+   * @param {string} recipeId - ID del KPI a eliminar
+   * @param {string} pinInput - PIN ingresado por el usuario
+   * @param {string} [sprintId=''] - Sprint opcional
+   * @returns {{ ok: boolean, error?: string }}
+   */
+  function deleteCustomRecipeWithPin(recipeId, pinInput, sprintId = '') {
+    const cleanPin = String(pinInput ?? '').trim()
+    if (!cleanPin) {
+      return { ok: false, error: 'Ingresa el PIN de seguridad para continuar.' }
+    }
+    if (cleanPin !== KPI_ADMIN_DELETE_PIN) {
+      return { ok: false, error: 'Clave PIN incorrecta. Eliminación denegada.' }
+    }
+    removeCustomRecipe(recipeId, sprintId)
+    return { ok: true }
+  }
+
+  /**
+   * Actualiza rápidamente la sección del Dashboard Bento (`section_1..section_4`)
+   * donde se pinta un KPI existente sin perder su configuración.
+   *
+   * @param {string} recipeId
+   * @param {string} targetSection
+   */
+  function updateCustomRecipeSection(recipeId, targetSection) {
+    const cleanId = String(recipeId || '').trim()
+    if (!cleanId) return false
+    const resolvedSec = resolveValidTargetSection(targetSection)
+    const nowIso = new Date().toISOString()
+
+    let updatedGlobal = false
+    pinnedGlobalRecipes.value = pinnedGlobalRecipes.value.map((r) => {
+      if (r.id !== cleanId) return r
+      updatedGlobal = true
+      return Object.freeze({ ...r, targetSection: resolvedSec, updatedAt: nowIso })
+    })
+    if (updatedGlobal) {
       writeCompressedLocalState(
-        SPRINT_CUSTOM_RECIPES_STORAGE_KEY,
-        sprintCustomRecipes.value
+        PINNED_GLOBAL_RECIPES_STORAGE_KEY,
+        pinnedGlobalRecipes.value
       )
     }
 
-    evaluatedCustomMetrics.value = evaluatedCustomMetrics.value.filter(
-      (item) => item.recipeId !== recipeId
+    const nextSprintMap = {}
+    let updatedLocal = false
+    for (const [spKey, list] of Object.entries(sprintCustomRecipes.value || {})) {
+      if (!Array.isArray(list)) continue
+      nextSprintMap[spKey] = list.map((r) => {
+        if (r.id !== cleanId) return r
+        updatedLocal = true
+        return Object.freeze({ ...r, targetSection: resolvedSec, updatedAt: nowIso })
+      })
+    }
+    if (updatedLocal) {
+      sprintCustomRecipes.value = nextSprintMap
+      writeCompressedLocalState(SPRINT_CUSTOM_RECIPES_STORAGE_KEY, nextSprintMap)
+    }
+
+    sprintMetricsMap.value = {}
+    sprintMetricsLruCache.clear()
+    evaluatedCustomMetrics.value = evaluatedCustomMetrics.value.map((item) =>
+      (item.recipeId || item.id) === cleanId
+        ? { ...item, targetSection: resolvedSec }
+        : item
     )
+    return Boolean(updatedGlobal || updatedLocal)
   }
 
   // ==========================================================================
@@ -1265,6 +1438,7 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     coreKpisResult,
     coreKpisSummary,
     activeSprintPrimaryChart,
+    allSavedCustomRecipes,
     canCompareSelectedSprints,
 
     // Acciones de métricas y recetas
@@ -1278,6 +1452,8 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     applyAdvisorSuggestedRecipe,
     togglePinGlobalRecipe,
     removeCustomRecipe,
+    deleteCustomRecipeWithPin,
+    updateCustomRecipeSection,
     setActiveChartModality,
 
     // Acciones Multi-Sprint

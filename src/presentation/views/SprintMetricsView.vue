@@ -1231,7 +1231,7 @@ const breadcrumbItems = computed(() => [
                 :all-rows="allSprintCsvRows"
                 :core-kpis="effectiveCoreKpis"
                 :column-availability="effectiveColumnAvailability"
-                :evaluated-custom-metrics="ENABLE_CUSTOM_METRICS_SECTION ? effectiveEvaluatedCustomMetrics : []"
+                :evaluated-custom-metrics="effectiveEvaluatedCustomMetrics"
                 :has-real-data="hasRealSprintCsv"
                 :is-demo-active="isDemoDataActive"
                 :squad-label="currentProject.name"

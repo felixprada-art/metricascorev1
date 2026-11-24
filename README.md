@@ -335,9 +335,10 @@ metricascorev1/
 │   │   │   ├── Sprint.js             # Entidad troncal de Sprint y metadatos
 │   │   │   └── User.js               # Entidad de Usuario / Colaborador
 │   │   ├── recipes/
-│   │   │   └── CustomMetricRecipe.js # Modelo de especificación para cruces dinámicos
+│   │   │   └── CustomMetricRecipe.js # Contrato de recetas KPI, secciones destino (1..4), gráficas y PIN
 │   │   └── schema/
-│   │       ├── clickupSchemaConstants.js # Mapeo de cabeceras CSV (corta vs extendida)
+│   │       ├── bugQualityFieldsDictionary.js # Diccionario de campos QA y severidad de origen ClickUp
+│   │       ├── clickupSchemaConstants.js # Mapeo maestro de cabeceras CSV (15 visibles vs 46 todas)
 │   │       ├── clickupStatusVocabulary.js# OFFICIAL_STATUS_PROGRESS_SCALE y estados base
 │   │       ├── dateResolutionPolicy.js   # Regla temporal: Start Date y Fin DES en UTC
 │   │       ├── developerOrdering.js      # Criterios de ordenamiento y jerarquía de desarrolladores
@@ -345,11 +346,13 @@ metricascorev1/
 │   │
 │   ├── application/                  # CAPA DE APLICACIÓN (Casos de uso y motores analíticos)
 │   │   ├── dynamic-builder/
-│   │   │   ├── DynamicMetricPipeline.js  # Motor funcional O(N) para agregación multidimensional
+│   │   │   ├── DynamicMetricPipeline.js  # Motor funcional O(N), paridad 15/46 cols y detección de origen
+│   │   │   ├── kpiStudioCatalogAndDemo.js# Catálogo homologado ES, validador exacto y Demo desde Data 0
 │   │   │   └── LocalMetricRecommendationEngine.js # Recomendaciones heurísticas de cruces
 │   │   ├── metrics/
 │   │   │   ├── appWebHoursConsolidator.js# Motor puro de horas netas, carry-over y consolidado mensual
-│   │   │   ├── bentoSprintAnalytics.js   # Generador de datos de los 9 KPIs Bento Grid
+│   │   │   ├── bentoSprintAnalytics.js   # Generador de datos de los KPIs fijos Bento Grid
+│   │   │   ├── BugQualityDeepIndicatorsCalculator.js # Motor de indicadores profundos de calidad QA
 │   │   │   ├── CoreAgileMetricsCalculatorPart1.js # Avance ponderado, listo, valor y tiempo real
 │   │   │   ├── CoreAgileMetricsCalculatorPart2.js # Merge Requests, candados de freno y cuellos
 │   │   │   ├── developerWorkload.js      # Carga individual de trabajo y apoyo cruzado
@@ -387,7 +390,7 @@ metricascorev1/
 │   ├── state/                        # CAPA DE ESTADO (Pinia global y cachés LRU)
 │   │   ├── lruCacheHelper.js         # Estructura LRU Cache de tamaño fijo (50 slots)
 │   │   ├── useAuthStore.js           # Estado global de autenticación corporativa
-│   │   ├── useDynamicMetricsStore.js # Estado reactivo de métricas personalizadas
+│   │   ├── useDynamicMetricsStore.js # Store global/contextual de KPIs personalizados, secciones y PIN
 │   │   └── useSchemaCatalogStore.js  # Catálogo reactivo de esquemas de columnas perfiladas
 │   │
 │   ├── presentation/                 # CAPA DE PRESENTACIÓN (UI, Vistas, Componentes y Stores)
@@ -411,6 +414,7 @@ metricascorev1/
 │   │   │   └── systemFlush.js        # Limpiar Caché (no destructivo) y Purgar Data (reset total)
 │   │   ├── views/
 │   │   │   ├── CorporateAuthView.vue # Vista de inicio de sesión corporativo (@epicapp.io)
+│   │   │   ├── CreateKpiView.vue     # Estudio autónomo de creación y catálogo de KPIs (/crear-kpi)
 │   │   │   ├── DashboardView.vue     # Vista general y catálogo de Portafolios / Squads
 │   │   │   ├── ProductSprintsView.vue# Vista de ciclo de Sprints, carga por lote y comparador
 │   │   │   ├── RegisteredUsersView.vue# Auditoría y administración de usuarios en Firebase
@@ -434,14 +438,15 @@ metricascorev1/
 │   │       ├── PortfolioModal.vue               # Modal de creación y edición de portafolios
 │   │       ├── ProjectStatusConfirmModal.vue    # Confirmación de cambios de estado en proyectos
 │   │       ├── RegisteredUsersView.vue          # Vista modal de usuarios registrados
-│   │       ├── RestrictedActionModal.vue        # Modal de acción restringida por permisos
-│   │       ├── Sidebar.vue                      # Barra lateral con microinteracciones glow
+│   │       ├── RestrictedActionModal.vue        # Modal de seguridad por PIN maestro (Portafolios, Áreas, KPIs)
+│   │       ├── Sidebar.vue                      # Barra lateral con acceso directo a Crear KPI
 │   │       ├── SprintModal.vue                  # Modal de ingesta CSV y validación pre-vuelo
 │   │       ├── SprintParityLabModal.vue         # Laboratorio exhaustivo de paridad dual
 │   │       ├── SprintParityVerdictModal.vue     # Modal de veredicto rápido Δ = 0
 │   │       └── sprints/
 │   │           ├── CsvAuditMatrixView.vue             # Matriz de consistencia de columnas CSV
-│   │           ├── SprintBentoKpiDashboard.vue        # Dashboard Bento Grid (KPI 01-09) y DnD 60fps
+│   │           ├── CustomSectionKpiCards.vue          # Tarjetas Bento dinámicas por sección con filtros vivos
+│   │           ├── SprintBentoKpiDashboard.vue        # Dashboard Bento Grid (Secciones 1-4) y DnD 60fps
 │   │           ├── SprintChartsDropdownSection.vue    # Selector de gráficos interactivos
 │   │           ├── SprintDeveloperCardsSection.vue    # Gráfica de carga + tarjetas Dev con DnD 60fps
 │   │           ├── SprintDistributionsSection.vue     # Desglose de tipos de tarea y complejidad
@@ -1245,3 +1250,170 @@ Para distinguir entre recarga limpia desde la nube y borrado total de datos de p
 - **Protección contra Deep-Proxy:** Los arrays grandes de tareas de Sprints deben mantenerse en referencias `shallowRef()` dentro de Pinia para evitar que Vue intente hacer reactiva cada propiedad de miles de filas CSV.
 - **Sincronización Segura de Audio:** Todo módulo con síntesis de voz (`SpeechSynthesis`) debe implementar cancelación preventiva de cola antes de emitir nuevos mensajes para mitigar el recolector de basura de Chrome que silencia utterances no referenciados globalmente.
 - **Optimistic First:** Toda mutación en stores de Sprints y usuarios debe impactar el estado local de Pinia a 0ms antes de disparar persistencia en red hacia Cloud Firestore.
+
+---
+
+## 12. Estudio Autónomo de Creación y Gestión de KPIs por Sección (`/crear-kpi`)
+
+El módulo **Crear KPI** (`/crear-kpi`), accesible directamente desde la barra lateral (`Sidebar.vue`, debajo de **Usuarios**), provee un estudio autónomo de diseño, simulación, validación de origen y gobierno de indicadores personalizados para el Dashboard Bento de Sprints.
+
+### 12.1. Capacidades Clave y Reglas de Negocio
+
+- **Simulación Autónoma desde `Data 0` (Cero Dependencia de Sprints):** El estudio funciona al 100 % incluso con la base de datos vacía. La vista previa inicia en estado neutro (`0`) y construye dinámicamente la distribución sobre el dataset sintético homologado (`STUDIO_DEMO_ROWS`) únicamente cuando el usuario selecciona o tilda campos.
+- **Homologación 1:1 con el Motor de Ingesta y Diccionario en Español:** El catálogo de campos se alimenta directamente de las constantes canónicas del dominio (`VISIBLE_BASE_COLUMNS`, `HIERARCHY_AND_AUDIT_COLUMNS`, `EXTENDED_CANONICAL_COLUMNS`, `WEB_EXCLUSIVE_TIME_COLUMNS` y `BUG_QUALITY_CLICKUP_FIELDS`). La interfaz traduce cada encabezado al español ejecutivo (`SPANISH_DATA_DICTIONARY_BY_COLUMN`, p. ej. `Estado de Tarea`, `Tipo de Tarea`, `Aprobador MR`, `Lista / Tablero`) mientras guarda internamente la clave técnica exacta de ClickUp para garantizar compatibilidad total con cualquier CSV real (`SOLO_VISIBLES` de 15 cols. o `TODAS_LAS_COLUMNAS` de 46 cols.).
+- **Validación Exacta de Campos Manuales y Tolerancia en Origen:** Al registrar un campo personalizado desde los selectores (`+ Crear / escribir campo...`), `inspectFieldOriginStatus()` ejecuta coincidencia exacta sobre los nombres canónicos y etiquetas oficiales (evitando falsos positivos por coincidencia parcial como escribir `Aprobador` en lugar de `Aprobador MR`). Si un KPI usa una columna aún inexistente en el CSV de un Sprint, `DynamicMetricPipeline.js` marca `isOriginColumnMissing: true` (`isEvaluated: false`) y la tarjeta muestra el estado **`Falta campo en origen`** sin interrumpir el resto del tablero.
+- **Creador Rápido Multidimensional sin Límite de 3 Campos:** La barra de selección rápida permite encadenar en orden ilimitado:
+  1. **1° Principal (Cian):** Eje o dimensión primaria de agrupación (`groupByField`).
+  2. **2° Cruce (Lima):** Sub-dimensión opcional de desglose (`secondaryCrossField`).
+  3. **Fechas (Ámbar):** Acotación temporal `Desde` / `Hasta` (`startDateField` y `endDateField`).
+  4. **3°, 4°... Filtros Acumulables (Esmeralda):** Reglas encadenadas `AND` sobre cualquier cantidad adicional de columnas (`filterRules`).
+- **Multi-Gráfica, Sección Destino y Gobernanza por PIN:** Cada receta permite habilitar **1, 2 o las 3 visualizaciones** (`Torta`, `Barras`, `Área`), se asigna por defecto a **`Sección 1 · Ejecutivos Generales`** (reubicable en caliente entre `Sección 1` y `Sección 4`), separa claramente **Mis KPIs Personalizados Creados** de los **KPIs Existentes Fijos del Sistema**, y exige el **PIN maestro `123456`** para su eliminación.
+
+> [!IMPORTANT]
+> **Integridad Estructural con el Motor CSV:** Los nombres técnicos almacenados en `CustomMetricRecipe` nunca se traducen ni alteran en capa de persistencia. La traducción al español ocurre exclusivamente en la capa de presentación mediante `formatSpanishFieldLabel()`, preservando paridad matemática exacta (`Δ = 0`) entre los esquemas `SOLO_VISIBLES` (15 columnas) y `TODAS_LAS_COLUMNAS` (46 columnas).
+
+### 12.2. Inventario de Archivos del Módulo (Por Capa de Clean Architecture)
+
+| Capa | Archivo | Responsabilidad Principal | Artefactos / Funciones Clave |
+| :--- | :--- | :--- | :--- |
+| **Dominio** | `src/domain/recipes/CustomMetricRecipe.js` | Contrato inmutable de recetas KPI, catálogo de las 4 secciones del Dashboard, tipos de gráfica válidos y PIN administrativo. | `createCustomMetricRecipe`, `KPI_DASHBOARD_SECTIONS`, `resolveValidTargetSection`, `resolveValidEnabledChartTypes`, `KPI_ADMIN_DELETE_PIN` |
+| **Dominio** | `src/domain/schema/clickupSchemaConstants.js` | Fuente única de verdad de encabezados oficiales ClickUp (`15` visibles, `46` extendidas y `Horas App Web`). | `VISIBLE_BASE_COLUMNS`, `HIERARCHY_AND_AUDIT_COLUMNS`, `EXTENDED_CANONICAL_COLUMNS`, `WEB_EXCLUSIVE_TIME_COLUMNS` |
+| **Dominio** | `src/domain/schema/bugQualityFieldsDictionary.js` | Diccionario oficial de columnas de calidad/QA en origen ClickUp (`Reopened Count`, `Bug Origin`, `Severity`). | `BUG_QUALITY_CLICKUP_FIELDS` |
+| **Aplicación** | `src/application/dynamic-builder/kpiStudioCatalogAndDemo.js` | Puente entre el diccionario de dominio y el Estudio: homologación al español, validador exacto de campos manuales, dataset Demo y catálogo de KPIs fijos. | `SPANISH_DATA_DICTIONARY_BY_COLUMN`, `formatSpanishFieldLabel`, `getStudioFieldsBySchemaMode`, `inspectFieldOriginStatus`, `buildDemoRowsForStudio`, `NATIVE_DASHBOARD_KPIS_CATALOG` |
+| **Aplicación** | `src/application/dynamic-builder/DynamicMetricPipeline.js` | Motor funcional `O(N)` que evalúa recetas sobre filas Demo o filas reales de un Sprint, resolviendo alias 15/46 cols., filtros encadenados y ausencia de columna en origen. | `executeCustomMetricRecipe`, `evaluateRecipeCollection`, `resolveRowFieldValue` |
+| **Estado** | `src/state/useDynamicMetricsStore.js` | Store Pinia que persiste recetas personalizadas (compresión LZW en `localStorage`), gestiona cambio de sección en caliente y valida borrado con PIN `123456`. | `allSavedCustomRecipes`, `saveAndEvaluateCustomRecipe`, `updateCustomRecipeSection`, `deleteCustomRecipeWithPin` |
+| **Presentación** | `src/presentation/views/CreateKpiView.vue` | Estudio autónomo `/crear-kpi`: selector de esquema CSV, creador rápido multidimensional, tutorial interactivo de 4 pasos, ejemplos en 1 clic, Demo vivo desde `0` y catálogos separados. | Vista principal `CreateKpiView` |
+| **Presentación** | `src/presentation/components/sprints/CustomSectionKpiCards.vue` | Sub-grid Bento reutilizable que inyecta los KPIs personalizados dentro de cada sección (`1..4`) con popover `(i)`, conmutador de gráficas, filtros vivos + `↺ Todos`, drill-down y botón `🗑`. | Componente `CustomSectionKpiCards` |
+| **Presentación** | `src/presentation/components/sprints/SprintBentoKpiDashboard.vue` | Orquestador de las 4 secciones del Dashboard de Sprints que evalúa en tiempo real `allSavedCustomRecipes` contra las tareas del Sprint activo y despacha tarjetas a `Sección 1..4`. | `liveEvaluatedCustomMetrics`, `customCardsSection1..4`, `buildCustomBentoChartModel` |
+| **Presentación** | `src/presentation/views/SprintMetricsView.vue` | Vista contenedora de analítica de Sprint que conecta los Sprints cargados y métricas dinámicas con `SprintBentoKpiDashboard.vue`. | `effectiveEvaluatedCustomMetrics` |
+| **Presentación** | `src/presentation/components/RestrictedActionModal.vue` | Modal de autorización administrativa (`target-type="kpi"`) que exige la clave maestra `123456` antes de eliminar cualquier KPI creado. | Evento `confirm-admin-delete` |
+| **Presentación** | `src/presentation/components/Sidebar.vue` y `src/presentation/router/index.js` | Entrada de navegación principal **Crear KPI** (debajo de **Usuarios**) y registro lazy-loaded de la ruta protegida `/crear-kpi`. | Ruta `/crear-kpi` (`name: 'CreateKpi'`) |
+| **Pruebas** | `tests/customKpiSectionsAndPin.test.js` | Suite automatizada de pruebas unitarias e integración para creación desde cero, paridad dual 15/46 cols., detección de campo ausente, cambio de sección y PIN `123456`. | 4 escenarios de verificación (`node --test`) |
+
+### 12.3. Cómo Interactúan los Archivos (Flujo End-to-End)
+
+1. **Carga del Catálogo Homologado y Validación de Origen (`Dominio -> Aplicación -> Estudio`):**
+   - Al abrir `/crear-kpi`, `CreateKpiView.vue` consulta `getStudioFieldsBySchemaMode()` en `kpiStudioCatalogAndDemo.js`, que une las columnas oficiales de `clickupSchemaConstants.js` y `bugQualityFieldsDictionary.js` y las rotula en español mediante `formatSpanishFieldLabel()`.
+   - Cuando el usuario alterna entre **CSV: Solo columnas visibles (15 cols.)** y **CSV: Todas las columnas (46 cols.)**, el catálogo habilita o atenúa campos automáticamente, marcando con insignia `★ Todas` las columnas exclusivas de exportación completa.
+   - Si el usuario escribe un campo manual desde cualquier selector (`+ Crear / escribir campo...`), `inspectFieldOriginStatus()` verifica coincidencia exacta contra el vocabulario canónico y dictamina en vivo si el campo ya existe en ClickUp o si requerirá crearse en el CSV (`No existe en origen · Crear en CSV`).
+
+2. **Simulación Interactiva desde `Data 0` y Guardado (`Estudio -> Pipeline -> Store`):**
+   - Mientras no haya un eje principal (`hasActiveSelection === false`), `CreateKpiView.vue` mantiene la gráfica en estado `0` (`Esperando selección`).
+   - Al tildar `1° Principal`, `2° Cruce`, `Fechas` o `3°+ Filtros` (o elegir un ejemplo guiado en 1 clic), `CreateKpiView.vue` construye una instancia temporal con `createCustomMetricRecipe()` (`CustomMetricRecipe.js`) y la ejecuta en memoria con `executeCustomMetricRecipe()` (`DynamicMetricPipeline.js`) sobre `buildDemoRowsForStudio()`.
+   - Al pulsar **Guardar KPI**, `useDynamicMetricsStore.saveAndEvaluateCustomRecipe()` normaliza la sección destino (`section_1` por defecto), persiste las gráficas habilitadas (`enabledChartTypes`) y comprime el catálogo en `localStorage` (`epic_v1_dynamic_recipes_lzw`).
+
+3. **Renderizado Reactivo por Sección en Sprints Reales (`Store -> Pipeline -> Dashboard Bento`):**
+   - Al inspeccionar cualquier Sprint en `SprintMetricsView.vue`, `SprintBentoKpiDashboard.vue` lee `metricsStore.allSavedCustomRecipes` y ejecuta `executeCustomMetricRecipe(recipe, sprintTasks)` contra las filas reales del CSV cargado.
+   - Si el Sprint proviene de un CSV corto (`15 cols.`) y la receta pide una columna extendida o manual inexistente, `DynamicMetricPipeline.js` retorna `isOriginColumnMissing: true` y `CustomSectionKpiCards.vue` renderiza la tarjeta con aviso preventivo **`Falta campo en origen`**.
+   - Si las columnas existen, `SprintBentoKpiDashboard.vue` inyecta cada tarjeta en el bloque `<CustomSectionKpiCards>` correspondiente (`SECCIÓN 1` a `SECCIÓN 4`), habilitando filtros interactivos de categorías en vivo (`↺ Todos`), cambio entre las gráficas permitidas y drill-down de tareas (`Detalle ↗`).
+
+4. **Reubicación en Caliente y Eliminación con PIN `123456` (`UI -> Modal -> Store`):**
+   - Cambiar el selector de sección en el catálogo de `CreateKpiView.vue` invoca `metricsStore.updateCustomRecipeSection(recipeId, newSection)`, moviendo instantáneamente el indicador entre `Sección 1..4` sin recrearlo.
+   - Pulsar el ícono de papelera (`🗑`) tanto en `CreateKpiView.vue` como en `CustomSectionKpiCards.vue` abre `RestrictedActionModal.vue` (`target-type="kpi"`). Solo tras validar el PIN `123456`, el store ejecuta `deleteCustomRecipeWithPin()` y purga la receta de memoria y `localStorage`.
+
+### 12.4. Diagramas Estandarizados de Arquitectura e Interacción
+
+#### A. Diagrama de Dependencias por Capa (Clean Architecture)
+
+```mermaid
+flowchart TB
+    subgraph Presentation["Capa de Presentación (Vue 3 + Apache ECharts)"]
+        NAV["Sidebar.vue + router/index.js (/crear-kpi)"]
+        STUDIO["CreateKpiView.vue (Estudio en 0, Tutorial y Catálogo)"]
+        VIEW["SprintMetricsView.vue (Vista Analítica de Sprint)"]
+        BENTO["SprintBentoKpiDashboard.vue (Orquestador Secciones 1 a 4)"]
+        CARDS["CustomSectionKpiCards.vue (Tarjetas Bento y Filtros Vivos)"]
+        PINMODAL["RestrictedActionModal.vue (Validación PIN 123456)"]
+    end
+
+    subgraph State["Capa de Estado Reactivo (Pinia + Compresión LZW)"]
+        STORE["useDynamicMetricsStore.js (Recetas Globales, Secciones y Borrado)"]
+    end
+
+    subgraph Application["Capa de Aplicación (Motores Analíticos Puros)"]
+        CATALOG["kpiStudioCatalogAndDemo.js (Diccionario ES, Validador Exacto y Demo)"]
+        PIPELINE["DynamicMetricPipeline.js (Agregación O(N), Filtros AND y Origen CSV)"]
+    end
+
+    subgraph Domain["Capa de Dominio (Contratos y Esquema ClickUp)"]
+        RECIPE["CustomMetricRecipe.js (Contrato KPI, Secciones 1-4 y Gráficas)"]
+        SCHEMA["clickupSchemaConstants.js (15 Visibles vs 46 Todas las Columnas)"]
+        QADICT["bugQualityFieldsDictionary.js (Campos de Calidad y Bugs QA)"]
+    end
+
+    NAV --> STUDIO
+    VIEW --> BENTO
+    BENTO --> CARDS
+    STUDIO --> PINMODAL
+    BENTO --> PINMODAL
+
+    STUDIO --> STORE
+    STUDIO --> CATALOG
+    STUDIO --> PIPELINE
+    BENTO --> STORE
+    BENTO --> PIPELINE
+    BENTO --> CATALOG
+    CARDS --> CATALOG
+
+    STORE --> PIPELINE
+    STORE --> RECIPE
+    CATALOG --> SCHEMA
+    CATALOG --> QADICT
+    CATALOG --> RECIPE
+    PIPELINE --> SCHEMA
+    PIPELINE --> RECIPE
+```
+
+#### B. Diagrama de Secuencia del Ciclo de Vida de un KPI Personalizado
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as "Usuario"
+    participant Studio as "CreateKpiView.vue"
+    participant Catalog as "kpiStudioCatalogAndDemo.js"
+    participant Pipeline as "DynamicMetricPipeline.js"
+    participant Store as "useDynamicMetricsStore.js"
+    participant Bento as "SprintBentoKpiDashboard.vue"
+    participant Cards as "CustomSectionKpiCards.vue"
+    participant Modal as "RestrictedActionModal.vue"
+
+    Note over User,Studio: Fase 1 - Diseño autónomo desde Data 0 y validación exacta
+    User->>Studio: Abre /crear-kpi (Gráfica inicia en 0)
+    Studio->>Catalog: getStudioFieldsBySchemaMode(mode)
+    Catalog-->>Studio: Campos oficiales homologados al español
+    User->>Studio: Tilda 1° Principal, 2° Cruce, Fechas y 3°+ Filtros (o campo manual)
+    Studio->>Catalog: inspectFieldOriginStatus(customFieldName)
+    Catalog-->>Studio: Estado exacto en origen (Disponible vs Crear en CSV)
+    Studio->>Pipeline: executeCustomMetricRecipe(draftRecipe, demoRows)
+    Pipeline-->>Studio: Serie recalculada en vivo + filtros interactivos
+
+    Note over User,Store: Fase 2 - Persistencia con Sección 1 por defecto
+    User->>Studio: Pulsa Guardar KPI (Sección 1..4 + Gráficas Torta/Barras/Área)
+    Studio->>Store: saveAndEvaluateCustomRecipe(payload)
+    Store-->>Studio: Receta persistida en localStorage (LZW)
+
+    Note over User,Cards: Fase 3 - Evaluación real por Sección en Dashboard de Sprint
+    User->>Bento: Abre métricas de un Sprint con CSV (15 o 46 columnas)
+    Bento->>Store: Lee allSavedCustomRecipes
+    Bento->>Pipeline: executeCustomMetricRecipe(recipe, sprintTasks)
+    alt Columna existe en el CSV del Sprint
+        Pipeline-->>Bento: Distribución real evaluada (Δ = 0 entre 15 y 46 cols)
+        Bento->>Cards: Renderiza tarjeta en Sección destino con filtros vivos
+    else Columna ausente en el CSV del Sprint
+        Pipeline-->>Bento: isOriginColumnMissing = true (isEvaluated = false)
+        Bento->>Cards: Muestra insignia preventiva "Falta campo en origen"
+    end
+
+    Note over User,Modal: Fase 4 - Eliminación protegida con PIN maestro
+    User->>Cards: Pulsa ícono papelera (🗑)
+    Cards->>Modal: Solicita autorización administrativa (target-type = kpi)
+    User->>Modal: Ingresa PIN maestro 123456
+    Modal-->>Bento: Emite confirm-admin-delete
+    Bento->>Store: deleteCustomRecipeWithPin(recipeId, "123456")
+    Store-->>Bento: Elimina KPI y actualiza Sección al instante
+```
+
+> [!TIP]
+> **Verificación Automatizada del Módulo:** Para validar en cualquier momento el contrato de recetas, la paridad entre esquemas de 15 y 46 columnas, la detección de `Falta campo en origen` y el candado de seguridad con PIN `123456`, ejecuta `npm run test` (`tests/customKpiSectionsAndPin.test.js`).
+

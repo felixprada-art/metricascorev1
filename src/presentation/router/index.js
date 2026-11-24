@@ -57,6 +57,17 @@ const routes = [
     }
   },
   {
+    // Estudio Ejecutivo de Creación y Gestión de KPIs por Sección
+    path: '/crear-kpi',
+    name: 'create-kpi',
+    component: () => import('../views/CreateKpiView.vue'),
+    meta: {
+      title: 'Crear KPI',
+      fullScreen: false,
+      requiresAuth: true
+    }
+  },
+  {
     // Padrón Corporativo de Usuarios Registrados (@epicapp.io) protegido con PIN
     path: '/registered-users',
     name: 'registered-users',

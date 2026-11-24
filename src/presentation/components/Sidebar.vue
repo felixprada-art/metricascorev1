@@ -52,6 +52,7 @@ import {
   LogOut,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   UserPlus,
   PanelLeftClose,
@@ -98,6 +99,7 @@ const sidebarPinInputRef = ref(null)
 const navItems = [
   { id: 'dashboard', label: 'Portafolios', icon: LayoutGrid, route: '/dashboard' },
   { id: 'users', label: 'Usuarios', icon: UserPlus, route: '/users' },
+  { id: 'create-kpi', label: 'Crear KPI', icon: Sparkles, route: '/crear-kpi' },
   { id: 'areas', label: 'Áreas', icon: Layers, route: '/dashboard?tab=areas' },
 ]
 
@@ -228,6 +230,7 @@ async function confirmSidebarMasterPurge() {
         currentPath &&
         currentPath !== '/dashboard' &&
         currentPath !== '/users' &&
+        currentPath !== '/crear-kpi' &&
         currentPath !== '/registered-users'
       ) {
         await router.replace('/dashboard')

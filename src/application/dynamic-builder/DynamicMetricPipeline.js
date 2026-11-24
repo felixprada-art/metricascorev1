@@ -56,7 +56,13 @@ import {
   CHART_TYPES,
   FILTER_OPERATORS,
   UNIT_TYPES,
+  resolveValidEnabledChartTypes,
+  resolveValidTargetSection,
 } from '../../domain/recipes/CustomMetricRecipe.js'
+import {
+  extractBugQualityRawCell,
+  matchBugQualityFieldDescriptor,
+} from '../../domain/schema/bugQualityFieldsDictionary.js'
 import {
   DEFAULT_COMPLEXITY_WEIGHTS,
   FIELD_UI_GROUPS,
@@ -248,14 +254,26 @@ function resolveRowFieldValue(row, fieldName) {
 
   const lowerTarget = cleanField.toLowerCase()
 
-  // Alias oficial de respaldo para Task Type -> Type / agileTaskType
-  if (lowerTarget === 'task type' || lowerTarget === 'type') {
+  // Alias oficial de respaldo para Task Type -> Type / agileTaskType (paridad SOLO_VISIBLES y TODAS_LAS_COLUMNAS)
+  if (lowerTarget === 'task type' || lowerTarget === 'type' || lowerTarget === 'tipo de tarea') {
+    if (row.agileTaskType !== undefined && row.agileTaskType !== '') return row.agileTaskType
     if (row['Task Type'] !== undefined && row['Task Type'] !== '') return row['Task Type']
     if (row['Type'] !== undefined && row['Type'] !== '') return row['Type']
-    if (row.agileTaskType !== undefined && row.agileTaskType !== '') return row.agileTaskType
+    return resolveAgileTaskType(row)
   }
 
-  // Alias comunes de respaldo en exportaciones ClickUp
+  // Alias comunes de respaldo en exportaciones ClickUp (visibles y todas las columnas)
+  if (
+    lowerTarget === 'complejidad (drop down)' ||
+    lowerTarget === 'complejidad' ||
+    lowerTarget === 'complexity'
+  ) {
+    const rawComp = row['Complejidad (drop down)'] ?? row['Complejidad'] ?? row.complexity
+    return rawComp !== undefined && String(rawComp).trim() !== '' ? rawComp : 'Sin estimar'
+  }
+  if (lowerTarget === 'parent name' || lowerTarget === 'historia / modulo' || lowerTarget === 'modulo') {
+    return row['Parent Name'] || row.moduleName || 'General'
+  }
   if (lowerTarget === 'fecha de fin (des) (date)' && row['Fecha de Fin (DES)'] !== undefined) {
     return row['Fecha de Fin (DES)']
   }
@@ -264,6 +282,16 @@ function resolveRowFieldValue(row, fieldName) {
   }
   if (lowerTarget === 'created by' && row['Creado por'] !== undefined) {
     return row['Creado por']
+  }
+
+  // Soporte homologado para cualquiera de los 6 campos de Calidad / Bugs
+  const matchedQualityField = matchBugQualityFieldDescriptor(cleanField)
+  if (matchedQualityField) {
+    const rawQ = extractBugQualityRawCell(row, matchedQualityField.key)
+    if (rawQ !== undefined && rawQ !== null && String(rawQ).trim() !== '') {
+      return rawQ
+    }
+    return 'Falta campo en origen'
   }
 
   for (const key of Object.keys(row)) {
@@ -1863,20 +1891,84 @@ export function executeCustomMetricRecipe(
 
   const warnings = [...stage1.warnings, ...stage2.warnings]
 
+  const normDimLower = String(stage2.dimensionField || '')
+    .trim()
+    .toLowerCase()
+  const alwaysResolvableFields = new Set([
+    '',
+    'status',
+    'task type',
+    'type',
+    'assignee',
+    'complejidad (drop down)',
+    'complejidad',
+    'parent name',
+    'priority',
+    'aprobador mr (users)',
+    'sprints',
+    'start date',
+    'fecha de fin (des) (date)',
+    'fecha de fin (des)',
+    'date created',
+    'date updated',
+    'date closed',
+    'date done',
+    'time logged',
+    'time logged rolled up',
+  ])
+
+  let isOriginColumnMissing = false
+  if (safeRows.length > 0 && normDimLower && !alwaysResolvableFields.has(normDimLower)) {
+    const bugDesc = matchBugQualityFieldDescriptor(stage2.dimensionField)
+    const hasKeyInAnyRow = safeRows.some((row) => {
+      if (!row || typeof row !== 'object') return false
+      if (bugDesc) {
+        for (const k of Object.keys(row)) {
+          if (matchBugQualityFieldDescriptor(k)?.key === bugDesc.key) return true
+        }
+      }
+      return Object.keys(row).some((k) => k.trim().toLowerCase() === normDimLower)
+    })
+    if (!hasKeyInAnyRow) {
+      isOriginColumnMissing = true
+    }
+  }
+
   return {
     recipeId: String(safeRecipe.id || 'adhoc-recipe'),
     name: String(safeRecipe.name || 'Métrica Personalizada'),
+    description: String(safeRecipe.description || ''),
+    targetSection: resolveValidTargetSection(safeRecipe.targetSection),
     dimensionField: stage2.dimensionField,
     secondaryDimensionField: stage2.secondaryDimensionField,
+    operation: String(safeRecipe.operation || ''),
+    startDateField: String(
+      safeRecipe.startDateField ||
+        (stage4.unit === UNIT_TYPES.DAYS ? safeRecipe.metricTargetField || '' : '')
+    ),
+    endDateField: String(safeRecipe.endDateField || ''),
     aggregationType: safeRecipe.aggregationType || AGGREGATION_TYPES.COUNT,
     preferredChartType: stage4.chartSeries.preferredChartType,
+    enabledChartTypes: resolveValidEnabledChartTypes(
+      safeRecipe.enabledChartTypes,
+      stage4.chartSeries.preferredChartType
+    ),
+    filterCriteria: Array.isArray(safeRecipe.filterCriteria)
+      ? safeRecipe.filterCriteria
+      : [],
     isPinnedGlobal: Boolean(safeRecipe.isPinnedGlobal),
+    isEvaluated: !isOriginColumnMissing,
+    missingReason: isOriginColumnMissing
+      ? `La columna «${stage2.dimensionField}» aún no existe en el CSV de este Sprint.`
+      : '',
     summaryValue: stage4.summaryValue,
     headlineValue: stage4.summaryValue,
     unit: stage4.unit,
     unitType: stage4.unit,
     unitLabel: stage4.unitLabel,
     matchedCount: stage4.matchedClickUpTasks.length,
+    matchedRowsCount: stage4.matchedClickUpTasks.length,
+    totalUniverseRows: stage1.deliverableUniverseCount,
     comparisonBreakdown: stage4.comparisonBreakdown,
     chartSeries: stage4.chartSeries,
     matchedClickUpTasks: stage4.matchedClickUpTasks,
