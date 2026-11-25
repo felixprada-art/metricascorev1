@@ -121,6 +121,8 @@ watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
+      cutSelectionMode.value = WEEKLY_CUT_SELECTION_MODES.AUTO
+      manualOverrides.value = {}
       sprintsStore.ensureExecutiveSummariesHydrated()
     }
   },
@@ -246,11 +248,14 @@ function setComparisonMode(nextCompMode) {
 
 function onSquadActualSprintChange(projectId, nextSprintId) {
   cutSelectionMode.value = WEEKLY_CUT_SELECTION_MODES.MANUAL
+  const prevBaseKey = manualOverrides.value?.[projectId]?.baselineKey || ''
+  const nextBaselineKey =
+    prevBaseKey && prevBaseKey !== `sprint:${nextSprintId}` ? prevBaseKey : ''
   manualOverrides.value = {
     ...manualOverrides.value,
     [projectId]: {
       currentSprintId: nextSprintId,
-      baselineKey: '',
+      baselineKey: nextBaselineKey,
     },
   }
 }
@@ -825,7 +830,7 @@ function getIncompleteCount(summary) {
                   </div>
 
                   <!-- Caja Protagonista de Avance Pegada al Borde Derecho -->
-                  <PortfolioFixedTooltip class="ew-card-kpi-trigger" :width="320">
+                  <PortfolioFixedTooltip class="ew-card-kpi-trigger" :width="370">
                     <div class="ew-card-kpi-box">
                       <div class="flex items-baseline justify-end gap-2">
                         <span class="text-3xl font-black leading-none tracking-tight text-[#a3e635]">
@@ -836,20 +841,40 @@ function getIncompleteCount(summary) {
                         </span>
                       </div>
 
-                      <span
-                        class="mt-1.5 inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold"
-                        :class="getComparisonInsightBadgeClasses(card.comparisonInsight)"
-                      >
-                        {{ card.comparisonInsight.badgeText }}
-                      </span>
+                      <div class="mt-1.5 flex flex-wrap items-center justify-end gap-1.5">
+                        <span class="text-[11px] font-semibold text-slate-200">
+                          {{ card.comparisonInsight.versusText }}
+                        </span>
+                        <span
+                          v-if="card.comparisonInsight.hasBaseline"
+                          class="inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-extrabold"
+                          :class="getComparisonInsightBadgeClasses(card.comparisonInsight)"
+                        >
+                          {{ card.comparisonInsight.trendLabel }}
+                        </span>
+                      </div>
                     </div>
 
                     <template #content>
                       <p class="font-bold text-[#a3e635] mb-1">
-                        Avance Ponderado: {{ card.currentSummary.progress }}%
+                        {{ card.comparisonInsight.whyTitle }}
                       </p>
-                      <p class="text-slate-200 text-[11px]">
-                        Periodo: {{ card.currentDatesLabel }} ({{ card.currentSummary.approvedTasks }} aprobadas de {{ card.currentSummary.totalTasks }} entregables).
+                      <p class="text-slate-200 text-[11px] mb-1.5">
+                        {{ card.comparisonInsight.whySummary }}
+                      </p>
+                      <ul
+                        v-if="(card.comparisonInsight.whyBullets || []).length > 0"
+                        class="space-y-0.5 text-[11px] text-slate-200 border-t border-slate-800 pt-1.5"
+                      >
+                        <li
+                          v-for="(reasonLine, rIdx) in card.comparisonInsight.whyBullets"
+                          :key="`${card.project.id}-why-${rIdx}`"
+                        >
+                          • {{ reasonLine }}
+                        </li>
+                      </ul>
+                      <p class="mt-1.5 text-[10px] text-slate-400">
+                        Periodo actual: {{ card.currentDatesLabel }} ({{ card.currentSummary.approvedTasks }} aprobadas de {{ card.currentSummary.totalTasks }} entregables).
                       </p>
                     </template>
                   </PortfolioFixedTooltip>
@@ -880,7 +905,7 @@ function getIncompleteCount(summary) {
                         :key="spOpt.id"
                         :value="spOpt.id"
                       >
-                        {{ spOpt.fullSelectorLabel }}
+                        {{ spOpt.leftSelectorLabel || spOpt.fullSelectorLabel }}
                       </option>
                     </select>
                   </div>
@@ -892,8 +917,8 @@ function getIncompleteCount(summary) {
                     >
                       {{
                         comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK
-                          ? 'Corte semanal de referencia'
-                          : 'Sprint anterior de referencia'
+                          ? 'Corte semanal a comparar'
+                          : 'Comparar contra'
                       }}
                     </label>
                     <select
@@ -901,12 +926,13 @@ function getIncompleteCount(summary) {
                       :name="`squadBaselineCut_${card.project.id}`"
                       :aria-label="`Referencia anterior de ${card.project.name}`"
                       :value="card.selectedBaselineKey"
-                      :disabled="!card.hasPriorCandidates"
+                      :disabled="card.uniqueSprints.length <= 1 && !card.hasPriorCandidates"
                       class="ew-select"
-                      :class="card.hasPriorCandidates ? 'ew-select--secondary' : 'ew-select--disabled'"
+                      :class="card.uniqueSprints.length >= 2 || card.hasPriorCandidates ? 'ew-select--secondary' : 'ew-select--disabled'"
                       @change="onSquadBaselineChange(card.project.id, card.currentSprint?.id, $event.target.value)"
                     >
-                      <template v-if="card.hasPriorCandidates">
+                      <template v-if="card.uniqueSprints.length >= 2 || card.hasPriorCandidates">
+                        <option value="__none__">Sin comparar (solo sprint elegido)</option>
                         <option
                           v-for="baseOpt in card.baselineOptions"
                           :key="baseOpt.key"
@@ -914,7 +940,6 @@ function getIncompleteCount(summary) {
                         >
                           {{ baseOpt.label }}
                         </option>
-                        <option value="__none__">Ver sin comparación</option>
                       </template>
                       <option v-else value="__none__">
                         {{ card.noPriorRegisteredLabel }}
@@ -969,7 +994,7 @@ function getIncompleteCount(summary) {
                     <div class="ew-bar-card ew-bar-card--ref">
                       <div class="ew-bar-card__meta ew-bar-card__meta--ref">
                         <span class="font-bold text-slate-300">
-                          Anterior · {{ card.baselineTitleWithShortDates }}
+                          {{ card.baselineRelationLabel || 'Anterior' }} · {{ card.baselineTitleWithShortDates }}
                         </span>
                         <span class="font-semibold text-slate-300">
                           Cerró en <strong class="font-mono text-[#67e8f9]">{{ card.baselineSummary.progress }}%</strong>

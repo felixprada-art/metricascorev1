@@ -257,9 +257,9 @@ const decompressedRowsMemoryCache = new Map()
 export function isUpToDateExecutiveSummary(summary) {
   return Boolean(
     summary &&
-      summary.summaryVersion === EXECUTIVE_SUMMARY_VERSION &&
-      summary.hasHydratedRows === true &&
-      Array.isArray(summary.assigneesSummary)
+    summary.summaryVersion === EXECUTIVE_SUMMARY_VERSION &&
+    summary.hasHydratedRows === true &&
+    Array.isArray(summary.assigneesSummary)
   )
 }
 
@@ -400,26 +400,40 @@ function inferYearFromSprintMeta(sprint) {
   return new Date().getFullYear()
 }
 
+function parseTwoDateTokensRange(startRaw, endRaw, fallbackYear) {
+  const startMs = parseSprintDateToEpochMs(startRaw, fallbackYear)
+  let endMs = parseSprintDateToEpochMs(endRaw, fallbackYear)
+  if (!startMs || !endMs) return null
+
+  const hasExplicitEndYear = /\b\d{4}\b/.test(endRaw)
+  if (endMs < startMs && !hasExplicitEndYear) {
+    endMs = parseSprintDateToEpochMs(endRaw, fallbackYear + 1)
+  }
+  return {
+    startMs,
+    endMs: endMs >= startMs ? endMs : startMs,
+  }
+}
+
 function extractDateRangeFromTitleText(rawTitle = '', fallbackYear = 2026) {
   const text = String(rawTitle || '')
-  const parenMatches = text.match(/\(([^()]+)\)/g) || []
-  for (const group of parenMatches) {
+  const groupMatches = [
+    ...(text.match(/\(([^()]+)\)/g) || []),
+    ...(text.match(/\[([^\[\]]+)\]/g) || []),
+  ]
+  for (const group of groupMatches) {
     const inside = group.slice(1, -1).trim()
     const parts = inside.split(/\s*(?:[-–—~]|\bal\b)\s*/i)
     if (parts.length !== 2) continue
+    const parsed = parseTwoDateTokensRange(parts[0], parts[1], fallbackYear)
+    if (parsed) return parsed
+  }
 
-    const startMs = parseSprintDateToEpochMs(parts[0], fallbackYear)
-    let endMs = parseSprintDateToEpochMs(parts[1], fallbackYear)
-    if (!startMs || !endMs) continue
-
-    const hasExplicitEndYear = /\b\d{4}\b/.test(parts[1])
-    if (endMs < startMs && !hasExplicitEndYear) {
-      endMs = parseSprintDateToEpochMs(parts[1], fallbackYear + 1)
-    }
-    return {
-      startMs,
-      endMs: endMs >= startMs ? endMs : startMs,
-    }
+  const inlineMatch = text.match(
+    /(\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?|\d{4}-\d{2}-\d{2})\s*(?:[-–—~]|\bal\b)\s*(\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?|\d{4}-\d{2}-\d{2})/i
+  )
+  if (inlineMatch) {
+    return parseTwoDateTokensRange(inlineMatch[1], inlineMatch[2], fallbackYear)
   }
   return null
 }
@@ -433,6 +447,8 @@ export function resolveRealSprintDateRange(sprint) {
     return {
       startMs: 0,
       endMs: 0,
+      effectiveStartDate: '',
+      effectiveEndDate: '',
       startDisplay: '',
       endDisplay: '',
       shortStart: '',
@@ -466,6 +482,8 @@ export function resolveRealSprintDateRange(sprint) {
   return {
     startMs,
     endMs,
+    effectiveStartDate: startDisplay,
+    effectiveEndDate: endDisplay,
     startDisplay,
     endDisplay,
     shortStart,
@@ -799,41 +817,41 @@ export function computeSprintQaIndicatorsSummary(rows = [], detectedHeaders = []
 
   const ind1 = hasInd1Headers && deepPack.indicator1?.isFullyActive
     ? {
-        id: 'qa_1',
-        label: 'Bugs Resueltos',
-        value: Number(deepPack.indicator1.resolvedBugsCount || 0),
-        displayValue: `${deepPack.indicator1.resolvedBugsCount}/${deepPack.indicator1.totalBugs}`,
-        missingOriginField: false,
-        badgeLabel: `${round(Number(deepPack.indicator1.effectivenessPercent || 0), 0)}% efectividad`,
-        executiveNote: 'Bugs cerrados con trazabilidad de corrección y efectividad en el primer ciclo de QA.',
-      }
+      id: 'qa_1',
+      label: 'Bugs Resueltos',
+      value: Number(deepPack.indicator1.resolvedBugsCount || 0),
+      displayValue: `${deepPack.indicator1.resolvedBugsCount}/${deepPack.indicator1.totalBugs}`,
+      missingOriginField: false,
+      badgeLabel: `${round(Number(deepPack.indicator1.effectivenessPercent || 0), 0)}% efectividad`,
+      executiveNote: 'Bugs cerrados con trazabilidad de corrección y efectividad en el primer ciclo de QA.',
+    }
     : defaults.indicator1
 
   const ind2AvgDays = round(Number(deepPack.indicator2?.avgEndToEndDays || 0), 1)
   const ind2 = hasInd2Headers && deepPack.indicator2?.isFullyActive
     ? {
-        id: 'qa_2',
-        label: 'Tiempo Resolución QA',
-        value: ind2AvgDays,
-        displayValue: `${ind2AvgDays}d`,
-        missingOriginField: false,
-        badgeLabel: `${deepPack.indicator2.measuredQaEndToEndBugsCount || 0} evaluados`,
-        executiveNote: 'Promedio de días entre el inicio de validación QA y el cierre certificado del bug.',
-      }
+      id: 'qa_2',
+      label: 'Tiempo Resolución QA',
+      value: ind2AvgDays,
+      displayValue: `${ind2AvgDays}d`,
+      missingOriginField: false,
+      badgeLabel: `${deepPack.indicator2.measuredQaEndToEndBugsCount || 0} evaluados`,
+      executiveNote: 'Promedio de días entre el inicio de validación QA y el cierre certificado del bug.',
+    }
     : defaults.indicator2
 
   const ind3Recurring = Number(deepPack.indicator3?.recurringBugsCount || 0)
   const ind3Blockers = Number(deepPack.indicator3?.totalBlockersCount || 0)
   const ind3 = hasInd3Headers && deepPack.indicator3?.isFullyActive
     ? {
-        id: 'qa_3',
-        label: 'Bugs Reabiertos',
-        value: ind3Recurring,
-        displayValue: `${ind3Recurring}`,
-        missingOriginField: false,
-        badgeLabel: `${ind3Blockers} bloq. salida`,
-        executiveNote: 'Cantidad de bugs reabiertos o reincidentes e impacto de bloqueo para salida a producción.',
-      }
+      id: 'qa_3',
+      label: 'Bugs Reabiertos',
+      value: ind3Recurring,
+      displayValue: `${ind3Recurring}`,
+      missingOriginField: false,
+      badgeLabel: `${ind3Blockers} bloq. salida`,
+      executiveNote: 'Cantidad de bugs reabiertos o reincidentes e impacto de bloqueo para salida a producción.',
+    }
     : defaults.indicator3
 
   return { indicator1: ind1, indicator2: ind2, indicator3: ind3 }
@@ -1200,16 +1218,33 @@ function buildSprintCycleBucketKey(sprint, cleanTitle) {
  *   Jamás utiliza `lastCsvUpdatedAt`, `createdAt` ni `status === 'active'` por encima de las fechas reales.
  */
 export function compareUniqueSprintsChronologicalDesc(a, b) {
-  if (a.realEndMs !== b.realEndMs) {
-    return b.realEndMs - a.realEndMs
+  const aEnd = typeof a?.realEndMs === 'number' ? a.realEndMs : resolveRealSprintDateRange(a).endMs
+  const bEnd = typeof b?.realEndMs === 'number' ? b.realEndMs : resolveRealSprintDateRange(b).endMs
+  if (aEnd !== bEnd) {
+    return bEnd - aEnd
   }
-  if (a.realStartMs !== b.realStartMs) {
-    return b.realStartMs - a.realStartMs
+
+  const aStart =
+    typeof a?.realStartMs === 'number' ? a.realStartMs : resolveRealSprintDateRange(a).startMs
+  const bStart =
+    typeof b?.realStartMs === 'number' ? b.realStartMs : resolveRealSprintDateRange(b).startMs
+  if (aStart !== bStart) {
+    return bStart - aStart
   }
-  if (a.seqNumber !== b.seqNumber) {
-    return b.seqNumber - a.seqNumber
+
+  const aSeq =
+    typeof a?.seqNumber === 'number'
+      ? a.seqNumber
+      : extractSprintSequentialNumber(a?.name || a?.detectedSprintName || a?.cleanTitle)
+  const bSeq =
+    typeof b?.seqNumber === 'number'
+      ? b.seqNumber
+      : extractSprintSequentialNumber(b?.name || b?.detectedSprintName || b?.cleanTitle)
+  if (aSeq !== bSeq) {
+    return bSeq - aSeq
   }
-  return String(b.id || '').localeCompare(String(a.id || ''))
+
+  return String(b?.id || '').localeCompare(String(a?.id || ''))
 }
 
 function buildFullExecutiveSelectorLabel(cleanTitle, seqNumber, dateRange) {
@@ -1311,6 +1346,8 @@ export function deduplicateAndSortSquadSprints(projectSprints = [], options = {}
       seqNumber,
       realStartMs: realDates.startMs,
       realEndMs: realDates.endMs,
+      effectiveStartDate: realDates.effectiveStartDate,
+      effectiveEndDate: realDates.effectiveEndDate,
       realDateRangeLabel: realDates.rangeLabel,
       shortDateRangeLabel: realDates.shortRangeLabel,
       fullSelectorLabel: buildFullExecutiveSelectorLabel(cleanTitle, seqNumber, realDates),
@@ -1328,7 +1365,13 @@ export function deduplicateAndSortSquadSprints(projectSprints = [], options = {}
   }
 
   uniqueRepresentatives.sort(compareUniqueSprintsChronologicalDesc)
-  return uniqueRepresentatives
+  return uniqueRepresentatives.map((rep, idx) => ({
+    ...rep,
+    chronologicalRank: idx,
+    isMostRecentByDate: idx === 0,
+    leftSelectorLabel:
+      idx === 0 ? `${rep.fullSelectorLabel} (Más reciente)` : rep.fullSelectorLabel,
+  }))
 }
 
 // ============================================================================
@@ -1479,86 +1522,149 @@ export function computeExecutiveDelta(currentValue, baselineValue, options = {})
   }
 }
 
+function buildComparisonWhyExplanation({
+  currentSummary,
+  baselineSummary,
+  currentLabel,
+  baselineLabel,
+  curPct,
+  basePct,
+  diff,
+  trendLabel,
+}) {
+  const curTotal = Number(currentSummary?.totalTasks || 0)
+  const baseTotal = Number(baselineSummary?.totalTasks || 0)
+  const curApproved = Number(currentSummary?.approvedTasks || 0)
+  const baseApproved = Number(baselineSummary?.approvedTasks || 0)
+
+  const curAdvanced =
+    Number(currentSummary?.readyForQaTasks || 0) +
+    Number(currentSummary?.prApprovedTasks || 0) +
+    Number(currentSummary?.inReviewWithoutPrTasks || 0)
+  const baseAdvanced =
+    Number(baselineSummary?.readyForQaTasks || 0) +
+    Number(baselineSummary?.prApprovedTasks || 0) +
+    Number(baselineSummary?.inReviewWithoutPrTasks || 0)
+
+  const curInProgress = Number(currentSummary?.inProgressOnlyTasks || 0)
+  const curTodo = Number(currentSummary?.todoTasks || 0)
+  const curEarly = curInProgress + curTodo
+  const baseEarly =
+    Number(baselineSummary?.inProgressOnlyTasks || 0) + Number(baselineSummary?.todoTasks || 0)
+
+  const curBlocked = Number(currentSummary?.blockedTasks || 0)
+  const baseBlocked = Number(baselineSummary?.blockedTasks || 0)
+
+  const absPts = Math.abs(diff).toFixed(1)
+  let whyTitle = `¿Por qué no varía el porcentaje en ${currentLabel} vs. ${baselineLabel}? (${trendLabel})`
+  let whySummary = `Ambos cortes registran exactamente el mismo avance ponderado (${curPct.toFixed(1)}%).`
+
+  if (diff > 0) {
+    whyTitle = `¿Por qué sube +${absPts}% en ${currentLabel} frente a ${baselineLabel}?`
+    whySummary = `${currentLabel} alcanza ${curPct.toFixed(1)}% frente a ${basePct.toFixed(1)}% de ${baselineLabel} porque concentra mayor proporción de entregables aprobados (100%) o en tramos avanzados (Listo QA 90% / PR Aprob. 70%).`
+  } else if (diff < 0) {
+    whyTitle = `¿Por qué baja -${absPts}% en ${currentLabel} frente a ${baselineLabel}?`
+    whySummary =
+      curEarly > baseEarly || curApproved < baseApproved
+        ? `${currentLabel} registra ${curPct.toFixed(1)}% frente a ${basePct.toFixed(1)}% de ${baselineLabel} porque tiene más entregables en etapas iniciales (Por Hacer 0% / En Progreso 25%) y menos tareas cerradas al 100%.`
+        : `${currentLabel} registra ${curPct.toFixed(1)}% frente a ${basePct.toFixed(1)}% de ${baselineLabel} por menor proporción ponderada en etapas de cierre y variación en el volumen total de entregables.`
+  }
+
+  const whyBullets = [
+    `Aprobados (100%): ${currentLabel} tiene ${curApproved} de ${curTotal} entregables vs. ${baselineLabel} con ${baseApproved} de ${baseTotal}.`,
+    `Etapas avanzadas (Listo QA / PR Aprob. / Revisión): ${currentLabel} suma ${curAdvanced} vs. ${baseAdvanced} en ${baselineLabel}.`,
+    `En arranque (En Progreso / Por Hacer): ${currentLabel} tiene ${curEarly} (${curInProgress} en progreso, ${curTodo} por hacer) vs. ${baseEarly} en ${baselineLabel}.`,
+    `Alcance y bloqueos: ${curTotal} vs. ${baseTotal} entregables totales · Bloqueadas: ${curBlocked} vs. ${baseBlocked}.`,
+  ]
+
+  return { whyTitle, whySummary, whyBullets }
+}
+
 /**
- * Construye la interpretación ejecutiva de avance evitando falsas alertas rojas
- * cuando un sprint nuevo en ejecución se compara contra el cierre de un sprint previo.
+ * Construye la comparativa explícita entre los dos sprints seleccionados (`Sprint A: XX.X% vs. Sprint B: YY.Y%`),
+ * el indicador de Subida / Bajada / Sin cambio y la explicación detallada del porqué para el tooltip.
  */
 export function buildExecutiveComparisonInsight({
   comparisonMode,
   currentSummary,
   baselineSummary,
+  currentLabel = '',
+  baselineLabel = '',
 } = {}) {
+  const safeCurrentLabel =
+    String(currentLabel || currentSummary?.shortCodeLabel || 'Sprint actual').trim()
+  const safeBaselineLabel =
+    String(baselineLabel || baselineSummary?.shortCodeLabel || 'Sprint comparado').trim()
+
   if (!baselineSummary || typeof baselineSummary.progress !== 'number') {
+    const noCutMessage =
+      comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK
+        ? 'Sin corte de comparación'
+        : 'Sin corte de comparación'
     return {
       hasBaseline: false,
       tone: 'neutral',
+      direction: 'none',
       isFalseDropSuppressed: false,
       diffPoints: 0,
-      badgeText:
-        comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK
-          ? 'Sin corte semanal previo'
-          : 'Sin sprint anterior',
+      formattedDiff: '0.0%',
+      versusText: noCutMessage,
+      trendLabel: noCutMessage,
+      badgeText: noCutMessage,
+      whyTitle: 'Sin corte de comparación seleccionado',
+      whySummary:
+        'Actualmente solo se evalúa el sprint principal. Selecciona otro sprint en el selector derecho (cuando el equipo tenga 2 o más sprints cargados) para ver la subida o bajada porcentual y el motivo de la variación.',
+      whyBullets: [],
     }
   }
 
   const curPct = round(Number(currentSummary?.progress || 0), 1)
   const basePct = round(Number(baselineSummary.progress || 0), 1)
   const diff = round(curPct - basePct, 1)
+  const absDiffText = Math.abs(diff).toFixed(1)
+  const versusText = `${safeCurrentLabel}: ${curPct.toFixed(1)}% vs. ${safeBaselineLabel}: ${basePct.toFixed(1)}%`
 
-  if (comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK) {
-    if (diff > 0) {
-      return {
-        hasBaseline: true,
-        tone: 'positive',
-        isFalseDropSuppressed: false,
-        diffPoints: diff,
-        badgeText: `▲ +${diff}% esta semana`,
-      }
-    }
-    if (diff === 0) {
-      return {
-        hasBaseline: true,
-        tone: 'neutral',
-        isFalseDropSuppressed: false,
-        diffPoints: 0,
-        badgeText: 'Sin cambios esta semana',
-      }
-    }
-    return {
-      hasBaseline: true,
-      tone: 'negative',
-      isFalseDropSuppressed: false,
-      diffPoints: diff,
-      badgeText: `▼ ${diff}% esta semana`,
-    }
-  }
+  let tone = 'neutral'
+  let direction = 'flat'
+  let trendLabel = '= Sin cambio 0.0%'
+  let formattedDiff = '0.0%'
 
-  // Modo vs. Sprint Anterior: comparar un ciclo nuevo contra un cierre previo
   if (diff > 0) {
-    return {
-      hasBaseline: true,
-      tone: 'positive',
-      isFalseDropSuppressed: false,
-      diffPoints: diff,
-      badgeText: `▲ Supera cierre anterior (+${diff} pts)`,
-    }
+    tone = 'positive'
+    direction = 'up'
+    formattedDiff = `+${absDiffText}%`
+    trendLabel = `▲ Subida +${absDiffText}%`
+  } else if (diff < 0) {
+    tone = 'negative'
+    direction = 'down'
+    formattedDiff = `-${absDiffText}%`
+    trendLabel = `▼ Bajada -${absDiffText}%`
   }
-  if (diff === 0) {
-    return {
-      hasBaseline: true,
-      tone: 'neutral',
-      isFalseDropSuppressed: false,
-      diffPoints: 0,
-      badgeText: `Igual al cierre anterior (${basePct}%)`,
-    }
-  }
+
+  const { whyTitle, whySummary, whyBullets } = buildComparisonWhyExplanation({
+    currentSummary,
+    baselineSummary,
+    currentLabel: safeCurrentLabel,
+    baselineLabel: safeBaselineLabel,
+    curPct,
+    basePct,
+    diff,
+    trendLabel,
+  })
 
   return {
     hasBaseline: true,
-    tone: 'info',
-    isFalseDropSuppressed: true,
+    tone,
+    direction,
+    isFalseDropSuppressed: false,
     diffPoints: diff,
-    badgeText: `En ejecución · Cierre anterior: ${basePct}%`,
+    formattedDiff,
+    versusText,
+    trendLabel,
+    badgeText: `${versusText} · ${trendLabel}`,
+    whyTitle,
+    whySummary,
+    whyBullets,
   }
 }
 
@@ -1635,11 +1741,9 @@ export function buildSegmentedBarItems(summary) {
 }
 
 /**
- * Bloqueo estricto Anti-Inversión Temporal:
- *   - En `vs_previous_sprint`: SOLO incluye sprints con fechas previas al seleccionado
- *     (`idx > currentIndex` en la lista ordenada por fechas descendentes).
- *   - En `vs_previous_week`: SOLO incluye cortes semanales previos del mismo sprint.
- *   Jamás ofrece un sprint de fechas posteriores para comparar.
+ * Construye los candidatos de comparación con libertad manual total entre todos los
+ * sprints cargados del equipo (`uniqueSprints.length >= 2`), excluyendo únicamente el
+ * sprint elegido a la izquierda y marcando cada opción con `(Anterior)` o `(Posterior)`.
  */
 export function buildPriorComparisonCandidates(
   currentSprint,
@@ -1647,30 +1751,50 @@ export function buildPriorComparisonCandidates(
   currentIndex,
   comparisonMode
 ) {
-  if (comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK) {
-    if (!currentSprint || !Array.isArray(currentSprint.weeklySnapshots)) {
-      return []
-    }
+  if (
+    comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK &&
+    currentSprint &&
+    Array.isArray(currentSprint.weeklySnapshots) &&
+    currentSprint.weeklySnapshots.length > 0
+  ) {
     const cutsDesc = [...currentSprint.weeklySnapshots].reverse()
     return cutsDesc.map((cut, idx) => ({
       key: `cut:${cut.capturedAt}`,
       type: 'weekly_cut',
-      label: `Corte semanal · ${cut.cutLabel || `#${cutsDesc.length - idx}`}`,
+      relation: 'anterior',
+      label: `Corte semanal · ${cut.cutLabel || `#${cutsDesc.length - idx}`} (Anterior)`,
       shortTitle: `Corte ${cut.cutLabel || `#${cutsDesc.length - idx}`}`,
+      isImmediatePrevious: idx === 0,
+      isClosestFallback: false,
       cutData: cut,
     }))
   }
 
-  return uniqueSprints
-    .slice(currentIndex + 1)
-    .map((sp, relIdx) => ({
+  if (!Array.isArray(uniqueSprints) || uniqueSprints.length <= 1) {
+    return []
+  }
+
+  const currentId = currentSprint?.id
+  const candidates = []
+  for (let idx = 0; idx < uniqueSprints.length; idx += 1) {
+    const sp = uniqueSprints[idx]
+    if (!sp || sp.id === currentId || idx === currentIndex) continue
+    const isOlder = idx > currentIndex
+    const relationSuffix = isOlder ? '(Anterior)' : '(Posterior)'
+    candidates.push({
       key: `sprint:${sp.id}`,
       type: 'sprint',
-      label: sp.fullSelectorLabel,
+      sprintId: sp.id,
+      sprintIndex: idx,
+      relation: isOlder ? 'anterior' : 'posterior',
+      label: `${sp.fullSelectorLabel} ${relationSuffix}`,
       shortTitle: sp.titleWithShortDates,
-      isImmediatePrevious: relIdx === 0,
+      isImmediatePrevious: idx === currentIndex + 1,
+      isClosestFallback: idx === currentIndex - 1,
       sprint: sp,
-    }))
+    })
+  }
+  return candidates
 }
 
 function resolveSelectedPriorCandidate(manualBaselineKey, priorCandidates) {
@@ -1684,7 +1808,12 @@ function resolveSelectedPriorCandidate(manualBaselineKey, priorCandidates) {
     const manualFound = priorCandidates.find((opt) => opt.key === manualBaselineKey)
     if (manualFound) return manualFound
   }
-  return priorCandidates[0] || null
+  return (
+    priorCandidates.find((opt) => opt.isImmediatePrevious) ||
+    priorCandidates.find((opt) => opt.isClosestFallback) ||
+    priorCandidates[0] ||
+    null
+  )
 }
 
 function buildSingleSquadWeeklyCard({
@@ -1724,13 +1853,17 @@ function buildSingleSquadWeeklyCard({
   )
 
   const noPriorRegisteredLabel =
-    comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK
-      ? 'Sin corte semanal anterior'
-      : 'Sin sprint anterior registrado'
+    uniqueSprints.length <= 1
+      ? 'Único sprint cargado'
+      : comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK
+        ? 'Sin corte semanal anterior'
+        : 'Sin corte de comparación'
 
   let baselineSummary = null
-  let baselineLabel = 'Sin sprint anterior'
+  let baselineLabel = 'Sin corte de comparación'
   let baselineTitleWithShortDates = ''
+  const baselineRelationLabel =
+    selectedBaselineOpt?.relation === 'posterior' ? 'Comparado (Posterior)' : 'Anterior'
 
   if (selectedBaselineOpt?.type === 'weekly_cut' && selectedBaselineOpt.cutData) {
     const cut = selectedBaselineOpt.cutData
@@ -1765,10 +1898,14 @@ function buildSingleSquadWeeklyCard({
     resolveDataset
   )
 
+  const currentShortLabel =
+    currentSprint?.shortCodeLabel || currentSprint?.cleanTitle || 'Sprint actual'
   const comparisonInsight = buildExecutiveComparisonInsight({
     comparisonMode,
     currentSummary,
     baselineSummary,
+    currentLabel: currentShortLabel,
+    baselineLabel,
   })
 
   const curIncomplete = Number(
@@ -1813,6 +1950,7 @@ function buildSingleSquadWeeklyCard({
     baselineSummary,
     baselineBarSegments: baselineSummary ? buildSegmentedBarItems(baselineSummary) : [],
     baselineLabel,
+    baselineRelationLabel,
     baselineTitleWithShortDates,
     comparisonInsight,
     health,

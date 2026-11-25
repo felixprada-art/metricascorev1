@@ -103,10 +103,10 @@ test('Hito #26.2 · 1: Cascada estricta por fechas reales (endDate -> startDate 
   )
 })
 
-test('Hito #26.2 · 2: Bloqueo anti-inversión temporal y lectura ejecutiva sin falsas caídas rojas al iniciar un ciclo nuevo', () => {
+test('Hito #26.4 · 2: Libertad manual total en selectores (>= 2 sprints), comparativa explícita Sprint A vs. Sprint B con Subida/Bajada y tooltip del porqué', () => {
   const projects = [{ id: '002', name: 'Blockchain', active: true }]
 
-  // Sprint 11 recién arrancando (15.6% de avance) frente a Sprint 10 cerrado en 86.4%
+  // Sprint 11 recién arrancando (15.6% de avance) frente a Sprint 10 cerrado en 86.4% y Sprint 9 en 75.0%
   const s11Rows = [
     { 'Task ID': 'n1', Status: 'Aprobado', Assignee: '[Dev A]' },       // 100
     { 'Task ID': 'n2', Status: 'En Progreso', Assignee: '[Dev A]' },    // 25
@@ -127,7 +127,25 @@ test('Hito #26.2 · 2: Bloqueo anti-inversión temporal y lectura ejecutiva sin 
     { 'Task ID': 'todo-old', Status: 'Por Hacer', Assignee: '[Dev B]' }, // 0 -> 950 / 11 = 86.4%
   ]
 
+  const s9Rows = [
+    ...Array.from({ length: 3 }, (_, idx) => ({
+      'Task ID': `s9-done-${idx}`,
+      Status: 'Aprobado',
+      Assignee: '[Dev A]',
+    })), // 300
+    { 'Task ID': 's9-todo', Status: 'Por Hacer', Assignee: '[Dev B]' }, // 0 -> 300 / 4 = 75.0%
+  ]
+
   const sprints = [
+    {
+      id: 'bk-s9',
+      productId: '002',
+      name: 'Sprint 9 - Blockchain',
+      status: 'closed',
+      startDate: '02/11/2026',
+      endDate: '13/11/2026',
+      hasCsvDataset: true,
+    },
     {
       id: 'bk-s10',
       productId: '002',
@@ -148,56 +166,81 @@ test('Hito #26.2 · 2: Bloqueo anti-inversión temporal y lectura ejecutiva sin 
     },
   ]
 
-  // 1) Por defecto selecciona Sprint 11 (más reciente por endDate) vs Sprint 10 (previo)
+  const resolveRows = (sp) => {
+    if (sp.id === 'bk-s11') return { prunedRows: s11Rows }
+    if (sp.id === 'bk-s10') return { prunedRows: s10Rows }
+    return { prunedRows: s9Rows }
+  }
+
+  // 1) Por defecto en modo automático selecciona uniqueSprints[0] (Sprint 11) vs uniqueSprints[1] (Sprint 10)
   const autoReport = buildPortfolioWeeklyExecutiveReport({
     projects,
     sprints,
     comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
-    resolveDataset: (sp) => ({ prunedRows: sp.id === 'bk-s11' ? s11Rows : s10Rows }),
+    resolveDataset: resolveRows,
   })
 
   const cardAuto = autoReport.squadCards[0]
   assert.equal(cardAuto.currentSprint.id, 'bk-s11')
+  assert.equal(cardAuto.uniqueSprints[0].leftSelectorLabel.endsWith('(Más reciente)'), true)
   assert.equal(cardAuto.baselineLabel, 'Sprint 10')
   assert.equal(cardAuto.currentSummary.progress, 15.6)
   assert.equal(cardAuto.baselineSummary.progress, 86.4)
 
-  // Lectura gerencial limpia: NO pinta caída roja negativa (-70.8%), sino estado informativo en ejecución
-  assert.equal(cardAuto.comparisonInsight.tone, 'info')
-  assert.equal(cardAuto.comparisonInsight.isFalseDropSuppressed, true)
-  assert.equal(cardAuto.comparisonInsight.badgeText, 'En ejecución · Cierre anterior: 86.4%')
-  assert.equal(
-    autoReport.globalKpis.referenceSummaryLabel,
-    'Referencia cortes anteriores: 86.4% (en 1 equipo con historial)'
-  )
+  // Comparativa explícita Sprint 11 vs. Sprint 10 con Bajada y explicación del porqué
+  assert.equal(cardAuto.comparisonInsight.versusText, 'Sprint 11: 15.6% vs. Sprint 10: 86.4%')
+  assert.equal(cardAuto.comparisonInsight.trendLabel, '▼ Bajada -70.8%')
+  assert.equal(cardAuto.comparisonInsight.tone, 'negative')
+  assert.equal(cardAuto.comparisonInsight.whyTitle.includes('Sprint 11'), true)
+  assert.equal(cardAuto.comparisonInsight.whyBullets.length, 4)
 
-  // Si el sprint actual supera el cierre previo, muestra badge positivo lima
+  // Si un corte sube respecto al otro, muestra Subida positiva
   const surpassedInsight = buildExecutiveComparisonInsight({
     comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
-    currentSummary: { progress: 92.4 },
-    baselineSummary: { progress: 86.4 },
+    currentSummary: { progress: 86.4, totalTasks: 11, approvedTasks: 9 },
+    baselineSummary: { progress: 75.0, totalTasks: 4, approvedTasks: 3 },
+    currentLabel: 'Sprint 10',
+    baselineLabel: 'Sprint 9',
   })
   assert.equal(surpassedInsight.tone, 'positive')
-  assert.equal(surpassedInsight.badgeText, '▲ Supera cierre anterior (+6 pts)')
+  assert.equal(surpassedInsight.versusText, 'Sprint 10: 86.4% vs. Sprint 9: 75.0%')
+  assert.equal(surpassedInsight.trendLabel, '▲ Subida +11.4%')
 
-  // 2) Bloqueo anti-inversión: si el usuario selecciona Sprint 10 (el más antiguo disponible),
-  //    baselineOptions DEBE quedar vacío ([]) y jamás ofrecer Sprint 11 (de fecha posterior)
+  // 2) Libertad manual absoluta: si el usuario selecciona Sprint 9 (el más antiguo) a la izquierda,
+  //    el selector derecho sigue 100% habilitado ofreciendo Sprint 11 (Posterior) y Sprint 10 (Posterior),
+  //    y reasigna por cercanía a Sprint 10 (leftIndex - 1)
   const oldestSelectedReport = buildPortfolioWeeklyExecutiveReport({
     projects,
     sprints,
     comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
     manualOverrides: {
-      '002': { currentSprintId: 'bk-s10', baselineKey: 'sprint:bk-s11' }, // incluso si intenta forzar bk-s11, se bloquea
+      '002': { currentSprintId: 'bk-s9', baselineKey: '' },
     },
-    resolveDataset: (sp) => ({ prunedRows: sp.id === 'bk-s11' ? s11Rows : s10Rows }),
+    resolveDataset: resolveRows,
   })
 
   const cardOldest = oldestSelectedReport.squadCards[0]
-  assert.equal(cardOldest.currentSprint.id, 'bk-s10')
-  assert.equal(cardOldest.baselineOptions.length, 0, 'Jamás debe listar sprints de fechas posteriores')
-  assert.equal(cardOldest.hasPriorCandidates, false)
-  assert.equal(cardOldest.hasBaseline, false)
-  assert.equal(cardOldest.noPriorRegisteredLabel, 'Sin sprint anterior registrado')
+  assert.equal(cardOldest.currentSprint.id, 'bk-s9')
+  assert.equal(cardOldest.hasPriorCandidates, true)
+  assert.equal(cardOldest.baselineOptions.length, 2, 'Lista todos los demás sprints del equipo excepto el elegido a la izquierda')
+  assert.equal(cardOldest.baselineOptions.every((opt) => opt.label.includes('(Posterior)')), true)
+  assert.equal(cardOldest.selectedBaselineKey, 'sprint:bk-s10', 'Reasigna al sprint más cercano disponible (leftIndex - 1)')
+  assert.equal(cardOldest.comparisonInsight.versusText, 'Sprint 9: 75.0% vs. Sprint 10: 86.4%')
+  assert.equal(cardOldest.comparisonInsight.trendLabel, '▼ Bajada -11.4%')
+
+  // 3) Si el usuario elige "Sin comparar" (__none__), muestra "Sin corte de comparación"
+  const noCompareReport = buildPortfolioWeeklyExecutiveReport({
+    projects,
+    sprints,
+    comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
+    manualOverrides: {
+      '002': { currentSprintId: 'bk-s11', baselineKey: '__none__' },
+    },
+    resolveDataset: resolveRows,
+  })
+  const cardNoCompare = noCompareReport.squadCards[0]
+  assert.equal(cardNoCompare.hasBaseline, false)
+  assert.equal(cardNoCompare.comparisonInsight.versusText, 'Sin corte de comparación')
 })
 
 test('Hito #26.1 + #26.2 · 3: Exclusión de equipos con 0 sprints (SAE), assigneesSummary + Sin asignar (< 4 KB, summaryVersion: 2) y rehidratación automática', async () => {
@@ -269,7 +312,7 @@ test('Hito #26.1 + #26.2 · 3: Exclusión de equipos con 0 sprints (SAE), assign
     },
     subscribeToSprints(onNext) {
       onNext(Array.from(remoteFirestoreDocs.values()).map((d) => sprintFromFirestore(d.id, d)))
-      return () => {}
+      return () => { }
     },
   }
 
@@ -322,7 +365,7 @@ test('Hito #26.1 + #26.2 · 4: Persistencia atómica de clickupUrl, GRUPO PARIDA
       remoteDocs.set(id, structuredClone({ ...prev, ...updates }))
     },
     subscribeToSprints() {
-      return () => {}
+      return () => { }
     },
   }
 
