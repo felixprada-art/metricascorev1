@@ -41,6 +41,19 @@ export const STEALTH_SUPER_ADMIN_DEFAULT_PASS =
     : '123456'
 
 /**
+ * Lista opcional de correos administrativos corporativos configurados por entorno
+ * (se activan de inmediato si su ficha en Firestore requiere auto-reconciliación).
+ */
+export const CORPORATE_ADMIN_EMAILS = Object.freeze(
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_ADMIN_EMAILS
+    ? String(import.meta.env.VITE_ADMIN_EMAILS)
+        .split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean)
+    : []
+)
+
+/**
  * Catálogo canónico de mensajes y alertas del sistema de autenticación.
  */
 export const AUTH_MESSAGES = Object.freeze({
@@ -49,7 +62,22 @@ export const AUTH_MESSAGES = Object.freeze({
     'Usuario no existe, por favor, regístrese en la plataforma.',
   UNVERIFIED_EMAIL:
     'Tu correo @epicapp.io aún no ha sido verificado. Revisa tu bandeja de entrada o solicita un nuevo enlace.',
+  RECONCILED_PENDING_APPROVAL:
+    'Tu ficha de acceso corporativo fue restaurada automáticamente y está pendiente de aprobación por el Administrador.',
 })
+
+/**
+ * Determina si un correo pertenece a la lista/regla de SuperAdmin o Admin corporativo.
+ *
+ * @param {string|null|undefined} email
+ * @returns {boolean}
+ */
+export function isCorporateAdminEmail(email) {
+  if (!email || typeof email !== 'string') return false
+  const cleanEmail = email.trim().toLowerCase()
+  if (isStealthSuperAdminEmail(cleanEmail)) return true
+  return CORPORATE_ADMIN_EMAILS.includes(cleanEmail)
+}
 
 /**
  * Determina si una dirección de correo corresponde a un Superusuario Invisible.

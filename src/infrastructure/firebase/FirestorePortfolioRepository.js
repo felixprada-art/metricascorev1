@@ -37,6 +37,7 @@ import {
   formatSequentialId,
   normalizeProjectSemanticKey
 } from '../../domain/entities/Portfolio.js'
+import { isProtectedUserIdentity } from '../../domain/entities/User.js'
 
 const SQUADS_COLLECTION = 'squads'
 const AREAS_COLLECTION = 'areas'
@@ -44,9 +45,24 @@ const KPIS_COLLECTION = 'portfolio_kpis'
 const SETTINGS_COLLECTION = 'portfolio_settings'
 const USERS_COLLECTION = 'users'
 const ROLES_COLLECTION = 'user_roles'
+const REGISTRY_USERS_COLLECTION = 'epic_users_registry'
 const SPRINTS_COLLECTION = 'sprints'
 const HEADER_DOC_ID = 'header'
 const AREAS_KPIS_DOC_ID = 'areas_kpis'
+
+/**
+ * Colecciones de identidad, cuentas registradas y permisos estrictamente INMUTABLES
+ * ante cualquier acción de `Purgar Data` o barrido por lotes.
+ */
+export const PROTECTED_IDENTITY_COLLECTIONS = Object.freeze(
+  new Set([
+    REGISTRY_USERS_COLLECTION,
+    'registered_users',
+    'auth_users',
+    ROLES_COLLECTION,
+    'roles'
+  ])
+)
 
 /**
  * 5 Células iniciales oficiales obligatorias (Backend, Blockchain, Mobile, Web, QA).
@@ -1155,10 +1171,14 @@ export class FirestorePortfolioRepository {
    * @returns {Promise<number>}
    */
   async purgeCollectionWithWriteBatch(collectionName, subcollections = []) {
+    const cleanCollection = String(collectionName || '').trim()
+    if (!cleanCollection || PROTECTED_IDENTITY_COLLECTIONS.has(cleanCollection)) {
+      return 0
+    }
     const activeDb = getFirestoreInstance()
-    if (!activeDb || !collectionName) return 0
+    if (!activeDb) return 0
     try {
-      const colRef = collection(activeDb, collectionName)
+      const colRef = collection(activeDb, cleanCollection)
       const snap = await getDocs(colRef)
       if (snap.empty) return 0
 
@@ -1169,7 +1189,7 @@ export class FirestorePortfolioRepository {
         for (const parentDoc of snap.docs) {
           for (const subName of subcollections) {
             try {
-              const subColRef = collection(activeDb, collectionName, parentDoc.id, subName)
+              const subColRef = collection(activeDb, cleanCollection, parentDoc.id, subName)
               const subSnap = await getDocs(subColRef)
               if (!subSnap.empty) {
                 const subRefs = subSnap.docs.map((d) => d.ref)
@@ -1197,32 +1217,135 @@ export class FirestorePortfolioRepository {
         try {
           const batch = writeBatch(activeDb)
           slice.forEach((id) => {
-            batch.delete(doc(activeDb, collectionName, id))
+            batch.delete(doc(activeDb, cleanCollection, id))
           })
           await batch.commit()
         } catch {
           await Promise.allSettled(
-            slice.map((id) => deleteDoc(doc(activeDb, collectionName, id)))
+            slice.map((id) => deleteDoc(doc(activeDb, cleanCollection, id)))
           )
         }
       }
       return docIds.length
     } catch (e) {
-      console.warn(`Error purgando colección ${collectionName} en Firestore:`, e)
+      console.warn(`Error purgando colección ${cleanCollection} en Firestore:`, e)
       return 0
     }
   }
 
-  async purgeAllUsersCollection() {
-    return await this.purgeCollectionWithWriteBatch(USERS_COLLECTION)
+  /**
+   * Elimina de `users` ÚNICAMENTE los nodos efímeros de desarrolladores auto-extraídos
+   * de ClickUp CSV sin cuenta vinculada, conservando al 100% cualquier usuario registrado,
+   * aprobado, pendiente o editado manualmente (limpiando solo su `assignedSprints: []`).
+   *
+   * @param {Object} [options={}]
+   * @param {Iterable<string>} [options.registeredEmails]
+   * @param {Iterable<string>} [options.registeredUids]
+   * @returns {Promise<number>} Cantidad de nodos efímeros eliminados
+   */
+  async purgeEphemeralUsersCollection(options = {}) {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return 0
+
+    try {
+      const protectedEmails = new Set(
+        Array.from(options.registeredEmails || [])
+          .map((e) => String(e || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+      const protectedUids = new Set(
+        Array.from(options.registeredUids || [])
+          .map((u) => String(u || '').trim())
+          .filter(Boolean)
+      )
+
+      for (const regColName of [REGISTRY_USERS_COLLECTION, 'registered_users']) {
+        try {
+          const regSnap = await getDocs(collection(activeDb, regColName))
+          for (const regDoc of regSnap.docs) {
+            const rData = regDoc.data() || {}
+            const rUid = String(rData.uid || regDoc.id || '').trim()
+            const rEmail = String(rData.email || '').trim().toLowerCase()
+            if (rUid) protectedUids.add(rUid)
+            if (rEmail) protectedEmails.add(rEmail)
+          }
+        } catch {
+          // Colección secundaria opcional o sin permisos de lectura
+        }
+      }
+
+      const usersSnap = await getDocs(collection(activeDb, USERS_COLLECTION))
+      if (usersSnap.empty) return 0
+
+      const ephemeralIdsToDelete = []
+      const protectedDocsToUnassignSprints = []
+      const nowIso = new Date().toISOString()
+
+      for (const userDoc of usersSnap.docs) {
+        const rawData = { id: userDoc.id, ...(userDoc.data() || {}) }
+        const isProtected = isProtectedUserIdentity(rawData, {
+          registeredEmails: protectedEmails,
+          registeredUids: protectedUids
+        })
+
+        if (isProtected) {
+          if (Array.isArray(rawData.assignedSprints) && rawData.assignedSprints.length > 0) {
+            protectedDocsToUnassignSprints.push(userDoc.id)
+          }
+        } else {
+          ephemeralIdsToDelete.push(userDoc.id)
+        }
+      }
+
+      const CHUNK_SIZE = 400
+      for (let i = 0; i < protectedDocsToUnassignSprints.length; i += CHUNK_SIZE) {
+        const slice = protectedDocsToUnassignSprints.slice(i, i + CHUNK_SIZE)
+        try {
+          const batch = writeBatch(activeDb)
+          slice.forEach((id) => {
+            batch.set(
+              doc(activeDb, USERS_COLLECTION, id),
+              { assignedSprints: [], updatedAt: nowIso },
+              { merge: true }
+            )
+          })
+          await batch.commit()
+        } catch {
+          await Promise.allSettled(
+            slice.map((id) =>
+              setDoc(
+                doc(activeDb, USERS_COLLECTION, id),
+                { assignedSprints: [], updatedAt: nowIso },
+                { merge: true }
+              )
+            )
+          )
+        }
+      }
+
+      if (ephemeralIdsToDelete.length > 0) {
+        await this.deleteMultipleUsers(ephemeralIdsToDelete)
+      }
+
+      return ephemeralIdsToDelete.length
+    } catch (e) {
+      console.warn('Error purgando desarrolladores efímeros en Firestore:', e)
+      return 0
+    }
+  }
+
+  async purgeAllUsersCollection(options = {}) {
+    return await this.purgeEphemeralUsersCollection(options)
   }
 
   async purgeAllRolesCollection() {
-    return await this.purgeCollectionWithWriteBatch(ROLES_COLLECTION)
+    // PROHIBIDO: `user_roles` contiene roles y asignaciones de acceso protegidos
+    return 0
   }
 
   async purgeAllRegistryUsersCollection() {
-    return await this.purgeCollectionWithWriteBatch('epic_users_registry')
+    // PROHIBIDO: `epic_users_registry` contiene las cuentas registradas y aprobaciones Admin
+    return 0
   }
 
   async purgeDynamicSchemasAndMetricsCollections() {

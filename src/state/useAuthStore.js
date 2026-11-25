@@ -39,8 +39,10 @@ import {
   adminSendPasswordResetLink,
   adminToggleBlockUser,
   fetchRegisteredCorporateUsers,
+  initFirebaseAuthStateReconciliation,
   loginWithForm,
   logoutFirebaseSession,
+   reconcileCorporateUserRegistryProfile,
   recoverPassword,
   registerWithForm,
   resendVerificationEmail,
@@ -673,6 +675,13 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     return result
   }
 
+  // Inicializar listener defensivo `onAuthStateChanged` para auto-reconciliar fichas faltantes en Firestore
+  initFirebaseAuthStateReconciliation((outcome) => {
+    if (outcome?.reconciled && outcome?.record && isRegistryPinUnlocked.value) {
+      loadRegisteredCorporateUsers().catch(() => {})
+    }
+  })
+
   return {
     // Constantes de dominio expuestas para vistas
     corporateDomain: ALLOWED_CORPORATE_DOMAIN,
@@ -705,6 +714,7 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     logoutCorporateUser,
     forceInvalidateCorporateSession,
     verifyPersistedCorporateSession,
+    reconcileCorporateUserRegistryProfile,
 
     // Acciones administrativas (sección protegida por PIN)
     unlockRegistryWithPin,

@@ -16,6 +16,7 @@ import { defineStore } from 'pinia'
 import {
   DEFAULT_ROLES,
   createUserEntity,
+  isProtectedUserIdentity,
   normalizePersonName,
   normalizeSprintKey,
   isUserAssignedToSprint,
@@ -33,6 +34,7 @@ import { FirestorePortfolioRepository } from '../../infrastructure/firebase/Fire
 import { useAreasStore } from './areasStore.js'
 import { getNonReactiveSprintsSnapshot, useSprintsStore } from './sprintsStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
+import { useAuthStore } from '../../state/useAuthStore.js'
 
 const LOCAL_STORAGE_USERS_KEY = 'epic_users_v1'
 const LOCAL_STORAGE_ROLES_KEY = 'epic_user_roles_v1'
@@ -95,11 +97,62 @@ export function isDisallowedAdminUser(u) {
   )
 }
 
+function collectRegisteredIdentitySets() {
+  const registeredEmails = new Set()
+  const registeredUids = new Set()
+
+  try {
+    const authStore = useAuthStore()
+    if (authStore?.currentUser?.email) {
+      const currEmail = String(authStore.currentUser.email).trim().toLowerCase()
+      if (currEmail && currEmail !== 'admin' && currEmail !== 'admin@epicapp.io') {
+        registeredEmails.add(currEmail)
+      }
+      if (authStore.currentUser.uid && authStore.currentUser.uid !== 'stealth-super-admin') {
+        registeredUids.add(String(authStore.currentUser.uid).trim())
+      }
+    }
+    if (Array.isArray(authStore?.registeredUsers)) {
+      for (const ru of authStore.registeredUsers) {
+        if (!ru) continue
+        const rEmail = String(ru.email || '').trim().toLowerCase()
+        const rUid = String(ru.uid || ru.id || '').trim()
+        if (rEmail) registeredEmails.add(rEmail)
+        if (rUid) registeredUids.add(rUid)
+      }
+    }
+  } catch {
+    // Pinia puede no tener useAuthStore activo aún durante inicialización temprana
+  }
+
+  for (const storage of [
+    typeof localStorage !== 'undefined' ? localStorage : null,
+    typeof sessionStorage !== 'undefined' ? sessionStorage : null
+  ]) {
+    if (!storage) continue
+    try {
+      const raw = storage.getItem('epic_registered_users')
+      if (!raw) continue
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) {
+        for (const ru of parsed) {
+          const rEmail = String(ru?.email || '').trim().toLowerCase()
+          const rUid = String(ru?.uid || ru?.id || '').trim()
+          if (rEmail) registeredEmails.add(rEmail)
+          if (rUid) registeredUids.add(rUid)
+        }
+      }
+    } catch { }
+  }
+
+  return { registeredEmails, registeredUids }
+}
+
 /**
- * Valida que un registro de usuario no sea demo, semilla, mock, admin ni residual previo
- * al último `Refrescar Caché DEV`.
+ * Valida que un registro de usuario no sea demo, semilla, mock, admin ni residual efímero previo
+ * al último `Purgar Data`, protegiendo SIEMPRE al 100% cualquier cuenta registrada/aprobada/manual.
  */
-function isLegitimateRegisteredUser(u, flushedAtMs = 0) {
+function isLegitimateRegisteredUser(u, flushedAtMs = 0, identitySets = null) {
   if (!u || !u.id || !String(u.name || '').trim()) return false
   if (isDisallowedAdminUser(u)) return false
   const strId = String(u.id)
@@ -113,6 +166,11 @@ function isLegitimateRegisteredUser(u, flushedAtMs = 0) {
     strId.startsWith('demo-')
   ) {
     return false
+  }
+
+  const resolvedIdentitySets = identitySets || collectRegisteredIdentitySets()
+  if (isProtectedUserIdentity(u, resolvedIdentitySets)) {
+    return true
   }
 
   if (flushedAtMs > 0) {
@@ -1807,8 +1865,11 @@ export const useUsersStore = defineStore('users', () => {
           }
         }
 
-        // Forzar que el usuario detectado en CSV quede marcado como sincronizado desde CSV (manuallyEdited: false)
-        if (existingUser.manuallyEdited === true) {
+        // Solo marcar como nodo sincronizado desde CSV si NO es una identidad registrada/manual protegida
+        if (
+          existingUser.manuallyEdited === true &&
+          !isProtectedUserIdentity(existingUser, collectRegisteredIdentitySets())
+        ) {
           existingUser.manuallyEdited = false
           userUpdates.manuallyEdited = false
           userWasUpdated = true
@@ -1855,6 +1916,7 @@ export const useUsersStore = defineStore('users', () => {
           areaId: targetAreaId,
           areaName: targetAreaName,
           role: 'Desarrollador',
+          source: 'clickup_csv',
           assignedSprints: excludedFromThisSprint ? [] : [sprintIdentifier],
           avatar: '',
           avatarUrl: '',
@@ -2192,12 +2254,12 @@ export const useUsersStore = defineStore('users', () => {
   }
 
   /**
-   * Purga al 100% todos los desarrolladores/usuarios registrados en `usersStore`
-   * sin importar si están pendientes o asignados a un Área/Célula (`Backend Core`,
-   * `Blockchain`, `App Web`, `App Mobile`, `Dinacode`, `QA`, etc.), cancelando
-   * suscripciones activas (`onSnapshot`), vaciando `users.value = []`, eliminando
-   * todos los documentos de `users` en Cloud Firestore y sellando `epic_v1_users_flushed_at`
-   * para bloquear cualquier reinyección o avatares viejos al recargar con `F5`.
+   * Purga selectiva en `Purgar Data`:
+   *   - Elimina ÚNICAMENTE los nodos efímeros de desarrolladores auto-extraídos de ClickUp CSV
+   *     sin cuenta vinculada ni edición manual.
+   *   - CONSERVA INTACTOS todos los usuarios registrados/aprobados/pendientes o editados manualmente
+   *     (limpiando solo sus `assignedSprints: []`) y el 100% de `roles` (`user_roles`) y
+   *     `epic_users_registry` tanto en memoria y `localStorage` como en Cloud Firestore.
    *
    * @param {Object} [options={}]
    * @param {boolean} [options.skipResubscribe=false]
@@ -2207,28 +2269,25 @@ export const useUsersStore = defineStore('users', () => {
     isFlushingUsers = true
     hasRunInitialSync = true
     try {
-      // 1. Cancelar suscripciones en tiempo real activas (`onSnapshot`)
+      // 1. Pausar únicamente el listener de `users` durante el saneamiento (roles intactos)
       if (unsubscribeUsers) {
         try {
           unsubscribeUsers()
         } catch { }
         unsubscribeUsers = null
       }
-      if (unsubscribeRoles) {
-        try {
-          unsubscribeRoles()
-        } catch { }
-        unsubscribeRoles = null
+
+      const identitySets = collectRegisteredIdentitySets()
+      const flushTimestamp = Math.max(Date.now() + 10, readLastUsersFlushTimestampMs() + 10)
+      const nowIso = new Date(flushTimestamp + 1).toISOString()
+
+      const candidateById = new Map()
+      for (const u of Array.isArray(users.value) ? users.value : []) {
+        const cid = String(u?.id || '').trim()
+        if (cid) candidateById.set(cid, u)
       }
 
-      // 2. Recolectar el 100% de IDs conocidos en memoria y almacenamientos locales
-      const knownIds = new Set(
-        (Array.isArray(users.value) ? users.value : [])
-          .map((u) => String(u?.id || '').trim())
-          .filter(Boolean)
-      )
-
-      const collectStoredIds = (storage) => {
+      const collectStoredCandidates = (storage) => {
         if (!storage) return
         try {
           const rawStored = storage.getItem(LOCAL_STORAGE_USERS_KEY)
@@ -2237,34 +2296,52 @@ export const useUsersStore = defineStore('users', () => {
           if (Array.isArray(parsedStored)) {
             for (const u of parsedStored) {
               const cid = String(u?.id || '').trim()
-              if (cid) knownIds.add(cid)
+              if (cid && !candidateById.has(cid)) {
+                candidateById.set(cid, u)
+              }
             }
           }
         } catch { }
       }
 
-      if (typeof localStorage !== 'undefined') collectStoredIds(localStorage)
-      if (typeof sessionStorage !== 'undefined') collectStoredIds(sessionStorage)
+      if (typeof localStorage !== 'undefined') collectStoredCandidates(localStorage)
+      if (typeof sessionStorage !== 'undefined') collectStoredCandidates(sessionStorage)
 
-      const idsToDelete = Array.from(knownIds)
-      const flushTimestamp = Math.max(Date.now() + 10, readLastUsersFlushTimestampMs() + 10)
+      const preservedUsers = []
+      const ephemeralIdsToDelete = []
 
-      // 3. Vaciar a cero absoluto el estado reactivo en memoria (usuarios y roles)
-      users.value = []
-      roles.value = []
+      for (const [cid, u] of candidateById.entries()) {
+        if (isProtectedUserIdentity(u, identitySets)) {
+          preservedUsers.push(
+            createUserEntity({
+              ...u,
+              assignedSprints: [],
+              updatedAt: nowIso
+            })
+          )
+        } else {
+          ephemeralIdsToDelete.push(cid)
+        }
+      }
+
+      // 2. Conservar usuarios protegidos y el 100% de roles en memoria
+      users.value = preservedUsers
       deletedUserNames.value = []
       sprintExclusions.value = {}
       customSquadOrder.value = ['area-general']
       selectedAreaFilter.value = 'all'
       searchQuery.value = ''
 
-      // 4. Registrar sello anti-reinyección `epic_v1_users_flushed_at` y purgar claves de usuarios y roles
-      const clearStorageUserKeys = (storage) => {
+      // 3. Limpiar en localStorage/sessionStorage SOLO residuos de exclusiones/sprints, preservando usuarios protegidos y roles
+      const syncCleanedStorageUserKeys = (storage, writePreservedUsers = false) => {
         if (!storage) return
         try {
           storage.setItem(LOCAL_STORAGE_USERS_FLUSHED_AT_KEY, String(flushTimestamp))
-          storage.removeItem(LOCAL_STORAGE_USERS_KEY)
-          storage.removeItem(LOCAL_STORAGE_ROLES_KEY)
+          if (writePreservedUsers && preservedUsers.length > 0) {
+            storage.setItem(LOCAL_STORAGE_USERS_KEY, JSON.stringify(preservedUsers))
+          } else {
+            storage.removeItem(LOCAL_STORAGE_USERS_KEY)
+          }
           storage.removeItem(LOCAL_STORAGE_DELETED_USERS_KEY)
           storage.removeItem(LOCAL_STORAGE_SPRINT_EXCLUSIONS_KEY)
           storage.removeItem(LOCAL_STORAGE_SQUAD_ORDER_KEY)
@@ -2272,11 +2349,7 @@ export const useUsersStore = defineStore('users', () => {
           const extraKeys = []
           for (let i = 0; i < storage.length; i += 1) {
             const k = storage.key(i)
-            if (
-              k &&
-              k !== LOCAL_STORAGE_USERS_FLUSHED_AT_KEY &&
-              (/^epic_users/i.test(k) || /^epic_user_roles/i.test(k) || /^epic_registered_users/i.test(k) || /user_avatar|avatar_cache/i.test(k))
-            ) {
+            if (k && /user_avatar|avatar_cache/i.test(k)) {
               extraKeys.push(k)
             }
           }
@@ -2284,10 +2357,11 @@ export const useUsersStore = defineStore('users', () => {
         } catch { }
       }
 
-      if (typeof localStorage !== 'undefined') clearStorageUserKeys(localStorage)
-      if (typeof sessionStorage !== 'undefined') clearStorageUserKeys(sessionStorage)
+      if (typeof localStorage !== 'undefined') syncCleanedStorageUserKeys(localStorage, true)
+      if (typeof sessionStorage !== 'undefined') syncCleanedStorageUserKeys(sessionStorage, false)
+      persistRolesLocally()
 
-      // 5. Dejar todas las Áreas / Células en `0 miembros` (memoria y localStorage)
+      // 4. Dejar todas las Áreas / Células en `0 miembros` operativos de CSV (memoria y localStorage)
       if (Array.isArray(areasStore?.areas) && areasStore.areas.length > 0) {
         const cleanedAreas = areasStore.areas.map((a) => ({
           ...a,
@@ -2303,33 +2377,39 @@ export const useUsersStore = defineStore('users', () => {
         } catch { }
       }
 
-      // 6. Borrar el 100% de documentos de `users`, `user_roles`, `epic_users_registry` y limpiar `developers` de `areas` en Firestore
+      // 5. En Firestore: borrar SOLO desarrolladores efímeros de ClickUp CSV (JAMÁS `user_roles` ni `epic_users_registry`)
       let purgedRemoteCount = 0
       try {
-        if (typeof repository.purgeAllUsersCollection === 'function') {
-          purgedRemoteCount = await repository.purgeAllUsersCollection()
+        if (typeof repository.purgeEphemeralUsersCollection === 'function') {
+          purgedRemoteCount = await repository.purgeEphemeralUsersCollection(identitySets)
+        } else if (typeof repository.purgeAllUsersCollection === 'function') {
+          purgedRemoteCount = await repository.purgeAllUsersCollection(identitySets)
         }
-        if (idsToDelete.length > 0 && typeof repository.deleteMultipleUsers === 'function') {
-          await repository.deleteMultipleUsers(idsToDelete)
+
+        if (ephemeralIdsToDelete.length > 0 && typeof repository.deleteMultipleUsers === 'function') {
+          await repository.deleteMultipleUsers(ephemeralIdsToDelete)
         }
-        if (typeof repository.purgeAllRolesCollection === 'function') {
-          await repository.purgeAllRolesCollection()
+
+        for (const pUser of preservedUsers) {
+          if (pUser?.id && typeof repository.updateUser === 'function') {
+            await Promise.resolve(
+              repository.updateUser(pUser.id, { assignedSprints: [], updatedAt: nowIso })
+            ).catch(() => { })
+          }
         }
-        if (typeof repository.purgeAllRegistryUsersCollection === 'function') {
-          await repository.purgeAllRegistryUsersCollection()
-        }
+
         if (typeof repository.clearAllAreasDevelopers === 'function') {
           await repository.clearAllAreasDevelopers()
         }
       } catch (e) {
-        console.warn('Error purgando colección de usuarios en Firestore:', e)
+        console.warn('Error purgando desarrolladores efímeros en Firestore:', e)
       }
 
       if (!options?.skipResubscribe) {
         initRealtimeSubscription()
       }
 
-      return Math.max(idsToDelete.length, purgedRemoteCount)
+      return Math.max(ephemeralIdsToDelete.length, purgedRemoteCount)
     } finally {
       isFlushingUsers = false
     }
@@ -2337,7 +2417,7 @@ export const useUsersStore = defineStore('users', () => {
 
   /**
    * Rehidrata usuarios y roles directamente desde Cloud Firestore tras limpiar caché local
-   * sin eliminar ningún documento de la base de datos.
+   * sin vaciar destructivamente la identidad/roles en memoria ni eliminar nada en la BD.
    */
   function rehydrateFromFirestore() {
     if (unsubscribeUsers) {
@@ -2352,8 +2432,6 @@ export const useUsersStore = defineStore('users', () => {
       } catch { }
       unsubscribeRoles = null
     }
-    users.value = []
-    roles.value = []
     deletedUserNames.value = []
     sprintExclusions.value = {}
     initRealtimeSubscription()

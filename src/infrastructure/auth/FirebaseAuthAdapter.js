@@ -27,6 +27,7 @@
 import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
+  onAuthStateChanged,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -58,6 +59,7 @@ import {
   STEALTH_SUPER_ADMIN_DEFAULT_PASS,
   STEALTH_SUPER_ADMIN_EMAILS,
   filterStealthSuperAdminsFromList,
+  isCorporateAdminEmail,
   isStealthSuperAdminEmail,
   isValidCorporateEmail,
   validateStealthSuperAdminCredentials,
@@ -164,8 +166,181 @@ export const CORPORATE_USER_STATUS = Object.freeze({
  */
 export const CORPORATE_USER_ROLES = Object.freeze({
   USER: 'USER',
+  ADMIN: 'ADMIN',
   SUPER_ADMIN: 'SUPER_ADMIN',
 })
+
+const explicitlyDeletedUidsInSession = new Set()
+const explicitlyDeletedEmailsInSession = new Set()
+let unsubscribeAuthReconcileListener = null
+
+/**
+ * Auto-reconciliación defensiva de identidad:
+ * Si un usuario corporativo válido ya existe y autentica en Firebase Authentication,
+ * pero su documento en `epic_users_registry` fue eliminado accidentalmente en una purga previa,
+ * recrea su ficha base en Firestore:
+ *   - Si pertenece a la regla/lista de Admin o ya tiene `emailVerified === true` en Auth,
+ *     queda activo de inmediato (`emailVerified: true`, `approved: true`).
+ *   - Si aún requería aprobación manual del Admin (`emailVerified === false`), queda registrado
+ *     en estado pendiente de aprobación para reaparecer en el panel del Admin sin obligarlo
+ *     a registrarse de nuevo con otro correo.
+ *
+ * @param {Object|null|undefined} firebaseUser
+ * @param {Object} [customDeps={}] - Inyección opcional para pruebas unitarias deterministas
+ * @returns {Promise<{
+ *   reconciled: boolean,
+ *   existed: boolean,
+ *   activeImmediately: boolean,
+ *   isSuperAdmin?: boolean,
+ *   reason?: string,
+ *   record: Object|null
+ * }>}
+ */
+export async function reconcileCorporateUserRegistryProfile(firebaseUser, customDeps = {}) {
+  const cleanUid = String(firebaseUser?.uid ?? '').trim()
+  const cleanEmail = String(firebaseUser?.email ?? '').trim().toLowerCase()
+
+  if (!cleanEmail || !isValidCorporateEmail(cleanEmail)) {
+    return { reconciled: false, existed: false, activeImmediately: false, reason: 'INVALID_EMAIL', record: null }
+  }
+
+  if (isReservedAdminAccount(cleanEmail) || isReservedAdminAccount(cleanUid)) {
+    return {
+      reconciled: false,
+      existed: true,
+      activeImmediately: true,
+      isSuperAdmin: true,
+      record: {
+        uid: 'stealth-super-admin',
+        email: 'admin@epicapp.io',
+        role: CORPORATE_USER_ROLES.SUPER_ADMIN,
+        status: CORPORATE_USER_STATUS.ACTIVE,
+        emailVerified: true,
+      },
+    }
+  }
+
+  if (!cleanUid) {
+    return { reconciled: false, existed: false, activeImmediately: false, reason: 'MISSING_UID', record: null }
+  }
+
+  if (
+    explicitlyDeletedUidsInSession.has(cleanUid) ||
+    explicitlyDeletedEmailsInSession.has(cleanEmail)
+  ) {
+    return {
+      reconciled: false,
+      existed: false,
+      activeImmediately: false,
+      reason: 'EXPLICITLY_DELETED_BY_ADMIN',
+      record: null,
+    }
+  }
+
+  const getExistingByUid =
+    typeof customDeps.getExistingByUid === 'function'
+      ? customDeps.getExistingByUid
+      : async (uid) => {
+          if (!db) return null
+          const snap = await getDoc(doc(db, EPIC_USERS_REGISTRY_COLLECTION, uid))
+          return snap.exists() ? { uid: snap.id, ...snap.data() } : null
+        }
+
+  const findExistingByEmail =
+    typeof customDeps.findExistingByEmail === 'function'
+      ? customDeps.findExistingByEmail
+      : (email) => findRegistryUserByEmail(email)
+
+  const persistRegistryDocs =
+    typeof customDeps.persistRegistryDocs === 'function'
+      ? customDeps.persistRegistryDocs
+      : (uid, email, record) => upsertCorporateRegistryAndRoleDocs(uid, email, record)
+
+  let existing = await getExistingByUid(cleanUid)
+  if (!existing) {
+    existing = await findExistingByEmail(cleanEmail)
+  }
+
+  if (existing) {
+    const isActive =
+      existing.status !== CORPORATE_USER_STATUS.BLOCKED &&
+      Boolean(existing.emailVerified || existing.manuallyVerifiedByAdmin)
+    return {
+      reconciled: false,
+      existed: true,
+      activeImmediately: isActive,
+      record: existing,
+    }
+  }
+
+  const isAdminByPolicy = isCorporateAdminEmail(cleanEmail)
+  const isVerifiedInAuth = Boolean(firebaseUser?.emailVerified)
+  const activeImmediately = isAdminByPolicy || isVerifiedInAuth
+  const nowIso = new Date().toISOString()
+  let createdIso = nowIso
+  if (firebaseUser?.metadata?.creationTime) {
+    const parsedTime = Date.parse(firebaseUser.metadata.creationTime)
+    if (Number.isFinite(parsedTime)) {
+      createdIso = new Date(parsedTime).toISOString()
+    }
+  }
+
+  const recreatedRecord = {
+    uid: cleanUid,
+    email: cleanEmail,
+    role: isAdminByPolicy ? CORPORATE_USER_ROLES.ADMIN : CORPORATE_USER_ROLES.USER,
+    status: CORPORATE_USER_STATUS.ACTIVE,
+    approvalStatus: activeImmediately ? 'APPROVED' : 'PENDING_ADMIN_APPROVAL',
+    approved: activeImmediately,
+    emailVerified: activeImmediately,
+    ...(isAdminByPolicy ? { manuallyVerifiedByAdmin: true } : {}),
+    reconciledAfterPurge: true,
+    createdAt: createdIso,
+    lastLogin: activeImmediately ? nowIso : null,
+  }
+
+  await persistRegistryDocs(cleanUid, cleanEmail, recreatedRecord)
+
+  return {
+    reconciled: true,
+    existed: false,
+    activeImmediately,
+    record: recreatedRecord,
+  }
+}
+
+/**
+ * Suscribe un listener ligero a `onAuthStateChanged` para auto-reconciliar en segundo plano
+ * cualquier sesión válida de Firebase Auth cuya ficha en Firestore hubiese desaparecido.
+ *
+ * @param {Function} [onReconciled]
+ * @returns {Function} Función para cancelar la suscripción
+ */
+export function initFirebaseAuthStateReconciliation(onReconciled = null) {
+  if (unsubscribeAuthReconcileListener) {
+    return unsubscribeAuthReconcileListener
+  }
+  if (!isFirebaseConfigured || !auth || !db || typeof onAuthStateChanged !== 'function') {
+    return () => {}
+  }
+
+  try {
+    unsubscribeAuthReconcileListener = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser?.uid || !fbUser?.email) return
+      try {
+        const outcome = await reconcileCorporateUserRegistryProfile(fbUser)
+        if (outcome.reconciled && typeof onReconciled === 'function') {
+          onReconciled(outcome)
+        }
+      } catch {
+        // Silencioso si las reglas requieren otro contexto o no hay red temporalmente
+      }
+    })
+    return unsubscribeAuthReconcileListener
+  } catch {
+    return () => {}
+  }
+}
 
 /**
  * Construye una respuesta estandarizada de autenticación garantizando que tanto
@@ -377,21 +552,37 @@ export async function loginWithForm(email, password) {
     )
     const firebaseUser = credential.user
 
+    // Refrescar estado real de verificación de correo desde los servidores de Firebase
+    await reload(firebaseUser)
+
     // Verificar documento oficial en `epic_users_registry/{uid}`
     const userDocRef = doc(db, EPIC_USERS_REGISTRY_COLLECTION, firebaseUser.uid)
     const userDocSnap = await getDoc(userDocRef)
 
-    // Si fue eliminado permanentemente de Firestore o nunca completó su registro oficial
-    if (!userDocSnap.exists()) {
-      await signOut(auth)
-      return buildAuthResult({
-        success: false,
-        code: 'USER_NOT_FOUND_OR_DELETED',
-        message: AUTH_MESSAGES.USER_NOT_FOUND_OR_DELETED,
-      })
-    }
+    let registryData = userDocSnap.exists() ? userDocSnap.data() : null
 
-    const registryData = userDocSnap.data()
+    // Auto-reconciliación defensiva si la cuenta existe en Firebase Auth pero su ficha en Firestore fue borrada
+    if (!registryData) {
+      const reconciliation = await reconcileCorporateUserRegistryProfile(firebaseUser)
+      if (!reconciliation.record) {
+        await signOut(auth)
+        return buildAuthResult({
+          success: false,
+          code: 'USER_NOT_FOUND_OR_DELETED',
+          message: AUTH_MESSAGES.USER_NOT_FOUND_OR_DELETED,
+        })
+      }
+
+      registryData = reconciliation.record
+      if (!reconciliation.activeImmediately) {
+        await signOut(auth)
+        return buildAuthResult({
+          success: false,
+          code: 'RECONCILED_PENDING_APPROVAL',
+          message: AUTH_MESSAGES.RECONCILED_PENDING_APPROVAL,
+        })
+      }
+    }
 
     // Verificar si el usuario se encuentra bloqueado administrativamente
     if (registryData.status === CORPORATE_USER_STATUS.BLOCKED) {
@@ -403,8 +594,6 @@ export async function loginWithForm(email, password) {
       })
     }
 
-    // Refrescar estado real de verificación de correo desde los servidores de Firebase
-    await reload(firebaseUser)
     const isEmailVerifiedLocally = Boolean(
       registryData.emailVerified || registryData.manuallyVerifiedByAdmin
     )
@@ -419,23 +608,32 @@ export async function loginWithForm(email, password) {
 
     // Actualizar trazabilidad de último acceso y sincronizar `emailVerified: true`
     const nowIso = new Date().toISOString()
-    await updateDoc(userDocRef, {
-      emailVerified: true,
-      lastLogin: nowIso,
-    })
+    await setDoc(
+      userDocRef,
+      {
+        emailVerified: true,
+        lastLogin: nowIso,
+      },
+      { merge: true }
+    )
+
+    const resolvedRole = registryData.role || CORPORATE_USER_ROLES.USER
+    const isAdminFlag =
+      resolvedRole === CORPORATE_USER_ROLES.SUPER_ADMIN || isCorporateAdminEmail(cleanEmail)
 
     return buildAuthResult({
       success: true,
       code: 'SUCCESS',
       message: 'Sesión iniciada correctamente.',
-      isSuperAdmin: false,
+      isSuperAdmin: Boolean(resolvedRole === CORPORATE_USER_ROLES.SUPER_ADMIN),
       user: {
         uid: firebaseUser.uid,
         email: cleanEmail,
-        role: registryData.role || CORPORATE_USER_ROLES.USER,
+        role: resolvedRole,
         status: CORPORATE_USER_STATUS.ACTIVE,
         emailVerified: true,
-        isSuperAdmin: false,
+        isAdmin: isAdminFlag,
+        isSuperAdmin: Boolean(resolvedRole === CORPORATE_USER_ROLES.SUPER_ADMIN),
         createdAt: registryData.createdAt || nowIso,
         lastLogin: nowIso,
       },
@@ -580,6 +778,7 @@ export async function registerWithForm(email, password) {
   try {
     assertFirebaseReady()
 
+    explicitlyDeletedEmailsInSession.delete(cleanEmail)
     // Limpiar cualquier rastro huérfano previo en localStorage antes de registrar
     purgeOrphanEmailFromLocalStorage(cleanEmail)
 
@@ -1062,6 +1261,9 @@ export async function adminPermanentlyDeleteUser(uid, email = '') {
 
   assertFirebaseReady()
 
+  if (cleanUid) explicitlyDeletedUidsInSession.add(cleanUid)
+  if (cleanEmail) explicitlyDeletedEmailsInSession.add(cleanEmail)
+
   // 1. Invocar Cloud Function Callable `deleteCorporateAuthUser` para liberar también Firebase Auth
   try {
     const functionsInstance = getFunctions(firebaseApp)
@@ -1167,6 +1369,26 @@ export async function verifyCorporateRegistrySession(uid, email) {
       record = await findRegistryUserByEmail(cleanEmail)
     }
 
+    if (!record && auth?.currentUser) {
+      const currentAuthEmail = String(auth.currentUser.email || '').trim().toLowerCase()
+      if (
+        (cleanUid && auth.currentUser.uid === cleanUid) ||
+        (cleanEmail && currentAuthEmail === cleanEmail)
+      ) {
+        const reconciled = await reconcileCorporateUserRegistryProfile(auth.currentUser)
+        if (reconciled.record) {
+          record = reconciled.record
+          if (!reconciled.activeImmediately) {
+            return {
+              valid: false,
+              code: 'RECONCILED_PENDING_APPROVAL',
+              message: AUTH_MESSAGES.RECONCILED_PENDING_APPROVAL,
+            }
+          }
+        }
+      }
+    }
+
     if (!record) {
       return {
         valid: false,
@@ -1211,6 +1433,8 @@ export const FirebaseAuthAdapter = Object.freeze({
   resendVerificationEmail,
   logoutFirebaseSession,
   verifyCorporateRegistrySession,
+  reconcileCorporateUserRegistryProfile,
+  initFirebaseAuthStateReconciliation,
   fetchRegisteredCorporateUsers,
   adminSendPasswordResetLink,
   adminToggleBlockUser,

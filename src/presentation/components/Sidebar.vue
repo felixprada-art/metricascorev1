@@ -423,11 +423,11 @@ async function confirmSidebarMasterPurge() {
         </span>
       </button>
 
-      <!-- Botón 2 — Botón Rojo Purgar Data (acción destructiva en Cloud Firestore y memoria local) -->
+      <!-- Botón 2 — Botón Rojo Purgar Data (acción destructiva sobre data operativa, conservando cuentas y accesos) -->
       <button
         type="button"
         :disabled="isFlushingDevCache || isCleaningBrowserCache"
-        :title="isSidebarCollapsed ? 'Purgar Data (Eliminar Sprints, Usuarios y Desarrolladores en Firestore)' : 'Acción destructiva: borra en Cloud Firestore y memoria local todos los Sprints, usuarios registrados, roles y desarrolladores de áreas'"
+        :title="isSidebarCollapsed ? 'Purgar Data (Eliminar Sprints y datasets operativos conservando usuarios registrados)' : 'Elimina Sprints y datasets operativos en Cloud Firestore y memoria local, conservando intactas las cuentas de usuarios registrados y permisos de acceso'"
         class="group relative flex cursor-pointer items-center text-xs font-semibold transition-all duration-200 ease-out sm:text-[13px] bg-red-600/20 border border-red-500/60 text-red-400 hover:bg-red-600 hover:text-white shadow-[0_0_15px_rgba(239,68,68,0.16)] hover:shadow-[0_0_24px_rgba(239,68,68,0.45)] active:scale-95 disabled:opacity-50 disabled:cursor-wait"
         :class="[
           isSidebarCollapsed
@@ -715,15 +715,14 @@ async function confirmSidebarMasterPurge() {
 
             <div class="space-y-2.5 rounded-xl border border-red-500/25 bg-red-950/20 p-3.5 text-xs leading-relaxed text-slate-300">
               <p>
-                Se eliminarán permanentemente en <strong class="text-white">Cloud Firestore</strong> y en la <strong class="text-white">memoria local</strong>:
+                Se eliminarán permanentemente los <strong class="text-white">Sprints y datasets operativos</strong> en <strong class="text-white">Cloud Firestore</strong> y en la <strong class="text-white">memoria local</strong>:
               </p>
               <ul class="list-disc pl-4 space-y-1 text-slate-300">
-                <li>Todos los <strong class="text-red-300">Sprints</strong> y sus tareas/subcolecciones CSV.</li>
-                <li>Todos los <strong class="text-red-300">Usuarios registrados</strong> (<code class="text-red-300">epic_users_registry</code> y <code class="text-red-300">users</code>) y <strong class="text-red-300">Roles</strong> (<code class="text-red-300">user_roles</code>).</li>
-                <li>Todos los <strong class="text-red-300">Desarrolladores de las áreas</strong> (reseteando las 6 áreas a <code class="text-red-300">developers: []</code>).</li>
+                <li>Todos los <strong class="text-red-300">Sprints</strong>, métricas dinámicas y sus tareas/datasets CSV.</li>
+                <li>Los <strong class="text-red-300">Desarrolladores efímeros extraídos de ClickUp CSV</strong> (reseteando las 6 áreas a <code class="text-red-300">developers: []</code>).</li>
               </ul>
-              <p class="pt-1 text-[11px] text-slate-400 border-t border-white/[0.06]">
-                <strong class="text-emerald-400">Protegido:</strong> Se conservarán intactos los 5 proyectos semilla en <code class="text-slate-300">squads</code>, las 6 <code class="text-slate-300">areas</code> base vacías y la sesión <code class="text-slate-300">admin</code> en memoria.
+              <p class="pt-1 text-[11px] text-slate-300 border-t border-white/[0.06]">
+                <strong class="text-emerald-400">Identidad y Accesos Protegidos:</strong> Se conservarán intactas todas las <strong class="text-emerald-300">cuentas de usuarios registrados</strong> (<code class="text-slate-200">Firebase Auth</code> / <code class="text-slate-200">epic_users_registry</code>), aprobaciones, <strong class="text-emerald-300">roles y permisos de acceso</strong> (<code class="text-slate-200">user_roles</code>), así como los 5 proyectos semilla en <code class="text-slate-200">squads</code> y las 6 <code class="text-slate-200">areas</code> base.
               </p>
             </div>
 

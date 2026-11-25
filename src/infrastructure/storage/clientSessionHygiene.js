@@ -27,7 +27,8 @@ export const ENV_FINGERPRINT_STORAGE_KEY = 'epic_v1_env_fingerprint'
  * una limpieza automática de cachés heredadas en todos los clientes al actualizar.
  */
 export const PROD_RELEASE_EPOCH =
-  import.meta.env.VITE_APP_RELEASE_EPOCH || 'epic-prod-release-v1'
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_RELEASE_EPOCH) ||
+  'epic-prod-release-v1'
 
 /**
  * Clave de `sessionStorage` empleada por `useAuthStore` para la sesión activa.
@@ -73,11 +74,12 @@ const UI_PREFERENCE_KEYS = new Set(['epic_sidebar_collapsed_v1'])
  * @returns {string} Huella única del entorno actual
  */
 export function computeEnvironmentFingerprint() {
+  const envObj = (typeof import.meta !== 'undefined' && import.meta.env) || {}
   const mode = String(
-    import.meta.env.VITE_APP_ENV || import.meta.env.MODE || 'production'
+    envObj.VITE_APP_ENV || envObj.MODE || 'production'
   ).trim()
   const projectId = String(
-    import.meta.env.VITE_FIREBASE_PROJECT_ID || 'metricas-default'
+    envObj.VITE_FIREBASE_PROJECT_ID || 'metricas-default'
   ).trim()
   const origin =
     typeof window !== 'undefined' && window.location?.origin
