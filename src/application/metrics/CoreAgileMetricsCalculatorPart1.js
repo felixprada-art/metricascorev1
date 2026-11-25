@@ -569,15 +569,28 @@ function buildFilterableTaskSummary(row) {
   const rawTaskId = String(row['Task ID'] ?? row.taskId ?? row.id ?? '')
     .replace(/^#+/, '')
     .trim()
-  const statusDescriptor = resolveCanonicalNineStatus(row['Status'] ?? row.status)
-  const progressPercent = resolveOfficialStatusProgress(row['Status'] ?? row.status)
+  const rawStatusValue = row['Status'] ?? row['Estado'] ?? row.status ?? row.estado
+  const statusDescriptor = resolveCanonicalNineStatus(rawStatusValue)
+  const progressPercent = resolveOfficialStatusProgress(rawStatusValue)
   const agileTaskType =
     row.agileTaskType || resolveAgileTaskType(row['Task Type'] ?? row['Type'])
-  const complexity = normalizeHomologatedComplexityLabel(row['Complejidad (drop down)'])
+  const complexity = normalizeHomologatedComplexityLabel(
+    row['Complejidad (drop down)'] ??
+      row['Complejidad'] ??
+      row['Complexity'] ??
+      row.complexity
+  )
 
   const rawParsedAssignees = Array.isArray(row.allAssignees) && row.allAssignees.length > 0
     ? row.allAssignees
-    : extractIndividualActors(row['Assignee'], null)
+    : extractIndividualActors(
+        row['Assignee'] ??
+          row['Assignees'] ??
+          row['Persona asignada'] ??
+          row['Personas asignadas'] ??
+          row.assignee,
+        null
+      )
 
   let parsedAssignees = rawParsedAssignees
   if (rawParsedAssignees.length > 1) {
@@ -647,7 +660,8 @@ function buildFilterableTaskSummary(row) {
     coAssigneesCount,
     allAssignees: parsedAssignees.length > 0 ? parsedAssignees : ['Sin responsable'],
     complexity,
-    priority: String(row['Priority'] ?? row.priority ?? '').trim() || null,
+    priority:
+      String(row['Priority'] ?? row['Prioridad'] ?? row.priority ?? '').trim() || null,
     parentId,
     parentName,
     moduleName,
@@ -998,7 +1012,10 @@ export function calculateKpi03WaitTimesAndComplexity(
 
   for (const row of deliverableRows) {
     const summary = buildFilterableTaskSummary(row)
-    const approvers = extractIndividualActors(row['Aprobador MR (users)'], null)
+    const approvers = extractIndividualActors(
+      row['Aprobador MR (users)'] ?? row['Aprobador MR'] ?? row['Aprobador'] ?? row.approver,
+      null
+    )
     const hasApprover = approvers.length > 0
     if (hasApprover) {
       populatedMrDeliverableCount += 1
@@ -1356,7 +1373,9 @@ export function calculateKpi04ImpedimentsOrWebHours(
       else if (isRejected) rejectedTasks.push(summary)
     }
 
-    const priorityEval = evaluateCriticalPriority(row['Priority'] ?? row.priority)
+    const priorityEval = evaluateCriticalPriority(
+      row['Priority'] ?? row['Prioridad'] ?? row.priority
+    )
     if (priorityEval.isCritical) {
       criticalTasks.push(summary)
       if (priorityEval.isUrgent) urgentTasks.push(summary)

@@ -20,6 +20,12 @@ import {
 } from '../src/application/services/PortfolioWeeklyExecutiveService.js'
 import { syncSprintExecutiveSummaryUseCase } from '../src/application/useCases/metricUseCases.js'
 import { compressForFirestore } from '../src/infrastructure/compression/PayloadCompressionService.js'
+import {
+  reconcileAndMergeWeeklyCsvRows,
+  reprocessStoredSprintRows,
+  sanitizeAndPruneClickUpRow,
+} from '../src/infrastructure/csv/CsvIngestionAdapter.js'
+import { distributeRowsToDevelopers, resolveEffectiveDeliverables } from '../src/application/metrics/developerWorkload.js'
 import { useSprintsStore } from '../src/presentation/stores/sprintsStore.js'
 
 test('Hito #26.2 · 1: Cascada estricta por fechas reales (endDate -> startDate -> número secuencial): un sprint de diciembre supera a uno de noviembre aunque tenga número menor', () => {
@@ -172,27 +178,76 @@ test('Hito #26.4 · 2: Libertad manual total en selectores (>= 2 sprints), compa
     return { prunedRows: s9Rows }
   }
 
+  const referenceDate = new Date('2026-11-25T12:00:00')
+
   // 1) Por defecto en modo automático selecciona uniqueSprints[0] (Sprint 11) vs uniqueSprints[1] (Sprint 10)
   const autoReport = buildPortfolioWeeklyExecutiveReport({
     projects,
     sprints,
     comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
     resolveDataset: resolveRows,
+    referenceDate,
   })
 
   const cardAuto = autoReport.squadCards[0]
   assert.equal(cardAuto.currentSprint.id, 'bk-s11')
-  assert.equal(cardAuto.uniqueSprints[0].leftSelectorLabel.endsWith('(Más reciente)'), true)
+  assert.equal(cardAuto.uniqueSprints[0].selectorOptionLabel.endsWith('(Actual)'), true)
+  // Las opciones del selector están ordenadas cronológicamente de menor a mayor (Sprint 9 -> Sprint 10 -> Sprint 11)
+  assert.deepEqual(
+    cardAuto.chronologicalSprintsAsc.map((s) => s.id),
+    ['bk-s9', 'bk-s10', 'bk-s11']
+  )
+  assert.deepEqual(
+    cardAuto.baselineOptions.map((o) => o.sprintId),
+    ['bk-s9', 'bk-s10']
+  )
   assert.equal(cardAuto.baselineLabel, 'Sprint 10')
   assert.equal(cardAuto.currentSummary.progress, 15.6)
   assert.equal(cardAuto.baselineSummary.progress, 86.4)
 
-  // Comparativa explícita Sprint 11 vs. Sprint 10 con Bajada y explicación del porqué
-  assert.equal(cardAuto.comparisonInsight.versusText, 'Sprint 11: 15.6% vs. Sprint 10: 86.4%')
-  assert.equal(cardAuto.comparisonInsight.trendLabel, '▼ Bajada -70.8%')
-  assert.equal(cardAuto.comparisonInsight.tone, 'negative')
-  assert.equal(cardAuto.comparisonInsight.whyTitle.includes('Sprint 11'), true)
+  // Hito #26.6 · Caso 1: Sprint 11 (16/11 – 27/11, 15.6%) sigue abierto al 25/11 frente a Sprint 10 cerrado (86.4%):
+  // JAMÁS devuelve estado rojo "Bajada -70.8%", sino estado "En curso" correlacionado con los 2 días restantes
+  assert.equal(cardAuto.comparisonInsight.isCurrentOpen, true)
+  assert.equal(cardAuto.comparisonInsight.isComparedClosed, true)
+  assert.equal(cardAuto.comparisonInsight.isFalseDropSuppressed, true)
+  assert.notEqual(cardAuto.comparisonInsight.tone, 'negative')
+  assert.equal(cardAuto.comparisonInsight.tone, 'amber')
+  assert.equal(cardAuto.comparisonInsight.daysRemaining, 2)
+  assert.equal(cardAuto.comparisonInsight.calendarElapsedPct, 82)
+  assert.equal(cardAuto.comparisonInsight.pillText, '⚡ En curso · 2d rest. ⓘ')
+  assert.equal(cardAuto.comparisonInsight.directionWord, 'Cierra 27/11')
+  assert.equal(cardAuto.comparisonInsight.whySummary.includes('quedan 2 días'), true)
   assert.equal(cardAuto.comparisonInsight.whyBullets.length, 4)
+
+  // Hito #26.6 · Caso 2: Sprint recién iniciado (24/11 – 05/12) devuelve "En arranque" en tono cian
+  const freshStartInsight = buildExecutiveComparisonInsight({
+    comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
+    currentSummary: { progress: 12.5, totalTasks: 8, approvedTasks: 1, todoTasks: 7 },
+    baselineSummary: { progress: 86.4, totalTasks: 11, approvedTasks: 9 },
+    currentSprint: { startDate: '24/11/2026', endDate: '05/12/2026', shortCodeLabel: 'Sprint 12' },
+    baselineSprint: { startDate: '16/11/2026', endDate: '20/11/2026', shortCodeLabel: 'Sprint 11' },
+    referenceDate,
+  })
+  assert.equal(freshStartInsight.isCurrentOpen, true)
+  assert.equal(freshStartInsight.tone, 'cyan')
+  assert.equal(freshStartInsight.pillText, '⏳ En arranque ⓘ')
+  assert.equal(freshStartInsight.directionWord, 'Día 2 de 12')
+
+  // Hito #26.6 · Caso 3: Dos sprints ya vencidos en fecha (Sprint 6: 09/11 – 20/11 con 34.6% vs. Sprint 4: 21/09 – 23/10 con 65.6%)
+  // sí devuelven "Bajada -31.0%" al cierre en tono negativo
+  const bothClosedInsight = buildExecutiveComparisonInsight({
+    comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
+    currentSummary: { progress: 34.6, totalTasks: 13, approvedTasks: 4 },
+    baselineSummary: { progress: 65.6, totalTasks: 16, approvedTasks: 10 },
+    currentSprint: { startDate: '09/11/2026', endDate: '20/11/2026', shortCodeLabel: 'Sprint 6' },
+    baselineSprint: { startDate: '21/09/2026', endDate: '23/10/2026', shortCodeLabel: 'Sprint 4' },
+    referenceDate,
+  })
+  assert.equal(bothClosedInsight.isCurrentOpen, false)
+  assert.equal(bothClosedInsight.tone, 'negative')
+  assert.equal(bothClosedInsight.pillText, '▼ -31.0% ⓘ')
+  assert.equal(bothClosedInsight.directionWord, 'Bajada al cierre')
+  assert.equal(bothClosedInsight.trendLabel, '▼ Bajada -31.0%')
 
   // Si un corte sube respecto al otro, muestra Subida positiva
   const surpassedInsight = buildExecutiveComparisonInsight({
@@ -201,14 +256,16 @@ test('Hito #26.4 · 2: Libertad manual total en selectores (>= 2 sprints), compa
     baselineSummary: { progress: 75.0, totalTasks: 4, approvedTasks: 3 },
     currentLabel: 'Sprint 10',
     baselineLabel: 'Sprint 9',
+    referenceDate,
   })
   assert.equal(surpassedInsight.tone, 'positive')
-  assert.equal(surpassedInsight.versusText, 'Sprint 10: 86.4% vs. Sprint 9: 75.0%')
+  assert.equal(surpassedInsight.versusText, 'Sprint 9: 75.0% ➔ Sprint 10: 86.4%')
+  assert.equal(surpassedInsight.pillText, '▲ +11.4% ⓘ')
+  assert.equal(surpassedInsight.directionWord, 'Subida')
   assert.equal(surpassedInsight.trendLabel, '▲ Subida +11.4%')
 
-  // 2) Libertad manual absoluta: si el usuario selecciona Sprint 9 (el más antiguo) a la izquierda,
-  //    el selector derecho sigue 100% habilitado ofreciendo Sprint 11 (Posterior) y Sprint 10 (Posterior),
-  //    y reasigna por cercanía a Sprint 10 (leftIndex - 1)
+  // 2) Libertad manual absoluta: si el usuario selecciona Sprint 9 (cerrado el 13/11) como Sprint en Pantalla,
+  //    ambos cortes están cerrados al 25/11 y muestra Bajada al cierre (-11.4%) frente a Sprint 10 (86.4%)
   const oldestSelectedReport = buildPortfolioWeeklyExecutiveReport({
     projects,
     sprints,
@@ -217,15 +274,19 @@ test('Hito #26.4 · 2: Libertad manual total en selectores (>= 2 sprints), compa
       '002': { currentSprintId: 'bk-s9', baselineKey: '' },
     },
     resolveDataset: resolveRows,
+    referenceDate,
   })
 
   const cardOldest = oldestSelectedReport.squadCards[0]
   assert.equal(cardOldest.currentSprint.id, 'bk-s9')
   assert.equal(cardOldest.hasPriorCandidates, true)
-  assert.equal(cardOldest.baselineOptions.length, 2, 'Lista todos los demás sprints del equipo excepto el elegido a la izquierda')
+  assert.deepEqual(
+    cardOldest.baselineOptions.map((o) => o.sprintId),
+    ['bk-s10', 'bk-s11']
+  )
   assert.equal(cardOldest.baselineOptions.every((opt) => opt.label.includes('(Posterior)')), true)
-  assert.equal(cardOldest.selectedBaselineKey, 'sprint:bk-s10', 'Reasigna al sprint más cercano disponible (leftIndex - 1)')
-  assert.equal(cardOldest.comparisonInsight.versusText, 'Sprint 9: 75.0% vs. Sprint 10: 86.4%')
+  assert.equal(cardOldest.selectedBaselineKey, 'sprint:bk-s10', 'Reasigna al sprint más cercano disponible')
+  assert.equal(cardOldest.comparisonInsight.versusText, 'Sprint 10: 86.4% ➔ Sprint 9: 75.0%')
   assert.equal(cardOldest.comparisonInsight.trendLabel, '▼ Bajada -11.4%')
 
   // 3) Si el usuario elige "Sin comparar" (__none__), muestra "Sin corte de comparación"
@@ -411,4 +472,88 @@ test('Hito #26.1 + #26.2 · 4: Persistencia atómica de clickupUrl, GRUPO PARIDA
   ]) {
     assert.equal(templateHtml.includes(forbidden), false, `El template no debe contener "${forbidden}"`)
   }
+})
+
+test('Hito #26.7 · 5: Homologación bilingüe de CSV en español (Vista Activa), reconciliación de Estado y exclusión de Épicas en carga del desarrollador', () => {
+  // 1) Normalización canónica bilingüe desde cabeceras de Vista Activa en español
+  const spanishRow = sanitizeAndPruneClickUpRow({
+    'Task ID': '86a123',
+    Nombre: 'HU01.01 - Consulta de Tasas en Tiempo Real',
+    'Persona asignada': '[santiago recuero]',
+    'Fecha de inicio': '16/11/2026',
+    'Fecha de Fin (DES)': '19/11/2026',
+    Complejidad: 'Alta',
+    'Aprobador MR': '[Carlos Ruiz]',
+    Prioridad: 'Alta',
+    Sprints: 'Sprint 10 - Backend Core',
+    Estado: 'EN PROGRESO',
+    'Tipo de tarea': 'Historia de usuario',
+  })
+
+  assert.equal(spanishRow['Status'], 'en progreso')
+  assert.equal(spanishRow['Priority'], 'Alta')
+  assert.equal(spanishRow['Task Name'], 'HU01.01 - Consulta de Tasas en Tiempo Real')
+  assert.equal(spanishRow.primaryAssignee, 'Santiago Recuero')
+  assert.equal(spanishRow['Start Date'], '16/11/2026')
+  assert.equal(spanishRow['Fecha de Fin (DES) (date)'], '19/11/2026')
+  assert.equal(spanishRow['Complejidad (drop down)'], 'Alta')
+  assert.equal(spanishRow['Aprobador MR (users)'], 'Carlos Ruiz')
+
+  // 2) Reconciliación semanal con CSV en español desbloquea Status ('pausado' -> 'en progreso')
+  const reconciled = reconcileAndMergeWeeklyCsvRows(
+    [
+      {
+        'Task ID': '86a123',
+        'Task Name': 'HU01.01 - Consulta de Tasas en Tiempo Real',
+        Assignee: 'Santiago Recuero',
+        Status: 'pausado',
+        Sprints: 'Sprint 10 - Backend Core',
+      },
+    ],
+    [
+      {
+        'Task ID': '86a123',
+        Nombre: 'HU01.01 - Consulta de Tasas en Tiempo Real',
+        'Persona asignada': 'Santiago Recuero',
+        Estado: 'EN PROGRESO',
+        Prioridad: 'Alta',
+        Complejidad: 'Media',
+      },
+    ],
+    ['Task ID', 'Nombre', 'Persona asignada', 'Estado', 'Prioridad', 'Complejidad']
+  )
+
+  assert.equal(reconciled.statusChangedCount, 1)
+  assert.equal(reconciled.mergedRows[0]['Status'], 'en progreso')
+  assert.equal(reconciled.mergedRows[0]['Priority'], 'Alta')
+  assert.equal(reconciled.mergedRows[0]['Complejidad (drop down)'], 'Media')
+
+  // 3) Reprocesamiento recupera Estado si Status venía vacío y distributeRowsToDevelopers excluye Épicas de deliverableRows
+  const reprocessed = reprocessStoredSprintRows([
+    {
+      'Task ID': 'ep-01',
+      'Task Name': 'Épica E01 - Cotizaciones de Activos Digitales',
+      Assignee: 'Santiago Recuero',
+      Estado: 'PAUSADO',
+      'Task Type': 'Milestone',
+      Sprints: 'Sprint 10 - Backend Core',
+    },
+    reconciled.mergedRows[0],
+  ])
+
+  const buckets = new Map()
+  distributeRowsToDevelopers(reprocessed, {
+    getOrCreateBucket: (name) => {
+      if (!buckets.has(name)) {
+        buckets.set(name, { name, deliverableRows: [], epicRows: [] })
+      }
+      return buckets.get(name)
+    },
+  })
+
+  const santiagoBucket = buckets.get('Santiago Recuero')
+  const deliverables = resolveEffectiveDeliverables(santiagoBucket)
+  assert.equal(deliverables.length, 1, 'Solo la HU ejecutable entra a deliverableRows; la Épica queda excluida')
+  assert.equal(deliverables[0]['Task ID'], '86a123')
+  assert.equal(deliverables[0]['Status'], 'en progreso')
 })

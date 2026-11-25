@@ -1369,8 +1369,10 @@ export function deduplicateAndSortSquadSprints(projectSprints = [], options = {}
     ...rep,
     chronologicalRank: idx,
     isMostRecentByDate: idx === 0,
+    selectorOptionLabel:
+      idx === 0 ? `${rep.fullSelectorLabel} (Actual)` : rep.fullSelectorLabel,
     leftSelectorLabel:
-      idx === 0 ? `${rep.fullSelectorLabel} (Más reciente)` : rep.fullSelectorLabel,
+      idx === 0 ? `${rep.fullSelectorLabel} (Actual)` : rep.fullSelectorLabel,
   }))
 }
 
@@ -1522,7 +1524,134 @@ export function computeExecutiveDelta(currentValue, baselineValue, options = {})
   }
 }
 
+const MS_PER_CALENDAR_DAY = 86_400_000
+
+export function evaluateSprintCalendarCycle(sprintOrSummary, referenceDate = new Date()) {
+  const dates = resolveRealSprintDateRange(sprintOrSummary)
+  if (!dates.endMs) {
+    return {
+      hasDates: false,
+      isOpen: false,
+      isClosed: false,
+      calendarElapsedPct: 0,
+      daysRemaining: 0,
+      currentDayIndex: 0,
+      totalDays: 0,
+      shortStart: dates.shortStart,
+      shortEnd: dates.shortEnd,
+      shortRangeLabel: dates.shortRangeLabel,
+    }
+  }
+
+  const refObj = referenceDate instanceof Date ? referenceDate : new Date(referenceDate || Date.now())
+  const refMs = Number.isNaN(refObj.getTime()) ? Date.now() : refObj.getTime()
+  const refDt = new Date(refMs)
+
+  const endBoundary = new Date(dates.endMs)
+  endBoundary.setHours(23, 59, 59, 999)
+  const isOpen = refMs <= endBoundary.getTime()
+
+  const refNoonMs = new Date(
+    refDt.getFullYear(),
+    refDt.getMonth(),
+    refDt.getDate(),
+    12,
+    0,
+    0
+  ).getTime()
+  const endDt = new Date(dates.endMs)
+  const endNoonMs = new Date(
+    endDt.getFullYear(),
+    endDt.getMonth(),
+    endDt.getDate(),
+    12,
+    0,
+    0
+  ).getTime()
+  const startDt = new Date(dates.startMs || dates.endMs)
+  const startNoonMs = new Date(
+    startDt.getFullYear(),
+    startDt.getMonth(),
+    startDt.getDate(),
+    12,
+    0,
+    0
+  ).getTime()
+
+  const spanDays = Math.max(1, Math.round((endNoonMs - startNoonMs) / MS_PER_CALENDAR_DAY))
+  const rawElapsedDays = Math.round((refNoonMs - startNoonMs) / MS_PER_CALENDAR_DAY)
+  const clampedElapsedDays = Math.max(0, Math.min(spanDays, rawElapsedDays))
+  const calendarElapsedPct = isOpen
+    ? Math.max(0, Math.min(100, Math.round((clampedElapsedDays / spanDays) * 100)))
+    : 100
+  const daysRemaining = isOpen
+    ? Math.max(0, Math.round((endNoonMs - refNoonMs) / MS_PER_CALENDAR_DAY))
+    : 0
+
+  return {
+    hasDates: true,
+    isOpen,
+    isClosed: !isOpen,
+    calendarElapsedPct,
+    daysRemaining,
+    currentDayIndex: Math.min(spanDays + 1, Math.max(1, rawElapsedDays + 1)),
+    totalDays: spanDays + 1,
+    shortStart: dates.shortStart,
+    shortEnd: dates.shortEnd,
+    shortRangeLabel: dates.shortRangeLabel,
+  }
+}
+
+function classifyOpenSprintNegativeDelta(curPct, currentCycle) {
+  const elapsed = currentCycle.calendarElapsedPct
+  const rem = currentCycle.daysRemaining
+  const shortEnd = currentCycle.shortEnd
+
+  if (elapsed <= 40) {
+    const subLabel =
+      currentCycle.totalDays > 0
+        ? `Día ${currentCycle.currentDayIndex} de ${currentCycle.totalDays}`
+        : shortEnd
+          ? `Cierra ${shortEnd}`
+          : 'En arranque'
+    return {
+      scenario: 'open_starting',
+      tone: 'cyan',
+      direction: 'in_progress',
+      isFalseDropSuppressed: true,
+      pillText: '⏳ En arranque ⓘ',
+      directionWord: subLabel,
+      trendLabel: `⏳ En arranque (${subLabel})`,
+    }
+  }
+
+  if (elapsed - curPct < 35) {
+    const subLabel = rem === 0 ? 'Cierra hoy' : `${rem}d restantes`
+    return {
+      scenario: 'open_on_track',
+      tone: 'cyan',
+      direction: 'in_progress',
+      isFalseDropSuppressed: true,
+      pillText: '🔄 En curso ⓘ',
+      directionWord: subLabel,
+      trendLabel: `🔄 En curso · ${subLabel}`,
+    }
+  }
+
+  const subLabel = shortEnd ? `Cierra ${shortEnd}` : `${rem}d restantes`
+  return {
+    scenario: 'open_late_lag',
+    tone: 'amber',
+    direction: 'in_progress',
+    isFalseDropSuppressed: true,
+    pillText: `⚡ En curso · ${rem}d rest. ⓘ`,
+    directionWord: subLabel,
+    trendLabel: `⚡ En curso · ${rem}d rest.`,
+  }
+}
+
 function buildComparisonWhyExplanation({
+  scenario,
   currentSummary,
   baselineSummary,
   currentLabel,
@@ -1530,7 +1659,8 @@ function buildComparisonWhyExplanation({
   curPct,
   basePct,
   diff,
-  trendLabel,
+  currentCycle,
+  baselineCycle,
 }) {
   const curTotal = Number(currentSummary?.totalTasks || 0)
   const baseTotal = Number(baselineSummary?.totalTasks || 0)
@@ -1548,64 +1678,90 @@ function buildComparisonWhyExplanation({
 
   const curInProgress = Number(currentSummary?.inProgressOnlyTasks || 0)
   const curTodo = Number(currentSummary?.todoTasks || 0)
-  const curEarly = curInProgress + curTodo
-  const baseEarly =
-    Number(baselineSummary?.inProgressOnlyTasks || 0) + Number(baselineSummary?.todoTasks || 0)
-
+  const curUnassigned = Number(currentSummary?.unassignedCount || 0)
   const curBlocked = Number(currentSummary?.blockedTasks || 0)
   const baseBlocked = Number(baselineSummary?.blockedTasks || 0)
 
   const absPts = Math.abs(diff).toFixed(1)
-  let whyTitle = `¿Por qué no varía el porcentaje en ${currentLabel} vs. ${baselineLabel}? (${trendLabel})`
+  const baseClosedText =
+    baselineCycle.isClosed && baselineCycle.shortEnd
+      ? `ya cerró el ${baselineCycle.shortEnd} con ${basePct.toFixed(1)}%`
+      : `registró ${basePct.toFixed(1)}%`
+  const curOpenText = currentCycle.shortEnd
+    ? `sigue en ejecución hasta el ${currentCycle.shortEnd} (${currentCycle.calendarElapsedPct}% del calendario transcurrido, quedan ${currentCycle.daysRemaining} ${currentCycle.daysRemaining === 1 ? 'día' : 'días'})`
+    : `sigue en ejecución (${currentCycle.calendarElapsedPct}% del calendario transcurrido)`
+
+  let whyTitle = `Sin variación porcentual en ${currentLabel} vs. ${baselineLabel}`
   let whySummary = `Ambos cortes registran exactamente el mismo avance ponderado (${curPct.toFixed(1)}%).`
 
-  if (diff > 0) {
+  if (scenario === 'open_starting' || scenario === 'open_on_track') {
+    whyTitle = `${currentLabel} en ejecución activa (${currentCycle.directionLabel || `${currentCycle.calendarElapsedPct}% del calendario`})`
+    whySummary = `${baselineLabel} ${baseClosedText}, mientras que ${currentLabel} ${curOpenText}. No se evalúa como caída porque compara un sprint abierto frente a un corte anterior.`
+  } else if (scenario === 'open_late_lag') {
+    whyTitle = `Atención preventiva: ${currentLabel} en recta final (${currentCycle.calendarElapsedPct}% del calendario)`
+    whySummary = `${baselineLabel} ${baseClosedText}, mientras que ${currentLabel} ${curOpenText}. Aunque sigue abierto y no se marca como caída cerrada, registra ${curTodo} entregable(s) por hacer y ${curUnassigned} sin asignar a pocos días del cierre.`
+  } else if (scenario === 'open_surpassed') {
+    whyTitle = `${currentLabel} supera en curso a ${baselineLabel} (+${absPts}%)`
+    whySummary = `Aún con el periodo abierto (${curOpenText}), ${currentLabel} (${curPct.toFixed(1)}%) ya iguala o supera el avance de ${baselineLabel} (${basePct.toFixed(1)}%).`
+  } else if (diff > 0) {
     whyTitle = `¿Por qué sube +${absPts}% en ${currentLabel} frente a ${baselineLabel}?`
-    whySummary = `${currentLabel} alcanza ${curPct.toFixed(1)}% frente a ${basePct.toFixed(1)}% de ${baselineLabel} porque concentra mayor proporción de entregables aprobados (100%) o en tramos avanzados (Listo QA 90% / PR Aprob. 70%).`
+    whySummary = `${currentLabel} alcanza ${curPct.toFixed(1)}% frente a ${basePct.toFixed(1)}% de ${baselineLabel} por mayor proporción de entregables aprobados (100%) o en etapas avanzadas (Listo QA 90% / PR Aprob. 70%).`
   } else if (diff < 0) {
-    whyTitle = `¿Por qué baja -${absPts}% en ${currentLabel} frente a ${baselineLabel}?`
-    whySummary =
-      curEarly > baseEarly || curApproved < baseApproved
-        ? `${currentLabel} registra ${curPct.toFixed(1)}% frente a ${basePct.toFixed(1)}% de ${baselineLabel} porque tiene más entregables en etapas iniciales (Por Hacer 0% / En Progreso 25%) y menos tareas cerradas al 100%.`
-        : `${currentLabel} registra ${curPct.toFixed(1)}% frente a ${basePct.toFixed(1)}% de ${baselineLabel} por menor proporción ponderada en etapas de cierre y variación en el volumen total de entregables.`
+    whyTitle = `¿Por qué cerró con bajada (-${absPts}%) en ${currentLabel} frente a ${baselineLabel}?`
+    whySummary = `Ambos periodos están concluidos${baselineCycle.shortEnd && currentCycle.shortEnd ? ` (${baselineLabel} cerró el ${baselineCycle.shortEnd} con ${basePct.toFixed(1)}% vs. ${currentLabel} cerrado el ${currentCycle.shortEnd} con ${curPct.toFixed(1)}%)` : ''}: ${currentLabel} finalizó con menor proporción de entregables aprobados al cierre.`
   }
 
   const whyBullets = [
+    `Estado temporal: ${baselineLabel} (${baselineCycle.isClosed ? `cerrado ${baselineCycle.shortEnd || ''}`.trim() : 'corte comparado'}) vs. ${currentLabel} (${currentCycle.isOpen ? `abierto · ${currentCycle.calendarElapsedPct}% calendario, ${currentCycle.daysRemaining}d rest.` : `cerrado ${currentCycle.shortEnd || ''}`.trim()}).`,
     `Aprobados (100%): ${currentLabel} tiene ${curApproved} de ${curTotal} entregables vs. ${baselineLabel} con ${baseApproved} de ${baseTotal}.`,
     `Etapas avanzadas (Listo QA / PR Aprob. / Revisión): ${currentLabel} suma ${curAdvanced} vs. ${baseAdvanced} en ${baselineLabel}.`,
-    `En arranque (En Progreso / Por Hacer): ${currentLabel} tiene ${curEarly} (${curInProgress} en progreso, ${curTodo} por hacer) vs. ${baseEarly} en ${baselineLabel}.`,
-    `Alcance y bloqueos: ${curTotal} vs. ${baseTotal} entregables totales · Bloqueadas: ${curBlocked} vs. ${baseBlocked}.`,
+    `Carga pendiente y bloqueos: ${curTodo} por hacer, ${curInProgress} en progreso, ${curUnassigned} sin asignar · Bloqueadas: ${curBlocked} vs. ${baseBlocked}.`,
   ]
 
   return { whyTitle, whySummary, whyBullets }
 }
 
 /**
- * Construye la comparativa explícita entre los dos sprints seleccionados (`Sprint A: XX.X% vs. Sprint B: YY.Y%`),
- * el indicador de Subida / Bajada / Sin cambio y la explicación detallada del porqué para el tooltip.
+ * Construye la comparativa correlacionada con las fechas reales de ambos sprints (`startDate`/`endDate` vs `referenceDate`),
+ * evitando falsas bajadas rojas cuando el sprint en pantalla sigue abierto/en curso.
  */
 export function buildExecutiveComparisonInsight({
   comparisonMode,
   currentSummary,
   baselineSummary,
+  currentSprint = null,
+  baselineSprint = null,
   currentLabel = '',
   baselineLabel = '',
+  referenceDate = new Date(),
 } = {}) {
   const safeCurrentLabel =
-    String(currentLabel || currentSummary?.shortCodeLabel || 'Sprint actual').trim()
+    String(
+      currentLabel ||
+      currentSprint?.shortCodeLabel ||
+      currentSummary?.shortCodeLabel ||
+      'Sprint actual'
+    ).trim()
   const safeBaselineLabel =
-    String(baselineLabel || baselineSummary?.shortCodeLabel || 'Sprint comparado').trim()
+    String(
+      baselineLabel ||
+      baselineSprint?.shortCodeLabel ||
+      baselineSummary?.shortCodeLabel ||
+      'Sprint comparado'
+    ).trim()
 
   if (!baselineSummary || typeof baselineSummary.progress !== 'number') {
-    const noCutMessage =
-      comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK
-        ? 'Sin corte de comparación'
-        : 'Sin corte de comparación'
+    const noCutMessage = 'Sin corte de comparación'
     return {
       hasBaseline: false,
       tone: 'neutral',
       direction: 'none',
+      directionWord: 'Sin comparar',
+      pillText: '— ⓘ',
       isFalseDropSuppressed: false,
+      isCurrentOpen: false,
+      calendarElapsedPct: 0,
+      daysRemaining: 0,
       diffPoints: 0,
       formattedDiff: '0.0%',
       versusText: noCutMessage,
@@ -1613,7 +1769,7 @@ export function buildExecutiveComparisonInsight({
       badgeText: noCutMessage,
       whyTitle: 'Sin corte de comparación seleccionado',
       whySummary:
-        'Actualmente solo se evalúa el sprint principal. Selecciona otro sprint en el selector derecho (cuando el equipo tenga 2 o más sprints cargados) para ver la subida o bajada porcentual y el motivo de la variación.',
+        'Actualmente solo se evalúa el sprint principal. Selecciona otro sprint en el selector izquierdo (cuando el equipo tenga 2 o más sprints cargados) para ver la evolución porcentual y el motivo de la variación.',
       whyBullets: [],
     }
   }
@@ -1622,26 +1778,60 @@ export function buildExecutiveComparisonInsight({
   const basePct = round(Number(baselineSummary.progress || 0), 1)
   const diff = round(curPct - basePct, 1)
   const absDiffText = Math.abs(diff).toFixed(1)
-  const versusText = `${safeCurrentLabel}: ${curPct.toFixed(1)}% vs. ${safeBaselineLabel}: ${basePct.toFixed(1)}%`
+  const versusText = `${safeBaselineLabel}: ${basePct.toFixed(1)}% ➔ ${safeCurrentLabel}: ${curPct.toFixed(1)}%`
 
+  const currentCycle = evaluateSprintCalendarCycle(currentSprint || currentSummary, referenceDate)
+  const baselineCycle = evaluateSprintCalendarCycle(baselineSprint || baselineSummary, referenceDate)
+  const isWeeklyCutMode = comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK
+  const isCurrentOpen = !isWeeklyCutMode && currentCycle.isOpen
+
+  let scenario = 'closed_flat'
   let tone = 'neutral'
   let direction = 'flat'
+  let directionWord = 'Sin cambio'
+  let pillText = '= 0.0% ⓘ'
   let trendLabel = '= Sin cambio 0.0%'
   let formattedDiff = '0.0%'
+  let isFalseDropSuppressed = false
 
-  if (diff > 0) {
+  if (isCurrentOpen && diff < 0) {
+    const openEval = classifyOpenSprintNegativeDelta(curPct, currentCycle)
+    scenario = openEval.scenario
+    tone = openEval.tone
+    direction = openEval.direction
+    directionWord = openEval.directionWord
+    pillText = openEval.pillText
+    trendLabel = openEval.trendLabel
+    formattedDiff = `-${absDiffText}%`
+    isFalseDropSuppressed = true
+  } else if (isCurrentOpen && diff >= 0) {
+    scenario = 'open_surpassed'
     tone = 'positive'
     direction = 'up'
+    directionWord = 'Supera en curso'
     formattedDiff = `+${absDiffText}%`
+    pillText = `▲ +${absDiffText}% ⓘ`
+    trendLabel = `▲ Supera en curso (+${absDiffText}%)`
+  } else if (diff > 0) {
+    scenario = 'closed_up'
+    tone = 'positive'
+    direction = 'up'
+    directionWord = 'Subida'
+    formattedDiff = `+${absDiffText}%`
+    pillText = `▲ +${absDiffText}% ⓘ`
     trendLabel = `▲ Subida +${absDiffText}%`
   } else if (diff < 0) {
+    scenario = 'closed_down'
     tone = 'negative'
     direction = 'down'
+    directionWord = currentCycle.hasDates ? 'Bajada al cierre' : 'Bajada'
     formattedDiff = `-${absDiffText}%`
+    pillText = `▼ -${absDiffText}% ⓘ`
     trendLabel = `▼ Bajada -${absDiffText}%`
   }
 
   const { whyTitle, whySummary, whyBullets } = buildComparisonWhyExplanation({
+    scenario,
     currentSummary,
     baselineSummary,
     currentLabel: safeCurrentLabel,
@@ -1649,14 +1839,21 @@ export function buildExecutiveComparisonInsight({
     curPct,
     basePct,
     diff,
-    trendLabel,
+    currentCycle,
+    baselineCycle,
   })
 
   return {
     hasBaseline: true,
     tone,
     direction,
-    isFalseDropSuppressed: false,
+    directionWord,
+    pillText,
+    isFalseDropSuppressed,
+    isCurrentOpen: currentCycle.isOpen,
+    isComparedClosed: baselineCycle.isClosed,
+    calendarElapsedPct: currentCycle.calendarElapsedPct,
+    daysRemaining: currentCycle.daysRemaining,
     diffPoints: diff,
     formattedDiff,
     versusText,
@@ -1757,14 +1954,14 @@ export function buildPriorComparisonCandidates(
     Array.isArray(currentSprint.weeklySnapshots) &&
     currentSprint.weeklySnapshots.length > 0
   ) {
-    const cutsDesc = [...currentSprint.weeklySnapshots].reverse()
-    return cutsDesc.map((cut, idx) => ({
+    const cutsAsc = [...currentSprint.weeklySnapshots]
+    return cutsAsc.map((cut, idx) => ({
       key: `cut:${cut.capturedAt}`,
       type: 'weekly_cut',
       relation: 'anterior',
-      label: `Corte semanal · ${cut.cutLabel || `#${cutsDesc.length - idx}`} (Anterior)`,
-      shortTitle: `Corte ${cut.cutLabel || `#${cutsDesc.length - idx}`}`,
-      isImmediatePrevious: idx === 0,
+      label: `Corte semanal · ${cut.cutLabel || `#${idx + 1}`} (Anterior)`,
+      shortTitle: `Corte ${cut.cutLabel || `#${idx + 1}`}`,
+      isImmediatePrevious: idx === cutsAsc.length - 1,
       isClosestFallback: false,
       cutData: cut,
     }))
@@ -1775,13 +1972,13 @@ export function buildPriorComparisonCandidates(
   }
 
   const currentId = currentSprint?.id
-  const candidates = []
+  const candidatesDesc = []
   for (let idx = 0; idx < uniqueSprints.length; idx += 1) {
     const sp = uniqueSprints[idx]
     if (!sp || sp.id === currentId || idx === currentIndex) continue
     const isOlder = idx > currentIndex
     const relationSuffix = isOlder ? '(Anterior)' : '(Posterior)'
-    candidates.push({
+    candidatesDesc.push({
       key: `sprint:${sp.id}`,
       type: 'sprint',
       sprintId: sp.id,
@@ -1794,7 +1991,8 @@ export function buildPriorComparisonCandidates(
       sprint: sp,
     })
   }
-  return candidates
+  // Orden cronológico ascendente (Menor a Mayor por fechas: más antiguo primero, más reciente al final)
+  return candidatesDesc.reverse()
 }
 
 function resolveSelectedPriorCandidate(manualBaselineKey, priorCandidates) {
@@ -1823,6 +2021,7 @@ function buildSingleSquadWeeklyCard({
   manualOverride,
   resolveDataset,
   resolveAudit,
+  referenceDate,
 }) {
   const rawSquadSprints = allSprints.filter((s) => doesSprintBelongToProject(s, project))
   const uniqueSprints = deduplicateAndSortSquadSprints(rawSquadSprints, {
@@ -1854,10 +2053,10 @@ function buildSingleSquadWeeklyCard({
 
   const noPriorRegisteredLabel =
     uniqueSprints.length <= 1
-      ? 'Único sprint cargado'
+      ? 'Sin corte anterior'
       : comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK
         ? 'Sin corte semanal anterior'
-        : 'Sin corte de comparación'
+        : 'Sin corte anterior'
 
   let baselineSummary = null
   let baselineLabel = 'Sin corte de comparación'
@@ -1904,8 +2103,11 @@ function buildSingleSquadWeeklyCard({
     comparisonMode,
     currentSummary,
     baselineSummary,
+    currentSprint,
+    baselineSprint: selectedBaselineOpt?.sprint || null,
     currentLabel: currentShortLabel,
     baselineLabel,
+    referenceDate,
   })
 
   const curIncomplete = Number(
@@ -1938,6 +2140,7 @@ function buildSingleSquadWeeklyCard({
     project,
     hasSprints: true,
     uniqueSprints,
+    chronologicalSprintsAsc: [...uniqueSprints].reverse(),
     currentSprint,
     currentSummary,
     barSegments: buildSegmentedBarItems(currentSummary),
@@ -2191,6 +2394,7 @@ export function buildPortfolioWeeklyExecutiveReport({
   manualOverrides = {},
   resolveDataset = null,
   resolveAudit = null,
+  referenceDate = new Date(),
 } = {}) {
   const configuredProjects = (Array.isArray(projects) ? projects : []).filter(
     (proj) => proj && proj.id && proj.active !== false
@@ -2206,6 +2410,7 @@ export function buildPortfolioWeeklyExecutiveReport({
         manualOverride: manualOverrides?.[project.id] || null,
         resolveDataset,
         resolveAudit,
+        referenceDate,
       })
     )
     .filter(Boolean)

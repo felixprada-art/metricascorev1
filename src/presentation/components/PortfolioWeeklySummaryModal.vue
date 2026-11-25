@@ -323,11 +323,14 @@ function getComparisonInsightBadgeClasses(insight) {
   if (!insight?.hasBaseline || insight.tone === 'neutral') {
     return 'border-slate-700/85 bg-slate-800/80 text-slate-300'
   }
-  if (insight.tone === 'positive') {
+  if (insight.tone === 'positive' || insight.tone === 'lime') {
     return 'border-[#a3e635]/50 bg-[#a3e635]/15 text-[#bef264]'
   }
-  if (insight.tone === 'info') {
-    return 'border-[#22d3ee]/40 bg-[#22d3ee]/10 text-[#67e8f9]'
+  if (insight.tone === 'cyan' || insight.tone === 'info') {
+    return 'border-[#22d3ee]/45 bg-[#22d3ee]/12 text-[#67e8f9]'
+  }
+  if (insight.tone === 'amber' || insight.tone === 'warning') {
+    return 'border-amber-400/55 bg-amber-500/15 text-amber-200'
   }
   return 'border-rose-500/50 bg-rose-500/15 text-rose-300'
 }
@@ -829,87 +832,97 @@ function getIncompleteCount(summary) {
                     </div>
                   </div>
 
-                  <!-- Caja Protagonista de Avance Pegada al Borde Derecho -->
-                  <PortfolioFixedTooltip class="ew-card-kpi-trigger" :width="370">
-                    <div class="ew-card-kpi-box">
-                      <div class="flex items-baseline justify-end gap-2">
-                        <span class="text-3xl font-black leading-none tracking-tight text-[#a3e635]">
-                          {{ card.currentSummary.progress }}%
+                  <!-- Marcador Ejecutivo Simétrico de 3 Columnas (Anterior ➔ Evolución ➔ Actual) -->
+                  <div class="team-kpi-scoreboard ew-card-kpi-box ew-card-kpi-trigger">
+                    <!-- Columna 1 (Izquierda): Sprint Comparado / Referencia Anterior -->
+                    <div class="ew-kpi-col ew-kpi-col--baseline">
+                      <template v-if="card.hasBaseline && card.baselineSummary">
+                        <span class="ew-kpi-col__eyebrow ew-kpi-col__eyebrow--muted">
+                          {{ card.baselineLabel }} · {{ card.baselineRelationLabel === 'Comparado (Posterior)' ? 'POSTERIOR' : 'ANTERIOR' }}
                         </span>
-                        <span class="text-xs font-bold text-slate-300">
-                          {{ card.currentSummary.totalTasks }} entregables
+                        <span class="ew-kpi-col__pct ew-kpi-col__pct--baseline">
+                          {{ card.baselineSummary.progress }}%
                         </span>
-                      </div>
-
-                      <div class="mt-1.5 flex flex-wrap items-center justify-end gap-1.5">
-                        <span class="text-[11px] font-semibold text-slate-200">
-                          {{ card.comparisonInsight.versusText }}
+                        <span class="ew-kpi-col__tasks ew-kpi-col__tasks--baseline">
+                          {{ card.baselineSummary.totalTasks }} entregables
                         </span>
-                        <span
-                          v-if="card.comparisonInsight.hasBaseline"
-                          class="inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-extrabold"
-                          :class="getComparisonInsightBadgeClasses(card.comparisonInsight)"
-                        >
-                          {{ card.comparisonInsight.trendLabel }}
+                      </template>
+                      <template v-else>
+                        <span class="ew-kpi-col__eyebrow ew-kpi-col__eyebrow--muted">
+                          REFERENCIA
                         </span>
-                      </div>
+                        <span class="ew-kpi-col__pct ew-kpi-col__pct--empty">
+                          —
+                        </span>
+                        <span class="ew-kpi-col__tasks ew-kpi-col__tasks--baseline">
+                          Sin corte previo
+                        </span>
+                      </template>
                     </div>
 
-                    <template #content>
-                      <p class="font-bold text-[#a3e635] mb-1">
-                        {{ card.comparisonInsight.whyTitle }}
-                      </p>
-                      <p class="text-slate-200 text-[11px] mb-1.5">
-                        {{ card.comparisonInsight.whySummary }}
-                      </p>
-                      <ul
-                        v-if="(card.comparisonInsight.whyBullets || []).length > 0"
-                        class="space-y-0.5 text-[11px] text-slate-200 border-t border-slate-800 pt-1.5"
-                      >
-                        <li
-                          v-for="(reasonLine, rIdx) in card.comparisonInsight.whyBullets"
-                          :key="`${card.project.id}-why-${rIdx}`"
+                    <!-- Columna 2 (Centro): Puente Evolutivo + Variación + Tooltip del Porqué (ⓘ) -->
+                    <div class="ew-kpi-col ew-kpi-col--delta">
+                      <span class="ew-kpi-col__evo-label">
+                        EVOLUCIÓN ➔
+                      </span>
+
+                      <PortfolioFixedTooltip :width="370">
+                        <span
+                          class="ew-kpi-col__pill"
+                          :class="getComparisonInsightBadgeClasses(card.comparisonInsight)"
                         >
-                          • {{ reasonLine }}
-                        </li>
-                      </ul>
-                      <p class="mt-1.5 text-[10px] text-slate-400">
-                        Periodo actual: {{ card.currentDatesLabel }} ({{ card.currentSummary.approvedTasks }} aprobadas de {{ card.currentSummary.totalTasks }} entregables).
-                      </p>
-                    </template>
-                  </PortfolioFixedTooltip>
+                          {{ card.comparisonInsight.pillText }}
+                        </span>
+
+                        <template #content>
+                          <p class="font-bold text-[#a3e635] mb-1">
+                            {{ card.comparisonInsight.whyTitle }}
+                          </p>
+                          <p class="text-slate-200 text-[11px] mb-1.5">
+                            {{ card.comparisonInsight.whySummary }}
+                          </p>
+                          <ul
+                            v-if="(card.comparisonInsight.whyBullets || []).length > 0"
+                            class="space-y-0.5 text-[11px] text-slate-200 border-t border-slate-800 pt-1.5"
+                          >
+                            <li
+                              v-for="(reasonLine, rIdx) in card.comparisonInsight.whyBullets"
+                              :key="`${card.project.id}-why-${rIdx}`"
+                            >
+                              • {{ reasonLine }}
+                            </li>
+                          </ul>
+                          <p class="mt-1.5 text-[10px] text-slate-400">
+                            Periodo actual: {{ card.currentDatesLabel }} ({{ card.currentSummary.approvedTasks }} aprobadas de {{ card.currentSummary.totalTasks }} entregables).
+                          </p>
+                        </template>
+                      </PortfolioFixedTooltip>
+
+                      <span class="ew-kpi-col__dir-word">
+                        {{ card.comparisonInsight.directionWord }}
+                      </span>
+                    </div>
+
+                    <!-- Columna 3 (Derecha Protagonista): Sprint en Pantalla / Actual -->
+                    <div class="ew-kpi-col ew-kpi-col--actual">
+                      <span class="ew-kpi-col__eyebrow ew-kpi-col__eyebrow--lime">
+                        {{ card.currentSprint.shortCodeLabel }} · ACTUAL
+                      </span>
+                      <span class="ew-kpi-col__pct ew-kpi-col__pct--actual">
+                        {{ card.currentSummary.progress }}%
+                      </span>
+                      <span class="ew-kpi-col__tasks ew-kpi-col__tasks--actual">
+                        {{ card.currentSummary.totalTasks }} entregables
+                      </span>
+                    </div>
+                  </div>
                 </div>
 
                 <!-- ======================================================== -->
-                <!-- FILA 2: SELECTORES 50% / 50% AL BORDE DERECHO            -->
+                <!-- FILA 2: SELECTORES CRONOLÓGICOS (ANTERIOR ➔ ACTUAL)      -->
                 <!-- ======================================================== -->
                 <div class="ew-selectors-grid">
-                  <div class="ew-selector-field">
-                    <label
-                      :for="`squad-actual-sprint-${card.project.id}`"
-                      class="ew-selector-label ew-selector-label--cyan"
-                    >
-                      <Calendar class="h-3 w-3 shrink-0" />
-                      <span>Sprint en pantalla</span>
-                    </label>
-                    <select
-                      :id="`squad-actual-sprint-${card.project.id}`"
-                      :name="`squadActualSprint_${card.project.id}`"
-                      :aria-label="`Sprint en pantalla de ${card.project.name}`"
-                      :value="card.currentSprint?.id || ''"
-                      class="ew-select ew-select--primary"
-                      @change="onSquadActualSprintChange(card.project.id, $event.target.value)"
-                    >
-                      <option
-                        v-for="spOpt in card.uniqueSprints"
-                        :key="spOpt.id"
-                        :value="spOpt.id"
-                      >
-                        {{ spOpt.leftSelectorLabel || spOpt.fullSelectorLabel }}
-                      </option>
-                    </select>
-                  </div>
-
+                  <!-- Selector Izquierdo: Comparar con · Anterior -->
                   <div class="ew-selector-field">
                     <label
                       :for="`squad-baseline-cut-${card.project.id}`"
@@ -917,14 +930,14 @@ function getIncompleteCount(summary) {
                     >
                       {{
                         comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK
-                          ? 'Corte semanal a comparar'
-                          : 'Comparar contra'
+                          ? 'Comparar con · Corte semanal'
+                          : 'Comparar con · Anterior'
                       }}
                     </label>
                     <select
                       :id="`squad-baseline-cut-${card.project.id}`"
                       :name="`squadBaselineCut_${card.project.id}`"
-                      :aria-label="`Referencia anterior de ${card.project.name}`"
+                      :aria-label="`Sprint anterior a comparar de ${card.project.name}`"
                       :value="card.selectedBaselineKey"
                       :disabled="card.uniqueSprints.length <= 1 && !card.hasPriorCandidates"
                       class="ew-select"
@@ -932,7 +945,7 @@ function getIncompleteCount(summary) {
                       @change="onSquadBaselineChange(card.project.id, card.currentSprint?.id, $event.target.value)"
                     >
                       <template v-if="card.uniqueSprints.length >= 2 || card.hasPriorCandidates">
-                        <option value="__none__">Sin comparar (solo sprint elegido)</option>
+                        <option value="__none__">Sin comparar</option>
                         <option
                           v-for="baseOpt in card.baselineOptions"
                           :key="baseOpt.key"
@@ -943,6 +956,33 @@ function getIncompleteCount(summary) {
                       </template>
                       <option v-else value="__none__">
                         {{ card.noPriorRegisteredLabel }}
+                      </option>
+                    </select>
+                  </div>
+
+                  <!-- Selector Derecho: Sprint en Pantalla · Actual -->
+                  <div class="ew-selector-field">
+                    <label
+                      :for="`squad-actual-sprint-${card.project.id}`"
+                      class="ew-selector-label ew-selector-label--cyan"
+                    >
+                      <Calendar class="h-3 w-3 shrink-0" />
+                      <span>Sprint en pantalla · Actual</span>
+                    </label>
+                    <select
+                      :id="`squad-actual-sprint-${card.project.id}`"
+                      :name="`squadActualSprint_${card.project.id}`"
+                      :aria-label="`Sprint en pantalla actual de ${card.project.name}`"
+                      :value="card.currentSprint?.id || ''"
+                      class="ew-select ew-select--primary"
+                      @change="onSquadActualSprintChange(card.project.id, $event.target.value)"
+                    >
+                      <option
+                        v-for="spOpt in card.chronologicalSprintsAsc || card.uniqueSprints"
+                        :key="spOpt.id"
+                        :value="spOpt.id"
+                      >
+                        {{ spOpt.selectorOptionLabel || spOpt.leftSelectorLabel || spOpt.fullSelectorLabel }}
                       </option>
                     </select>
                   </div>
@@ -1802,17 +1842,137 @@ function getIncompleteCount(summary) {
   margin-left: auto;
 }
 
-.ew-card-kpi-box {
+.team-kpi-scoreboard {
+  display: grid;
+  grid-template-columns: minmax(108px, 1fr) auto minmax(118px, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  min-width: 370px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(163, 230, 53, 0.28);
+  box-shadow: 0 0 20px rgba(163, 230, 53, 0.07);
+  box-sizing: border-box;
+}
+
+.ew-kpi-col {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
   justify-content: center;
-  padding: 8px 14px;
-  border-radius: 12px;
-  border: 1px solid rgba(163, 230, 53, 0.35);
-  background: #09111f;
-  text-align: right;
-  box-shadow: 0 0 20px rgba(163, 230, 53, 0.07);
+  gap: 2px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.ew-kpi-col--baseline {
+  align-items: flex-start;
+  text-align: left;
+}
+
+.ew-kpi-col--delta {
+  border-left: 1px solid rgba(148, 163, 184, 0.16);
+  border-right: 1px solid rgba(148, 163, 184, 0.16);
+  padding: 2px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  text-align: center;
+}
+
+.ew-kpi-col--actual {
+  align-items: flex-start;
+  text-align: left;
+}
+
+.ew-kpi-col__eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.ew-kpi-col__eyebrow--muted {
+  color: #94a3b8;
+}
+
+.ew-kpi-col__eyebrow--lime {
+  color: #a3e635;
+}
+
+.ew-kpi-col__pct {
+  font-weight: 800;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ew-kpi-col__pct--baseline {
+  font-size: 22px;
+  color: #f1f5f9;
+}
+
+.ew-kpi-col__pct--empty {
+  font-size: 20px;
+  color: #475569;
+}
+
+.ew-kpi-col__pct--actual {
+  font-size: 26px;
+  color: #a3e635;
+}
+
+.ew-kpi-col__tasks {
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.ew-kpi-col__tasks--baseline {
+  color: #64748b;
+}
+
+.ew-kpi-col__tasks--actual {
+  color: #cbd5e1;
+}
+
+.ew-kpi-col__evo-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.ew-kpi-col__pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border-width: 1px;
+  border-style: solid;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.ew-kpi-col__dir-word {
+  font-size: 10px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+@media (max-width: 1450px) {
+  .ew-card-header {
+    flex-wrap: wrap;
+  }
 }
 
 /* Fila 2: Selectores 50% / 50% */
@@ -1866,7 +2026,8 @@ function getIncompleteCount(summary) {
   font-weight: 700;
   color: #ffffff;
   background: #0d1628;
-  border: 1px solid rgba(51, 65, 85, 0.9);
+  border: 1px solid rgba(34, 211, 238, 0.45);
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.08);
 }
 
 .ew-select--primary:focus {

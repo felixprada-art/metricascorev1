@@ -929,7 +929,8 @@ const processedData = computed(() => {
     })
 
     const enrichedDeliverables = effectiveDeliverables.map((r) => {
-      const flowState = resolveTaskFlowState(r['Status'] || r.status)
+      const rawStatusValue = r['Status'] ?? r['Estado'] ?? r.status ?? r.estado
+      const flowState = resolveTaskFlowState(rawStatusValue)
       sumProgressPct += flowState.progressPct
       if (flowState.isApproved) {
         aprobadasCount += 1
@@ -991,11 +992,25 @@ const processedData = computed(() => {
       const versionData = extractAppVersions(r)
       const versionLabel = r.versionLabel || versionData.versionLabel || null
 
-      const startDateObj = resolveExplicitStartDate(r)
-      const endDateObj = resolveExplicitDevEndDate(r)
+      const dateCandidateRow =
+        r['Start Date'] && (r['Fecha de Fin (DES) (date)'] || r['Fecha de Fin (DES)'])
+          ? r
+          : {
+              ...r,
+              'Start Date':
+                r['Start Date'] ?? r['Fecha de inicio'] ?? r['Fecha inicio'] ?? r.startDate ?? '',
+              'Fecha de Fin (DES)':
+                r['Fecha de Fin (DES) (date)'] ??
+                r['Fecha de Fin (DES)'] ??
+                r['Fecha de fin (DES)'] ??
+                r['Fecha Fin (DES)'] ??
+                '',
+            }
+      const startDateObj = resolveExplicitStartDate(dateCandidateRow)
+      const endDateObj = resolveExplicitDevEndDate(dateCandidateRow)
 
       const isContainerEpicWithSubs = typeLabel === 'Épica / Hito' && childCountInCsv > 0
-      const cycleDays = calculateConstructionDays(r)
+      const cycleDays = calculateConstructionDays(dateCandidateRow)
       if (cycleDays !== null && !isContainerEpicWithSubs) {
         cycleDurations.push(cycleDays)
       }
@@ -1035,23 +1050,41 @@ const processedData = computed(() => {
       })
 
       const complexityRaw = String(
-        r['Complejidad (drop down)'] || r['Complejidad'] || r.complexity || ''
+        r['Complejidad (drop down)'] ||
+          r['Complejidad (dropdown)'] ||
+          r['Complejidad'] ||
+          r['Complexity'] ||
+          r.complexity ||
+          ''
       ).trim()
       let cleanComplexity = ''
-      if (/alta|critica|crítica/i.test(complexityRaw)) cleanComplexity = 'Alta'
-      else if (/media/i.test(complexityRaw)) cleanComplexity = 'Media'
-      else if (/baja/i.test(complexityRaw)) cleanComplexity = 'Baja'
+      if (/alta|critica|crítica|high/i.test(complexityRaw)) cleanComplexity = 'Alta'
+      else if (/media|medium/i.test(complexityRaw)) cleanComplexity = 'Media'
+      else if (/baja|low/i.test(complexityRaw)) cleanComplexity = 'Baja'
 
-      const rawApprover = String(r['Aprobador MR (users)'] || r.approver || '').trim()
+      const rawApprover = String(
+        r['Aprobador MR (users)'] || r['Aprobador MR'] || r['Aprobador'] || r.approver || ''
+      ).trim()
       const cleanApprover =
         rawApprover && rawApprover !== '—' && rawApprover !== '[]'
           ? capitalizePersonName(rawApprover) || rawApprover
           : ''
 
+      const isPostDevStage =
+        flowState.canonical === 'en revision' ||
+        flowState.canonical === 'pr aprobado' ||
+        flowState.canonical === 'listo para qa' ||
+        flowState.canonical === 'en qa' ||
+        flowState.canonical === 'aprobado'
+      const isStartedStage = flowState.canonical !== 'por hacer'
+      const pendingStageLabel = flowState.canonical === 'en progreso' ? 'En curso' : '—'
+
       return {
         id: taskId || `task-${Math.random().toString(36).slice(2, 7)}`,
         taskId: taskId || '—',
-        name: String(r['Task Name'] || r.task_name || r.name || 'Tarea sin título').trim(),
+        name: String(
+          r['Task Name'] || r['Name'] || r['Nombre'] || r.task_name || r.name || 'Tarea sin título'
+        ).trim(),
         type: typeLabel,
         versionLabel,
         parentId: parentId || '',
@@ -1059,8 +1092,11 @@ const processedData = computed(() => {
         parentUrl,
         isContainerWithSubtasks: childCountInCsv > 0,
         childCountInCsv,
-        statusRaw: r['Status'] || r.status || 'Por Hacer',
+        statusRaw: rawStatusValue || 'Por Hacer',
         flowState,
+        isPostDevStage,
+        isStartedStage,
+        pendingStageLabel,
         progressPct: flowState.progressPct,
         complexity: cleanComplexity,
         approver: cleanApprover,
@@ -2835,11 +2871,22 @@ const modalFilteredDeliverables = computed(() => {
                           >
                             {{ item.complexity }}
                           </span>
-                          <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
+                          <span
+                            v-else
+                            :class="NC_BADGE_CLASS"
+                            title="NAD · No asignado por el Dev"
+                            data-nad-tip="NAD: No asignado por el Dev"
+                          >NAD</span>
                         </div>
                         <div class="mt-1 text-[10px] text-slate-400" :title="item.approver || undefined">
                           <span v-if="item.approver" class="truncate block">{{ item.approver }}</span>
-                          <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
+                          <span
+                            v-else-if="item.isPostDevStage"
+                            :class="NC_BADGE_CLASS"
+                            title="NAD · No asignado por el Dev"
+                            data-nad-tip="NAD: No asignado por el Dev"
+                          >NAD</span>
+                          <span v-else class="text-slate-500">{{ item.pendingStageLabel }}</span>
                         </div>
                       </td>
 
@@ -2847,15 +2894,33 @@ const modalFilteredDeliverables = computed(() => {
                       <td class="px-2 py-2.5 text-[10.5px] text-slate-300 min-w-0">
                         <div class="flex items-center gap-1 whitespace-nowrap">
                           <span v-if="item.startDateFormatted">{{ item.startDateFormatted }}</span>
-                          <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
+                          <span
+                            v-else-if="item.isStartedStage"
+                            :class="NC_BADGE_CLASS"
+                            title="NAD · No asignado por el Dev"
+                            data-nad-tip="NAD: No asignado por el Dev"
+                          >NAD</span>
+                          <span v-else class="text-slate-500">—</span>
                           <span class="text-slate-500">→</span>
                           <span v-if="item.endDateFormatted">{{ item.endDateFormatted }}</span>
-                          <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
+                          <span
+                            v-else-if="item.isPostDevStage"
+                            :class="NC_BADGE_CLASS"
+                            title="NAD · No asignado por el Dev"
+                            data-nad-tip="NAD: No asignado por el Dev"
+                          >NAD</span>
+                          <span v-else class="text-slate-500">{{ item.pendingStageLabel }}</span>
                         </div>
                         <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
                           <span class="text-slate-400">
                             <template v-if="item.cycleDays !== null">{{ item.cycleDays }}d</template>
-                            <span v-else :class="NC_BADGE_CLASS" data-nad-tip="NAD: No asignado por el Dev">NAD</span>
+                            <span
+                              v-else-if="item.isPostDevStage"
+                              :class="NC_BADGE_CLASS"
+                              title="NAD · No asignado por el Dev"
+                              data-nad-tip="NAD: No asignado por el Dev"
+                            >NAD</span>
+                            <span v-else class="text-slate-500">{{ item.pendingStageLabel }}</span>
                           </span>
                           <span
                             v-if="isTimeLoggedMode && item.taskMinutes > 0"

@@ -84,27 +84,30 @@ export function distributeRowsToDevelopers(rows, ctx) {
       }
     }
 
-    const isContainerEpic = isEpicMilestoneTask(row) && isContainerEpicTask(row)
-    if (isContainerEpic) continue
+    const isEpic =
+      isEpicMilestoneTask(row) ||
+      row.agileTaskType === 'Épica / Hito' ||
+      row['Task Type'] === 'Épica / Hito'
+    if (isEpic) continue
 
     const rawAssigneeSource =
       row.assigneeInherited === true
         ? ''
         : row['Assignee'] ??
-          row['Assignees'] ??
-          row.assignee ??
-          row.assignees ??
-          row.developer ??
-          row.developers ??
-          row.assignedTo ??
-          (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
-          row.primaryAssignee ??
-          row['Personas asignadas'] ??
-          row['Persona asignada'] ??
-          row['Asignado a'] ??
-          row['Asignado'] ??
-          row['Responsable'] ??
-          ''
+        row['Assignees'] ??
+        row.assignee ??
+        row.assignees ??
+        row.developer ??
+        row.developers ??
+        row.assignedTo ??
+        (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
+        row.primaryAssignee ??
+        row['Personas asignadas'] ??
+        row['Persona asignada'] ??
+        row['Asignado a'] ??
+        row['Asignado'] ??
+        row['Responsable'] ??
+        ''
     const assignees = splitAssignees(rawAssigneeSource).filter(
       (a) => a && a !== 'Sin asignar' && a !== 'Sin responsable'
     )
@@ -127,7 +130,10 @@ export function distributeRowsToDevelopers(rows, ctx) {
       continue
     }
 
-    const isEpic = isEpicMilestoneTask(row)
+    const isEpic =
+      isEpicMilestoneTask(row) ||
+      row.agileTaskType === 'Épica / Hito' ||
+      row['Task Type'] === 'Épica / Hito'
     const isContainerEpic = isEpic && isContainerEpicTask(row)
 
     // Extraer 100% desde la columna Assignee de la fila real del CSV
@@ -135,20 +141,20 @@ export function distributeRowsToDevelopers(rows, ctx) {
       row.assigneeInherited === true
         ? ''
         : row['Assignee'] ??
-          row['Assignees'] ??
-          row.assignee ??
-          row.assignees ??
-          row.developer ??
-          row.developers ??
-          row.assignedTo ??
-          (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
-          row.primaryAssignee ??
-          row['Personas asignadas'] ??
-          row['Persona asignada'] ??
-          row['Asignado a'] ??
-          row['Asignado'] ??
-          row['Responsable'] ??
-          ''
+        row['Assignees'] ??
+        row.assignee ??
+        row.assignees ??
+        row.developer ??
+        row.developers ??
+        row.assignedTo ??
+        (Array.isArray(row.allAssignees) && row.allAssignees.length > 0 ? row.allAssignees : null) ??
+        row.primaryAssignee ??
+        row['Personas asignadas'] ??
+        row['Persona asignada'] ??
+        row['Asignado a'] ??
+        row['Asignado'] ??
+        row['Responsable'] ??
+        ''
     const assignees = splitAssignees(rawAssigneeSource)
 
     // Aprobador MR oficial de la fila: no es ejecutor en tareas co-asignadas
@@ -177,7 +183,9 @@ export function distributeRowsToDevelopers(rows, ctx) {
       if (!devName || devName === 'Sin asignar' || devName === 'Sin responsable') {
         if (isDeveloperExcluded('Sin asignar')) continue
         const bucket = getOrCreateBucket('Sin asignar', null)
-        pushUniqueRow(bucket.deliverableRows, row)
+        if (!isEpic) {
+          pushUniqueRow(bucket.deliverableRows, row)
+        }
         if (isContainerEpic) {
           pushUniqueRow(bucket.epicRows, row)
         }
@@ -208,7 +216,9 @@ export function distributeRowsToDevelopers(rows, ctx) {
 
       const bucketName = canonicalNameByNorm.get(normDev)
       const bucket = getOrCreateBucket(bucketName, null)
-      pushUniqueRow(bucket.deliverableRows, row)
+      if (!isEpic) {
+        pushUniqueRow(bucket.deliverableRows, row)
+      }
       if (isContainerEpic) {
         pushUniqueRow(bucket.epicRows, row)
       }
@@ -229,7 +239,13 @@ export function distributeRowsToDevelopers(rows, ctx) {
  * @returns {Array<Object>}
  */
 export function resolveEffectiveDeliverables(bucket, options = {}) {
-  const rows = Array.isArray(bucket?.deliverableRows) ? bucket.deliverableRows : []
+  const rows = (Array.isArray(bucket?.deliverableRows) ? bucket.deliverableRows : []).filter(
+    (r) =>
+      r &&
+      !isEpicMilestoneTask(r) &&
+      r.agileTaskType !== 'Épica / Hito' &&
+      r['Task Type'] !== 'Épica / Hito'
+  )
   const officialActive = rows.filter(
     (r) =>
       r.isForeignSquadTask !== true &&
@@ -242,11 +258,11 @@ export function resolveEffectiveDeliverables(bucket, options = {}) {
       ? officialActive
       : options?.allowIncongruentFallback === true
         ? rows.filter(
-            (r) =>
-              r.isForeignSquadTask !== true &&
-              r.incongruenceType !== 'INFILTRACION_SQUAD_EXTERNO' &&
-              r.incongruenceType !== 'TAREA_ARCHIVADA'
-          )
+          (r) =>
+            r.isForeignSquadTask !== true &&
+            r.incongruenceType !== 'INFILTRACION_SQUAD_EXTERNO' &&
+            r.incongruenceType !== 'TAREA_ARCHIVADA'
+        )
         : []
 
   if (candidateRows.length === 0) return []

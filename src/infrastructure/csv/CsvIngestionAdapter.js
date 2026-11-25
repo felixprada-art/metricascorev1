@@ -601,6 +601,15 @@ function sanitizeCsvHeaderName(rawHeader) {
     .trim()
 }
 
+function normalizeHeaderKeyNoAccents(rawHeader) {
+  return sanitizeCsvHeaderName(rawHeader)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 /**
  * Determina si una cabecera del CSV representa la columna de Tipo de Tarea (`'Task Type'` / `'Type'`).
  *
@@ -633,8 +642,8 @@ export function isTaskTypeColumnHeader(rawKey) {
 export function detectCsvExportFormat(rawColumns = []) {
   const safeCols = Array.isArray(rawColumns)
     ? rawColumns
-        .map((c) => sanitizeCsvHeaderName(c))
-        .filter((c) => c && !INTERNAL_SYNTHETIC_ROW_FIELDS.includes(c))
+      .map((c) => sanitizeCsvHeaderName(c))
+      .filter((c) => c && !INTERNAL_SYNTHETIC_ROW_FIELDS.includes(c))
     : []
 
   const lowerHeaders = new Set(safeCols.map((c) => c.toLowerCase()))
@@ -660,8 +669,16 @@ export function detectCsvExportFormat(rawColumns = []) {
  */
 function isUserFieldColumn(columnName) {
   if (!columnName) return false
-  const low = columnName.trim().toLowerCase()
-  if (low === 'assignee' || low === 'assignees' || low === 'personas asignadas') return true
+  const low = normalizeHeaderKeyNoAccents(columnName)
+  if (
+    low === 'assignee' ||
+    low === 'assignees' ||
+    low === 'persona asignada' ||
+    low === 'personas asignadas' ||
+    low === 'responsable'
+  ) {
+    return true
+  }
   if (low === 'creado por' || low === 'created by') return true
   if (FIELD_UI_GROUPS.USER_FIELDS.fields.includes(columnName)) return true
   return /\(users\)$/i.test(columnName)
@@ -677,11 +694,14 @@ function isDateColumnRequiringOrdinalClean(columnName) {
   if (!columnName) return false
   if (FIELD_UI_GROUPS.DATE_FIELDS.fields.includes(columnName)) return true
   if (isBugQualityDateColumnHeader(columnName)) return true
-  const low = columnName.trim().toLowerCase()
+  const low = normalizeHeaderKeyNoAccents(columnName)
   return (
     low === 'start date' ||
+    low === 'fecha de inicio' ||
+    low === 'fecha inicio' ||
     low === 'fecha de fin (des) (date)' ||
     low === 'fecha de fin (des)' ||
+    low.startsWith('fecha de fin (des)') ||
     low === 'date created' ||
     low === 'date updated' ||
     low === 'date closed' ||
@@ -742,6 +762,7 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
     }
 
     const lowerKey = key.toLowerCase()
+    const normKey = normalizeHeaderKeyNoAccents(key)
 
     // Bloquear columnas de horas fuera de App Web cuando se informa explícitamente otro Squad
     const isWebTimeHeader = WEB_EXCLUSIVE_TIME_COLUMNS.some(
@@ -753,11 +774,41 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
 
     if (lowerKey === 'tags') {
       sanitizedRow['tags'] = normalizeTagsToTokenArray(value)
-    } else if (lowerKey === 'status') {
-      sanitizedRow['Status'] = String(value ?? '')
+    } else if (normKey === 'status' || normKey === 'estado') {
+      const normalizedStatus = String(value ?? '')
         .replace(/[\[\]{}"']/g, '')
         .trim()
         .toLowerCase()
+      if (normalizedStatus || !sanitizedRow['Status']) {
+        sanitizedRow['Status'] = normalizedStatus
+      }
+    } else if (normKey === 'priority' || normKey === 'prioridad') {
+      const cleanPriority = String(value ?? '').replace(/[\[\]{}"']/g, '').trim()
+      if (cleanPriority || !('Priority' in sanitizedRow)) {
+        sanitizedRow['Priority'] = cleanPriority
+      }
+      if (key !== 'Priority') {
+        sanitizedRow[key] = cleanPriority
+      }
+    } else if (
+      normKey === 'task name' ||
+      normKey === 'name' ||
+      normKey === 'nombre' ||
+      normKey === 'nombre de tarea' ||
+      normKey === 'nombre de la tarea'
+    ) {
+      const cleanName = String(value ?? '').trim()
+      if (cleanName || !('Task Name' in sanitizedRow)) {
+        sanitizedRow['Task Name'] = cleanName
+      }
+      if (key !== 'Task Name') {
+        sanitizedRow[key] = cleanName
+      }
+    } else if (normKey === 'task id' || normKey === 'id de tarea') {
+      const cleanId = String(value ?? '').trim()
+      if (cleanId || !('Task ID' in sanitizedRow)) {
+        sanitizedRow['Task ID'] = cleanId
+      }
     } else if (isTaskTypeColumnHeader(key)) {
       const cleanRawType = cleanBracketedClickUpText(value)
       if (cleanRawType && !explicitTaskTypeValue) {
@@ -769,13 +820,65 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
       if (cleanRawType || !('Task Type' in sanitizedRow)) {
         sanitizedRow['Task Type'] = cleanRawType
       }
-    } else if (lowerKey === 'assignee' || lowerKey === 'assignees' || lowerKey === 'personas asignadas') {
+    } else if (
+      normKey === 'assignee' ||
+      normKey === 'assignees' ||
+      normKey === 'persona asignada' ||
+      normKey === 'personas asignadas' ||
+      normKey === 'responsable'
+    ) {
       const parsedAssignees = parseAndCapitalizeAssignees(value)
       sanitizedRow['Assignee'] = parsedAssignees.normalizedFieldText
       sanitizedRow.primaryAssignee = parsedAssignees.primaryAssignee
       sanitizedRow.coAssigneesCount = parsedAssignees.coAssigneesCount
       sanitizedRow.allAssignees = parsedAssignees.allAssignees
-    } else if (lowerKey === 'creado por' || lowerKey === 'created by') {
+    } else if (normKey === 'start date' || normKey === 'fecha de inicio' || normKey === 'fecha inicio') {
+      const cleanStart = stripOrdinalDateSuffixes(String(value ?? '')).trim()
+      if (cleanStart || !('Start Date' in sanitizedRow)) {
+        sanitizedRow['Start Date'] = cleanStart
+      }
+      if (key !== 'Start Date') {
+        sanitizedRow[key] = cleanStart
+      }
+    } else if (
+      normKey === 'fecha de fin (des) (date)' ||
+      normKey === 'fecha de fin (des)' ||
+      normKey.startsWith('fecha de fin (des)')
+    ) {
+      const cleanDevEnd = stripOrdinalDateSuffixes(String(value ?? '')).trim()
+      if (cleanDevEnd || !('Fecha de Fin (DES) (date)' in sanitizedRow)) {
+        sanitizedRow['Fecha de Fin (DES) (date)'] = cleanDevEnd
+      }
+      if (cleanDevEnd || !('Fecha de Fin (DES)' in sanitizedRow)) {
+        sanitizedRow['Fecha de Fin (DES)'] = cleanDevEnd
+      }
+    } else if (
+      normKey === 'complejidad (drop down)' ||
+      normKey === 'complejidad (dropdown)' ||
+      normKey === 'complejidad' ||
+      normKey === 'complexity'
+    ) {
+      const cleanComp = String(value ?? '').replace(/[\[\]{}"']/g, '').trim()
+      if (cleanComp || !('Complejidad (drop down)' in sanitizedRow)) {
+        sanitizedRow['Complejidad (drop down)'] = cleanComp
+      }
+      if (cleanComp || !('Complejidad' in sanitizedRow)) {
+        sanitizedRow['Complejidad'] = cleanComp
+      }
+    } else if (
+      normKey === 'aprobador mr (users)' ||
+      normKey === 'aprobador mr' ||
+      normKey === 'aprobador'
+    ) {
+      const parsedApprovers = parseAndCapitalizeAssignees(value)
+      const approverText = parsedApprovers.normalizedFieldText
+      if (approverText || !('Aprobador MR (users)' in sanitizedRow)) {
+        sanitizedRow['Aprobador MR (users)'] = approverText
+      }
+      if (approverText || !('Aprobador MR' in sanitizedRow)) {
+        sanitizedRow['Aprobador MR'] = approverText
+      }
+    } else if (normKey === 'creado por' || normKey === 'created by') {
       const parsedCreator = parseAndCapitalizeAssignees(value)
       const creatorText = parsedCreator.normalizedFieldText
       sanitizedRow[key] = creatorText
@@ -785,7 +888,7 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
     } else if (isUserFieldColumn(key)) {
       const parsedUsers = parseAndCapitalizeAssignees(value)
       sanitizedRow[key] = parsedUsers.normalizedFieldText
-    } else if (key === 'Sprints' || key === 'Sprint' || lowerKey === 'sprints') {
+    } else if (key === 'Sprints' || key === 'Sprint' || normKey === 'sprints' || normKey === 'sprint') {
       if (rawRow.rawSprintsCell !== undefined && !rawRow.sprintInherited) {
         sanitizedRow.rawSprintsCell = String(rawRow.rawSprintsCell ?? '').trim()
       } else if (sanitizedRow.rawSprintsCell === undefined && !rawRow.sprintInherited) {
@@ -808,11 +911,11 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
   const resolvedAssignees = parseAndCapitalizeAssignees(
     sanitizedRow['Assignee'] ?? '',
     sanitizedRow['Aprobador MR (users)'] ??
-      sanitizedRow['Aprobador MR'] ??
-      sanitizedRow['Aprobador'] ??
-      rawRow['Aprobador MR (users)'] ??
-      rawRow['Aprobador MR'] ??
-      ''
+    sanitizedRow['Aprobador MR'] ??
+    sanitizedRow['Aprobador'] ??
+    rawRow['Aprobador MR (users)'] ??
+    rawRow['Aprobador MR'] ??
+    ''
   )
   sanitizedRow['Assignee'] = resolvedAssignees.normalizedFieldText
   sanitizedRow.primaryAssignee = resolvedAssignees.primaryAssignee
@@ -875,22 +978,22 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
   // únicamente para el exportador Excel de App Web, antes de podar las columnas crudas pesadas.
   const inferredRowSquadFamily = !hasExplicitSquadOption
     ? resolveSquadFamilyFromText(
-        sanitizedRow['Sprints'] ||
-          sanitizedRow['List'] ||
-          sanitizedRow['Folder'] ||
-          sanitizedRow['Space'] ||
-          ''
-      )
+      sanitizedRow['Sprints'] ||
+      sanitizedRow['List'] ||
+      sanitizedRow['Folder'] ||
+      sanitizedRow['Space'] ||
+      ''
+    )
     : ''
   const shouldPreserveWebAuditFields = hasExplicitSquadOption
     ? allowWebHours
     : Boolean(
-        rawRow.webHuContext ||
-          rawRow.webLatestComment ||
-          rawRow.webCommentCount ||
-          inferredRowSquadFamily === 'web' ||
-          sanitizedRow['Time Logged'] !== undefined
-      )
+      rawRow.webHuContext ||
+      rawRow.webLatestComment ||
+      rawRow.webCommentCount ||
+      inferredRowSquadFamily === 'web' ||
+      sanitizedRow['Time Logged'] !== undefined
+    )
 
   if (shouldPreserveWebAuditFields) {
     let rawContextVal = ''
@@ -1807,6 +1910,9 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
     if (!raw || typeof raw !== 'object') continue
 
     const clone = { ...raw }
+    if (!clone['Status'] && (clone['Estado'] || clone.estado || clone.status)) {
+      clone['Status'] = clone['Estado'] ?? clone.estado ?? clone.status
+    }
     if (clone.assigneeInherited) {
       clone['Assignee'] = ''
       delete clone.primaryAssignee
@@ -2011,6 +2117,85 @@ function resolveTaskIndexKey(row, fallbackIndex) {
  * @param {Array<Object>} incomingRows - Filas entrantes de respaldo
  * @returns {Set<string>|null} Conjunto en minúsculas de claves autorizadas para sobreescribir
  */
+function registerBilingualHeaderAliases(normalizedSet, rawHeader) {
+  const clean = sanitizeCsvHeaderName(rawHeader)
+  if (!clean || isAdministrativelyExcludedHeader(clean)) return
+  const low = clean.toLowerCase()
+  const norm = normalizeHeaderKeyNoAccents(clean)
+  normalizedSet.add(low)
+  normalizedSet.add(norm)
+
+  if (isTaskTypeColumnHeader(clean)) {
+    normalizedSet.add('task type')
+  }
+  if (norm === 'status' || norm === 'estado') {
+    normalizedSet.add('status')
+    normalizedSet.add('estado')
+  }
+  if (norm === 'priority' || norm === 'prioridad') {
+    normalizedSet.add('priority')
+    normalizedSet.add('prioridad')
+  }
+  if (
+    norm === 'task name' ||
+    norm === 'name' ||
+    norm === 'nombre' ||
+    norm === 'nombre de tarea' ||
+    norm === 'nombre de la tarea'
+  ) {
+    normalizedSet.add('task name')
+  }
+  if (norm === 'task id' || norm === 'id de tarea') {
+    normalizedSet.add('task id')
+  }
+  if (
+    norm === 'assignee' ||
+    norm === 'assignees' ||
+    norm === 'persona asignada' ||
+    norm === 'personas asignadas' ||
+    norm === 'responsable'
+  ) {
+    normalizedSet.add('assignee')
+  }
+  if (norm === 'start date' || norm === 'fecha de inicio' || norm === 'fecha inicio') {
+    normalizedSet.add('start date')
+    normalizedSet.add('fecha de inicio')
+  }
+  if (
+    norm === 'fecha de fin (des) (date)' ||
+    norm === 'fecha de fin (des)' ||
+    norm.startsWith('fecha de fin (des)')
+  ) {
+    normalizedSet.add('fecha de fin (des) (date)')
+    normalizedSet.add('fecha de fin (des)')
+  }
+  if (
+    norm === 'complejidad (drop down)' ||
+    norm === 'complejidad (dropdown)' ||
+    norm === 'complejidad' ||
+    norm === 'complexity'
+  ) {
+    normalizedSet.add('complejidad (drop down)')
+    normalizedSet.add('complejidad')
+  }
+  if (
+    norm === 'aprobador mr (users)' ||
+    norm === 'aprobador mr' ||
+    norm === 'aprobador'
+  ) {
+    normalizedSet.add('aprobador mr (users)')
+    normalizedSet.add('aprobador mr')
+  }
+  if (norm === 'creado por' || norm === 'created by') {
+    normalizedSet.add('created by')
+    normalizedSet.add('creado por')
+  }
+  if (norm === 'sprint' || norm === 'sprints') {
+    normalizedSet.add('sprints')
+    normalizedSet.add('sprint')
+  }
+}
+
 function buildPresentIncomingHeadersSet(rawHeaderList, incomingRows) {
   const sourceHeaders = Array.isArray(rawHeaderList) && rawHeaderList.length > 0
     ? rawHeaderList
@@ -2024,24 +2209,7 @@ function buildPresentIncomingHeadersSet(rawHeaderList, incomingRows) {
 
   const normalizedSet = new Set()
   for (const rawHeader of sourceHeaders) {
-    const clean = sanitizeCsvHeaderName(rawHeader)
-    if (!clean || isAdministrativelyExcludedHeader(clean)) continue
-    const low = clean.toLowerCase()
-    normalizedSet.add(low)
-
-    // Homologar alias canónicos hacia sus claves normalizadas en la fila
-    if (isTaskTypeColumnHeader(clean)) {
-      normalizedSet.add('task type')
-    }
-    if (low === 'creado por') {
-      normalizedSet.add('created by')
-    }
-    if (low === 'sprint') {
-      normalizedSet.add('sprints')
-    }
-    if (low === 'assignees' || low === 'personas asignadas') {
-      normalizedSet.add('assignee')
-    }
+    registerBilingualHeaderAliases(normalizedSet, rawHeader)
   }
 
   return normalizedSet
@@ -2132,17 +2300,11 @@ export function reconcileAndMergeWeeklyCsvRows(
     if (!rawIncoming || typeof rawIncoming !== 'object') continue
 
     // Capturar qué columnas venían realmente en el objeto crudo antes de valores por defecto
-    const rawRowOwnLowerKeys = new Set(
-      Object.keys(rawIncoming)
-        .filter((k) => !INTERNAL_SYNTHETIC_ROW_FIELDS.includes(k))
-        .map((k) => {
-          const clean = sanitizeCsvHeaderName(k)
-          if (isTaskTypeColumnHeader(clean)) return 'task type'
-          if (clean.toLowerCase() === 'creado por') return 'created by'
-          if (clean.toLowerCase() === 'sprint') return 'sprints'
-          return clean.toLowerCase()
-        })
-    )
+    const rawRowOwnLowerKeys = new Set()
+    for (const k of Object.keys(rawIncoming)) {
+      if (INTERNAL_SYNTHETIC_ROW_FIELDS.includes(k)) continue
+      registerBilingualHeaderAliases(rawRowOwnLowerKeys, k)
+    }
 
     const cleanIncoming = sanitizeAndPruneClickUpRow(rawIncoming, options)
     const key = resolveTaskIndexKey(cleanIncoming, safePrevious.length + j)
@@ -2267,7 +2429,7 @@ export function reconcileAndMergeWeeklyCsvRows(
   // 3. Conservar intactas tareas previas cuando el corte sea parcial, o eliminarlas si se solicitó explícitamente (Regla 7)
   const shouldRemoveMissingPrevious = Boolean(
     options.removeMissingPreviousTasks === true ||
-      options.reconciliationMode === 'replace_missing'
+    options.reconciliationMode === 'replace_missing'
   )
   let removedTasksCount = 0
 
