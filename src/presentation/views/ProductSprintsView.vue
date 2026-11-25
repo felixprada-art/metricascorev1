@@ -79,6 +79,7 @@ import {
   resolveSprintExecutiveCutBadge,
   resolveSprintCsvBadgeData,
   buildSprintIdentitySignature,
+  buildSprintParityGroupKey,
   groupSprintsByParity
 } from '../../application/utils/sprintTitleFormatter.js'
 import epicLogo from '@/assets/epic-logo.png'
@@ -509,11 +510,43 @@ function readManualParityBlocksMap() {
   }
 }
 
+function appendSameSprintParityChunks(targetBlocks, candidateIds, referenceSprints = []) {
+  if (!Array.isArray(candidateIds) || candidateIds.length === 0) return
+  if (candidateIds.length === 1) {
+    targetBlocks.push([candidateIds[0]])
+    return
+  }
+  const byId = new Map()
+  for (const sp of Array.isArray(referenceSprints) ? referenceSprints : []) {
+    if (sp?.id) byId.set(String(sp.id), sp)
+  }
+  const sp0 = byId.get(candidateIds[0])
+  const sp1 = byId.get(candidateIds[1])
+  if (sp0 && sp1 && buildSprintParityGroupKey(sp0) === buildSprintParityGroupKey(sp1)) {
+    targetBlocks.push([candidateIds[0], candidateIds[1]])
+    return
+  }
+  targetBlocks.push([candidateIds[0]])
+  targetBlocks.push([candidateIds[1]])
+}
+
+function sanitizeSameSprintManualBlocks(rawBlocks, referenceSprints = []) {
+  if (!Array.isArray(rawBlocks) || rawBlocks.length === 0) return null
+  const sanitized = []
+  for (const blk of rawBlocks) {
+    if (!Array.isArray(blk) || blk.length === 0) continue
+    for (let i = 0; i < blk.length; i += 2) {
+      appendSameSprintParityChunks(sanitized, blk.slice(i, i + 2), referenceSprints)
+    }
+  }
+  return sanitized.length > 0 ? sanitized : null
+}
+
 const manualParityBlocksByProduct = ref(readManualParityBlocksMap())
 
 const activeProductManualBlocks = computed(() => {
   const blocks = manualParityBlocksByProduct.value?.[productId.value]
-  return Array.isArray(blocks) && blocks.length > 0 ? blocks : null
+  return sanitizeSameSprintManualBlocks(blocks, productSprints.value)
 })
 
 function saveProductManualBlocks(prodId, rawBlocks) {
@@ -532,7 +565,7 @@ function saveProductManualBlocks(prodId, rawBlocks) {
       }
     }
     for (let i = 0; i < cleanIds.length; i += 2) {
-      normalized.push(cleanIds.slice(i, i + 2))
+      appendSameSprintParityChunks(normalized, cleanIds.slice(i, i + 2), productSprints.value)
     }
   }
 

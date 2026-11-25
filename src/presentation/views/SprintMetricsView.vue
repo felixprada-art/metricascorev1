@@ -1044,6 +1044,8 @@ async function onCsvFileSelected(event) {
     const targetSprintId = currentSprint.value?.id || sprintId.value
     if (targetSprintId) {
       await sprintsStore.updateSprint(targetSprintId, {
+        rows: Array.isArray(reconciled?.rows) ? reconciled.rows : null,
+        previousRowsSnapshot,
         ...sprintUpdates,
         productId: productId.value
       })

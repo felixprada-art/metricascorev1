@@ -1,7 +1,13 @@
 import { createMetric, summarizeMetrics } from '../../domain/entities/Metric.js'
+import { sprintToFirestore } from '../../domain/entities/Sprint.js'
+import {
+  appendSprintWeeklySnapshot,
+  buildCompactWeeklySnapshot,
+  computeSprintExecutiveWeeklySummary,
+} from '../services/PortfolioWeeklyExecutiveService.js'
 
 /**
- * Casos de uso ligeros para gestión de métricas.
+ * Casos de uso ligeros para gestión de métricas y sincronización ejecutiva de Sprints.
  * Reciben adaptadores por inyección simple manteniendo independencia de infraestructura.
  */
 export function createMetricUseCases({ repository, csvAdapter }) {
@@ -45,3 +51,58 @@ export function createMetricUseCases({ repository, csvAdapter }) {
   }
 }
 
+/**
+ * Calcula y persiste en Cloud Firestore el resumen ejecutivo semanal (`executiveWeeklySummary`)
+ * y el historial compacto de cortes (`weeklySnapshots`) de un Sprint (< 4 KB, cero filas crudas).
+ *
+ * @param {Object} params
+ * @param {Object} params.sprint
+ * @param {Array<Object>|null} [params.rows=null]
+ * @param {Object|null} [params.audit=null]
+ * @param {Array<Object>|null} [params.previousRowsSnapshot=null]
+ * @param {Object|null} [params.sprintRepository=null]
+ * @returns {Promise<{ executiveWeeklySummary: Object, weeklySnapshots: Array<Object> }>}
+ */
+export async function syncSprintExecutiveSummaryUseCase({
+  sprint,
+  rows = null,
+  audit = null,
+  previousRowsSnapshot = null,
+  sprintRepository = null,
+} = {}) {
+  const safeSprint = sprint && typeof sprint === 'object' ? sprint : {}
+  let nextSnapshots = Array.isArray(safeSprint.weeklySnapshots)
+    ? [...safeSprint.weeklySnapshots]
+    : []
+
+  if (Array.isArray(previousRowsSnapshot) && previousRowsSnapshot.length > 0) {
+    const prevSummary = computeSprintExecutiveWeeklySummary({
+      sprint: safeSprint,
+      rows: previousRowsSnapshot,
+      audit: safeSprint.ingestionAuditSummary || audit,
+    })
+    const prevCut = buildCompactWeeklySnapshot(safeSprint, prevSummary)
+    nextSnapshots = appendSprintWeeklySnapshot(nextSnapshots, prevCut)
+  }
+
+  const executiveWeeklySummary = sprintToFirestore(
+    computeSprintExecutiveWeeklySummary({
+      sprint: safeSprint,
+      rows,
+      audit: audit || safeSprint.ingestionAuditSummary || null,
+    }),
+    false
+  )
+
+  if (safeSprint.id && sprintRepository && typeof sprintRepository.updateSprint === 'function') {
+    await sprintRepository.updateSprint(safeSprint.id, {
+      executiveWeeklySummary,
+      weeklySnapshots: nextSnapshots,
+    })
+  }
+
+  return {
+    executiveWeeklySummary,
+    weeklySnapshots: nextSnapshots,
+  }
+}

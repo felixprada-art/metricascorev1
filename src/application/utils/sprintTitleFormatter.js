@@ -6,6 +6,7 @@
  *   1. Limpieza de sufijos redundantes de modo de exportación CSV ('— SOLO COLUMNAS VISIBLES', '- TODAS LAS COLUMNAS').
  *   2. Limpieza de rangos de fechas duplicados en paréntesis cuando la vista ya renderiza el badge oficial de fechas.
  *   3. Resolución segura universal del badge de esquema CSV (Todas las Columnas vs Solo Columnas Visibles).
+ *   4. Agrupación de paridad estrictamente entre cargas que pertenezcan al MISMO Sprint (jamás uniendo sprints sueltos de distinto número).
  */
 
 export const CSV_MODE_SUFFIX_REGEX =
@@ -38,13 +39,6 @@ export const DATE_RANGE_PAREN_REGEX = new RegExp(
   'gi'
 )
 
-/**
- * Remueve sufijos automáticos de modo de exportación CSV del título de un sprint.
- * Ej: 'Sprint 6 – App Web — SOLO COLUMNAS VISIBLES' -> 'Sprint 6 – App Web'
- *
- * @param {string} rawTitle
- * @returns {string}
- */
 export function stripCsvExportModeSuffix(rawTitle) {
   if (!rawTitle) return ''
   return String(rawTitle)
@@ -55,13 +49,6 @@ export function stripCsvExportModeSuffix(rawTitle) {
     .trim()
 }
 
-/**
- * Remueve paréntesis de rangos de fechas si el componente ya muestra el rango oficial.
- * Ej: 'Sprint 6 (09 Nov – 20 Nov) – App Web' -> 'Sprint 6 – App Web'
- *
- * @param {string} rawTitle
- * @returns {string}
- */
 export function stripDateRangeParentheses(rawTitle) {
   if (!rawTitle) return ''
   return String(rawTitle)
@@ -74,38 +61,25 @@ export function stripDateRangeParentheses(rawTitle) {
     .trim()
 }
 
-/**
- * Normaliza y limpia el título de un Sprint para presentación o guardado,
- * eliminando sufijos de modo CSV, fechas redundantes en paréntesis y números
- * de desambiguación como "(2)" para que el título luzca limpio junto a su badge identificador.
- *
- * @param {string} rawTitle - Nombre crudo del Sprint
- * @param {boolean} [hasDateRangeBadge=true] - Si es true, remueve el paréntesis redundante de fechas
- * @returns {string} Título limpio y canónico
- */
 export function formatCleanSprintTitle(rawTitle, hasDateRangeBadge = true) {
   if (!rawTitle) return ''
   let clean = String(rawTitle).trim()
 
-  // 1. Quitar sufijo de tipo de CSV, brackets de ID y desambiguador numérico final "(2)"
   clean = clean
     .replace(CSV_MODE_SUFFIX_REGEX, '')
     .replace(TRAILING_IDENTIFIER_BRACKET_REGEX, '')
     .replace(TRAILING_NUMERIC_DISAMBIGUATOR_REGEX, '')
     .trim()
 
-  // 2. Quitar fecha duplicada en el título si el componente ya renderiza el rango oficial
   if (hasDateRangeBadge) {
     clean = clean.replace(DATE_RANGE_PAREN_REGEX, '').trim()
   }
 
-  // 3. Segunda pasada por si el número "(2)" venía antes o después de la fecha en paréntesis
   clean = clean
     .replace(TRAILING_IDENTIFIER_BRACKET_REGEX, '')
     .replace(TRAILING_NUMERIC_DISAMBIGUATOR_REGEX, '')
     .trim()
 
-  // 4. Normalizar separadores y eliminar guiones colgantes
   clean = clean
     .replace(/\s*([—–\-_])\s*([—–\-_])\s*/g, ' $1 ')
     .replace(/\s{2,}/g, ' ')
@@ -115,13 +89,6 @@ export function formatCleanSprintTitle(rawTitle, hasDateRangeBadge = true) {
   return clean
 }
 
-/**
- * Resuelve el acrónimo corto (2-3 letras) del Squad / Portafolio para el identificador del Sprint.
- *
- * @param {string} [areaName='']
- * @param {string} [fallbackTitle='']
- * @returns {string}
- */
 export function resolveSquadAcronym(areaName = '', fallbackTitle = '') {
   const source = String(areaName || fallbackTitle || '')
     .normalize('NFD')
@@ -140,7 +107,6 @@ export function resolveSquadAcronym(areaName = '', fallbackTitle = '') {
   if (/\bqa\b|\bquality\b|\btesting\b/i.test(source)) return 'QA'
   if (/\bdevops\b|\binfraestructura\b/i.test(source)) return 'DO'
 
-  // Si viene de un título como "Sprint 10 – Mi Squad", extraer el segmento después del guion
   const afterDashMatch = source.match(/\bsprint\s*#?\d*\s*[—–-]+\s*([^(—–\-[\]]+)/i)
   const cleanSegment = (afterDashMatch ? afterDashMatch[1] : source)
     .replace(/\bsprint\s*#?\d*\b/gi, '')
@@ -157,29 +123,6 @@ export function resolveSquadAcronym(areaName = '', fallbackTitle = '') {
   return 'SQ'
 }
 
-/**
- * Construye el descriptor del Badge Ejecutivo legible para un corte CSV de Sprint:
- *   - Corte parcial (`VISTA` / `solo_visibles`): `Exportación Resumida (ClickUp)`
- *   - Corte completo (`BASE` / `todas_las_columnas`): `Exportación Completa (ClickUp)`
- *
- * @param {Object} options
- * @param {Object} [options.sprint]
- * @param {Object} [options.audit]
- * @param {string} [options.areaName]
- * @param {string} [options.sprintName]
- * @param {string} [options.exportType]
- * @param {number|string} [options.columnCount]
- * @returns {{
- *   isAllColumns: boolean,
- *   variant: 'complete' | 'summary',
- *   sprintCode: string,
- *   squadCode: string,
- *   schemaCode: string,
- *   modeTag: string,
- *   shortCode: string,
- *   label: string
- * }|null}
- */
 export function resolveSprintExecutiveCutBadge({
   sprint = null,
   audit = null,
@@ -233,20 +176,6 @@ export function resolveSprintIdentifierBadgeData(options = {}) {
   return resolveSprintExecutiveCutBadge(options)
 }
 
-/**
- * Genera una firma canónica de identidad (`titulo_limpio::esquema_csv`) para
- * permitir que convivan en el mismo Squad las dos vistas de un mismo Sprint
- * (`TODAS LAS COLUMNAS` y `SOLO COLUMNAS VISIBLES`) con su título limpio sin "(2)",
- * pero bloqueando duplicados idénticos del mismo esquema y número de campos.
- *
- * @param {Object} options
- * @param {Object} [options.sprint]
- * @param {Object} [options.audit]
- * @param {string} [options.name]
- * @param {string} [options.exportType]
- * @param {number|string} [options.columnCount]
- * @returns {string}
- */
 export function buildSprintIdentitySignature({
   sprint = null,
   audit = null,
@@ -258,7 +187,6 @@ export function buildSprintIdentitySignature({
   const cleanTitle = formatCleanSprintTitle(rawName, true).toLowerCase()
   if (!cleanTitle) return ''
 
-  // Si el nombre tiene un sufijo explícito de corte o número desambiguador (ej. "[S10-BC · 15C-B]" o "(2)"), incluirlo en la firma
   const bracketCutMatch = rawName.match(TRAILING_IDENTIFIER_BRACKET_REGEX)
   const numericCutMatch = rawName.match(TRAILING_NUMERIC_DISAMBIGUATOR_REGEX)
   const cutToken = bracketCutMatch
@@ -296,18 +224,6 @@ function isCompleteCsvExportMode(rawMode = '', rawLabel = '') {
   return false
 }
 
-/**
- * Resuelve de forma unificada la información visual de la píldora superior de esquema CSV
- * (`CSV Vista Activa · X columnas` vs `CSV Completo · X columnas`).
- *
- * @param {Object} options
- * @param {Object} [options.sprint]
- * @param {Object} [options.audit]
- * @param {string} [options.exportType]
- * @param {number|string} [options.columnCount]
- * @param {string} [options.label]
- * @returns {{ isAllColumns: boolean, columnCount: number, label: string }|null}
- */
 export function resolveSprintCsvBadgeData({
   sprint = null,
   audit = null,
@@ -391,13 +307,6 @@ export function resolveSprintCsvBadgeData({
   }
 }
 
-/**
- * Construye la clave canónica de identidad base de un Sprint (título limpio normalizado
- * dentro del producto) exclusivamente para agrupación visual de paridad en presentación.
- *
- * @param {Object} sprint
- * @returns {string}
- */
 export function buildSprintParityGroupKey(sprint) {
   if (!sprint || typeof sprint !== 'object') return ''
   const prodKey = String(sprint.productId || '').trim().toLowerCase()
@@ -454,7 +363,6 @@ function resolveBlockDescriptor(blockSprints, fallbackIndex = 0) {
 
   const second = blockSprints[1]
   const key1 = buildSprintParityGroupKey(second) || `idx-${fallbackIndex}-b`
-  const title1 = getSprintBaseTitleDisplay(second)
 
   if (key0 === key1) {
     return {
@@ -466,7 +374,7 @@ function resolveBlockDescriptor(blockSprints, fallbackIndex = 0) {
 
   return {
     baseGroupKey: `${key0}||${key1}`,
-    baseTitle: `${title0} / ${title1}`,
+    baseTitle: title0,
     sprints: [first, second]
   }
 }
@@ -534,49 +442,28 @@ function buildAutoPairedSpecs(entries, resolveAudit) {
     }
   }
 
-  // Si quedan 2 o más cortes sueltos con distinto nombre, también se agrupan de 2 en 2
-  // para que jamás queden listados de 1 en 1 (solo puede quedar 1 suelto si el total es impar).
-  const leftoverSprints = singletonSpecs.flatMap((spec) => spec.sprints)
-  const coalescedTailSpecs = []
-  for (let i = 0; i < leftoverSprints.length; i += 2) {
-    const chunk = leftoverSprints.slice(i, i + 2)
-    coalescedTailSpecs.push(resolveBlockDescriptor(chunk, pairedSpecs.length + i))
-  }
-
-  return [...pairedSpecs, ...coalescedTailSpecs]
+  // Sprints distintos con un solo archivo jamás se unen en bloque paridad
+  return [...pairedSpecs, ...singletonSpecs]
 }
 
-/**
- * Agrupa visualmente los Sprints en secciones estrictas de 2 en 2 sin mutar el arreglo original.
- *
- * - Si se provee `options.manualBlocks` (`string[][]`), respeta exactamente las parejas de 2
- *   definidas por el usuario mediante Drag & Drop (auto-agrupando de 2 en 2 cualquier sprint
- *   recién subido que aún no esté registrado en `manualBlocks`).
- * - Si hay `sortIndex` numérico (y `options.ignoreSortIndex !== true`) o
- *   `options.preserveManualOrder === true`, agrupa estrictamente de 2 en 2 (`slice(i, i + 2)`)
- *   respetando el orden manual sin desarmar nunca los pares en tarjetas de 1 en 1.
- * - En carga automática inicial, empareja 1 a 1 (`Exportación Resumida (ClickUp)` arriba y
- *   `Exportación Completa (ClickUp)` abajo) por título limpio normalizado.
- *
- * @param {Array<Object>} [sprintsList=[]]
- * @param {Object} [options={}]
- * @param {Function} [options.resolveAudit] - Callback opcional `(sprint) => audit`
- * @param {Array<Array<string>>|null} [options.manualBlocks=null] - Bloques explícitos de IDs (2 en 2)
- * @param {boolean} [options.ignoreSortIndex=false] - Si true, ignora `sortIndex` heredado y usa auto-paridad 2 en 2
- * @param {boolean} [options.preserveManualOrder=false] - Si true, particiona de 2 en 2 respetando el orden exacto de entrada
- * @returns {Array<{
- *   groupKey: string,
- *   baseGroupKey: string,
- *   isParityGroup: boolean,
- *   pairNumber: number,
- *   totalPairsInSprint: number,
- *   baseTitle: string,
- *   headerTitleUpper: string,
- *   cutsCount: number,
- *   headerSuffixText: string,
- *   sprints: Array<Object>
- * }>}
- */
+function appendSameSprintSortedEntries(manualEntries, targetSpecs) {
+  let idx = 0
+  while (idx < manualEntries.length) {
+    const firstSprint = manualEntries[idx].sprint
+    const nextEntry = manualEntries[idx + 1]
+    if (
+      nextEntry &&
+      buildSprintParityGroupKey(firstSprint) === buildSprintParityGroupKey(nextEntry.sprint)
+    ) {
+      targetSpecs.push(resolveBlockDescriptor([firstSprint, nextEntry.sprint], idx))
+      idx += 2
+    } else {
+      targetSpecs.push(resolveBlockDescriptor([firstSprint], idx))
+      idx += 1
+    }
+  }
+}
+
 export function groupSprintsByParity(sprintsList = [], options = {}) {
   if (!Array.isArray(sprintsList) || sprintsList.length === 0) return []
   const resolveAudit =
@@ -613,7 +500,6 @@ export function groupSprintsByParity(sprintsList = [], options = {}) {
       }
     }
 
-    // Sprints nuevos aún no incluidos en manualBlocks se auto-emparejan 2 en 2 arriba
     const unreferencedEntries = validIndexed.filter(
       ({ sprint }) => !sprint.id || !referencedIds.has(String(sprint.id))
     )
@@ -660,19 +546,15 @@ export function groupSprintsByParity(sprintsList = [], options = {}) {
         ? validIndexed
         : validIndexed.filter(({ sprint }) => !hasValidSortIndex(sprint))
 
-    // 1) Orden manual explícito: partición estricta de 2 en 2 (jamás desarma en 1 en 1)
-    for (let i = 0; i < manualEntries.length; i += 2) {
-      const chunk = manualEntries.slice(i, i + 2).map((entry) => entry.sprint)
-      rawGroupSpecs.push(resolveBlockDescriptor(chunk, i))
+    if (manualEntries.length > 0) {
+      appendSameSprintSortedEntries(manualEntries, rawGroupSpecs)
     }
 
-    // 2) Carga automática sin orden manual: emparejamiento 1 a 1 Resumida -> Completa (2 en 2)
     if (autoEntries.length > 0) {
       rawGroupSpecs.push(...buildAutoPairedSpecs(autoEntries, resolveAudit))
     }
   }
 
-  // 3) Numeración consistente de PAR 1, PAR 2, ... para bloques de 2 cortes del mismo sprint
   const totalPairsByKey = new Map()
   for (const spec of rawGroupSpecs) {
     if (spec.sprints.length >= 2) {

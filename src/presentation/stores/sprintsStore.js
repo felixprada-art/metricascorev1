@@ -24,6 +24,17 @@ import { runAllAdvancedMetrics } from '../../application/metrics/MetricsEngineOr
 import { normalizePersonName, splitAssignees } from '../../domain/entities/User.js'
 import { useUsersStore } from './usersStore.js'
 import { buildSprintIdentitySignature } from '../../application/utils/sprintTitleFormatter.js'
+import { sprintFromFirestore } from '../../domain/entities/Sprint.js'
+import {
+  appendSprintWeeklySnapshot,
+  buildCompactWeeklySnapshot,
+  computeSprintExecutiveWeeklySummary,
+  isUpToDateExecutiveSummary,
+  validateClickUpAuditUrl
+} from '../../application/services/PortfolioWeeklyExecutiveService.js'
+
+const backfilledExecutiveSummaryIds = new Set()
+const remoteOutdatedSummaryIds = new Set()
 
 /**
  * Extrae los desarrolladores de un Sprint desde todas las variantes de la columna
@@ -360,6 +371,19 @@ export function rehydrateSprintSummaryMetricsInPlace(sprint) {
     sprint.csvColumnCount = nextColumnCount
     sprint.ingestionAuditSummary = nextAuditSummary
     sprint.metrics = nextMetrics
+    sprint.executiveWeeklySummary = computeSprintExecutiveWeeklySummary({
+      sprint: {
+        ...sprint,
+        rowCount: freshRows.length,
+        progress: nextProgress,
+        csvExportType: nextExportType,
+        csvColumnCount: nextColumnCount,
+        ingestionAuditSummary: nextAuditSummary,
+        metrics: nextMetrics
+      },
+      rows: freshRows,
+      audit: resolvedAudit
+    })
 
     return changed
   } catch (err) {
@@ -564,7 +588,8 @@ const FORBIDDEN_FIRESTORE_SPRINT_ROOT_KEYS = new Set([
   'syncErrorCode',
   'isCrossSquadOverride',
   'detectedOriginSquadName',
-  'detectedOriginSquadId'
+  'detectedOriginSquadId',
+  'previousRowsSnapshot'
 ])
 
 function sanitizeSprintObjectForFirestore(input, isRoot = true) {
@@ -636,6 +661,122 @@ let latestNonReactiveSprintsSnapshot = []
  */
 export function getNonReactiveSprintsSnapshot() {
   return latestNonReactiveSprintsSnapshot
+}
+
+function buildInitialExecutiveSummaryForSprint(
+  rawSprint,
+  sprintId,
+  finalSprintName,
+  hasCsvDataset,
+  resolvedExportType,
+  sanitizedAuditSummary
+) {
+  if (isUpToDateExecutiveSummary(rawSprint?.executiveWeeklySummary)) {
+    return sanitizeSprintObjectForFirestore(rawSprint.executiveWeeklySummary, false)
+  }
+
+  const candidateRows = hasCsvDataset
+    ? resolveCsvRowsForSprintSync(
+        sprintId,
+        rawSprint?.prunedRows || rawSprint?.rows,
+        rawSprint?.compressedDatasetBase64
+      )
+    : []
+
+  const computed = computeSprintExecutiveWeeklySummary({
+    sprint: {
+      ...rawSprint,
+      id: sprintId,
+      name: finalSprintName,
+      hasCsvDataset,
+      csvExportType: resolvedExportType,
+      csvColumnCount: hasCsvDataset ? Number(rawSprint?.csvColumnCount || 0) : 0,
+      ingestionAuditSummary: sanitizedAuditSummary
+    },
+    rows: candidateRows.length > 0 ? candidateRows : null,
+    audit: sanitizedAuditSummary
+  })
+
+  return sanitizeSprintObjectForFirestore(computed, false)
+}
+
+function enrichSprintUpdatesWithExecutiveMetadata({
+  sprintsList,
+  cleanSprintId,
+  rawFinalUpdates,
+  incomingRows,
+  previousRowsSnapshot
+}) {
+  const existingSprint = Array.isArray(sprintsList)
+    ? sprintsList.find((s) => s.id === cleanSprintId) || null
+    : null
+
+  if (rawFinalUpdates.clickupUrl !== undefined) {
+    rawFinalUpdates.clickupUrl =
+      validateClickUpAuditUrl(rawFinalUpdates.clickupUrl).normalizedUrl || ''
+  }
+
+  const hasIncomingCsvRefresh = Boolean(
+    (Array.isArray(incomingRows) && incomingRows.length > 0) ||
+      (rawFinalUpdates.lastCsvUpdatedAt &&
+        rawFinalUpdates.lastCsvUpdatedAt !== existingSprint?.lastCsvUpdatedAt) ||
+      (rawFinalUpdates.compressedDatasetBase64 &&
+        rawFinalUpdates.compressedDatasetBase64 !== existingSprint?.compressedDatasetBase64)
+  )
+
+  if (!hasIncomingCsvRefresh) return
+
+  if (existingSprint?.hasCsvDataset) {
+    const prevRows =
+      Array.isArray(previousRowsSnapshot) && previousRowsSnapshot.length > 0
+        ? previousRowsSnapshot
+        : null
+    const prevSummary = prevRows
+      ? computeSprintExecutiveWeeklySummary({
+          sprint: existingSprint,
+          rows: prevRows,
+          audit: existingSprint.ingestionAuditSummary || null
+        })
+      : existingSprint.executiveWeeklySummary?.hasHydratedRows
+        ? existingSprint.executiveWeeklySummary
+        : computeSprintExecutiveWeeklySummary({
+            sprint: existingSprint,
+            rows: resolveCsvRowsForSprintSync(
+              cleanSprintId,
+              null,
+              existingSprint.compressedDatasetBase64
+            ),
+            audit: existingSprint.ingestionAuditSummary || null
+          })
+
+    const snapshot = buildCompactWeeklySnapshot(existingSprint, prevSummary)
+    rawFinalUpdates.weeklySnapshots = appendSprintWeeklySnapshot(
+      existingSprint.weeklySnapshots,
+      snapshot
+    )
+  }
+
+  const nextRows = resolveCsvRowsForSprintSync(
+    cleanSprintId,
+    incomingRows,
+    rawFinalUpdates.compressedDatasetBase64 || existingSprint?.compressedDatasetBase64
+  )
+  const mergedSprintMeta = {
+    ...(existingSprint || {}),
+    ...rawFinalUpdates,
+    id: cleanSprintId
+  }
+  rawFinalUpdates.executiveWeeklySummary = sanitizeSprintObjectForFirestore(
+    computeSprintExecutiveWeeklySummary({
+      sprint: mergedSprintMeta,
+      rows: nextRows.length > 0 ? nextRows : null,
+      audit:
+        rawFinalUpdates.ingestionAuditSummary ||
+        existingSprint?.ingestionAuditSummary ||
+        null
+    }),
+    false
+  )
 }
 
 export const useSprintsStore = defineStore('sprints', () => {
@@ -737,6 +878,9 @@ export const useSprintsStore = defineStore('sprints', () => {
                     s.metrics.velocity = 0
                   }
                 } else if (s.hasCsvDataset) {
+                  if (!isUpToDateExecutiveSummary(rawRemote.executiveWeeklySummary)) {
+                    remoteOutdatedSummaryIds.add(sprintId)
+                  }
                   if (canReuseInMemorySprintMetrics(existingLocal, s)) {
                     s.metrics = { ...existingLocal.metrics }
                     if (existingLocal.progress !== undefined) {
@@ -753,6 +897,22 @@ export const useSprintsStore = defineStore('sprints', () => {
                     }
                     if (!s.ingestionAuditSummary && existingLocal.ingestionAuditSummary) {
                       s.ingestionAuditSummary = existingLocal.ingestionAuditSummary
+                    }
+                    if (
+                      !isUpToDateExecutiveSummary(s.executiveWeeklySummary) &&
+                      existingLocal.executiveWeeklySummary
+                    ) {
+                      s.executiveWeeklySummary = existingLocal.executiveWeeklySummary
+                    }
+                    if (
+                      (!Array.isArray(s.weeklySnapshots) || s.weeklySnapshots.length === 0) &&
+                      Array.isArray(existingLocal.weeklySnapshots) &&
+                      existingLocal.weeklySnapshots.length > 0
+                    ) {
+                      s.weeklySnapshots = existingLocal.weeklySnapshots
+                    }
+                    if (!s.clickupUrl && existingLocal.clickupUrl) {
+                      s.clickupUrl = existingLocal.clickupUrl
                     }
                   } else {
                     rehydrateSprintSummaryMetricsInPlace(s)
@@ -975,7 +1135,17 @@ export const useSprintsStore = defineStore('sprints', () => {
           gitFlowSubtitle: rawSprint.metrics?.gitFlowSubtitle || 'Por definir',
           velocity: 0
         },
-      createdAt: createdAtIso
+      createdAt: createdAtIso,
+      clickupUrl: validateClickUpAuditUrl(rawSprint.clickupUrl || '').normalizedUrl || '',
+      weeklySnapshots: Array.isArray(rawSprint.weeklySnapshots) ? rawSprint.weeklySnapshots : [],
+      executiveWeeklySummary: buildInitialExecutiveSummaryForSprint(
+        rawSprint,
+        sprintId,
+        finalSprintName,
+        hasCsvDataset,
+        resolvedExportType,
+        sanitizedAuditSummary
+      )
     }
 
     // Registrar escritura en vuelo ANTES de insertar optimistamente en sprints.value y de iniciar setDoc
@@ -1131,6 +1301,13 @@ export const useSprintsStore = defineStore('sprints', () => {
       rawFinalUpdates.exportType = safeExportType
     }
 
+    enrichSprintUpdatesWithExecutiveMetadata({
+      sprintsList: sprints.value,
+      cleanSprintId,
+      rawFinalUpdates,
+      incomingRows: incomingRows || incomingAltRows,
+      previousRowsSnapshot: updates?.previousRowsSnapshot
+    })
     const finalUpdates = sanitizeSprintObjectForFirestore(rawFinalUpdates, true)
 
     const idx = sprints.value.findIndex((s) => s.id === cleanSprintId)
@@ -1472,6 +1649,199 @@ export const useSprintsStore = defineStore('sprints', () => {
    * Rehidrata los sprints directamente desde Cloud Firestore tras limpiar caché local
    * sin eliminar ningún documento de la base de datos.
    */
+  async function backfillSprintExecutiveWeeklySummary(sprintId, summary) {
+    const cleanId = String(sprintId || '').trim()
+    if (
+      !cleanId ||
+      backfilledExecutiveSummaryIds.has(cleanId) ||
+      !isUpToDateExecutiveSummary(summary)
+    ) {
+      return false
+    }
+    backfilledExecutiveSummaryIds.add(cleanId)
+    remoteOutdatedSummaryIds.delete(cleanId)
+    const cleanSummary = sanitizeSprintObjectForFirestore(summary, false)
+    const idx = sprints.value.findIndex((s) => s.id === cleanId)
+    if (idx !== -1) {
+      sprints.value[idx] = {
+        ...sprints.value[idx],
+        executiveWeeklySummary: cleanSummary
+      }
+      persistLocally()
+    }
+    try {
+      await repository.updateSprint(cleanId, { executiveWeeklySummary: cleanSummary })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function flushPendingSummaryUpgradesToFirestore() {
+    let listMutated = false
+    const nextList = [...sprints.value]
+    const pendingWrites = []
+
+    for (let i = 0; i < nextList.length; i += 1) {
+      const sp = nextList[i]
+      if (!sp?.id || !sp.hasCsvDataset) continue
+      const sid = String(sp.id)
+      const hasV2 = isUpToDateExecutiveSummary(sp.executiveWeeklySummary)
+      const needsSync = !hasV2 || remoteOutdatedSummaryIds.has(sid)
+      if (!needsSync) continue
+
+      let effectiveSummary = hasV2 ? sp.executiveWeeklySummary : null
+      if (!effectiveSummary) {
+        const rows = resolveCsvRowsForSprintSync(sid, null, sp.compressedDatasetBase64)
+        if (rows.length > 0) {
+          effectiveSummary = sanitizeSprintObjectForFirestore(
+            computeSprintExecutiveWeeklySummary({
+              sprint: sp,
+              rows,
+              audit: sp.ingestionAuditSummary || null
+            }),
+            false
+          )
+          nextList[i] = { ...sp, executiveWeeklySummary: effectiveSummary }
+          listMutated = true
+        }
+      }
+
+      if (
+        isUpToDateExecutiveSummary(effectiveSummary) &&
+        !backfilledExecutiveSummaryIds.has(sid)
+      ) {
+        backfilledExecutiveSummaryIds.add(sid)
+        remoteOutdatedSummaryIds.delete(sid)
+        const cleanPayload = sanitizeSprintObjectForFirestore(effectiveSummary, false)
+        pendingWrites.push(
+          Promise.resolve(
+            repository.updateSprint(sid, { executiveWeeklySummary: cleanPayload })
+          ).catch(() => {})
+        )
+      }
+    }
+
+    if (listMutated) {
+      sprints.value = nextList
+      persistLocally()
+    }
+    if (pendingWrites.length > 0) {
+      await Promise.all(pendingWrites)
+    }
+  }
+
+  async function ensureExecutiveSummariesHydrated() {
+    initRealtimeSubscription()
+    const needsRemoteFetch = sprints.value.some(
+      (s) =>
+        s?.hasCsvDataset &&
+        !isUpToDateExecutiveSummary(s.executiveWeeklySummary) &&
+        !s.compressedDatasetBase64
+    )
+
+    if (
+      (needsRemoteFetch || sprints.value.length === 0) &&
+      typeof repository.getSprintsFromFirestore === 'function'
+    ) {
+      try {
+        const remoteDocs = await repository.getSprintsFromFirestore()
+        if (Array.isArray(remoteDocs) && remoteDocs.length > 0) {
+          const remoteMap = new Map()
+          for (const docItem of remoteDocs) {
+            if (docItem?.id) {
+              const sid = String(docItem.id)
+              const mapped = sprintFromFirestore(sid, docItem)
+              if (mapped.hasCsvDataset && !isUpToDateExecutiveSummary(mapped.executiveWeeklySummary)) {
+                remoteOutdatedSummaryIds.add(sid)
+              }
+              remoteMap.set(sid, mapped)
+            }
+          }
+
+          sprints.value = sprints.value.length > 0
+            ? sprints.value.map((localSp) => {
+                const rem = remoteMap.get(String(localSp.id))
+                if (!rem) return localSp
+                const bestSummary = isUpToDateExecutiveSummary(localSp.executiveWeeklySummary)
+                  ? localSp.executiveWeeklySummary
+                  : rem.executiveWeeklySummary || localSp.executiveWeeklySummary || null
+                return {
+                  ...rem,
+                  ...localSp,
+                  compressedDatasetBase64:
+                    localSp.compressedDatasetBase64 || rem.compressedDatasetBase64 || null,
+                  executiveWeeklySummary: bestSummary,
+                  weeklySnapshots:
+                    Array.isArray(localSp.weeklySnapshots) && localSp.weeklySnapshots.length > 0
+                      ? localSp.weeklySnapshots
+                      : rem.weeklySnapshots || [],
+                  clickupUrl: localSp.clickupUrl || rem.clickupUrl || ''
+                }
+              })
+            : Array.from(remoteMap.values())
+          persistLocally()
+        }
+      } catch {
+        // Operar con estado local e hidratación reactiva
+      }
+    }
+
+    await flushPendingSummaryUpgradesToFirestore()
+  }
+
+  /**
+   * Actualiza de forma atómica únicamente `clickupUrl` sobre el sprint y sus cortes gemelos
+   * sin alterar métricas, progreso ni instantáneas semanales.
+   */
+  async function updateSprintClickUpUrl(sprintId, rawUrl, siblingSprintIds = []) {
+    const urlCheck = validateClickUpAuditUrl(rawUrl)
+    if (!urlCheck.valid) {
+      throw new Error(urlCheck.error)
+    }
+
+    const targetIds = Array.from(
+      new Set(
+        [sprintId, ...(Array.isArray(siblingSprintIds) ? siblingSprintIds : [])]
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+      )
+    )
+    if (targetIds.length === 0) return ''
+
+    const normalizedUrl = urlCheck.normalizedUrl || ''
+    const nowIso = new Date().toISOString()
+
+    targetIds.forEach((id) => pendingWriteSprintIds.add(id))
+    let localTouched = false
+    for (const id of targetIds) {
+      const idx = sprints.value.findIndex((s) => s.id === id)
+      if (idx !== -1) {
+        sprints.value[idx] = {
+          ...sprints.value[idx],
+          clickupUrl: normalizedUrl,
+          updatedAt: nowIso
+        }
+        localTouched = true
+      }
+    }
+    if (localTouched) {
+      persistLocally()
+    }
+
+    try {
+      await Promise.all(
+        targetIds.map((id) =>
+          repository.updateSprint(id, { clickupUrl: normalizedUrl })
+        )
+      )
+    } finally {
+      targetIds.forEach((id) => pendingWriteSprintIds.delete(id))
+    }
+
+    return normalizedUrl
+  }
+
   function rehydrateFromFirestore() {
     if (unsubscribeSprints) {
       try {
@@ -1502,6 +1872,9 @@ export const useSprintsStore = defineStore('sprints', () => {
     flushAllSprints,
     reorderSprints,
     recomputeAllSprintsMetricsInMemory,
-    syncSprintLiveExecutiveSummary
+    syncSprintLiveExecutiveSummary,
+    backfillSprintExecutiveWeeklySummary,
+    ensureExecutiveSummariesHydrated,
+    updateSprintClickUpUrl
   }
 })

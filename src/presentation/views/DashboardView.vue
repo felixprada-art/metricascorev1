@@ -83,6 +83,8 @@ import PortfolioModal from '../components/PortfolioModal.vue'
 import RestrictedActionModal from '../components/RestrictedActionModal.vue'
 import AreaAlertModal from '../components/AreaAlertModal.vue'
 import AppBreadcrumbBar from '../components/AppBreadcrumbBar.vue'
+import PortfolioWeeklySummaryModal from '../components/PortfolioWeeklySummaryModal.vue'
+import { BarChart3 } from 'lucide-vue-next'
 import {
   ACCENT_PALETTE,
   COLOR_OPTIONS,
@@ -321,6 +323,7 @@ const isEditingHeaderDescription = ref(false)
 const editableDescriptionDraft = ref('')
 
 const searchQuery = ref('')
+const isWeeklyExecutiveSummaryOpen = ref(false)
 
 function toggleSidebar() {
   isSidebarCollapsed.value = !isSidebarCollapsed.value
@@ -1736,6 +1739,8 @@ const portfolioBreadcrumbItems = computed(() => [{ label: 'Portafolios' }])
           <div class="relative w-full sm:w-96 md:w-[420px] max-w-full">
             <Search class="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-500" />
             <input
+              id="portfolio-search-input"
+              name="portfolioSearchQuery"
               v-model="searchQuery"
               type="text"
               placeholder="Filtrar proyectos, squads o tecnologías..."
@@ -1747,6 +1752,15 @@ const portfolioBreadcrumbItems = computed(() => [{ label: 'Portafolios' }])
           </div>
 
           <div class="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#22D3EE]/55 bg-[#0b1322]/95 px-4 py-2.5 text-xs font-bold text-[#67e8f9] shadow-[0_0_20px_rgba(34,211,238,0.18)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#A3E635] hover:bg-[#101c30] hover:text-[#bef264] hover:shadow-[0_0_22px_rgba(163,230,53,0.3)] active:translate-y-0"
+              @click="isWeeklyExecutiveSummaryOpen = true"
+            >
+              <BarChart3 class="h-4 w-4 text-[#A3E635]" />
+              <span>Resumen Ejecutivo Semanal</span>
+            </button>
+
             <button
               type="button"
               class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent bg-lime-400 px-4 py-2.5 text-xs font-semibold text-black shadow-[0_0_20px_rgba(163,230,53,0.18)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-lime-300 hover:shadow-[0_0_22px_rgba(34,211,238,0.85)] hover:border-[#22D3EE] active:translate-y-0"
@@ -2072,6 +2086,10 @@ const portfolioBreadcrumbItems = computed(() => [{ label: 'Portafolios' }])
     <!-- ======================================================================
          MODAL 3: CREAR / CONFIGURAR PROYECTO (Modularizado)
          ====================================================================== -->
+    <PortfolioWeeklySummaryModal
+      v-model:open="isWeeklyExecutiveSummaryOpen"
+    />
+
     <PortfolioModal
       v-model:open="projectModalState.open"
       v-model="projectModalState"

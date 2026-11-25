@@ -37,6 +37,7 @@ import {
   formatSequentialId,
   normalizeProjectSemanticKey
 } from '../../domain/entities/Portfolio.js'
+import { sprintFromFirestore } from '../../domain/entities/Sprint.js'
 import { isProtectedUserIdentity } from '../../domain/entities/User.js'
 
 const SQUADS_COLLECTION = 'squads'
@@ -1555,7 +1556,11 @@ export class FirestorePortfolioRepository {
       'skipDeveloperSync',
       'compressedDatasetLength',
       'syncError',
-      'syncErrorCode'
+      'syncErrorCode',
+      'isCrossSquadOverride',
+      'detectedOriginSquadName',
+      'detectedOriginSquadId',
+      'previousRowsSnapshot'
     ])
 
     if (Array.isArray(input)) {
@@ -1602,13 +1607,25 @@ export class FirestorePortfolioRepository {
           id: docSnap.id,
           ...docSnap.data()
         }))
-        onUpdate(sprints)
+        onUpdate(sprints.map((item) => sprintFromFirestore(item.id, item)))
       },
       (err) => {
         console.warn('Error al suscribir a sprints en Firestore:', err)
         if (onError) onError(err)
       }
     )
+  }
+
+  async getSprintsFromFirestore() {
+    const activeDb = getFirestoreInstance()
+    if (!activeDb) return []
+    try {
+      const snap = await getDocs(collection(activeDb, SPRINTS_COLLECTION))
+      if (snap.empty) return []
+      return snap.docs.map((docSnap) => sprintFromFirestore(docSnap.id, docSnap.data()))
+    } catch {
+      return []
+    }
   }
 
   async createSprint(sprintData) {

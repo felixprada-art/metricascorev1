@@ -1,0 +1,371 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { createPinia, setActivePinia } from 'pinia'
+
+import {
+  createSprint,
+  sprintFromFirestore,
+  sprintToFirestore,
+} from '../src/domain/entities/Sprint.js'
+import { groupSprintsByParity } from '../src/application/utils/sprintTitleFormatter.js'
+import {
+  EXECUTIVE_SUMMARY_VERSION,
+  MISSING_ORIGIN_FIELD_BADGE,
+  WEEKLY_COMPARISON_MODES,
+  buildExecutiveComparisonInsight,
+  buildPortfolioWeeklyExecutiveReport,
+  computeSprintExecutiveWeeklySummary,
+  deduplicateAndSortSquadSprints,
+} from '../src/application/services/PortfolioWeeklyExecutiveService.js'
+import { syncSprintExecutiveSummaryUseCase } from '../src/application/useCases/metricUseCases.js'
+import { compressForFirestore } from '../src/infrastructure/compression/PayloadCompressionService.js'
+import { useSprintsStore } from '../src/presentation/stores/sprintsStore.js'
+
+test('Hito #26.2 · 1: Cascada estricta por fechas reales (endDate -> startDate -> número secuencial): un sprint de diciembre supera a uno de noviembre aunque tenga número menor', () => {
+  // Caso A: Sprint llamado "Sprint 4" con fechas de diciembre (30/11/2026 - 11/12/2026)
+  // DEBE superar a "Sprint 10" con fechas de noviembre (09/11/2026 - 20/11/2026),
+  // incluso si Sprint 10 tiene status 'active' y fue subido hoy
+  const renumberedSprints = [
+    {
+      id: 's10-nov',
+      productId: '004',
+      name: 'Sprint 10 - App Web',
+      status: 'active',
+      startDate: '09/11/2026',
+      endDate: '20/11/2026',
+      lastCsvUpdatedAt: '2026-11-25T16:00:00Z',
+      hasCsvDataset: true,
+      rowCount: 10,
+    },
+    {
+      id: 's4-dic',
+      productId: '004',
+      name: 'Sprint 4 (30/11/2026 - 11/12/2026) - App Web',
+      status: 'planned',
+      startDate: '', // Extraído desde el rango escrito en el título del sprint
+      endDate: '',
+      lastCsvUpdatedAt: '2026-11-20T09:00:00Z',
+      hasCsvDataset: true,
+      rowCount: 12,
+    },
+  ]
+
+  const orderedA = deduplicateAndSortSquadSprints(renumberedSprints)
+  assert.equal(orderedA[0].id, 's4-dic', 'El sprint de diciembre (30/11 - 11/12) debe quedar primero por effectiveEndDate')
+  assert.equal(orderedA[1].id, 's10-nov')
+
+  // Caso B: Sprint 11 (16/11 – 27/11) supera a Sprint 10 (16/11 – 20/11) por endDate más reciente;
+  // y en empate exacto de fechas entre Sprint 7 y Sprint 8, desempata el número secuencial (8 > 7)
+  const tieBreakSprints = [
+    {
+      id: 'sp-7-same',
+      productId: '002',
+      name: 'Sprint 7 - Blockchain',
+      startDate: '02/11/2026',
+      endDate: '13/11/2026',
+      hasCsvDataset: true,
+      rowCount: 8,
+    },
+    {
+      id: 'sp-8-same',
+      productId: '002',
+      name: 'Sprint 8 - Blockchain',
+      startDate: '02/11/2026',
+      endDate: '13/11/2026',
+      hasCsvDataset: true,
+      rowCount: 8,
+    },
+    {
+      id: 'sp-10-mid',
+      productId: '002',
+      name: 'Sprint 10 - Blockchain',
+      startDate: '16/11/2026',
+      endDate: '20/11/2026',
+      hasCsvDataset: true,
+      rowCount: 10,
+    },
+    {
+      id: 'sp-11-late',
+      productId: '002',
+      name: 'Sprint 11 - Blockchain',
+      startDate: '16/11/2026',
+      endDate: '27/11/2026',
+      hasCsvDataset: true,
+      rowCount: 12,
+    },
+  ]
+
+  const orderedB = deduplicateAndSortSquadSprints(tieBreakSprints)
+  assert.deepEqual(
+    orderedB.map((s) => s.id),
+    ['sp-11-late', 'sp-10-mid', 'sp-8-same', 'sp-7-same']
+  )
+})
+
+test('Hito #26.2 · 2: Bloqueo anti-inversión temporal y lectura ejecutiva sin falsas caídas rojas al iniciar un ciclo nuevo', () => {
+  const projects = [{ id: '002', name: 'Blockchain', active: true }]
+
+  // Sprint 11 recién arrancando (15.6% de avance) frente a Sprint 10 cerrado en 86.4%
+  const s11Rows = [
+    { 'Task ID': 'n1', Status: 'Aprobado', Assignee: '[Dev A]' },       // 100
+    { 'Task ID': 'n2', Status: 'En Progreso', Assignee: '[Dev A]' },    // 25
+    ...Array.from({ length: 6 }, (_, idx) => ({
+      'Task ID': `todo-${idx}`,
+      Status: 'Por Hacer',
+      Assignee: '[Dev B]',
+    })), // 6 * 0 -> (100 + 25) / 8 = 15.6%
+  ]
+
+  const s10Rows = [
+    ...Array.from({ length: 9 }, (_, idx) => ({
+      'Task ID': `done-${idx}`,
+      Status: 'Aprobado',
+      Assignee: '[Dev A]',
+    })), // 900
+    { 'Task ID': 'qa-1', Status: 'En Revisión', Assignee: '[Dev B]' }, // 50
+    { 'Task ID': 'todo-old', Status: 'Por Hacer', Assignee: '[Dev B]' }, // 0 -> 950 / 11 = 86.4%
+  ]
+
+  const sprints = [
+    {
+      id: 'bk-s10',
+      productId: '002',
+      name: 'Sprint 10 - Blockchain',
+      status: 'closed',
+      startDate: '16/11/2026',
+      endDate: '20/11/2026',
+      hasCsvDataset: true,
+    },
+    {
+      id: 'bk-s11',
+      productId: '002',
+      name: 'Sprint 11 - Blockchain',
+      status: 'active',
+      startDate: '16/11/2026',
+      endDate: '27/11/2026',
+      hasCsvDataset: true,
+    },
+  ]
+
+  // 1) Por defecto selecciona Sprint 11 (más reciente por endDate) vs Sprint 10 (previo)
+  const autoReport = buildPortfolioWeeklyExecutiveReport({
+    projects,
+    sprints,
+    comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
+    resolveDataset: (sp) => ({ prunedRows: sp.id === 'bk-s11' ? s11Rows : s10Rows }),
+  })
+
+  const cardAuto = autoReport.squadCards[0]
+  assert.equal(cardAuto.currentSprint.id, 'bk-s11')
+  assert.equal(cardAuto.baselineLabel, 'Sprint 10')
+  assert.equal(cardAuto.currentSummary.progress, 15.6)
+  assert.equal(cardAuto.baselineSummary.progress, 86.4)
+
+  // Lectura gerencial limpia: NO pinta caída roja negativa (-70.8%), sino estado informativo en ejecución
+  assert.equal(cardAuto.comparisonInsight.tone, 'info')
+  assert.equal(cardAuto.comparisonInsight.isFalseDropSuppressed, true)
+  assert.equal(cardAuto.comparisonInsight.badgeText, 'En ejecución · Cierre anterior: 86.4%')
+  assert.equal(
+    autoReport.globalKpis.referenceSummaryLabel,
+    'Referencia cortes anteriores: 86.4% (en 1 equipo con historial)'
+  )
+
+  // Si el sprint actual supera el cierre previo, muestra badge positivo lima
+  const surpassedInsight = buildExecutiveComparisonInsight({
+    comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
+    currentSummary: { progress: 92.4 },
+    baselineSummary: { progress: 86.4 },
+  })
+  assert.equal(surpassedInsight.tone, 'positive')
+  assert.equal(surpassedInsight.badgeText, '▲ Supera cierre anterior (+6 pts)')
+
+  // 2) Bloqueo anti-inversión: si el usuario selecciona Sprint 10 (el más antiguo disponible),
+  //    baselineOptions DEBE quedar vacío ([]) y jamás ofrecer Sprint 11 (de fecha posterior)
+  const oldestSelectedReport = buildPortfolioWeeklyExecutiveReport({
+    projects,
+    sprints,
+    comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
+    manualOverrides: {
+      '002': { currentSprintId: 'bk-s10', baselineKey: 'sprint:bk-s11' }, // incluso si intenta forzar bk-s11, se bloquea
+    },
+    resolveDataset: (sp) => ({ prunedRows: sp.id === 'bk-s11' ? s11Rows : s10Rows }),
+  })
+
+  const cardOldest = oldestSelectedReport.squadCards[0]
+  assert.equal(cardOldest.currentSprint.id, 'bk-s10')
+  assert.equal(cardOldest.baselineOptions.length, 0, 'Jamás debe listar sprints de fechas posteriores')
+  assert.equal(cardOldest.hasPriorCandidates, false)
+  assert.equal(cardOldest.hasBaseline, false)
+  assert.equal(cardOldest.noPriorRegisteredLabel, 'Sin sprint anterior registrado')
+})
+
+test('Hito #26.1 + #26.2 · 3: Exclusión de equipos con 0 sprints (SAE), assigneesSummary + Sin asignar (< 4 KB, summaryVersion: 2) y rehidratación automática', async () => {
+  const rows = [
+    { 'Task ID': '1', 'Task Name': 'Pago QR', Status: 'Aprobado', Assignee: '[Manuel Cabrera]', Priority: 'High', Complejidad: 'Media', 'Start Date': '2026-11-16', 'Fecha de Fin (DES)': '2026-11-19' },
+    { 'Task ID': '2', 'Task Name': 'Conciliador', Status: 'En Revisión', Assignee: '[Manuel Cabrera, Carla Díaz]', Priority: 'Normal', Complejidad: 'Alta', 'Start Date': '2026-11-17' },
+    { 'Task ID': '3', 'Task Name': 'Notificaciones', Status: 'Bloqueado', Assignee: '[Carla Díaz]', Priority: 'High', Complejidad: 'Baja', 'Start Date': '2026-11-18' },
+    { 'Task ID': '4', 'Task Name': 'Documentación', Status: 'Por Hacer', Assignee: '', Priority: 'Low', Complejidad: 'Baja' },
+  ]
+
+  const summaryV2 = computeSprintExecutiveWeeklySummary({
+    sprint: { id: 'sp-v2', name: 'Sprint 11', hasCsvDataset: true },
+    rows,
+    audit: { exportType: 'SOLO_VISIBLES', rawColumnCount: 15, detectedHeaders: ['Task ID', 'Task Name', 'Status', 'Assignee', 'Priority', 'Complejidad', 'Start Date', 'Fecha de Fin (DES)'] },
+  })
+
+  assert.equal(summaryV2.summaryVersion, EXECUTIVE_SUMMARY_VERSION)
+  assert.equal(summaryV2.unassignedCount, 1)
+  assert.equal(summaryV2.assigneesSummary.length, 2)
+
+  const manuel = summaryV2.assigneesSummary.find((a) => a.name === 'Manuel Cabrera')
+  assert.equal(manuel.count, 2)
+  assert.equal(manuel.progressPct, 75)
+
+  const serializedBytes = Buffer.byteLength(JSON.stringify(sprintToFirestore(summaryV2, false)), 'utf8')
+  assert.equal(serializedBytes < 4096, true, `Resumen v2 serializado < 4 KB (${serializedBytes} bytes)`)
+
+  const compressed = compressForFirestore({
+    sprintId: 'sp-legacy-v1',
+    sprintName: 'Sprint 11 - Backend Core',
+    exportFormat: 'SOLO_VISIBLES',
+    prunedRows: rows,
+    ingestionAudit: { exportType: 'SOLO_VISIBLES', rawColumnCount: 15, detectedHeaders: ['Task ID', 'Task Name', 'Status', 'Assignee', 'Priority', 'Complejidad', 'Start Date'] },
+  })
+
+  setActivePinia(createPinia())
+  const store = useSprintsStore()
+  const remoteFirestoreDocs = new Map([
+    [
+      'sp-legacy-v1',
+      {
+        id: 'sp-legacy-v1',
+        productId: '001',
+        name: 'Sprint 11 - Backend Core',
+        status: 'active',
+        startDate: '16/11/2026',
+        endDate: '27/11/2026',
+        hasCsvDataset: true,
+        rowCount: 4,
+        compressedDatasetBase64: compressed.payloadBase64,
+        executiveWeeklySummary: {
+          summaryVersion: 1,
+          hasHydratedRows: true,
+          progress: 43.8,
+          totalTasks: 4,
+        },
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  ])
+
+  const mockRepo = {
+    async updateSprint(id, updates) {
+      const prev = remoteFirestoreDocs.get(id) || { id }
+      remoteFirestoreDocs.set(id, structuredClone({ ...prev, ...updates }))
+    },
+    async getSprintsFromFirestore() {
+      return Array.from(remoteFirestoreDocs.values()).map((d) => sprintFromFirestore(d.id, d))
+    },
+    subscribeToSprints(onNext) {
+      onNext(Array.from(remoteFirestoreDocs.values()).map((d) => sprintFromFirestore(d.id, d)))
+      return () => {}
+    },
+  }
+
+  store.setRepository(mockRepo)
+  await store.ensureExecutiveSummariesHydrated()
+
+  const upgradedDoc = remoteFirestoreDocs.get('sp-legacy-v1')
+  assert.equal(upgradedDoc.executiveWeeklySummary.summaryVersion, EXECUTIVE_SUMMARY_VERSION)
+  assert.equal(upgradedDoc.executiveWeeklySummary.assigneesSummary.length, 2)
+
+  // SAE con 0 sprints queda excluido
+  const report = buildPortfolioWeeklyExecutiveReport({
+    projects: [
+      { id: '001', name: 'Backend Core', active: true },
+      { id: '006', name: 'SAE', active: true },
+    ],
+    sprints: store.sprints,
+    comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
+    resolveDataset: () => null,
+  })
+  assert.equal(report.squadCards.length, 1)
+  assert.equal(report.squadCards[0].project.name, 'Backend Core')
+})
+
+test('Hito #26.1 + #26.2 · 4: Persistencia atómica de clickupUrl, GRUPO PARIDAD separado, 3 QA en 0 y auditoría "0 técnico / 0 SprintModal"', async () => {
+  setActivePinia(createPinia())
+  const store = useSprintsStore()
+
+  const entity = createSprint({
+    id: 'bk-s9-vis',
+    productId: '002',
+    name: 'Sprint 9 - Blockchain [VISTA]',
+    status: 'active',
+    startDate: '16/11/2026',
+    endDate: '27/11/2026',
+    progress: 100,
+    hasCsvDataset: true,
+    metrics: { total: 1, totalSubtitle: '1 completadas', qa: 0, gitFlow: '3 pts', velocity: 3 },
+    executiveWeeklySummary: computeSprintExecutiveWeeklySummary({
+      sprint: { id: 'bk-s9-vis', name: 'Sprint 9 - Blockchain', hasCsvDataset: true },
+      rows: [{ 'Task ID': 'b1', 'Task Name': 'Wallet', Status: 'Aprobado', Assignee: '[Elena]' }],
+    }),
+    weeklySnapshots: [{ capturedAt: '2026-11-18T10:00:00Z', cutLabel: '18/11', progress: 50, rowCount: 1 }],
+  })
+
+  const remoteDocs = new Map([['bk-s9-vis', sprintToFirestore(entity)]])
+  const mockRepo = {
+    async updateSprint(id, updates) {
+      const prev = remoteDocs.get(id) || { id }
+      remoteDocs.set(id, structuredClone({ ...prev, ...updates }))
+    },
+    subscribeToSprints() {
+      return () => {}
+    },
+  }
+
+  store.setRepository(mockRepo)
+  store.sprints = Array.from(remoteDocs.values())
+
+  const savedUrl = await store.updateSprintClickUpUrl('bk-s9-vis', 'app.clickup.com/9015/v/b/s9')
+  assert.equal(savedUrl, 'https://app.clickup.com/9015/v/b/s9')
+  assert.equal(remoteDocs.get('bk-s9-vis').weeklySnapshots.length, 1)
+
+  const synced = await syncSprintExecutiveSummaryUseCase({
+    sprint: remoteDocs.get('bk-s9-vis'),
+    rows: [{ 'Task ID': 'b1', 'Task Name': 'Wallet', Status: 'Aprobado', Assignee: '[Elena]' }],
+    sprintRepository: mockRepo,
+  })
+  assert.equal(synced.executiveWeeklySummary.qaIndicators.indicator1.badgeLabel, MISSING_ORIGIN_FIELD_BADGE)
+
+  const grouped = groupSprintsByParity([
+    { id: 's10', productId: '002', name: 'Sprint 10 – Blockchain', sortIndex: 0, hasCsvDataset: true, csvExportType: 'SOLO_VISIBLES', csvColumnCount: 15 },
+    { id: 's11', productId: '002', name: 'Sprint 11 – Blockchain', sortIndex: 1, hasCsvDataset: true, csvExportType: 'TODAS_LAS_COLUMNAS', csvColumnCount: 46 },
+  ])
+  assert.equal(grouped.length, 2)
+  assert.equal(grouped[0].isParityGroup, false)
+
+  const modalSource = fs.readFileSync(
+    new URL('../src/presentation/components/PortfolioWeeklySummaryModal.vue', import.meta.url),
+    'utf8'
+  )
+  assert.equal(modalSource.includes('SprintModal'), false)
+
+  const templateHtml = modalSource.match(/<template>([\s\S]*)<\/template>/)[1]
+  for (const forbidden of [
+    'Firestore',
+    'CSV',
+    '15 col',
+    '46 col',
+    'Columnas Visibles',
+    'Contrato',
+    'Schema',
+    'Snapshot',
+    'Parent ID',
+    'Eliminar Sprint',
+  ]) {
+    assert.equal(templateHtml.includes(forbidden), false, `El template no debe contener "${forbidden}"`)
+  }
+})

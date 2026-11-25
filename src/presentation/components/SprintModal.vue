@@ -18,6 +18,11 @@
 
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import Papa from 'papaparse'
+import { ExternalLink, Link2 } from 'lucide-vue-next'
+import {
+  computeSprintExecutiveWeeklySummary,
+  validateClickUpAuditUrl
+} from '../../application/services/PortfolioWeeklyExecutiveService.js'
 import {
   X,
   Layers,
@@ -88,6 +93,10 @@ const props = defineProps({
     type: String,
     default: ''
   },
+  elevatedStack: {
+    type: Boolean,
+    default: false
+  },
   existingSprints: {
     type: Array,
     default: () => []
@@ -102,6 +111,7 @@ const portfolioStore = usePortfolioStore()
 const areasStore = useAreasStore()
 
 const formData = ref({
+  clickupUrl: '',
   name: '',
   status: 'planned',
   startDate: '',
@@ -111,6 +121,7 @@ const formData = ref({
 
 const dateError = ref('')
 const nameError = ref('')
+const clickupUrlError = ref('')
 
 // ============================================================================
 // ESTADO REACTIVO DEL DROPZONE Y MODAL INDEPENDIENTE DE PRE-INGESTA CSV
@@ -732,6 +743,7 @@ watch(
       isDraggingCsv.value = false
       isProcessingCsv.value = false
       wasSavedSuccessfully.value = false
+      clickupUrlError.value = ''
 
       const src = props.modelValue || {}
       draftSprintId.value =
@@ -755,7 +767,8 @@ watch(
         status: src.status || 'planned',
         startDate: src.startDate ? parseToIso(src.startDate) : defaultStart,
         endDate: src.endDate ? parseToIso(src.endDate) : defaultEnd,
-        goal: src.goal || src.description || ''
+        goal: src.goal || src.description || '',
+        clickupUrl: src.clickupUrl || ''
       }
     }
   },
@@ -1895,6 +1908,18 @@ async function acceptBatchPreIngestionAndSaveAll() {
         progress: computedProgress,
         hasCsvDataset: true,
         detectedSprintName: item.detectedRawSprintName || item.sprintName,
+        clickupUrl: validateClickUpAuditUrl(formData.value.clickupUrl).normalizedUrl || '',
+        executiveWeeklySummary: computeSprintExecutiveWeeklySummary({
+          sprint: {
+            id: item.draftSprintId,
+            name: item.sprintName,
+            hasCsvDataset: true,
+            csvExportType: effectiveAudit?.exportType || '',
+            csvColumnCount: Number(effectiveAudit?.rawColumnCount || 0)
+          },
+          rows: Array.isArray(workerResult.prunedRows) ? workerResult.prunedRows : null,
+          audit: effectiveAudit
+        }),
         csvExportType: effectiveAudit?.exportType || '',
         exportType: effectiveAudit?.exportType || '',
         csvColumnCount: Number(effectiveAudit?.rawColumnCount || 0),
@@ -2257,6 +2282,13 @@ function submitSprintForm(openSprintImmediately = false) {
     return
   }
 
+  const urlValidation = validateClickUpAuditUrl(formData.value.clickupUrl)
+  if (!urlValidation.valid) {
+    clickupUrlError.value = urlValidation.error
+    return
+  }
+  clickupUrlError.value = ''
+
   const csvBundleForCheck = hydratedCsvBundle.value
   const hasCsvForCheck = Boolean(
     (csvBundleForCheck && Number(csvBundleForCheck.rowCount) > 0) ||
@@ -2308,7 +2340,9 @@ function submitSprintForm(openSprintImmediately = false) {
 
   const computedProgress = hasCsv
     ? Math.min(100, Math.max(0, Math.round(Number(execSummary?.completionRatePercent || 0))))
-    : formData.value.status === 'closed'
+    : props.modelValue?.hasCsvDataset
+      ? Number(props.modelValue?.progress || 0)
+      : formData.value.status === 'closed'
       ? 100
       : Number(props.modelValue?.progress || 0)
 
@@ -2383,6 +2417,24 @@ function submitSprintForm(openSprintImmediately = false) {
     description: formData.value.goal.trim(),
     progress: computedProgress,
     hasCsvDataset: hasCsv || Boolean(props.modelValue?.hasCsvDataset),
+    clickupUrl: urlValidation.normalizedUrl || '',
+    executiveWeeklySummary: hasCsv
+      ? computeSprintExecutiveWeeklySummary({
+          sprint: {
+            ...props.modelValue,
+            id: targetSprintId,
+            name: cleanName,
+            progress: computedProgress,
+            hasCsvDataset: true,
+            csvExportType: effectiveAudit?.exportType || props.modelValue?.csvExportType || '',
+            csvColumnCount: effectiveAudit
+              ? Number(effectiveAudit.rawColumnCount || 0)
+              : Number(props.modelValue?.csvColumnCount || 0)
+          },
+          rows: Array.isArray(csvBundle?.prunedRows) ? csvBundle.prunedRows : null,
+          audit: effectiveAudit
+        })
+      : props.modelValue?.executiveWeeklySummary || undefined,
     detectedSprintName: hasCsv
       ? detectedClickUpSprintName.value
       : props.modelValue?.detectedSprintName || '',
@@ -2438,7 +2490,8 @@ function handleDelete() {
   <Teleport to="body">
     <div
       v-if="open"
-      class="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto bg-black/80 backdrop-blur-md animate-fade-in"
+      class="fixed inset-0 flex items-center justify-center p-4 sm:p-6 overflow-y-auto bg-black/80 backdrop-blur-md animate-fade-in"
+      :class="elevatedStack ? 'z-[160]' : 'z-50'"
       @mousedown.self="closeModal"
     >
       <div
@@ -2743,11 +2796,53 @@ function handleDelete() {
               Meta u Objetivo del Sprint
             </label>
             <textarea
+              id="sprint-config-goal"
+              name="sprintGoal"
               v-model="formData.goal"
               rows="2"
               placeholder="Describe el alcance y valor que entregará este sprint..."
               class="w-full rounded-xl border border-white/15 bg-[#090b10] p-3 text-xs text-white placeholder-slate-400 transition focus:border-[#A3E635]/60 focus:outline-none focus:ring-1 focus:ring-[#A3E635]/30"
             />
+          </div>
+
+          <!-- Enlace Opcional al Tablero del Sprint -->
+          <div>
+            <div class="flex items-center justify-between gap-2 mb-1.5">
+              <label
+                for="sprint-config-clickup-url"
+                class="flex items-center gap-1.5 text-xs font-bold text-slate-200 uppercase tracking-wider"
+              >
+                <Link2 class="h-3.5 w-3.5 text-[#22D3EE]" />
+                <span>Enlace al Tablero <span class="text-slate-400 font-normal normal-case">(Opcional)</span></span>
+              </label>
+              <a
+                v-if="validateClickUpAuditUrl(formData.clickupUrl).valid && validateClickUpAuditUrl(formData.clickupUrl).normalizedUrl"
+                :href="validateClickUpAuditUrl(formData.clickupUrl).normalizedUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 text-[11px] font-semibold text-[#22D3EE] hover:underline"
+              >
+                <span>Abrir tablero</span>
+                <ExternalLink class="h-3 w-3" />
+              </a>
+            </div>
+            <input
+              id="sprint-config-clickup-url"
+              name="clickupUrl"
+              v-model="formData.clickupUrl"
+              type="url"
+              placeholder="https://app.clickup.com/..."
+              class="w-full rounded-xl border bg-[#090b10] px-3.5 py-2.5 text-xs text-white placeholder-slate-400 transition focus:outline-none focus:ring-1 font-mono"
+              :class="
+                clickupUrlError
+                  ? 'border-[#FF2E54]/70 focus:border-[#FF2E54] focus:ring-[#FF2E54]/30'
+                  : 'border-white/15 focus:border-[#22D3EE]/70 focus:ring-[#22D3EE]/30'
+              "
+              @input="clickupUrlError = ''"
+            />
+            <p v-if="clickupUrlError" class="mt-1 text-[11px] font-semibold text-[#FF2E54]">
+              {{ clickupUrlError }}
+            </p>
           </div>
 
           <!-- Botones de Acción Inferiores -->
@@ -2792,7 +2887,8 @@ function handleDelete() {
   <Teleport to="body">
     <div
       v-if="open && pendingPreIngestionReview?.audit && preIngestionWidescreenModel"
-      class="fixed inset-0 z-[65] flex items-center justify-center p-3 xl:p-5 bg-black/85 backdrop-blur-md animate-fade-in"
+      class="fixed inset-0 flex items-center justify-center p-3 xl:p-5 bg-black/85 backdrop-blur-md animate-fade-in"
+      :class="elevatedStack ? 'z-[175]' : 'z-[65]'"
       @mousedown.self="cancelStagedCsv"
     >
       <div
@@ -3360,7 +3456,8 @@ function handleDelete() {
   <Teleport to="body">
     <div
       v-if="open && pendingBatchPreIngestion.length > 0"
-      class="fixed inset-0 z-[70] flex items-center justify-center p-3 xl:p-5 bg-black/85 backdrop-blur-md animate-fade-in"
+      class="fixed inset-0 flex items-center justify-center p-3 xl:p-5 bg-black/85 backdrop-blur-md animate-fade-in"
+      :class="elevatedStack ? 'z-[180]' : 'z-[70]'"
       @mousedown.self="cancelBatchCsv"
     >
       <div
