@@ -11,7 +11,7 @@
  * ============================================================================
  */
 
-import { ref } from 'vue'
+import { ref, toRaw, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { FirestorePortfolioRepository } from '../../infrastructure/firebase/FirestorePortfolioRepository.js'
 import {
@@ -223,6 +223,16 @@ function isLegitimateUserSprint(s, flushedAtMs = 0) {
   return true
 }
 
+let rehydrateMetricsExecutionCount = 0
+
+export function getRehydrateMetricsExecutionCount() {
+  return rehydrateMetricsExecutionCount
+}
+
+export function resetRehydrateMetricsExecutionCount() {
+  rehydrateMetricsExecutionCount = 0
+}
+
 /**
  * Re-evalúa en caliente las filas CSV almacenadas de un Sprint y sobreescribe
  * cualquier resumen congelado (`metrics`, `progress`, `rowCount`) con las reglas vigentes.
@@ -230,8 +240,9 @@ function isLegitimateUserSprint(s, flushedAtMs = 0) {
  * @param {Object} sprint - Entidad Sprint
  * @returns {boolean} `true` si las métricas fueron actualizadas
  */
-function rehydrateSprintSummaryMetricsInPlace(sprint) {
+export function rehydrateSprintSummaryMetricsInPlace(sprint) {
   if (!sprint || !sprint.id || !sprint.hasCsvDataset) return false
+  rehydrateMetricsExecutionCount += 1
 
   try {
     let rawRows = null
@@ -314,7 +325,7 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
     )
     const nextAuditSummary = resolvedAudit
       ? {
-        exportType: resolvedAudit.exportType,
+        exportType: resolvedAudit.exportType || '',
         rawColumnCount: Number(resolvedAudit.rawColumnCount || 0),
         canonicalTotalCount: Number(resolvedAudit.canonicalTotalCount || 42),
         canonicalMatchedCount: Number(resolvedAudit.canonicalMatchedCount || 0),
@@ -345,24 +356,10 @@ function rehydrateSprintSummaryMetricsInPlace(sprint) {
     sprint.rowCount = freshRows.length
     sprint.progress = nextProgress
     sprint.csvExportType = nextExportType
+    sprint.exportType = nextExportType
     sprint.csvColumnCount = nextColumnCount
     sprint.ingestionAuditSummary = nextAuditSummary
     sprint.metrics = nextMetrics
-
-    // Sincronizar en segundo plano los desarrolladores reales del CSV hacia usersStore y areas[].developers
-    Promise.resolve().then(() => {
-      try {
-        const usersStore = useUsersStore()
-        usersStore
-          .syncDevelopersFromCsv(
-            freshRows,
-            sprint.name || sprintLabel || sprint.id,
-            sprint.productId || '',
-            { sprintId: sprint.id, forceRegisterFromCsv: true }
-          )
-          .catch(() => { })
-      } catch { }
-    })
 
     return changed
   } catch (err) {
@@ -408,7 +405,38 @@ function readLocalSprints() {
               wasModified = true
             }
           }
-          if (s.hasCsvDataset) {
+          if (
+            s.id &&
+            s.compressedDatasetBase64 &&
+            typeof localStorage !== 'undefined' &&
+            !localStorage.getItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${s.id}`)
+          ) {
+            try {
+              const unpackedLegacy = decompressFromFirestore(s.compressedDatasetBase64)
+              if (unpackedLegacy && Array.isArray(unpackedLegacy.prunedRows)) {
+                const migratedUtf16 = compressForLocalCache({
+                  sprintId: s.id,
+                  sprintName: s.name || s.detectedSprintName || unpackedLegacy.sprintName || s.id,
+                  exportFormat:
+                    s.csvExportType ||
+                    s.exportType ||
+                    unpackedLegacy.exportFormat ||
+                    unpackedLegacy.ingestionAudit?.exportType ||
+                    'SOLO_VISIBLES',
+                  prunedRows: unpackedLegacy.prunedRows,
+                  columnAvailability: unpackedLegacy.columnAvailability || {},
+                  newlyDetectedColumns: unpackedLegacy.newlyDetectedColumns || [],
+                  ingestionAudit: unpackedLegacy.ingestionAudit || s.ingestionAuditSummary || null
+                })
+                if (migratedUtf16) {
+                  localStorage.setItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${s.id}`, migratedUtf16)
+                }
+              }
+            } catch {
+              // Ignorar si el payload legado no es descomprimible
+            }
+          }
+          if (s.hasCsvDataset && !(Number(s.metrics?.total) > 0)) {
             if (rehydrateSprintSummaryMetricsInPlace(s)) {
               wasModified = true
             }
@@ -434,21 +462,225 @@ function readLocalSprints() {
   }
 }
 
-function writeLocalSprints(list = []) {
+function toLightweightLocalSprintRecord(s) {
+  if (!s || typeof s !== 'object') return s
+  const {
+    compressedDatasetBase64,
+    prunedRows: _prunedRows,
+    rawRows: _rawRows,
+    rows: _rows,
+    rawCsv: _rawCsv,
+    csvRaw: _csvRaw,
+    rawCsvText: _rawCsvText,
+    ...lightMeta
+  } = s
+
+  const cleanMeta = { ...lightMeta }
+  if (typeof compressedDatasetBase64 === 'string' && compressedDatasetBase64.length > 0) {
+    cleanMeta.compressedDatasetLength = compressedDatasetBase64.length
+  } else if (Number(s.compressedDatasetLength) > 0) {
+    cleanMeta.compressedDatasetLength = Number(s.compressedDatasetLength)
+  }
+  return cleanMeta
+}
+
+function isStorageQuotaError(err) {
+  if (!err) return false
+  return (
+    err.name === 'QuotaExceededError' ||
+    err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    err.code === 22 ||
+    err.code === 1014 ||
+    /quota/i.test(String(err.message || err.name || ''))
+  )
+}
+
+function getOldestSprintUtf16KeysForEviction(referenceSprints = []) {
+  if (typeof localStorage === 'undefined') return []
+  const sprintAgeMap = new Map()
+  if (Array.isArray(referenceSprints)) {
+    for (const s of referenceSprints) {
+      if (!s?.id) continue
+      const ts =
+        Date.parse(s.lastCsvUpdatedAt || s.updatedAt || s.createdAt || '') || 0
+      sprintAgeMap.set(String(s.id), ts)
+    }
+  }
+
+  const candidates = []
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i)
+    if (key && key.startsWith(LOCAL_CACHE_SPRINT_KEY_PREFIX)) {
+      const id = key.slice(LOCAL_CACHE_SPRINT_KEY_PREFIX.length)
+      const age = sprintAgeMap.has(id) ? sprintAgeMap.get(id) : -1
+      candidates.push({ key, age, index: i })
+    }
+  }
+
+  candidates.sort((a, b) => (a.age !== b.age ? a.age - b.age : a.index - b.index))
+  return candidates.map((c) => c.key)
+}
+
+export function writeLocalSprints(list = []) {
+  if (typeof localStorage === 'undefined') return
+  const lightweightList = (Array.isArray(list) ? list : []).map(toLightweightLocalSprintRecord)
+  const serialized = JSON.stringify(lightweightList)
+
   try {
-    if (typeof localStorage === 'undefined') return
-    localStorage.setItem(LOCAL_STORAGE_SPRINTS_KEY, JSON.stringify(list))
+    localStorage.setItem(LOCAL_STORAGE_SPRINTS_KEY, serialized)
   } catch (e) {
+    if (isStorageQuotaError(e)) {
+      const keysToEvict = getOldestSprintUtf16KeysForEviction(lightweightList)
+      for (const oldCacheKey of keysToEvict) {
+        try {
+          localStorage.removeItem(oldCacheKey)
+          localStorage.setItem(LOCAL_STORAGE_SPRINTS_KEY, serialized)
+          return
+        } catch (retryErr) {
+          if (!isStorageQuotaError(retryErr)) {
+            console.warn('Error guardando sprints en localStorage tras liberar caché UTF-16:', retryErr)
+            return
+          }
+        }
+      }
+    }
     console.warn('Error guardando sprints en localStorage:', e)
   }
 }
 
+const FORBIDDEN_FIRESTORE_SPRINT_ROOT_KEYS = new Set([
+  'prunedRows',
+  'rows',
+  'rawRows',
+  'rawCsv',
+  'csvRaw',
+  'rawCsvText',
+  'Task Content',
+  'Latest Comment',
+  'openAfterSave',
+  'skipDeveloperSync',
+  'compressedDatasetLength',
+  'syncError',
+  'syncErrorCode',
+  'isCrossSquadOverride',
+  'detectedOriginSquadName',
+  'detectedOriginSquadId'
+])
+
+function sanitizeSprintObjectForFirestore(input, isRoot = true) {
+  if (Array.isArray(input)) {
+    return input
+      .filter((item) => item !== undefined)
+      .map((item) =>
+        item && typeof item === 'object'
+          ? sanitizeSprintObjectForFirestore(item, false)
+          : item
+      )
+  }
+  if (!input || typeof input !== 'object' || input instanceof Date) {
+    return input
+  }
+
+  const out = {}
+  for (const [k, v] of Object.entries(input)) {
+    if (v === undefined) continue
+    if (isRoot && FORBIDDEN_FIRESTORE_SPRINT_ROOT_KEYS.has(k)) continue
+    if (k === 'exportType' && v === null) {
+      out[k] = ''
+      continue
+    }
+    out[k] =
+      v && typeof v === 'object' ? sanitizeSprintObjectForFirestore(v, false) : v
+  }
+  return out
+}
+
+function canReuseInMemorySprintMetrics(existingSprint, incomingSprint) {
+  if (!existingSprint || !incomingSprint) return false
+  if (!(Number(existingSprint.metrics?.total) > 0)) return false
+
+  const prevUpdated = String(existingSprint.lastCsvUpdatedAt || '')
+  const nextUpdated = String(incomingSprint.lastCsvUpdatedAt || '')
+  if (prevUpdated !== nextUpdated) return false
+
+  const prevB64 = existingSprint.compressedDatasetBase64
+  const nextB64 = incomingSprint.compressedDatasetBase64
+
+  if (typeof prevB64 === 'string' && typeof nextB64 === 'string') {
+    return prevB64 === nextB64
+  }
+  if (!prevB64 && !nextB64) {
+    return true
+  }
+  if (
+    !prevB64 &&
+    Number(existingSprint.compressedDatasetLength) > 0 &&
+    typeof nextB64 === 'string'
+  ) {
+    return (
+      Boolean(prevUpdated) &&
+      Number(existingSprint.compressedDatasetLength) === nextB64.length
+    )
+  }
+  return false
+}
+
+let latestNonReactiveSprintsSnapshot = []
+
+/**
+ * Devuelve una instantánea plana NO reactiva de los sprints en memoria (`O(1)`),
+ * evitando suscribir propiedades `computed` externas (ej. `usersStore.getAllKeysForSprint`)
+ * a mutaciones profundas de `sprintsStore.sprints`.
+ *
+ * @returns {Array<Object>}
+ */
+export function getNonReactiveSprintsSnapshot() {
+  return latestNonReactiveSprintsSnapshot
+}
+
 export const useSprintsStore = defineStore('sprints', () => {
-  const repository = new FirestorePortfolioRepository()
+  let repository = new FirestorePortfolioRepository()
   const sprints = ref(readLocalSprints())
   const isLoading = ref(false)
   const pendingDeletedSprintIds = new Set()
+  const pendingWriteSprintIds = new Set()
   let unsubscribeSprints = null
+
+  watch(
+    sprints,
+    (nextList) => {
+      const rawList = toRaw(nextList)
+      latestNonReactiveSprintsSnapshot = Array.isArray(rawList)
+        ? rawList.map((item) => toRaw(item))
+        : []
+    },
+    { immediate: true, flush: 'sync' }
+  )
+
+  function registerPendingWriteSprintIds(ids) {
+    const rawList = Array.isArray(ids) ? ids : [ids]
+    for (const item of rawList) {
+      const cleanId = String(
+        typeof item === 'object' && item !== null ? item.id : item || ''
+      ).trim()
+      if (cleanId) {
+        pendingWriteSprintIds.add(cleanId)
+      }
+    }
+  }
+
+  function releasePendingWriteSprintId(id) {
+    const cleanId = String(id || '').trim()
+    if (cleanId) {
+      pendingWriteSprintIds.delete(cleanId)
+    }
+  }
+
+  function setRepository(customRepo) {
+    if (customRepo && typeof customRepo === 'object') {
+      repository = customRepo
+    }
+  }
 
   function persistLocally() {
     writeLocalSprints(sprints.value)
@@ -456,7 +688,8 @@ export const useSprintsStore = defineStore('sprints', () => {
 
   /**
    * Inicializa la suscripción en tiempo real a Firestore para sprints.
-   * Garantiza cero re-inyección de sprints demo, semilla o previos a un flush DEV.
+   * Garantiza fusión NO destructiva (preservando escrituras en vuelo `pendingWriteSprintIds`
+   * y sprints con `syncError: true`) y omite re-hidratación síncrona redundante en el hilo principal.
    */
   function initRealtimeSubscription() {
     if (unsubscribeSprints) return
@@ -467,6 +700,12 @@ export const useSprintsStore = defineStore('sprints', () => {
           if (Array.isArray(remoteSprints)) {
             const flushedAtMs = readLastSprintsFlushTimestampMs()
             const staleRemoteIds = []
+            const existingById = new Map()
+            for (const localItem of sprints.value) {
+              if (localItem?.id) {
+                existingById.set(String(localItem.id), localItem)
+              }
+            }
 
             const cleanRemote = remoteSprints
               .filter((s) => {
@@ -479,7 +718,14 @@ export const useSprintsStore = defineStore('sprints', () => {
                 }
                 return ok
               })
-              .map((s) => {
+              .map((rawRemote) => {
+                const sprintId = String(rawRemote.id)
+                const existingLocal = existingById.get(sprintId)
+                const s =
+                  existingLocal && pendingWriteSprintIds.has(sprintId)
+                    ? { ...rawRemote, ...existingLocal }
+                    : { ...rawRemote }
+
                 if (!s.hasCsvDataset && s.metrics) {
                   if (s.metrics.total === 15 || s.metrics.total === 12 || s.metrics.total === 10) {
                     s.metrics.total = 0
@@ -491,7 +737,26 @@ export const useSprintsStore = defineStore('sprints', () => {
                     s.metrics.velocity = 0
                   }
                 } else if (s.hasCsvDataset) {
-                  rehydrateSprintSummaryMetricsInPlace(s)
+                  if (canReuseInMemorySprintMetrics(existingLocal, s)) {
+                    s.metrics = { ...existingLocal.metrics }
+                    if (existingLocal.progress !== undefined) {
+                      s.progress = existingLocal.progress
+                    }
+                    if (existingLocal.rowCount) {
+                      s.rowCount = existingLocal.rowCount
+                    }
+                    if (!s.csvExportType && existingLocal.csvExportType) {
+                      s.csvExportType = existingLocal.csvExportType
+                    }
+                    if (!s.csvColumnCount && existingLocal.csvColumnCount) {
+                      s.csvColumnCount = existingLocal.csvColumnCount
+                    }
+                    if (!s.ingestionAuditSummary && existingLocal.ingestionAuditSummary) {
+                      s.ingestionAuditSummary = existingLocal.ingestionAuditSummary
+                    }
+                  } else {
+                    rehydrateSprintSummaryMetricsInPlace(s)
+                  }
                 }
                 if (!s.name && s.detectedSprintName && String(s.detectedSprintName).trim()) {
                   s.name = String(s.detectedSprintName).trim()
@@ -506,12 +771,26 @@ export const useSprintsStore = defineStore('sprints', () => {
               }
             }
 
-            sprints.value = cleanRemote
+            const remoteIdSet = new Set(cleanRemote.map((item) => String(item.id)))
+            const preservedLocalSprints = sprints.value.filter((localSprint) => {
+              if (!localSprint?.id) return false
+              const localId = String(localSprint.id)
+              if (remoteIdSet.has(localId)) return false
+              if (pendingDeletedSprintIds.has(localId)) return false
+              if (!isLegitimateUserSprint(localSprint, flushedAtMs)) return false
+              return pendingWriteSprintIds.has(localId) || localSprint.syncError === true
+            })
+
+            sprints.value = [...preservedLocalSprints, ...cleanRemote]
             persistLocally()
           }
         },
         (err) => {
-          console.warn('Firestore sprints fallback to local:', err)
+          const errCode = err?.code || 'network-or-permission-error'
+          console.warn(
+            `[sprintsStore] Listener onSnapshot de sprints reportó rechazo (${errCode}). Se conservan los sprints locales sin auto-borrado:`,
+            err
+          )
           unsubscribeSprints = null
         }
       )
@@ -583,16 +862,23 @@ export const useSprintsStore = defineStore('sprints', () => {
    * Registra y persiste un nuevo sprint creado por el usuario.
    *
    * @param {Object} rawSprint - Datos del sprint a registrar
+   * @param {Object} [options={}] - `{ skipDeveloperSync?: boolean }`
    * @returns {Promise<Object>} La entidad Sprint creada
    */
-  async function createNewSprint(rawSprint) {
+  async function createNewSprint(rawSprint, options = {}) {
+    const sprintId = String(rawSprint.id || `sprint-${Date.now().toString(36)}`).trim()
     const cleanProductId = String(rawSprint.productId || '').trim()
     const cleanName = String(rawSprint.name || '').trim()
+    const skipDeveloperSync = Boolean(
+      options?.skipDeveloperSync || rawSprint?.skipDeveloperSync
+    )
 
     if (!cleanName) {
+      pendingWriteSprintIds.delete(sprintId)
       throw new Error('El nombre del Sprint es obligatorio.')
     }
     if (!cleanProductId) {
+      pendingWriteSprintIds.delete(sprintId)
       throw new Error('El ID del proyecto es obligatorio.')
     }
 
@@ -611,17 +897,41 @@ export const useSprintsStore = defineStore('sprints', () => {
           buildSprintIdentitySignature({ sprint: s }) === candidateSig
       )
       if (isDuplicate) {
+        pendingWriteSprintIds.delete(sprintId)
         throw new Error(`Ya existe un sprint manual con el nombre «${cleanName}» en este proyecto.`)
       }
     }
 
-    const sprintId = rawSprint.id || `sprint-${Date.now().toString(36)}`
     const durationDays = Number(rawSprint.durationDays) || 14
     const durationText = rawSprint.durationText || `${durationDays} días`
     const minValidTimestamp = readLastSprintsFlushTimestampMs() + 1
     const createdAtIso = new Date(Math.max(Date.now(), minValidTimestamp)).toISOString()
 
     const finalSprintName = (cleanName || rawSprint.detectedSprintName || '').trim()
+    const sanitizedAuditSummary =
+      hasCsvDataset && rawSprint.ingestionAuditSummary && typeof rawSprint.ingestionAuditSummary === 'object'
+        ? sanitizeSprintObjectForFirestore(
+            {
+              ...rawSprint.ingestionAuditSummary,
+              exportType: String(
+                rawSprint.ingestionAuditSummary.exportType ||
+                  rawSprint.csvExportType ||
+                  rawSprint.exportType ||
+                  ''
+              )
+            },
+            false
+          )
+        : null
+    const resolvedExportType = hasCsvDataset
+      ? String(
+          rawSprint.csvExportType ||
+            rawSprint.exportType ||
+            sanitizedAuditSummary?.exportType ||
+            ''
+        )
+      : ''
+
     const payload = {
       id: sprintId,
       productId: cleanProductId,
@@ -637,9 +947,10 @@ export const useSprintsStore = defineStore('sprints', () => {
       progress: Number(rawSprint.progress) || 0,
       hasCsvDataset,
       detectedSprintName: rawSprint.detectedSprintName || '',
-      csvExportType: hasCsvDataset ? (rawSprint.csvExportType || '') : '',
+      csvExportType: resolvedExportType,
+      exportType: resolvedExportType,
       csvColumnCount: hasCsvDataset ? Number(rawSprint.csvColumnCount || 0) : 0,
-      ingestionAuditSummary: hasCsvDataset ? (rawSprint.ingestionAuditSummary || null) : null,
+      ingestionAuditSummary: sanitizedAuditSummary,
       rowCount: hasCsvDataset ? Number(rawSprint.rowCount) || 0 : 0,
       compressedDatasetBase64: rawSprint.compressedDatasetBase64 || null,
       csvTelemetry: rawSprint.csvTelemetry || null,
@@ -667,34 +978,64 @@ export const useSprintsStore = defineStore('sprints', () => {
       createdAt: createdAtIso
     }
 
+    // Registrar escritura en vuelo ANTES de insertar optimistamente en sprints.value y de iniciar setDoc
+    pendingWriteSprintIds.add(sprintId)
+
     sprints.value = [payload, ...sprints.value.filter((s) => s.id !== sprintId)]
     persistLocally()
 
-    // Persistencia asíncrona no bloqueante en Cloud Firestore y sincronización automática de desarrolladores del CSV en background (Optimistic UI)
+    const firestorePayload = sanitizeSprintObjectForFirestore(payload, true)
+
+    // Prioridad de escritura: persistir en Firestore ANTES de cualquier sincronización de desarrolladores
     Promise.resolve().then(async () => {
-      const rowsToSync = resolveCsvRowsForSprintSync(
-        sprintId,
-        rawSprint.prunedRows || rawSprint.rows,
-        payload.compressedDatasetBase64
-      )
-      if (rowsToSync.length > 0) {
-        try {
-          const usersStore = useUsersStore()
-          await usersStore.syncDevelopersFromCsv(
-            rowsToSync,
-            finalSprintName || sprintId,
-            cleanProductId,
-            { sprintId, forceRegisterFromCsv: true }
-          )
-        } catch (e) {
-          console.warn('Error sincronizando desarrolladores al crear sprint (background):', e)
+      try {
+        await repository.createSprint(firestorePayload)
+        const idxSynced = sprints.value.findIndex((s) => s.id === sprintId)
+        if (idxSynced !== -1 && sprints.value[idxSynced].syncError) {
+          sprints.value[idxSynced] = {
+            ...sprints.value[idxSynced],
+            syncError: false
+          }
+          persistLocally()
         }
+      } catch (e) {
+        const errCode = e?.code || 'network-or-permission-error'
+        console.warn(
+          `[sprintsStore] Rechazo remoto (${errCode}) al guardar sprint «${finalSprintName}» (${sprintId}). Se conserva en pantalla local con syncError=true:`,
+          e
+        )
+        const idxErr = sprints.value.findIndex((s) => s.id === sprintId)
+        if (idxErr !== -1) {
+          sprints.value[idxErr] = {
+            ...sprints.value[idxErr],
+            syncError: true,
+            syncErrorCode: String(errCode)
+          }
+          persistLocally()
+        }
+      } finally {
+        pendingWriteSprintIds.delete(sprintId)
       }
 
-      try {
-        await repository.createSprint(payload)
-      } catch (e) {
-        console.warn('Sprint guardado localmente (Firestore background):', e)
+      if (!skipDeveloperSync) {
+        const rowsToSync = resolveCsvRowsForSprintSync(
+          sprintId,
+          rawSprint.prunedRows || rawSprint.rows,
+          payload.compressedDatasetBase64
+        )
+        if (rowsToSync.length > 0) {
+          try {
+            const usersStore = useUsersStore()
+            await usersStore.syncDevelopersFromCsv(
+              rowsToSync,
+              finalSprintName || sprintId,
+              cleanProductId,
+              { sprintId, forceRegisterFromCsv: true }
+            )
+          } catch (e) {
+            console.warn('Error sincronizando desarrolladores al crear sprint (background):', e)
+          }
+        }
       }
     })
 
@@ -706,17 +1047,36 @@ export const useSprintsStore = defineStore('sprints', () => {
    *
    * @param {string} sprintId
    * @param {Object} updates
+   * @param {Object} [options={}] - `{ skipDeveloperSync?: boolean }`
    * @returns {Promise<Object>}
    */
-  async function updateSprint(sprintId, updates) {
-    if (!sprintId) return null
+  async function updateSprint(sprintId, updates, options = {}) {
+    const cleanSprintId = String(sprintId || '').trim()
+    if (!cleanSprintId) return null
 
-    const { prunedRows: incomingRows, ...cleanUpdates } = updates || {}
+    const skipDeveloperSync = Boolean(
+      options?.skipDeveloperSync || updates?.skipDeveloperSync
+    )
+
+    const {
+      prunedRows: incomingRows,
+      rows: incomingAltRows,
+      rawRows: _rawRows,
+      rawCsv: _rawCsv,
+      csvRaw: _csvRaw,
+      rawCsvText: _rawCsvText,
+      openAfterSave: _openAfterSave,
+      skipDeveloperSync: _skipDevSync,
+      isCrossSquadOverride: _isCrossSquadOverride,
+      detectedOriginSquadName: _detectedOriginSquadName,
+      detectedOriginSquadId: _detectedOriginSquadId,
+      ...cleanUpdates
+    } = updates || {}
 
     if (cleanUpdates.name && cleanUpdates.productId) {
       const cleanName = String(cleanUpdates.name).trim()
       const cleanProductId = String(cleanUpdates.productId).trim()
-      const currentExisting = sprints.value.find((s) => s.id === sprintId) || {}
+      const currentExisting = sprints.value.find((s) => s.id === cleanSprintId) || {}
       const mergedForSig = { ...currentExisting, ...cleanUpdates }
       const isCsvBacked = Boolean(mergedForSig.hasCsvDataset)
       if (!isCsvBacked) {
@@ -726,13 +1086,14 @@ export const useSprintsStore = defineStore('sprints', () => {
         })
         const isDuplicate = sprints.value.some(
           (s) =>
-            s.id !== sprintId &&
+            s.id !== cleanSprintId &&
             s.productId === cleanProductId &&
             !s.hasCsvDataset &&
             s.name &&
             buildSprintIdentitySignature({ sprint: s }) === candidateSig
         )
         if (isDuplicate) {
+          pendingWriteSprintIds.delete(cleanSprintId)
           throw new Error(`Ya existe otro sprint manual con el nombre «${cleanName}» en este proyecto.`)
         }
       }
@@ -740,14 +1101,44 @@ export const useSprintsStore = defineStore('sprints', () => {
 
     const explicitName = cleanUpdates.name ? String(cleanUpdates.name).trim() : ''
     const detectedName = cleanUpdates.detectedSprintName ? String(cleanUpdates.detectedSprintName).trim() : ''
-    const finalUpdates = {
+    const rawFinalUpdates = {
       ...cleanUpdates,
       ...(explicitName ? { name: explicitName } : detectedName ? { name: detectedName } : {})
     }
 
-    const idx = sprints.value.findIndex((s) => s.id === sprintId)
+    if (
+      rawFinalUpdates.ingestionAuditSummary &&
+      typeof rawFinalUpdates.ingestionAuditSummary === 'object'
+    ) {
+      rawFinalUpdates.ingestionAuditSummary = {
+        ...rawFinalUpdates.ingestionAuditSummary,
+        exportType: String(
+          rawFinalUpdates.ingestionAuditSummary.exportType ||
+            rawFinalUpdates.csvExportType ||
+            rawFinalUpdates.exportType ||
+            ''
+        )
+      }
+    }
+    if (rawFinalUpdates.csvExportType !== undefined || rawFinalUpdates.exportType !== undefined) {
+      const safeExportType = String(
+        rawFinalUpdates.csvExportType ||
+          rawFinalUpdates.exportType ||
+          rawFinalUpdates.ingestionAuditSummary?.exportType ||
+          ''
+      )
+      rawFinalUpdates.csvExportType = safeExportType
+      rawFinalUpdates.exportType = safeExportType
+    }
+
+    const finalUpdates = sanitizeSprintObjectForFirestore(rawFinalUpdates, true)
+
+    const idx = sprints.value.findIndex((s) => s.id === cleanSprintId)
     const previousSprint = idx !== -1 ? sprints.value[idx] : null
     const previousName = previousSprint?.name || ''
+
+    // Registrar escritura en vuelo ANTES de actualizar optimistamente sprints.value y de iniciar setDoc
+    pendingWriteSprintIds.add(cleanSprintId)
 
     if (idx !== -1) {
       sprints.value[idx] = {
@@ -759,37 +1150,62 @@ export const useSprintsStore = defineStore('sprints', () => {
     }
 
     const updatedSprint = idx !== -1 ? sprints.value[idx] : null
-    const effectiveName = updatedSprint?.name || explicitName || detectedName || sprintId
+    const effectiveName = updatedSprint?.name || explicitName || detectedName || cleanSprintId
     const effectiveProductId = updatedSprint?.productId || cleanUpdates.productId || ''
 
-    // Persistencia asíncrona no bloqueante en Cloud Firestore y sincronización automática de desarrolladores del CSV en background (Optimistic UI)
+    // Prioridad de escritura: actualizar en Firestore ANTES de sincronizar desarrolladores
     Promise.resolve().then(async () => {
       try {
-        const usersStore = useUsersStore()
-        if (previousName && effectiveName && previousName !== effectiveName && typeof usersStore.renameSprintAcrossUsers === 'function') {
-          await usersStore.renameSprintAcrossUsers(previousName, effectiveName, sprintId)
-        }
-        const rowsToSync = resolveCsvRowsForSprintSync(
-          sprintId,
-          incomingRows || updates?.rows,
-          finalUpdates.compressedDatasetBase64 || updatedSprint?.compressedDatasetBase64
-        )
-        if (rowsToSync.length > 0) {
-          await usersStore.syncDevelopersFromCsv(
-            rowsToSync,
-            effectiveName,
-            effectiveProductId,
-            { sprintId, forceRegisterFromCsv: true }
-          )
+        await repository.updateSprint(cleanSprintId, finalUpdates)
+        const idxSynced = sprints.value.findIndex((s) => s.id === cleanSprintId)
+        if (idxSynced !== -1 && sprints.value[idxSynced].syncError) {
+          sprints.value[idxSynced] = {
+            ...sprints.value[idxSynced],
+            syncError: false
+          }
+          persistLocally()
         }
       } catch (e) {
-        console.warn('Error sincronizando desarrolladores al actualizar sprint (background):', e)
+        const errCode = e?.code || 'network-or-permission-error'
+        console.warn(
+          `[sprintsStore] Rechazo remoto (${errCode}) al actualizar sprint «${effectiveName}» (${cleanSprintId}). Se conserva en pantalla local con syncError=true:`,
+          e
+        )
+        const idxErr = sprints.value.findIndex((s) => s.id === cleanSprintId)
+        if (idxErr !== -1) {
+          sprints.value[idxErr] = {
+            ...sprints.value[idxErr],
+            syncError: true,
+            syncErrorCode: String(errCode)
+          }
+          persistLocally()
+        }
+      } finally {
+        pendingWriteSprintIds.delete(cleanSprintId)
       }
 
       try {
-        await repository.updateSprint(sprintId, finalUpdates)
+        const usersStore = useUsersStore()
+        if (previousName && effectiveName && previousName !== effectiveName && typeof usersStore.renameSprintAcrossUsers === 'function') {
+          await usersStore.renameSprintAcrossUsers(previousName, effectiveName, cleanSprintId)
+        }
+        if (!skipDeveloperSync) {
+          const rowsToSync = resolveCsvRowsForSprintSync(
+            cleanSprintId,
+            incomingRows || incomingAltRows,
+            finalUpdates.compressedDatasetBase64 || updatedSprint?.compressedDatasetBase64
+          )
+          if (rowsToSync.length > 0) {
+            await usersStore.syncDevelopersFromCsv(
+              rowsToSync,
+              effectiveName,
+              effectiveProductId,
+              { sprintId: cleanSprintId, forceRegisterFromCsv: true }
+            )
+          }
+        }
       } catch (e) {
-        console.warn('Error actualizando sprint en Firestore (background):', e)
+        console.warn('Error sincronizando desarrolladores al actualizar sprint (background):', e)
       }
     })
 
@@ -815,7 +1231,10 @@ export const useSprintsStore = defineStore('sprints', () => {
     if (idsToDelete.length === 0) return false
 
     const idSet = new Set(idsToDelete)
-    idsToDelete.forEach((id) => pendingDeletedSprintIds.add(id))
+    idsToDelete.forEach((id) => {
+      pendingDeletedSprintIds.add(id)
+      pendingWriteSprintIds.delete(id)
+    })
 
     const targets = sprints.value.filter((s) => idSet.has(s.id))
 
@@ -900,6 +1319,7 @@ export const useSprintsStore = defineStore('sprints', () => {
     } catch { }
 
     const ids = Array.from(knownMap.keys())
+    pendingWriteSprintIds.clear()
     sprints.value = []
 
     const flushTimestamp = Date.now()
@@ -1024,6 +1444,20 @@ export const useSprintsStore = defineStore('sprints', () => {
       velocity: Number(execSummary.approvedWeightedPoints || 0)
     }
 
+    const prevMetrics = current.metrics || {}
+    const isUnchanged =
+      current.rowCount === totalRows &&
+      current.progress === nextProgress &&
+      prevMetrics.total === nextMetrics.total &&
+      prevMetrics.totalSubtitle === nextMetrics.totalSubtitle &&
+      prevMetrics.qa === nextMetrics.qa &&
+      prevMetrics.qaSubtitle === nextMetrics.qaSubtitle &&
+      prevMetrics.gitFlow === nextMetrics.gitFlow &&
+      prevMetrics.gitFlowSubtitle === nextMetrics.gitFlowSubtitle &&
+      prevMetrics.velocity === nextMetrics.velocity
+
+    if (isUnchanged) return false
+
     sprints.value[idx] = {
       ...current,
       rowCount: totalRows,
@@ -1031,6 +1465,7 @@ export const useSprintsStore = defineStore('sprints', () => {
       metrics: nextMetrics
     }
     persistLocally()
+    return true
   }
 
   /**
@@ -1051,6 +1486,11 @@ export const useSprintsStore = defineStore('sprints', () => {
   return {
     sprints,
     isLoading,
+    pendingWriteSprintIds,
+    registerPendingWriteSprintIds,
+    releasePendingWriteSprintId,
+    setRepository,
+    persistLocally,
     initRealtimeSubscription,
     rehydrateFromFirestore,
     getSprintsByProduct,

@@ -1418,6 +1418,53 @@ export class FirestorePortfolioRepository {
   // GESTIÓN DE SPRINTS (sprints)
   // ==========================================================================
 
+  _sanitizeSprintFirestoreDoc(input, isRoot = true) {
+    const forbiddenRootKeys = new Set([
+      'prunedRows',
+      'rows',
+      'rawRows',
+      'rawCsv',
+      'csvRaw',
+      'rawCsvText',
+      'Task Content',
+      'Latest Comment',
+      'openAfterSave',
+      'skipDeveloperSync',
+      'compressedDatasetLength',
+      'syncError',
+      'syncErrorCode'
+    ])
+
+    if (Array.isArray(input)) {
+      return input
+        .filter((item) => item !== undefined)
+        .map((item) =>
+          item && typeof item === 'object'
+            ? this._sanitizeSprintFirestoreDoc(item, false)
+            : item
+        )
+    }
+
+    if (!input || typeof input !== 'object' || input instanceof Date) {
+      return input
+    }
+
+    const sanitized = {}
+    for (const [key, value] of Object.entries(input)) {
+      if (value === undefined) continue
+      if (isRoot && forbiddenRootKeys.has(key)) continue
+      if (key === 'exportType' && value === null) {
+        sanitized[key] = ''
+        continue
+      }
+      sanitized[key] =
+        value && typeof value === 'object'
+          ? this._sanitizeSprintFirestoreDoc(value, false)
+          : value
+    }
+    return sanitized
+  }
+
   subscribeToSprints(onUpdate, onError) {
     const activeDb = getFirestoreInstance()
     if (!activeDb) {
@@ -1435,7 +1482,7 @@ export class FirestorePortfolioRepository {
         onUpdate(sprints)
       },
       (err) => {
-        console.error('Error al suscribir a sprints en Firestore:', err)
+        console.warn('Error al suscribir a sprints en Firestore:', err)
         if (onError) onError(err)
       }
     )
@@ -1443,11 +1490,19 @@ export class FirestorePortfolioRepository {
 
   async createSprint(sprintData) {
     const sprintId = String(sprintData?.id || `sprint-${Date.now()}`).trim()
-    const payload = {
+    const resolvedExportType = String(
+      sprintData?.exportType ??
+        sprintData?.csvExportType ??
+        sprintData?.ingestionAuditSummary?.exportType ??
+        ''
+    )
+    const payload = this._sanitizeSprintFirestoreDoc({
       ...sprintData,
       id: sprintId,
+      exportType: resolvedExportType,
+      csvExportType: String(sprintData?.csvExportType ?? resolvedExportType),
       updatedAt: new Date().toISOString()
-    }
+    })
     const activeDb = getFirestoreInstance()
     if (!activeDb || !sprintId) return payload
 
@@ -1458,10 +1513,10 @@ export class FirestorePortfolioRepository {
 
   async updateSprint(sprintId, updates) {
     const cleanId = String(sprintId ?? '').trim()
-    const payload = {
+    const payload = this._sanitizeSprintFirestoreDoc({
       ...updates,
       updatedAt: new Date().toISOString()
-    }
+    })
     const activeDb = getFirestoreInstance()
     if (!activeDb || !cleanId) return { id: cleanId, ...payload }
 

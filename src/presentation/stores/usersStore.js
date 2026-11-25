@@ -31,7 +31,7 @@ import {
 } from '../../domain/schema/taskHierarchy.js'
 import { FirestorePortfolioRepository } from '../../infrastructure/firebase/FirestorePortfolioRepository.js'
 import { useAreasStore } from './areasStore.js'
-import { useSprintsStore } from './sprintsStore.js'
+import { getNonReactiveSprintsSnapshot, useSprintsStore } from './sprintsStore.js'
 import { useSchemaCatalogStore } from '../../state/useSchemaCatalogStore.js'
 
 const LOCAL_STORAGE_USERS_KEY = 'epic_users_v1'
@@ -232,8 +232,14 @@ function writeLocalRoles(rolesList = []) {
 }
 
 export const useUsersStore = defineStore('users', () => {
-  const repository = new FirestorePortfolioRepository()
+  let repository = new FirestorePortfolioRepository()
   const areasStore = useAreasStore()
+
+  function setRepository(customRepo) {
+    if (customRepo && typeof customRepo === 'object') {
+      repository = customRepo
+    }
+  }
 
   // 1. Inicialización inmediata limpia (sin mocks ni auto-seeding de usuarios ni roles de prueba)
   const initialUsers = readLocalUsers()
@@ -375,8 +381,10 @@ export const useUsersStore = defineStore('users', () => {
             !cd ||
             cd.id !== nd.id ||
             cd.name !== nd.name ||
-            cd.role !== nd.role ||
-            (cd.avatarUrl || '') !== (nd.avatarUrl || '')
+            (cd.role || '') !== (nd.role || '') ||
+            (cd.avatarUrl || cd.avatar || '') !== (nd.avatarUrl || nd.avatar || '') ||
+            Boolean(cd.isApprover) !== Boolean(nd.isApprover) ||
+            Boolean(cd.isQaCertifier) !== Boolean(nd.isQaCertifier)
           )
         })
 
@@ -418,6 +426,7 @@ export const useUsersStore = defineStore('users', () => {
   let unsubscribeUsers = null
   let unsubscribeRoles = null
   let isFlushingUsers = false
+  let hasRunInitialSync = false
 
   function initRealtimeSubscription() {
     if (!unsubscribeUsers) {
@@ -542,9 +551,14 @@ export const useUsersStore = defineStore('users', () => {
           users.value = cleanUsers
           persistLocally()
           syncUsersToAreasStore()
-          Promise.resolve().then(() => {
-            syncAllSprintsWithDatasets().catch(() => {})
-          })
+          if (!hasRunInitialSync) {
+            hasRunInitialSync = true
+            if (cleanUsers.length === 0) {
+              Promise.resolve().then(() => {
+                syncAllSprintsWithDatasets().catch(() => {})
+              })
+            }
+          }
         },
         (err) => {
           console.warn('Error en listener de usuarios:', err)
@@ -1129,52 +1143,57 @@ export const useUsersStore = defineStore('users', () => {
     const primaryAlt = Array.isArray(altIdentifier) ? altIdentifier[0] || '' : altIdentifier
     const targetNorm = normalizeSprintKey(sprintIdentifier) || normalizeSprintKey(primaryAlt)
 
-    // Cruzar con los sprints guardados en localStorage
+    // Cruzar con la instantánea NO reactiva de sprints en memoria y fallback a localStorage
+    // (evita acoplar computeds de vistas como activeSprintRows a mutaciones de sprintsStore.sprints)
     try {
-      const raw = localStorage.getItem('epic_sprints_v1')
-      if (raw) {
-        const parsed = JSON.parse(raw)
-        if (Array.isArray(parsed)) {
-          for (const s of parsed) {
-            const sName = s?.name ? String(s.name).trim() : ''
-            const sId = s?.id ? String(s.id).trim() : ''
-            const sDetected = s?.detectedSprintName ? String(s.detectedSprintName).trim() : ''
-            const sNorm = normalizeSprintKey(sName) || normalizeSprintKey(sDetected) || normalizeSprintKey(sId)
+      let sprintCandidates = getNonReactiveSprintsSnapshot()
+      if ((!Array.isArray(sprintCandidates) || sprintCandidates.length === 0) && typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem('epic_sprints_v1')
+        if (raw) {
+          const parsed = JSON.parse(raw)
+          if (Array.isArray(parsed)) {
+            sprintCandidates = parsed
+          }
+        }
+      }
+      for (const s of sprintCandidates) {
+        const sName = s?.name ? String(s.name).trim() : ''
+        const sId = s?.id ? String(s.id).trim() : ''
+        const sDetected = s?.detectedSprintName ? String(s.detectedSprintName).trim() : ''
+        const sNorm = normalizeSprintKey(sName) || normalizeSprintKey(sDetected) || normalizeSprintKey(sId)
 
-            const targetHasDisc =
-              targetNorm.includes('-backend') ||
-              targetNorm.includes('-blockchain') ||
-              targetNorm.includes('-mobile') ||
-              targetNorm.includes('-web') ||
-              targetNorm.includes('-visibles') ||
-              targetNorm.includes('-todas') ||
-              targetNorm.includes('(') ||
-              targetNorm.includes('/')
-            const sHasDisc =
-              sNorm.includes('-backend') ||
-              sNorm.includes('-blockchain') ||
-              sNorm.includes('-mobile') ||
-              sNorm.includes('-web') ||
-              sNorm.includes('-visibles') ||
-              sNorm.includes('-todas') ||
-              sNorm.includes('(') ||
-              sNorm.includes('/')
-            if (targetHasDisc && sHasDisc && targetNorm !== sNorm) {
-              continue
-            }
+        const targetHasDisc =
+          targetNorm.includes('-backend') ||
+          targetNorm.includes('-blockchain') ||
+          targetNorm.includes('-mobile') ||
+          targetNorm.includes('-web') ||
+          targetNorm.includes('-visibles') ||
+          targetNorm.includes('-todas') ||
+          targetNorm.includes('(') ||
+          targetNorm.includes('/')
+        const sHasDisc =
+          sNorm.includes('-backend') ||
+          sNorm.includes('-blockchain') ||
+          sNorm.includes('-mobile') ||
+          sNorm.includes('-web') ||
+          sNorm.includes('-visibles') ||
+          sNorm.includes('-todas') ||
+          sNorm.includes('(') ||
+          sNorm.includes('/')
+        if (targetHasDisc && sHasDisc && targetNorm !== sNorm) {
+          continue
+        }
 
-            const matches =
-              (targetNorm && sNorm && targetNorm === sNorm) ||
-              (sId && (keys.has(sId) || keys.has(sId.toLowerCase()))) ||
-              (sName && (keys.has(sName) || keys.has(sName.toLowerCase())))
+        const matches =
+          (targetNorm && sNorm && targetNorm === sNorm) ||
+          (sId && (keys.has(sId) || keys.has(sId.toLowerCase()))) ||
+          (sName && (keys.has(sName) || keys.has(sName.toLowerCase())))
 
-            if (matches) {
-              addKey(sId)
-              addKey(sName)
-              if (sDetected && (!sName || normalizeSprintKey(sDetected) === normalizeSprintKey(sName))) {
-                addKey(sDetected)
-              }
-            }
+        if (matches) {
+          addKey(sId)
+          addKey(sName)
+          if (sDetected && (!sName || normalizeSprintKey(sDetected) === normalizeSprintKey(sName))) {
+            addKey(sDetected)
           }
         }
       }
@@ -1354,6 +1373,7 @@ export const useUsersStore = defineStore('users', () => {
     if (isFlushingUsers) return []
     if (!Array.isArray(rows) || rows.length === 0 || !sprintIdentifier) return []
 
+    hasRunInitialSync = true
     const forceRegisterFromCsv = Boolean(options?.forceRegisterFromCsv)
     const altSprintId = String(options?.sprintId || '').trim()
 
@@ -1634,11 +1654,27 @@ export const useUsersStore = defineStore('users', () => {
         const realFam = resolveSquadFamilyFromText(remainingOtherSquadSprint)
         const realProdId = mapSquadFamilyToProductId(realFam)
         const resolvedRealArea = realProdId ? resolvePortfolioAreaTarget(realProdId) : null
-        u.assignedSprints = remainingSprints
-        if (resolvedRealArea && resolvedRealArea.areaId !== 'area-general') {
-          u.areaId = resolvedRealArea.areaId
-          u.areaName = resolvedRealArea.areaName
+        const nextAreaId =
+          resolvedRealArea && resolvedRealArea.areaId !== 'area-general'
+            ? resolvedRealArea.areaId
+            : u.areaId
+        const nextAreaName =
+          resolvedRealArea && resolvedRealArea.areaId !== 'area-general'
+            ? resolvedRealArea.areaName
+            : u.areaName
+
+        const didChangeCleanup =
+          remainingSprints.length !== currentAssigned.length ||
+          u.areaId !== nextAreaId ||
+          u.areaName !== nextAreaName
+
+        if (!didChangeCleanup) {
+          return true
         }
+
+        u.assignedSprints = remainingSprints
+        u.areaId = nextAreaId
+        u.areaName = nextAreaName
         u.updatedAt = nowIso
         hasCleanupUpdates = true
         if (u.id) {
@@ -1657,6 +1693,9 @@ export const useUsersStore = defineStore('users', () => {
       }
 
       if (remainingSprints.length > 0) {
+        if (remainingSprints.length === currentAssigned.length) {
+          return true
+        }
         u.assignedSprints = remainingSprints
         u.updatedAt = nowIso
         hasCleanupUpdates = true
@@ -1686,8 +1725,37 @@ export const useUsersStore = defineStore('users', () => {
       return []
     }
 
+    const isUserInMemorySyncedWithArea = (userObj, checkAreaId) => {
+      if (!userObj || !checkAreaId || checkAreaId === 'area-general') return true
+      const activeAreas = Array.isArray(areasStore?.areas) ? areasStore.areas : []
+      const matchedArea = activeAreas.find((a) => a && a.id === checkAreaId)
+      if (!matchedArea) return true
+
+      const currentDevs = Array.isArray(matchedArea.developers) ? matchedArea.developers : []
+      const shouldAppearInArea =
+        userObj.manuallyEdited === false &&
+        Array.isArray(userObj.assignedSprints) &&
+        userObj.assignedSprints.length > 0
+
+      if (!shouldAppearInArea) {
+        return !currentDevs.some((cd) => cd && cd.id === userObj.id)
+      }
+
+      return currentDevs.some(
+        (cd) =>
+          cd &&
+          cd.id === userObj.id &&
+          cd.name === userObj.name &&
+          (cd.role || '') === (userObj.role || '') &&
+          (cd.avatarUrl || cd.avatar || '') === (userObj.avatar || userObj.avatarUrl || '') &&
+          Boolean(cd.isApprover) === Boolean(userObj.isApprover) &&
+          Boolean(cd.isQaCertifier) === Boolean(userObj.isQaCertifier)
+      )
+    }
+
     const newUsersToCreate = []
     let hasLocalUpdates = staleGhostIds.length > 0 || hasCleanupUpdates
+    let needsAreasStoreReconcile = hasLocalUpdates
 
     for (const [normPerson, info] of discoveredPeopleByNorm.entries()) {
       if (deletedUserNames.value.includes(normPerson)) {
@@ -1740,15 +1808,15 @@ export const useUsersStore = defineStore('users', () => {
         }
 
         // Forzar que el usuario detectado en CSV quede marcado como sincronizado desde CSV (manuallyEdited: false)
-        if (existingUser.manuallyEdited) {
+        if (existingUser.manuallyEdited === true) {
           existingUser.manuallyEdited = false
           userUpdates.manuallyEdited = false
           userWasUpdated = true
         }
         if (
-          (!existingUser.areaId || existingUser.areaId === 'area-general' || existingUser.areaId !== targetAreaId) &&
           targetAreaId &&
-          targetAreaId !== 'area-general'
+          targetAreaId !== 'area-general' &&
+          (existingUser.areaId !== targetAreaId || existingUser.areaName !== targetAreaName)
         ) {
           existingUser.areaId = targetAreaId
           existingUser.areaName = targetAreaName
@@ -1767,9 +1835,12 @@ export const useUsersStore = defineStore('users', () => {
           existingUser.updatedAt = nowIso
           userUpdates.updatedAt = nowIso
           hasLocalUpdates = true
+          needsAreasStoreReconcile = true
           try {
             repository.updateUser(existingUser.id, userUpdates).catch(() => { })
           } catch { }
+        } else if (!isUserInMemorySyncedWithArea(existingUser, existingUser.areaId || targetAreaId)) {
+          needsAreasStoreReconcile = true
         }
       } else {
         if (newUsersToCreate.some((nu) => normalizePersonName(nu.name) === normPerson)) {
@@ -1802,6 +1873,7 @@ export const useUsersStore = defineStore('users', () => {
     if (newUsersToCreate.length > 0) {
       users.value = [...users.value, ...newUsersToCreate]
       hasLocalUpdates = true
+      needsAreasStoreReconcile = true
       try {
         if (typeof repository.batchSeedUsers === 'function') {
           repository.batchSeedUsers(newUsersToCreate).catch(() => { })
@@ -1815,6 +1887,8 @@ export const useUsersStore = defineStore('users', () => {
 
     if (hasLocalUpdates) {
       persistLocally()
+    }
+    if (needsAreasStoreReconcile) {
       syncUsersToAreasStore()
     }
 
@@ -2131,6 +2205,7 @@ export const useUsersStore = defineStore('users', () => {
    */
   async function flushAllUsers(options = {}) {
     isFlushingUsers = true
+    hasRunInitialSync = true
     try {
       // 1. Cancelar suscripciones en tiempo real activas (`onSnapshot`)
       if (unsubscribeUsers) {
@@ -2299,6 +2374,7 @@ export const useUsersStore = defineStore('users', () => {
     activeAreasCount,
     availableAreas,
     groupedUsersByArea,
+    setRepository,
     resolvePortfolioAreaTarget,
     doesUserBelongToArea,
     initRealtimeSubscription,

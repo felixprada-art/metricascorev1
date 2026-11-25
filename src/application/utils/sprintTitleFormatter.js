@@ -9,12 +9,22 @@
  */
 
 export const CSV_MODE_SUFFIX_REGEX =
-  /\s*[—–-]+\s*(?:solo\s+columnas\s+visibles|todas\s+las\s+columnas|solo\s+visibles|todas\s+columnas).*$/i
+  /\s*[—–-]+\s*(?:solo\s+columnas\s+visibles|todas\s+las\s+columnas|solo\s+visibles|todas\s+columnas|exportaci[oó]n\s+resumida\s*\(clickup\)|vista\s+de\s+tablero\s*\(resumido\)|exportaci[oó]n\s+completa\s*\(clickup\)|csv\s+vista\s+activa|csv\s+completo).*$/i
 
 export const TRAILING_NUMERIC_DISAMBIGUATOR_REGEX = /\s*\(\s*\d+\s*\)\s*$/
 
 export const TRAILING_IDENTIFIER_BRACKET_REGEX =
-  /\s*(?:[·•—–-]\s*)?\[\s*[A-Z0-9]{2,8}(?:\s*[·•-]\s*[A-Z0-9]+)*\s*\]\s*$/i
+  /\s*(?:[·•—–-]\s*)?\[\s*[A-Z0-9]{1,10}(?:\s*[·•—–-]\s*[A-Z0-9]+)*\s*\]\s*$/i
+
+export const EXECUTIVE_CUT_LABELS = Object.freeze({
+  SUMMARY_VIEW: 'Exportación Resumida (ClickUp)',
+  COMPLETE_EXPORT: 'Exportación Completa (ClickUp)'
+})
+
+export const CSV_SCHEMA_PILL_PREFIXES = Object.freeze({
+  SUMMARY_VIEW: 'CSV Vista Activa',
+  COMPLETE_EXPORT: 'CSV Completo'
+})
 
 const SPANISH_MONTHS =
   '(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic|jan|apr|aug|dec)'
@@ -148,9 +158,9 @@ export function resolveSquadAcronym(areaName = '', fallbackTitle = '') {
 }
 
 /**
- * Construye el descriptor del Badge Identificador estético para un Sprint
- * (ej. `[S10-BC · 46C · BASE]` y `[S10-BC · 15C · VISTA]`), reemplazando
- * el uso de números `(2)` en todos los Squads.
+ * Construye el descriptor del Badge Ejecutivo legible para un corte CSV de Sprint:
+ *   - Corte parcial (`VISTA` / `solo_visibles`): `Exportación Resumida (ClickUp)`
+ *   - Corte completo (`BASE` / `todas_las_columnas`): `Exportación Completa (ClickUp)`
  *
  * @param {Object} options
  * @param {Object} [options.sprint]
@@ -161,6 +171,7 @@ export function resolveSquadAcronym(areaName = '', fallbackTitle = '') {
  * @param {number|string} [options.columnCount]
  * @returns {{
  *   isAllColumns: boolean,
+ *   variant: 'complete' | 'summary',
  *   sprintCode: string,
  *   squadCode: string,
  *   schemaCode: string,
@@ -169,7 +180,7 @@ export function resolveSquadAcronym(areaName = '', fallbackTitle = '') {
  *   label: string
  * }|null}
  */
-export function resolveSprintIdentifierBadgeData({
+export function resolveSprintExecutiveCutBadge({
   sprint = null,
   audit = null,
   areaName = '',
@@ -184,6 +195,8 @@ export function resolveSprintIdentifierBadgeData({
     columnCount
   })
 
+  if (!csvBadge) return null
+
   const rawTitle = String(
     sprintName ||
       sprint?.name ||
@@ -192,34 +205,21 @@ export function resolveSprintIdentifierBadgeData({
       ''
   ).trim()
 
-  if (!csvBadge && !rawTitle) return null
-
   const numMatch = rawTitle.match(/\bsprint\s*#?0*(\d+)\b/i)
   const sprintCode = numMatch ? `S${Number.parseInt(numMatch[1], 10)}` : 'SP'
   const squadCode = resolveSquadAcronym(areaName, rawTitle)
-
-  if (!csvBadge) {
-    const baseCode = `${sprintCode}-${squadCode}`
-    return {
-      isAllColumns: false,
-      sprintCode,
-      squadCode,
-      schemaCode: 'MANUAL',
-      modeTag: 'MANUAL',
-      shortCode: baseCode,
-      label: baseCode
-    }
-  }
-
   const colCount = Number(csvBadge.columnCount || 0)
   const isAllColumns = Boolean(csvBadge.isAllColumns)
   const modeTag = isAllColumns ? 'BASE' : 'VISTA'
   const schemaCode = colCount > 0 ? `${colCount}C` : modeTag
   const shortCode = `${sprintCode}-${squadCode} · ${schemaCode}`
-  const label = colCount > 0 ? `${sprintCode}-${squadCode} · ${colCount}C · ${modeTag}` : `${sprintCode}-${squadCode} · ${modeTag}`
+  const label = isAllColumns
+    ? EXECUTIVE_CUT_LABELS.COMPLETE_EXPORT
+    : EXECUTIVE_CUT_LABELS.SUMMARY_VIEW
 
   return {
     isAllColumns,
+    variant: isAllColumns ? 'complete' : 'summary',
     sprintCode,
     squadCode,
     schemaCode,
@@ -227,6 +227,10 @@ export function resolveSprintIdentifierBadgeData({
     shortCode,
     label
   }
+}
+
+export function resolveSprintIdentifierBadgeData(options = {}) {
+  return resolveSprintExecutiveCutBadge(options)
 }
 
 /**
@@ -279,9 +283,22 @@ export function buildSprintIdentitySignature({
   return `${cleanTitle}::${modeKey}:${colKey}${cutToken ? `::${cutToken}` : ''}`
 }
 
+function isCompleteCsvExportMode(rawMode = '', rawLabel = '') {
+  const mode = String(rawMode || '').trim()
+  const lbl = String(rawLabel || '').trim()
+  if (/^(?:base|all_columns|todas_las_columnas)$/i.test(mode)) return true
+  if (/\b(?:all|todas|base|completo|completa)\b/i.test(mode.replace(/_/g, ' '))) {
+    return true
+  }
+  if (/todas\s+las\s+columnas|csv\s+completo|exportaci[oó]n\s+completa/i.test(lbl)) {
+    return true
+  }
+  return false
+}
+
 /**
- * Resuelve de forma unificada la información visual del badge de esquema CSV
- * para cualquier squad y formato de origen (sprint, audit o props directas).
+ * Resuelve de forma unificada la información visual de la píldora superior de esquema CSV
+ * (`CSV Vista Activa · X columnas` vs `CSV Completo · X columnas`).
  *
  * @param {Object} options
  * @param {Object} [options.sprint]
@@ -298,6 +315,19 @@ export function resolveSprintCsvBadgeData({
   columnCount = 0,
   label = ''
 } = {}) {
+  if (
+    sprint &&
+    sprint.hasCsvDataset === false &&
+    !exportType &&
+    !Number(columnCount) &&
+    !audit &&
+    !label &&
+    !sprint.csvExportType &&
+    !Number(sprint.csvColumnCount)
+  ) {
+    return null
+  }
+
   let resolvedColCount = Number(columnCount || 0)
   let resolvedExportType = String(exportType || '').trim()
 
@@ -308,13 +338,14 @@ export function resolveSprintCsvBadgeData({
     resolvedExportType =
       resolvedExportType ||
       sprint.csvExportType ||
+      sprint.exportType ||
       sprint.ingestionAuditSummary?.exportType ||
       ''
 
     if (!resolvedExportType && sprint.name) {
-      if (/todas\s+las\s+columnas/i.test(sprint.name)) {
+      if (/todas\s+las\s+columnas|\bbase\s*\]/i.test(sprint.name)) {
         resolvedExportType = 'all_columns'
-      } else if (/solo\s+columnas\s+visibles|solo\s+visibles/i.test(sprint.name)) {
+      } else if (/solo\s+columnas\s+visibles|solo\s+visibles|\bvista\s*\]/i.test(sprint.name)) {
         resolvedExportType = 'visible_columns'
       }
     }
@@ -326,9 +357,13 @@ export function resolveSprintCsvBadgeData({
   }
 
   if (label && !resolvedExportType) {
-    if (/todas\s+las\s+columnas/i.test(label)) {
+    if (/todas\s+las\s+columnas|csv\s+completo|exportaci[oó]n\s+completa/i.test(label)) {
       resolvedExportType = 'all_columns'
-    } else if (/solo\s+columnas\s+visibles|solo\s+visibles/i.test(label)) {
+    } else if (
+      /solo\s+columnas\s+visibles|solo\s+visibles|csv\s+vista\s+activa|exportaci[oó]n\s+resumida|vista\s+de\s+tablero/i.test(
+        label
+      )
+    ) {
       resolvedExportType = 'visible_columns'
     }
   }
@@ -342,18 +377,346 @@ export function resolveSprintCsvBadgeData({
     return null
   }
 
-  const isAllColumns =
-    resolvedExportType === 'all_columns' ||
-    /all|todas/i.test(resolvedExportType) ||
-    /todas\s+las\s+columnas/i.test(label)
-
-  const prefix = isAllColumns ? 'TODAS LAS COLUMNAS' : 'SOLO COLUMNAS VISIBLES'
+  const isAllColumns = isCompleteCsvExportMode(resolvedExportType, label)
+  const prefix = isAllColumns
+    ? CSV_SCHEMA_PILL_PREFIXES.COMPLETE_EXPORT
+    : CSV_SCHEMA_PILL_PREFIXES.SUMMARY_VIEW
   const displayLabel =
-    resolvedColCount > 0 ? `${prefix} · ${resolvedColCount} campos` : prefix
+    resolvedColCount > 0 ? `${prefix} · ${resolvedColCount} columnas` : prefix
 
   return {
     isAllColumns,
     columnCount: resolvedColCount,
     label: displayLabel
   }
+}
+
+/**
+ * Construye la clave canónica de identidad base de un Sprint (título limpio normalizado
+ * dentro del producto) exclusivamente para agrupación visual de paridad en presentación.
+ *
+ * @param {Object} sprint
+ * @returns {string}
+ */
+export function buildSprintParityGroupKey(sprint) {
+  if (!sprint || typeof sprint !== 'object') return ''
+  const prodKey = String(sprint.productId || '').trim().toLowerCase()
+  const cleanTitle = formatCleanSprintTitle(
+    sprint.name || sprint.detectedSprintName || '',
+    true
+  )
+  if (!cleanTitle) {
+    return `${prodKey}::id:${String(sprint.id || '')}`
+  }
+
+  const normTitle = cleanTitle
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s*[—–-]+\s*/g, ' - ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .toLowerCase()
+
+  return `${prodKey}::${normTitle}`
+}
+
+function getSprintBaseTitleDisplay(sprint) {
+  const cleanBaseTitle = formatCleanSprintTitle(
+    sprint?.name || sprint?.detectedSprintName || 'Sprint',
+    true
+  )
+  return cleanBaseTitle.replace(/\s+-\s+/g, ' – ')
+}
+
+function hasValidSortIndex(sprint) {
+  return typeof sprint?.sortIndex === 'number' && Number.isFinite(sprint.sortIndex)
+}
+
+function resolveBlockDescriptor(blockSprints, fallbackIndex = 0) {
+  if (!Array.isArray(blockSprints) || blockSprints.length === 0) {
+    return {
+      baseGroupKey: `empty-${fallbackIndex}`,
+      baseTitle: 'Sprint',
+      sprints: []
+    }
+  }
+  const first = blockSprints[0]
+  const key0 = buildSprintParityGroupKey(first) || `idx-${fallbackIndex}`
+  const title0 = getSprintBaseTitleDisplay(first)
+
+  if (blockSprints.length === 1) {
+    return {
+      baseGroupKey: key0,
+      baseTitle: title0,
+      sprints: [first]
+    }
+  }
+
+  const second = blockSprints[1]
+  const key1 = buildSprintParityGroupKey(second) || `idx-${fallbackIndex}-b`
+  const title1 = getSprintBaseTitleDisplay(second)
+
+  if (key0 === key1) {
+    return {
+      baseGroupKey: key0,
+      baseTitle: title0,
+      sprints: [first, second]
+    }
+  }
+
+  return {
+    baseGroupKey: `${key0}||${key1}`,
+    baseTitle: `${title0} / ${title1}`,
+    sprints: [first, second]
+  }
+}
+
+function buildAutoPairedSpecs(entries, resolveAudit) {
+  const groupsMap = new Map()
+  const orderedKeys = []
+
+  for (const { sprint, originalIndex } of entries) {
+    const key = buildSprintParityGroupKey(sprint) || `idx-${originalIndex}`
+    if (!groupsMap.has(key)) {
+      groupsMap.set(key, {
+        baseGroupKey: key,
+        baseTitle: getSprintBaseTitleDisplay(sprint),
+        entries: []
+      })
+      orderedKeys.push(key)
+    }
+    groupsMap.get(key).entries.push(sprint)
+  }
+
+  const pairedSpecs = []
+  const singletonSpecs = []
+
+  for (const key of orderedKeys) {
+    const bucket = groupsMap.get(key)
+    const summaryCuts = []
+    const completeCuts = []
+
+    for (const sprint of bucket.entries) {
+      const audit = resolveAudit ? resolveAudit(sprint) : null
+      const badge = resolveSprintCsvBadgeData({ sprint, audit })
+      if (badge?.isAllColumns === true) {
+        completeCuts.push(sprint)
+      } else {
+        summaryCuts.push(sprint)
+      }
+    }
+
+    const pairedCount = Math.min(summaryCuts.length, completeCuts.length)
+    for (let i = 0; i < pairedCount; i += 1) {
+      pairedSpecs.push({
+        baseGroupKey: key,
+        baseTitle: bucket.baseTitle,
+        sprints: [summaryCuts[i], completeCuts[i]]
+      })
+    }
+
+    const unmatched = [
+      ...summaryCuts.slice(pairedCount),
+      ...completeCuts.slice(pairedCount)
+    ]
+    for (let i = 0; i < unmatched.length; i += 2) {
+      const chunk = unmatched.slice(i, i + 2)
+      const spec = {
+        baseGroupKey: key,
+        baseTitle: bucket.baseTitle,
+        sprints: chunk
+      }
+      if (chunk.length >= 2) {
+        pairedSpecs.push(spec)
+      } else {
+        singletonSpecs.push(spec)
+      }
+    }
+  }
+
+  // Si quedan 2 o más cortes sueltos con distinto nombre, también se agrupan de 2 en 2
+  // para que jamás queden listados de 1 en 1 (solo puede quedar 1 suelto si el total es impar).
+  const leftoverSprints = singletonSpecs.flatMap((spec) => spec.sprints)
+  const coalescedTailSpecs = []
+  for (let i = 0; i < leftoverSprints.length; i += 2) {
+    const chunk = leftoverSprints.slice(i, i + 2)
+    coalescedTailSpecs.push(resolveBlockDescriptor(chunk, pairedSpecs.length + i))
+  }
+
+  return [...pairedSpecs, ...coalescedTailSpecs]
+}
+
+/**
+ * Agrupa visualmente los Sprints en secciones estrictas de 2 en 2 sin mutar el arreglo original.
+ *
+ * - Si se provee `options.manualBlocks` (`string[][]`), respeta exactamente las parejas de 2
+ *   definidas por el usuario mediante Drag & Drop (auto-agrupando de 2 en 2 cualquier sprint
+ *   recién subido que aún no esté registrado en `manualBlocks`).
+ * - Si hay `sortIndex` numérico (y `options.ignoreSortIndex !== true`) o
+ *   `options.preserveManualOrder === true`, agrupa estrictamente de 2 en 2 (`slice(i, i + 2)`)
+ *   respetando el orden manual sin desarmar nunca los pares en tarjetas de 1 en 1.
+ * - En carga automática inicial, empareja 1 a 1 (`Exportación Resumida (ClickUp)` arriba y
+ *   `Exportación Completa (ClickUp)` abajo) por título limpio normalizado.
+ *
+ * @param {Array<Object>} [sprintsList=[]]
+ * @param {Object} [options={}]
+ * @param {Function} [options.resolveAudit] - Callback opcional `(sprint) => audit`
+ * @param {Array<Array<string>>|null} [options.manualBlocks=null] - Bloques explícitos de IDs (2 en 2)
+ * @param {boolean} [options.ignoreSortIndex=false] - Si true, ignora `sortIndex` heredado y usa auto-paridad 2 en 2
+ * @param {boolean} [options.preserveManualOrder=false] - Si true, particiona de 2 en 2 respetando el orden exacto de entrada
+ * @returns {Array<{
+ *   groupKey: string,
+ *   baseGroupKey: string,
+ *   isParityGroup: boolean,
+ *   pairNumber: number,
+ *   totalPairsInSprint: number,
+ *   baseTitle: string,
+ *   headerTitleUpper: string,
+ *   cutsCount: number,
+ *   headerSuffixText: string,
+ *   sprints: Array<Object>
+ * }>}
+ */
+export function groupSprintsByParity(sprintsList = [], options = {}) {
+  if (!Array.isArray(sprintsList) || sprintsList.length === 0) return []
+  const resolveAudit =
+    typeof options?.resolveAudit === 'function' ? options.resolveAudit : null
+  const preserveManualOrder = options?.preserveManualOrder === true
+  const ignoreSortIndex = options?.ignoreSortIndex === true
+  const manualBlocks =
+    Array.isArray(options?.manualBlocks) && options.manualBlocks.length > 0
+      ? options.manualBlocks
+      : null
+
+  const validIndexed = []
+  sprintsList.forEach((sprint, originalIndex) => {
+    if (!sprint || typeof sprint !== 'object') return
+    validIndexed.push({ sprint, originalIndex })
+  })
+  if (validIndexed.length === 0) return []
+
+  const rawGroupSpecs = []
+
+  if (manualBlocks) {
+    const byId = new Map()
+    for (const { sprint } of validIndexed) {
+      if (sprint.id) {
+        byId.set(String(sprint.id), sprint)
+      }
+    }
+
+    const referencedIds = new Set()
+    for (const block of manualBlocks) {
+      if (!Array.isArray(block)) continue
+      for (const rawId of block) {
+        if (rawId) referencedIds.add(String(rawId))
+      }
+    }
+
+    // Sprints nuevos aún no incluidos en manualBlocks se auto-emparejan 2 en 2 arriba
+    const unreferencedEntries = validIndexed.filter(
+      ({ sprint }) => !sprint.id || !referencedIds.has(String(sprint.id))
+    )
+    if (unreferencedEntries.length > 0) {
+      rawGroupSpecs.push(...buildAutoPairedSpecs(unreferencedEntries, resolveAudit))
+    }
+
+    const emittedIds = new Set(
+      rawGroupSpecs.flatMap((spec) => spec.sprints.map((s) => String(s.id)))
+    )
+
+    manualBlocks.forEach((blockIds, blkIdx) => {
+      if (!Array.isArray(blockIds)) return
+      const resolvedSprints = []
+      for (const rawId of blockIds) {
+        const sid = String(rawId || '')
+        if (!sid || emittedIds.has(sid)) continue
+        const found = byId.get(sid)
+        if (found) {
+          emittedIds.add(sid)
+          resolvedSprints.push(found)
+        }
+      }
+      for (let i = 0; i < resolvedSprints.length; i += 2) {
+        const chunk = resolvedSprints.slice(i, i + 2)
+        rawGroupSpecs.push(resolveBlockDescriptor(chunk, blkIdx + i))
+      }
+    })
+  } else {
+    const manualEntries = preserveManualOrder
+      ? validIndexed
+      : ignoreSortIndex
+        ? []
+        : validIndexed
+            .filter(({ sprint }) => hasValidSortIndex(sprint))
+            .sort((a, b) => {
+              const diff = a.sprint.sortIndex - b.sprint.sortIndex
+              return diff !== 0 ? diff : a.originalIndex - b.originalIndex
+            })
+
+    const autoEntries = preserveManualOrder
+      ? []
+      : ignoreSortIndex
+        ? validIndexed
+        : validIndexed.filter(({ sprint }) => !hasValidSortIndex(sprint))
+
+    // 1) Orden manual explícito: partición estricta de 2 en 2 (jamás desarma en 1 en 1)
+    for (let i = 0; i < manualEntries.length; i += 2) {
+      const chunk = manualEntries.slice(i, i + 2).map((entry) => entry.sprint)
+      rawGroupSpecs.push(resolveBlockDescriptor(chunk, i))
+    }
+
+    // 2) Carga automática sin orden manual: emparejamiento 1 a 1 Resumida -> Completa (2 en 2)
+    if (autoEntries.length > 0) {
+      rawGroupSpecs.push(...buildAutoPairedSpecs(autoEntries, resolveAudit))
+    }
+  }
+
+  // 3) Numeración consistente de PAR 1, PAR 2, ... para bloques de 2 cortes del mismo sprint
+  const totalPairsByKey = new Map()
+  for (const spec of rawGroupSpecs) {
+    if (spec.sprints.length >= 2) {
+      totalPairsByKey.set(
+        spec.baseGroupKey,
+        (totalPairsByKey.get(spec.baseGroupKey) || 0) + 1
+      )
+    }
+  }
+
+  const pairIndexByKey = new Map()
+  const blockIndexByKey = new Map()
+
+  return rawGroupSpecs.map((spec) => {
+    const key = spec.baseGroupKey
+    const blockSeq = (blockIndexByKey.get(key) || 0) + 1
+    blockIndexByKey.set(key, blockSeq)
+
+    const isParityGroup = spec.sprints.length >= 2
+    const totalPairsInSprint = totalPairsByKey.get(key) || 0
+    let pairNumber = 0
+    if (isParityGroup) {
+      pairNumber = (pairIndexByKey.get(key) || 0) + 1
+      pairIndexByKey.set(key, pairNumber)
+    }
+
+    const headerTitleUpper = String(spec.baseTitle || 'SPRINT').toUpperCase()
+    const headerSuffixText = isParityGroup
+      ? totalPairsInSprint > 1
+        ? `${headerTitleUpper} (2 CORTES · PAR ${pairNumber})`
+        : `${headerTitleUpper} (${spec.sprints.length} CORTES)`
+      : `${headerTitleUpper} (1 CORTE)`
+
+    return {
+      groupKey: `${key}::blk-${blockSeq}`,
+      baseGroupKey: key,
+      isParityGroup,
+      pairNumber,
+      totalPairsInSprint,
+      baseTitle: spec.baseTitle,
+      headerTitleUpper,
+      cutsCount: spec.sprints.length,
+      headerSuffixText,
+      sprints: [...spec.sprints]
+    }
+  })
 }

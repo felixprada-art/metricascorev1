@@ -76,8 +76,10 @@ import {
 import CsvSchemaBadge from '../components/CsvSchemaBadge.vue'
 import {
   formatCleanSprintTitle,
-  resolveSprintIdentifierBadgeData,
-  buildSprintIdentitySignature
+  resolveSprintExecutiveCutBadge,
+  resolveSprintCsvBadgeData,
+  buildSprintIdentitySignature,
+  groupSprintsByParity
 } from '../../application/utils/sprintTitleFormatter.js'
 import epicLogo from '@/assets/epic-logo.png'
 
@@ -139,8 +141,13 @@ const projectJiraKey = computed(() => {
 const productSprints = computed(() => {
   const list = sprintsStore.getSprintsByProduct(productId.value)
   return [...list].sort((a, b) => {
-    if (typeof a.sortIndex === 'number' && typeof b.sortIndex === 'number') {
+    const hasSortA = typeof a.sortIndex === 'number' && Number.isFinite(a.sortIndex)
+    const hasSortB = typeof b.sortIndex === 'number' && Number.isFinite(b.sortIndex)
+    if (hasSortA && hasSortB && a.sortIndex !== b.sortIndex) {
       return a.sortIndex - b.sortIndex
+    }
+    if (hasSortA !== hasSortB) {
+      return hasSortA ? 1 : -1
     }
     const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0
     const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0
@@ -464,9 +471,95 @@ const headerSprintSummary = computed(() => {
   }
 })
 
-// Sprints filtrados por estado y búsqueda
-const filteredSprints = computed(() => {
-  let list = productSprints.value
+function resolveSprintCachedAudit(sprint) {
+  if (!sprint || !sprint.hasCsvDataset) return null
+  if (
+    sprint.ingestionAuditSummary &&
+    Number(sprint.csvColumnCount || sprint.ingestionAuditSummary.rawColumnCount) > 0
+  ) {
+    return sprint.ingestionAuditSummary
+  }
+  return (
+    schemaStore.getSprintDatasetById(sprint.id)?.ingestionAudit ||
+    sprint.ingestionAuditSummary ||
+    null
+  )
+}
+
+function getSprintExecutiveCutBadge(sprint) {
+  if (!sprint || !sprint.hasCsvDataset) return null
+  return resolveSprintExecutiveCutBadge({
+    sprint,
+    audit: resolveSprintCachedAudit(sprint),
+    areaName: currentProject.value?.name
+  })
+}
+
+const PARITY_MANUAL_BLOCKS_STORAGE_KEY = 'epic_v1_parity_blocks_by_squad'
+
+function readManualParityBlocksMap() {
+  try {
+    if (typeof localStorage === 'undefined') return {}
+    const raw = localStorage.getItem(PARITY_MANUAL_BLOCKS_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+const manualParityBlocksByProduct = ref(readManualParityBlocksMap())
+
+const activeProductManualBlocks = computed(() => {
+  const blocks = manualParityBlocksByProduct.value?.[productId.value]
+  return Array.isArray(blocks) && blocks.length > 0 ? blocks : null
+})
+
+function saveProductManualBlocks(prodId, rawBlocks) {
+  if (!prodId || !Array.isArray(rawBlocks)) return
+  const seen = new Set()
+  const normalized = []
+
+  for (const blk of rawBlocks) {
+    if (!Array.isArray(blk)) continue
+    const cleanIds = []
+    for (const id of blk) {
+      const sid = String(id || '').trim()
+      if (sid && !seen.has(sid)) {
+        seen.add(sid)
+        cleanIds.push(sid)
+      }
+    }
+    for (let i = 0; i < cleanIds.length; i += 2) {
+      normalized.push(cleanIds.slice(i, i + 2))
+    }
+  }
+
+  const nextMap = {
+    ...manualParityBlocksByProduct.value,
+    [prodId]: normalized
+  }
+  manualParityBlocksByProduct.value = nextMap
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PARITY_MANUAL_BLOCKS_STORAGE_KEY, JSON.stringify(nextMap))
+    }
+  } catch {}
+}
+
+function buildParityGroupingOptions() {
+  const savedBlocks = activeProductManualBlocks.value
+  return {
+    resolveAudit: resolveSprintCachedAudit,
+    manualBlocks: savedBlocks,
+    ignoreSortIndex: !savedBlocks
+  }
+}
+
+// Sprints filtrados por estado y búsqueda agrupados estrictamente de 2 en 2
+const groupedFilteredSprints = computed(() => {
+  let list = [...productSprints.value]
 
   // Filtro por pestaña
   if (activeTab.value !== 'all') {
@@ -492,14 +585,18 @@ const filteredSprints = computed(() => {
     })
   }
 
-  return list
+  return groupSprintsByParity(list, buildParityGroupingOptions())
 })
 
+const filteredSprints = computed(() =>
+  groupedFilteredSprints.value.flatMap((group) => group.sprints)
+)
+
 // ============================================================================
-// PAGINACIÓN HOMOLOGADA A LA PÁGINA 3
+// PAGINACIÓN HOMOLOGADA EN PARES (6 / 10 / 20 PARA NO CORTAR BLOQUES DE 2 EN 2)
 // ============================================================================
 const currentPage = ref(1)
-const sprintsPerPage = ref(5)
+const sprintsPerPage = ref(6)
 
 // Reiniciar página si cambian filtros o búsqueda
 watch([activeTab, sprintSearchQuery], () => {
@@ -519,15 +616,33 @@ watch(totalPages, (newTotal) => {
 })
 
 const paginatedSprints = computed(() => {
-  const perPage = Number(sprintsPerPage.value) || 5
+  const perPage = Number(sprintsPerPage.value) || 6
   const start = (currentPage.value - 1) * perPage
   return filteredSprints.value.slice(start, start + perPage)
+})
+
+const groupedPaginatedSprints = computed(() => {
+  const pageIds = new Set(paginatedSprints.value.map((s) => s.id))
+  if (pageIds.size === 0) return []
+  return groupedFilteredSprints.value
+    .map((group) => {
+      const visibleInPage = group.sprints.filter((s) => pageIds.has(s.id))
+      if (visibleInPage.length === 0) return null
+      if (visibleInPage.length === group.sprints.length) return group
+      return {
+        ...group,
+        isParityGroup: visibleInPage.length >= 2,
+        cutsCount: visibleInPage.length,
+        sprints: [...visibleInPage]
+      }
+    })
+    .filter(Boolean)
 })
 
 const paginationShowingText = computed(() => {
   const total = totalFilteredCount.value
   if (total === 0) return '0 de 0 sprints'
-  const perPage = Number(sprintsPerPage.value) || 5
+  const perPage = Number(sprintsPerPage.value) || 6
   const start = (currentPage.value - 1) * perPage + 1
   const end = Math.min(start + perPage - 1, total)
   return `Mostrando ${start}-${end} de ${total} sprints`
@@ -535,70 +650,269 @@ const paginationShowingText = computed(() => {
 
 
 // ============================================================================
-// DRAG & DROP NATIVO PARA REORDENAR SPRINTS CON AUTO-SCROLL (SUBIR/BAJAR PÁGINA)
+// DRAG & DROP NATIVO 2 EN 2 (INTERCAMBIO ENTRE PARES Y MOVIMIENTO DE BLOQUES)
 // ============================================================================
-const draggedSprintId = ref(null)
-const dragOverSprintId = ref(null)
+const dragSource = ref(null) // { type: 'card', sprintId } | { type: 'group', groupKey, sprintIds: string[] }
+const dragOverTarget = ref(null) // { type: 'card', sprintId } | { type: 'group', groupKey }
+
+const draggedSprintId = computed(() =>
+  dragSource.value?.type === 'card' ? dragSource.value.sprintId : null
+)
+const dragOverSprintId = computed(() =>
+  dragOverTarget.value?.type === 'card' ? dragOverTarget.value.sprintId : null
+)
+const draggedGroupKey = computed(() =>
+  dragSource.value?.type === 'group' ? dragSource.value.groupKey : null
+)
+const dragOverGroupKey = computed(() =>
+  dragOverTarget.value?.type === 'group' ? dragOverTarget.value.groupKey : null
+)
 
 function handleAutoScroll(event) {
-  if (!draggedSprintId.value) return
+  if (!dragSource.value) return
   const y = event.clientY
   const windowHeight = window.innerHeight
   const scrollZone = 140
 
   if (y < scrollZone) {
-    // Subir con la página
     const speed = Math.max(8, Math.round((scrollZone - y) / 3))
     window.scrollBy({ top: -speed, behavior: 'auto' })
   } else if (y > windowHeight - scrollZone) {
-    // Bajar con la página
     const speed = Math.max(8, Math.round((y - (windowHeight - scrollZone)) / 3))
     window.scrollBy({ top: speed, behavior: 'auto' })
   }
 }
 
+function getCurrentFullParityBlocks() {
+  return groupSprintsByParity([...productSprints.value], buildParityGroupingOptions()).map(
+    (g) => g.sprints.map((s) => s.id).filter(Boolean)
+  )
+}
+
+async function commitReorderedBlocks(nextBlocks) {
+  saveProductManualBlocks(productId.value, nextBlocks)
+
+  const byId = new Map(productSprints.value.map((s) => [s.id, s]))
+  const flatOrdered = []
+  const seen = new Set()
+
+  for (const blk of nextBlocks) {
+    for (const id of blk) {
+      const sp = byId.get(id)
+      if (sp && !seen.has(id)) {
+        seen.add(id)
+        flatOrdered.push(sp)
+      }
+    }
+  }
+  for (const sp of productSprints.value) {
+    if (!seen.has(sp.id)) {
+      flatOrdered.push(sp)
+    }
+  }
+
+  await sprintsStore.reorderSprints(productId.value, flatOrdered)
+}
+
+function cleanupDrag() {
+  dragSource.value = null
+  dragOverTarget.value = null
+  window.removeEventListener('dragover', handleAutoScroll)
+}
+
 function onSprintDragStart(event, sprintId) {
-  draggedSprintId.value = sprintId
-  if (event.dataTransfer) {
+  if (!sprintId) return
+  dragSource.value = { type: 'card', sprintId }
+  dragOverTarget.value = null
+  if (event?.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', String(sprintId))
+    try {
+      event.dataTransfer.setData('text/plain', `card:${sprintId}`)
+    } catch {}
   }
   window.addEventListener('dragover', handleAutoScroll)
 }
 
-function onSprintDragOver(sprintId) {
-  if (!draggedSprintId.value || draggedSprintId.value === sprintId) return
-  dragOverSprintId.value = sprintId
-}
-
-function onSprintDragLeave(sprintId) {
-  if (dragOverSprintId.value === sprintId) {
-    dragOverSprintId.value = null
+function onSprintDragOver(event, sprintId, group = null) {
+  const src = dragSource.value
+  if (!src) return
+  if (src.type === 'group') {
+    if (group?.groupKey && src.groupKey !== group.groupKey) {
+      dragOverTarget.value = { type: 'group', groupKey: group.groupKey }
+    }
+    return
+  }
+  if (src.type === 'card' && src.sprintId !== sprintId) {
+    dragOverTarget.value = { type: 'card', sprintId }
   }
 }
 
-function cleanupDrag() {
-  draggedSprintId.value = null
-  dragOverSprintId.value = null
-  window.removeEventListener('dragover', handleAutoScroll)
+function onSprintDragLeave(event, sprintId) {
+  if (event?.currentTarget && event?.relatedTarget && event.currentTarget.contains(event.relatedTarget)) {
+    return
+  }
+  if (dragOverTarget.value?.type === 'card' && dragOverTarget.value.sprintId === sprintId) {
+    dragOverTarget.value = null
+  }
 }
 
-async function onSprintDrop(targetSprintId) {
-  const sourceId = draggedSprintId.value
+function onParityGroupDragStart(event, group) {
+  if (!group || !group.isParityGroup) {
+    event?.preventDefault?.()
+    return
+  }
+  dragSource.value = {
+    type: 'group',
+    groupKey: group.groupKey,
+    sprintIds: (group.sprints || []).map((s) => s.id).filter(Boolean)
+  }
+  dragOverTarget.value = null
+  if (event?.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    try {
+      event.dataTransfer.setData('text/plain', `group:${group.groupKey}`)
+    } catch {}
+  }
+  window.addEventListener('dragover', handleAutoScroll)
+}
+
+function onParityGroupDragOver(event, group) {
+  const src = dragSource.value
+  if (!src || !group) return
+  if (src.type === 'group') {
+    if (src.groupKey !== group.groupKey) {
+      dragOverTarget.value = { type: 'group', groupKey: group.groupKey }
+    }
+    return
+  }
+  if (src.type === 'card') {
+    if (dragOverTarget.value?.type === 'card') return
+    if (!(group.sprints || []).some((s) => s.id === src.sprintId)) {
+      dragOverTarget.value = { type: 'group', groupKey: group.groupKey }
+    }
+  }
+}
+
+function onParityGroupDragLeave(event, group) {
+  if (event?.currentTarget && event?.relatedTarget && event.currentTarget.contains(event.relatedTarget)) {
+    return
+  }
+  if (dragOverTarget.value?.type === 'group' && dragOverTarget.value.groupKey === group?.groupKey) {
+    dragOverTarget.value = null
+  }
+}
+
+async function moveParityBlockToTargetBlock(sourceSprintIds, targetGroup) {
+  const blocks = getCurrentFullParityBlocks()
+  const targetFirstId = targetGroup?.sprints?.[0]?.id
+  const sourceFirstId = sourceSprintIds?.[0]
+  if (!sourceFirstId || !targetFirstId) return
+
+  const fromBlockIdx = blocks.findIndex((blk) => blk.includes(sourceFirstId))
+  const toBlockIdx = blocks.findIndex((blk) => blk.includes(targetFirstId))
+  if (fromBlockIdx === -1 || toBlockIdx === -1 || fromBlockIdx === toBlockIdx) return
+
+  const [movedBlock] = blocks.splice(fromBlockIdx, 1)
+  blocks.splice(toBlockIdx, 0, movedBlock)
+  await commitReorderedBlocks(blocks)
+}
+
+async function onSprintDrop(targetSprint, targetGroup = null) {
+  const src = dragSource.value
+  const targetSprintId = targetSprint?.id
   cleanupDrag()
 
+  if (!src || !targetSprintId) return
+
+  if (src.type === 'group') {
+    await moveParityBlockToTargetBlock(
+      src.sprintIds,
+      targetGroup || { sprints: [targetSprint] }
+    )
+    return
+  }
+
+  const sourceId = src.sprintId
   if (!sourceId || sourceId === targetSprintId) return
 
-  const currentList = [...productSprints.value]
-  const fromIndex = currentList.findIndex((item) => item.id === sourceId)
-  const toIndex = currentList.findIndex((item) => item.id === targetSprintId)
+  const blocks = getCurrentFullParityBlocks()
+  let fromBlockIdx = -1
+  let fromSlotIdx = -1
+  let toBlockIdx = -1
+  let toSlotIdx = -1
 
-  if (fromIndex === -1 || toIndex === -1) return
+  blocks.forEach((blk, bIdx) => {
+    const sIdx = blk.indexOf(sourceId)
+    if (sIdx !== -1) {
+      fromBlockIdx = bIdx
+      fromSlotIdx = sIdx
+    }
+    const tIdx = blk.indexOf(targetSprintId)
+    if (tIdx !== -1) {
+      toBlockIdx = bIdx
+      toSlotIdx = tIdx
+    }
+  })
 
-  const [moved] = currentList.splice(fromIndex, 1)
-  currentList.splice(toIndex, 0, moved)
+  if (fromBlockIdx === -1 || toBlockIdx === -1) return
 
-  await sprintsStore.reorderSprints(productId.value, currentList)
+  // Si ambos son tarjetas solitarias de 1 corte, las une en un par de 2 en 2
+  if (
+    fromBlockIdx !== toBlockIdx &&
+    blocks[fromBlockIdx].length === 1 &&
+    blocks[toBlockIdx].length === 1
+  ) {
+    blocks[toBlockIdx].push(sourceId)
+    blocks.splice(fromBlockIdx, 1)
+    await commitReorderedBlocks(blocks)
+    return
+  }
+
+  // Intercambio directo 1 a 1 preservando intactas todas las secciones de 2 en 2
+  blocks[fromBlockIdx][fromSlotIdx] = targetSprintId
+  blocks[toBlockIdx][toSlotIdx] = sourceId
+  await commitReorderedBlocks(blocks)
+}
+
+async function onParityGroupDrop(targetGroup) {
+  const src = dragSource.value
+  cleanupDrag()
+
+  if (!src || !targetGroup || !Array.isArray(targetGroup.sprints) || targetGroup.sprints.length === 0) {
+    return
+  }
+
+  if (src.type === 'group') {
+    await moveParityBlockToTargetBlock(src.sprintIds, targetGroup)
+    return
+  }
+
+  if (src.type === 'card') {
+    const sourceId = src.sprintId
+    const targetFirstId = targetGroup.sprints[0]?.id
+    if (!sourceId || !targetFirstId || targetGroup.sprints.some((s) => s.id === sourceId)) {
+      return
+    }
+
+    const blocks = getCurrentFullParityBlocks()
+    const fromBlockIdx = blocks.findIndex((blk) => blk.includes(sourceId))
+    const toBlockIdx = blocks.findIndex((blk) => blk.includes(targetFirstId))
+    if (fromBlockIdx === -1 || toBlockIdx === -1 || fromBlockIdx === toBlockIdx) return
+
+    const fromSlotIdx = blocks[fromBlockIdx].indexOf(sourceId)
+    if (blocks[toBlockIdx].length < 2) {
+      blocks[fromBlockIdx].splice(fromSlotIdx, 1)
+      blocks[toBlockIdx].push(sourceId)
+      await commitReorderedBlocks(blocks.filter((blk) => blk.length > 0))
+      return
+    }
+
+    const targetSlotIdx = fromBlockIdx < toBlockIdx ? 0 : blocks[toBlockIdx].length - 1
+    const displacedId = blocks[toBlockIdx][targetSlotIdx]
+    blocks[toBlockIdx][targetSlotIdx] = sourceId
+    blocks[fromBlockIdx][fromSlotIdx] = displacedId
+    await commitReorderedBlocks(blocks)
+  }
 }
 
 function onSprintDragEnd() {
@@ -843,45 +1157,15 @@ function openEditSprintModal(sprint) {
 }
 
 /**
- * Resuelve el badge de formato y cantidad de campos CSV para cada tarjeta de Sprint
- * (`TODAS LAS COLUMNAS • 42 campos` vs `SOLO COLUMNAS VISIBLES • 15 campos`).
+ * Resuelve el badge de formato y cantidad de columnas CSV para cada tarjeta de Sprint
+ * (`CSV Completo · X columnas` vs `CSV Vista Activa · X columnas`).
  */
 function resolveSprintCsvFormatBadge(sprint) {
   if (!sprint || !sprint.hasCsvDataset) return null
-
-  let colCount = Number(
-    sprint.csvColumnCount || sprint.ingestionAuditSummary?.rawColumnCount || 0
-  )
-  let detectedHeaders = Array.isArray(sprint.ingestionAuditSummary?.detectedHeaders)
-    ? sprint.ingestionAuditSummary.detectedHeaders
-    : []
-  let exportType =
-    sprint.csvExportType || sprint.ingestionAuditSummary?.exportType || ''
-
-  if (!exportType || colCount <= 0 || detectedHeaders.length === 0) {
-    const cachedRecord = schemaStore.getSprintDatasetById(sprint.id)
-    const audit = cachedRecord?.ingestionAudit
-    if (audit) {
-      exportType = exportType || audit.exportType || ''
-      colCount = colCount || Number(audit.rawColumnCount || 0)
-      if (detectedHeaders.length === 0 && Array.isArray(audit.detectedHeaders)) {
-        detectedHeaders = audit.detectedHeaders
-      }
-    }
-  }
-
-  if (colCount > 0 || detectedHeaders.length > 0) {
-    const normSet = new Set(detectedHeaders.map((h) => String(h || '').trim().toLowerCase()))
-    exportType = resolveStrictCsvExportMode(colCount || detectedHeaders.length, normSet)
-  }
-
-  if (!exportType) return null
-
-  const isAllColumns = exportType === CSV_EXPORT_MODES.ALL_COLUMNS
-  return {
-    isAllColumns,
-    label: formatSprintCsvBadgeText(exportType, colCount)
-  }
+  return resolveSprintCsvBadgeData({
+    sprint,
+    audit: resolveSprintCachedAudit(sprint)
+  })
 }
 
 async function handleSaveSprint(payload) {
@@ -962,12 +1246,19 @@ async function handleSaveSprint(payload) {
   try {
     let savedSprint = null
     if (isNewSprint.value) {
-      savedSprint = await sprintsStore.createNewSprint({
-        ...storePayload,
-        productId: productId.value
-      })
+      savedSprint = await sprintsStore.createNewSprint(
+        {
+          ...storePayload,
+          productId: productId.value
+        },
+        { skipDeveloperSync: true }
+      )
     } else {
-      savedSprint = await sprintsStore.updateSprint(storePayload.id, storePayload)
+      savedSprint = await sprintsStore.updateSprint(
+        storePayload.id,
+        storePayload,
+        { skipDeveloperSync: true }
+      )
       if (savedSprint?.id) {
         metricsStore.invalidateSprintCaches(savedSprint.id)
       }
@@ -1108,10 +1399,25 @@ async function handleSaveBatchSprints(batchPayloads = []) {
   isSavingSprint.value = true
   isSprintModalOpen.value = false
 
+  const normalizedBatch = batchPayloads.map((rawItem, idx) => {
+    const ensuredId = String(
+      rawItem?.id || `sprint-${Date.now().toString(36)}-${idx}`
+    ).trim()
+    return {
+      ...rawItem,
+      id: ensuredId
+    }
+  })
+  const preRegisteredIds = normalizedBatch.map((item) => item.id).filter(Boolean)
+  const dispatchedSprintIds = new Set()
+
+  // Registrar TODOS los sprintId del lote ANTES de insertar optimistamente en sprints.value y de iniciar el primer setDoc
+  sprintsStore.registerPendingWriteSprintIds(preRegisteredIds)
+
   try {
     const createdMetaList = []
 
-    for (const rawItem of batchPayloads) {
+    for (const rawItem of normalizedBatch) {
       const { openAfterSave: _unusedOpen, ...itemPayload } = rawItem || {}
       if (itemPayload.name) {
         itemPayload.name = formatCleanSprintTitle(
@@ -1128,10 +1434,14 @@ async function handleSaveBatchSprints(batchPayloads = []) {
         ? { ...itemPayload, prunedRows: null }
         : itemPayload
 
-      const savedSprint = await sprintsStore.createNewSprint({
-        ...storePayload,
-        productId: productId.value
-      })
+      dispatchedSprintIds.add(itemPayload.id)
+      const savedSprint = await sprintsStore.createNewSprint(
+        {
+          ...storePayload,
+          productId: productId.value
+        },
+        { skipDeveloperSync: true }
+      )
 
       if (!savedSprint?.id) continue
 
@@ -1186,19 +1496,26 @@ async function handleSaveBatchSprints(batchPayloads = []) {
     const lastCreated = createdMetaList[createdMetaList.length - 1]
     schemaStore.activateSprintDataset?.(lastCreated.savedSprint.id)
 
-    // Sincronización asíncrona de usuarios en segundo plano (no bloqueante)
-    Promise.allSettled(
-      createdMetaList.map(async (metaItem) => {
+    // Ejecutar sincronización de desarrolladores una sola vez al final del lote completo (nunca duplicado dentro de createNewSprint)
+    Promise.resolve().then(async () => {
+      for (const metaItem of createdMetaList) {
         if (metaItem.rows.length > 0) {
-          await usersStore.syncDevelopersFromCsv(
-            metaItem.rows,
-            metaItem.savedSprint.name || metaItem.savedSprint.id,
-            metaItem.originTarget,
-            { sprintId: metaItem.savedSprint.id, forceRegisterFromCsv: !metaItem.isCrossSquadTestMode }
-          ).catch((e) => console.warn('Error sincronizando desarrolladores en lote (background):', e))
+          try {
+            await usersStore.syncDevelopersFromCsv(
+              metaItem.rows,
+              metaItem.savedSprint.name || metaItem.savedSprint.id,
+              metaItem.originTarget,
+              {
+                sprintId: metaItem.savedSprint.id,
+                forceRegisterFromCsv: !metaItem.isCrossSquadTestMode
+              }
+            )
+          } catch (e) {
+            console.warn('Error sincronizando desarrolladores en lote (background):', e)
+          }
         }
-      })
-    )
+      }
+    })
 
     // 1. Si solo quedó 1 archivo en el lote, verificar gemelo contra los Sprints del Portafolio
     if (createdMetaList.length === 1) {
@@ -1286,6 +1603,11 @@ async function handleSaveBatchSprints(batchPayloads = []) {
       'success'
     )
   } catch (err) {
+    for (const id of preRegisteredIds) {
+      if (!dispatchedSprintIds.has(id)) {
+        sprintsStore.releasePendingWriteSprintId(id)
+      }
+    }
     triggerAlert(
       'Error al guardar lote',
       err?.message || 'No se pudieron crear todos los Sprints del lote.',
@@ -1996,173 +2318,224 @@ const breadcrumbItems = computed(() => [
             </div>
           </div>
 
-          <!-- LISTA DINÁMICA DE TARJETAS DE SPRINTS -->
-          <div v-if="paginatedSprints.length > 0" class="space-y-4">
-            <article
-              v-for="sprint in paginatedSprints"
-              :key="sprint.id"
-              draggable="true"
-              class="relative overflow-hidden rounded-2xl p-5 sm:p-6 backdrop-blur-xl transition-all duration-200"
-              :class="[
-                draggedSprintId === sprint.id ? 'opacity-40 scale-[0.98]' : '',
-                dragOverSprintId === sprint.id ? 'ring-2 ring-[#22D3EE] shadow-[0_0_30px_rgba(34,211,238,0.4)] border-[#22D3EE]' : '',
-                getCompareSelectionOrder(sprint.id) > 0
-                  ? 'border-2 !border-[#22D3EE] ring-2 ring-[#22D3EE]/55 bg-[#070A0F] shadow-[0_0_32px_rgba(34,211,238,0.22)]'
-                  : sprint.status === 'active'
-                    ? 'border-2 border-[#BEF264] bg-[#070A0F]/95 shadow-[0_0_35px_rgba(190,242,100,0.14)]'
-                    : sprint.status === 'closed'
-                      ? 'border-2 border-rose-500/80 bg-[#070A0F]/95 shadow-[0_0_30px_rgba(244,63,94,0.16)]'
-                      : 'border-2 border-dashed border-amber-400/50 bg-[#070A0F]/80 shadow-[0_0_25px_rgba(251,191,36,0.12)]'
-              ]"
-              @dragstart="onSprintDragStart($event, sprint.id)"
-              @dragover.prevent="onSprintDragOver(sprint.id)"
-              @dragleave="onSprintDragLeave(sprint.id)"
-              @drop.prevent="onSprintDrop(sprint.id)"
-              @dragend="onSprintDragEnd"
+          <!-- LISTA DINÁMICA DE TARJETAS DE SPRINTS (AGRUPACIÓN VISUAL DE PARIDAD 2 EN 2) -->
+          <div v-if="groupedPaginatedSprints.length > 0">
+            <template
+              v-for="(group, groupIdx) in groupedPaginatedSprints"
+              :key="group.groupKey"
             >
-              <div class="flex flex-col lg:flex-row items-center justify-between gap-6 lg:gap-8">
-                <!-- Columna Izquierda: Selección Multi-Sprint, Info, Fechas, Título -->
-                <div class="w-full lg:flex-1 space-y-3 min-w-0">
-                  <div class="flex items-center gap-2.5 flex-wrap">
-                    <!-- Casilla de Selección Múltiple (2+ Sprints): 'Seleccionar para comparar' -->
-                    <button
-                      type="button"
-                      draggable="false"
-                      class="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold transition-all duration-200 cursor-pointer shrink-0 select-none active:scale-95"
-                      :class="[
-                        getCompareSelectionOrder(sprint.id) > 0
-                          ? 'border border-[#22D3EE] bg-[#22D3EE]/15 text-[#22D3EE] shadow-[0_0_14px_rgba(34,211,238,0.3)]'
-                          : 'border border-white/20 bg-[#0B0F17] text-slate-300 hover:border-[#22D3EE] hover:text-[#22D3EE]'
-                      ]"
-                      :title="
-                        getCompareSelectionOrder(sprint.id) > 0
-                          ? `Sprint #${getCompareSelectionOrder(sprint.id)} seleccionado para comparar — Clic para desmarcar`
-                          : 'Seleccionar para comparar en el modal Multi-Sprint (2 o más Sprints)'
-                      "
-                      aria-label="Seleccionar para comparar"
-                      @mousedown.stop
-                      @click.stop="toggleSprintForComparison(sprint)"
-                    >
-                      <span
-                        v-if="getCompareSelectionOrder(sprint.id) > 0"
-                        class="inline-flex h-4 min-w-[18px] items-center justify-center rounded bg-[#BEF264] px-1 font-mono text-[10px] font-extrabold text-[#070A0F]"
-                      >
-                        #{{ getCompareSelectionOrder(sprint.id) }}
-                      </span>
-                      <span
-                        v-else
-                        class="h-3.5 w-3.5 rounded-[3px] border border-slate-400/80 pointer-events-none shrink-0"
-                      />
-                      <span>
-                        {{
-                          getCompareSelectionOrder(sprint.id) > 0
-                            ? 'Seleccionado para comparar'
-                            : 'Seleccionar para comparar'
-                        }}
-                      </span>
-                    </button>
-
-                    <!-- Botón de Arrastre en la caja del sprint -->
-                    <span
-                      class="inline-flex items-center justify-center h-7 w-7 rounded-lg border border-white/[0.07] bg-[#0B0F17] text-slate-400 hover:text-[#22D3EE] hover:border-[#22D3EE]/60 hover:bg-[#22D3EE]/10 cursor-grab active:cursor-grabbing transition-all shrink-0 select-none"
-                      title="Arrastrar para mover la caja del sprint (subir o bajar con la página)"
-                      draggable="true"
-                      @dragstart.stop="onSprintDragStart($event, sprint.id)"
-                    >
-                      <GripVertical class="h-3.5 w-3.5 stroke-[2.2] pointer-events-none" />
-                    </span>
-
-                    <!-- Badges de Estado Homologados con Glow -->
-                    <span
-                      v-if="sprint.status === 'active'"
-                      class="badge-sprint-active inline-flex items-center rounded-full bg-[#BEF264] px-3 py-0.5 text-[10px] font-medium text-[#070A0F] uppercase tracking-wider"
-                    >
-                      SPRINT ACTIVO
-                    </span>
-                    <span
-                      v-else-if="sprint.status === 'planned'"
-                      class="badge-sprint-planned inline-flex items-center rounded-full bg-amber-400/20 border border-amber-400/50 px-3 py-0.5 text-[10px] font-medium text-amber-300 uppercase tracking-wider"
-                    >
-                      EN PLANIFICACIÓN
-                    </span>
-                    <span
-                      v-else-if="sprint.status === 'closed'"
-                      class="badge-sprint-closed inline-flex items-center rounded-full bg-rose-500/20 border border-rose-500/50 px-3 py-0.5 text-[10px] font-medium text-rose-300 uppercase tracking-wider"
-                    >
-                      SPRINT CERRADO
-                    </span>
-                    <span
-                      v-else
-                      class="inline-flex items-center rounded-full bg-slate-800/80 border border-white/[0.07] px-3 py-0.5 text-[10px] font-medium text-slate-300 uppercase tracking-wider"
-                    >
-                      {{ sprint.status || 'SIN ESTADO' }}
-                    </span>
-
-                    <!-- Badge de Formato y Cantidad de Campos CSV -->
-                    <CsvSchemaBadge :sprint="sprint" />
-
-                    <!-- Fechas Agrandadas -->
-                    <span v-if="sprint.startDate || sprint.endDate" class="inline-flex items-center gap-1.5 text-sm sm:text-base text-white font-semibold">
-                      <Calendar class="h-4.5 w-4.5 text-[#22D3EE] shrink-0" />
-                      <span>{{ sprint.startDate }} — {{ sprint.endDate }}</span>
-                    </span>
-                  </div>
-
-                  <div>
-                    <div class="flex items-center gap-2.5 flex-wrap">
-                      <h3 class="text-lg sm:text-xl font-extrabold text-white tracking-tight">
-                        {{ formatCleanSprintTitle(sprint.name, Boolean(sprint.startDate || sprint.endDate)) }}
-                      </h3>
-                      <span
-                        v-if="resolveSprintIdentifierBadgeData({ sprint, areaName: currentProject?.name })"
-                        class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-0.5 font-mono text-[11px] font-bold tracking-wider uppercase select-none shrink-0"
-                        :class="
-                          resolveSprintIdentifierBadgeData({ sprint, areaName: currentProject?.name }).isAllColumns
-                            ? 'border-cyan-400/50 bg-cyan-500/12 text-cyan-200 shadow-[0_0_12px_rgba(34,211,238,0.14)]'
-                            : 'border-indigo-400/50 bg-indigo-500/15 text-indigo-200 shadow-[0_0_12px_rgba(129,140,248,0.14)]'
-                        "
-                        title="Identificador único del Sprint y esquema de columnas CSV"
-                      >
-                        <span>[{{ resolveSprintIdentifierBadgeData({ sprint, areaName: currentProject?.name }).label }}]</span>
-                      </span>
-                    </div>
-                    <p class="mt-1 text-xs text-slate-200 leading-relaxed">
-                      {{ sprint.description || sprint.goal || 'Sin descripción detallada registrada para este sprint.' }}
-                    </p>
-                  </div>
+              <div
+                :class="[
+                  group.isParityGroup ? 'parity-sprint-group transition-all duration-200' : '',
+                  group.isParityGroup && draggedGroupKey === group.groupKey ? 'opacity-45 scale-[0.99]' : '',
+                  group.isParityGroup && dragOverGroupKey === group.groupKey
+                    ? 'ring-2 ring-[#22D3EE] shadow-[0_0_28px_rgba(34,211,238,0.32)] !border-[#22D3EE]'
+                    : ''
+                ]"
+                @dragover.prevent="onParityGroupDragOver($event, group)"
+                @dragleave="onParityGroupDragLeave($event, group)"
+                @drop.prevent.stop="onParityGroupDrop(group)"
+              >
+                <!-- Cabecera de contenedor GRUPO PARIDAD arrastrable para mover el bloque de 2 en 2 -->
+                <div
+                  v-if="group.isParityGroup"
+                  draggable="true"
+                  class="parity-sprint-group__header cursor-grab active:cursor-grabbing select-none"
+                  title="Arrastra esta cabecera para mover el bloque completo de 2 en 2"
+                  @dragstart.stop="onParityGroupDragStart($event, group)"
+                  @dragend="onSprintDragEnd"
+                >
+                  <span
+                    class="inline-flex items-center justify-center h-6 w-6 rounded-md border border-cyan-400/35 bg-[#0B0F17] text-cyan-300/85 hover:text-[#22D3EE] hover:border-[#22D3EE] hover:bg-cyan-500/15 transition-all shrink-0 pointer-events-none"
+                    aria-hidden="true"
+                  >
+                    <GripVertical class="h-3.5 w-3.5 stroke-[2.2] pointer-events-none" />
+                  </span>
+                  <span class="parity-sprint-group__eyebrow text-cyan">GRUPO PARIDAD</span>
+                  <span class="parity-sprint-group__dot" aria-hidden="true">·</span>
+                  <span class="parity-sprint-group__title">{{ group.headerSuffixText }}</span>
                 </div>
 
-                <!-- Columna Derecha: Botones de Acción con Efecto Glow -->
-                <div class="flex flex-col sm:flex-row lg:flex-col items-stretch justify-center gap-2.5 w-full sm:w-auto lg:w-[220px] shrink-0">
-                  <!-- Botón Principal: Ir al Sprint (Nivel 3 Hidratado) con Glow Neón -->
-                  <button
-                    type="button"
-                    class="w-full inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-transparent px-4 py-3 text-xs font-bold transition-all duration-300 active:scale-95 text-center"
-                    :class="
-                      sprint.status === 'active'
-                        ? 'bg-[#BEF264] text-[#070A0F] shadow-[0_0_18px_rgba(190,242,100,0.35)] hover:shadow-[0_0_25px_rgba(34,211,238,0.95)] hover:bg-[#22D3EE] hover:border-[#22D3EE]'
-                        : sprint.status === 'closed'
-                          ? 'border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:border-rose-400 hover:text-white hover:shadow-[0_0_20px_rgba(244,63,94,0.6)] hover:bg-rose-500/20'
-                          : 'border border-amber-400/40 bg-amber-400/10 text-amber-300 hover:border-amber-400 hover:text-white hover:shadow-[0_0_20px_rgba(251,191,36,0.6)] hover:bg-amber-400/20'
-                    "
-                    @click="navigateToSprintMetrics(sprint.id)"
+                <div :class="group.isParityGroup ? 'space-y-4' : ''">
+                  <article
+                    v-for="sprint in group.sprints"
+                    :key="sprint.id"
+                    draggable="true"
+                    class="relative overflow-hidden rounded-2xl p-5 sm:p-6 backdrop-blur-xl transition-all duration-200"
+                    :class="[
+                      draggedSprintId === sprint.id ? 'opacity-40 scale-[0.98]' : '',
+                      dragOverSprintId === sprint.id ? 'ring-2 ring-[#22D3EE] shadow-[0_0_30px_rgba(34,211,238,0.4)] border-[#22D3EE]' : '',
+                      getCompareSelectionOrder(sprint.id) > 0
+                        ? 'border-2 !border-[#22D3EE] ring-2 ring-[#22D3EE]/55 bg-[#070A0F] shadow-[0_0_32px_rgba(34,211,238,0.22)]'
+                        : sprint.status === 'active'
+                          ? 'border-2 border-[#BEF264] bg-[#070A0F]/95 shadow-[0_0_35px_rgba(190,242,100,0.14)]'
+                          : sprint.status === 'closed'
+                            ? 'border-2 border-rose-500/80 bg-[#070A0F]/95 shadow-[0_0_30px_rgba(244,63,94,0.16)]'
+                            : 'border-2 border-dashed border-amber-400/50 bg-[#070A0F]/80 shadow-[0_0_25px_rgba(251,191,36,0.12)]'
+                    ]"
+                    @dragstart.stop="onSprintDragStart($event, sprint.id)"
+                    @dragover.prevent="onSprintDragOver($event, sprint.id, group)"
+                    @dragleave="onSprintDragLeave($event, sprint.id)"
+                    @drop.prevent.stop="onSprintDrop(sprint, group)"
+                    @dragend="onSprintDragEnd"
                   >
-                    <span>{{ sprint.status === 'closed' ? 'Ir al Sprint (Histórico)' : 'Ir al Sprint' }}</span>
-                    <ArrowRight class="h-4 w-4 stroke-[2.5]" />
-                  </button>
+                    <div class="flex flex-col lg:flex-row items-center justify-between gap-6 lg:gap-8">
+                      <!-- Columna Izquierda: Selección Multi-Sprint, Info, Fechas, Título -->
+                      <div class="w-full lg:flex-1 space-y-3 min-w-0">
+                        <div class="flex items-center gap-2.5 flex-wrap">
+                          <!-- Casilla de Selección Múltiple (2+ Sprints): 'Seleccionar para comparar' -->
+                          <button
+                            type="button"
+                            draggable="false"
+                            class="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold transition-all duration-200 cursor-pointer shrink-0 select-none active:scale-95"
+                            :class="[
+                              getCompareSelectionOrder(sprint.id) > 0
+                                ? 'border border-[#22D3EE] bg-[#22D3EE]/15 text-[#22D3EE] shadow-[0_0_14px_rgba(34,211,238,0.3)]'
+                                : 'border border-white/20 bg-[#0B0F17] text-slate-300 hover:border-[#22D3EE] hover:text-[#22D3EE]'
+                            ]"
+                            :title="
+                              getCompareSelectionOrder(sprint.id) > 0
+                                ? `Sprint #${getCompareSelectionOrder(sprint.id)} seleccionado para comparar — Clic para desmarcar`
+                                : 'Seleccionar para comparar en el modal Multi-Sprint (2 o más Sprints)'
+                            "
+                            aria-label="Seleccionar para comparar"
+                            @mousedown.stop
+                            @click.stop="toggleSprintForComparison(sprint)"
+                          >
+                            <span
+                              v-if="getCompareSelectionOrder(sprint.id) > 0"
+                              class="inline-flex h-4 min-w-[18px] items-center justify-center rounded bg-[#BEF264] px-1 font-mono text-[10px] font-extrabold text-[#070A0F]"
+                            >
+                              #{{ getCompareSelectionOrder(sprint.id) }}
+                            </span>
+                            <span
+                              v-else
+                              class="h-3.5 w-3.5 rounded-[3px] border border-slate-400/80 pointer-events-none shrink-0"
+                            />
+                            <span>
+                              {{
+                                getCompareSelectionOrder(sprint.id) > 0
+                                  ? 'Seleccionado para comparar'
+                                  : 'Seleccionar para comparar'
+                              }}
+                            </span>
+                          </button>
 
-                  <!-- Botón Secundario: Configurar Sprint con Hover Glow Cian -->
-                  <button
-                    type="button"
-                    class="w-full inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/[0.07] bg-[#0B0F17] px-4 py-2.5 text-xs font-medium text-slate-300 transition-all duration-200 hover:border-[#22D3EE] hover:text-white hover:shadow-[0_0_18px_rgba(34,211,238,0.5)] hover:bg-white/[0.08] text-center"
-                    @click="openEditSprintModal(sprint)"
-                  >
-                    <Settings class="h-3.5 w-3.5 text-slate-400" />
-                    <span>Configurar Sprint</span>
-                  </button>
+                          <!-- Botón de Arrastre en la caja del sprint -->
+                          <span
+                            class="inline-flex items-center justify-center h-7 w-7 rounded-lg border border-white/[0.07] bg-[#0B0F17] text-slate-400 hover:text-[#22D3EE] hover:border-[#22D3EE]/60 hover:bg-[#22D3EE]/10 cursor-grab active:cursor-grabbing transition-all shrink-0 select-none"
+                            title="Arrastrar para mover este sprint entre pares o cambiar su posición"
+                            aria-hidden="true"
+                            @click.stop
+                          >
+                            <GripVertical class="h-3.5 w-3.5 stroke-[2.2] pointer-events-none" />
+                          </span>
+
+                          <!-- Badges de Estado Homologados con Glow -->
+                          <span
+                            v-if="sprint.status === 'active'"
+                            class="badge-sprint-active inline-flex items-center rounded-full bg-[#BEF264] px-3 py-0.5 text-[10px] font-medium text-[#070A0F] uppercase tracking-wider"
+                          >
+                            SPRINT ACTIVO
+                          </span>
+                          <span
+                            v-else-if="sprint.status === 'planned'"
+                            class="badge-sprint-planned inline-flex items-center rounded-full bg-amber-400/20 border border-amber-400/50 px-3 py-0.5 text-[10px] font-medium text-amber-300 uppercase tracking-wider"
+                          >
+                            EN PLANIFICACIÓN
+                          </span>
+                          <span
+                            v-else-if="sprint.status === 'closed'"
+                            class="badge-sprint-closed inline-flex items-center rounded-full bg-rose-500/20 border border-rose-500/50 px-3 py-0.5 text-[10px] font-medium text-rose-300 uppercase tracking-wider"
+                          >
+                            SPRINT CERRADO
+                          </span>
+                          <span
+                            v-else
+                            class="inline-flex items-center rounded-full bg-slate-800/80 border border-white/[0.07] px-3 py-0.5 text-[10px] font-medium text-slate-300 uppercase tracking-wider"
+                          >
+                            {{ sprint.status || 'SIN ESTADO' }}
+                          </span>
+
+                          <!-- Píldora Superior de Esquema CSV ('CSV Vista Activa · X columnas' / 'CSV Completo · X columnas') -->
+                          <CsvSchemaBadge
+                            v-if="sprint.hasCsvDataset"
+                            :sprint="sprint"
+                            :audit="resolveSprintCachedAudit(sprint)"
+                          />
+
+                          <!-- Fechas Agrandadas -->
+                          <span v-if="sprint.startDate || sprint.endDate" class="inline-flex items-center gap-1.5 text-sm sm:text-base text-white font-semibold">
+                            <Calendar class="h-4.5 w-4.5 text-[#22D3EE] shrink-0" />
+                            <span>{{ sprint.startDate }} — {{ sprint.endDate }}</span>
+                          </span>
+                        </div>
+
+                        <div>
+                          <div class="flex items-center gap-2.5 flex-wrap">
+                            <h3 class="text-lg sm:text-xl font-extrabold text-white tracking-tight">
+                              {{ formatCleanSprintTitle(sprint.name, Boolean(sprint.startDate || sprint.endDate)) }}
+                            </h3>
+                            <span
+                              v-if="getSprintExecutiveCutBadge(sprint)"
+                              class="sprint-exec-cut-badge"
+                              :class="
+                                getSprintExecutiveCutBadge(sprint).isAllColumns
+                                  ? 'sprint-exec-cut-badge--complete'
+                                  : 'sprint-exec-cut-badge--summary'
+                              "
+                              title="Perfil de exportación CSV cargado para este corte del Sprint"
+                            >
+                              {{ getSprintExecutiveCutBadge(sprint).label }}
+                            </span>
+                          </div>
+                          <p class="mt-1 text-xs text-slate-200 leading-relaxed">
+                            {{ sprint.description || sprint.goal || 'Sin descripción detallada registrada para este sprint.' }}
+                          </p>
+                        </div>
+                      </div>
+
+                      <!-- Columna Derecha: Botones de Acción con Efecto Glow -->
+                      <div class="flex flex-col sm:flex-row lg:flex-col items-stretch justify-center gap-2.5 w-full sm:w-auto lg:w-[220px] shrink-0">
+                        <!-- Botón Principal: Ir al Sprint (Nivel 3 Hidratado) con Glow Neón -->
+                        <button
+                          type="button"
+                          class="w-full inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-transparent px-4 py-3 text-xs font-bold transition-all duration-300 active:scale-95 text-center"
+                          :class="
+                            sprint.status === 'active'
+                              ? 'bg-[#BEF264] text-[#070A0F] shadow-[0_0_18px_rgba(190,242,100,0.35)] hover:shadow-[0_0_25px_rgba(34,211,238,0.95)] hover:bg-[#22D3EE] hover:border-[#22D3EE]'
+                              : sprint.status === 'closed'
+                                ? 'border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:border-rose-400 hover:text-white hover:shadow-[0_0_20px_rgba(244,63,94,0.6)] hover:bg-rose-500/20'
+                                : 'border border-amber-400/40 bg-amber-400/10 text-amber-300 hover:border-amber-400 hover:text-white hover:shadow-[0_0_20px_rgba(251,191,36,0.6)] hover:bg-amber-400/20'
+                          "
+                          @click="navigateToSprintMetrics(sprint.id)"
+                        >
+                          <span>{{ sprint.status === 'closed' ? 'Ir al Sprint (Histórico)' : 'Ir al Sprint' }}</span>
+                          <ArrowRight class="h-4 w-4 stroke-[2.5]" />
+                        </button>
+
+                        <!-- Botón Secundario: Configurar Sprint con Hover Glow Cian -->
+                        <button
+                          type="button"
+                          class="w-full inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/[0.07] bg-[#0B0F17] px-4 py-2.5 text-xs font-medium text-slate-300 transition-all duration-200 hover:border-[#22D3EE] hover:text-white hover:shadow-[0_0_18px_rgba(34,211,238,0.5)] hover:bg-white/[0.08] text-center"
+                          @click="openEditSprintModal(sprint)"
+                        >
+                          <Settings class="h-3.5 w-3.5 text-slate-400" />
+                          <span>Configurar Sprint</span>
+                        </button>
+                      </div>
+                    </div>
+                  </article>
                 </div>
               </div>
-            </article>
+
+              <!-- Separador horizontal visible entre cada bloque/par -->
+              <div
+                v-if="groupIdx < groupedPaginatedSprints.length - 1"
+                class="parity-group-divider"
+                aria-hidden="true"
+              />
+            </template>
           </div>
 
           <!-- Empty State Central (Visible únicamente cuando sprints.length === 0) -->
@@ -2251,7 +2624,7 @@ const breadcrumbItems = computed(() => [
                   v-model="sprintsPerPage"
                   class="h-7 rounded-md border border-slate-700/70 bg-[#0B0F17] pl-2.5 pr-6 text-xs text-white focus:border-[#22D3EE] focus:shadow-[0_0_12px_rgba(34,211,238,0.4)] focus:outline-none appearance-none cursor-pointer font-bold"
                 >
-                  <option :value="5">5</option>
+                  <option :value="6">6</option>
                   <option :value="10">10</option>
                   <option :value="20">20</option>
                 </select>
@@ -2608,5 +2981,79 @@ const breadcrumbItems = computed(() => [
   50% {
     box-shadow: 0 0 24px rgba(244, 63, 94, 0.95), 0 0 36px rgba(244, 63, 94, 0.55);
   }
+}
+
+.sprint-exec-cut-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.22rem 0.72rem;
+  border-radius: 9999px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.sprint-exec-cut-badge--summary {
+  background: rgba(51, 65, 85, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #e2e8f0;
+}
+
+.sprint-exec-cut-badge--complete {
+  background: rgba(8, 145, 178, 0.22);
+  border: 1px solid rgba(34, 211, 238, 0.65);
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.18);
+  color: #67e8f9;
+}
+
+.parity-sprint-group {
+  background: rgba(10, 15, 24, 0.75);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  border-radius: 16px;
+  padding: 16px 18px 18px;
+  box-shadow: 0 0 20px rgba(6, 182, 212, 0.08);
+}
+
+.parity-sprint-group__header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(34, 211, 238, 0.16);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.parity-sprint-group__eyebrow,
+.text-cyan {
+  color: #22d3ee;
+}
+
+.parity-sprint-group__dot {
+  color: rgba(148, 163, 184, 0.75);
+}
+
+.parity-sprint-group__title {
+  color: #f8fafc;
+}
+
+.parity-group-divider {
+  margin: 24px 0;
+  height: 1px;
+  width: 100%;
+  background: linear-gradient(
+    90deg,
+    rgba(34, 211, 238, 0.55),
+    rgba(163, 230, 53, 0.25),
+    transparent
+  );
 }
 </style>

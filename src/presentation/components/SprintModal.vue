@@ -54,7 +54,6 @@ import {
   buildCanonicalHomologatedSprintName
 } from '../../infrastructure/csv/csvIngestionValidator.js'
 import {
-  compressForLocalCache,
   decompressFromFirestore
 } from '../../infrastructure/compression/PayloadCompressionService.js'
 import CsvSchemaBadge from './CsvSchemaBadge.vue'
@@ -1845,21 +1844,6 @@ async function acceptBatchPreIngestionAndSaveAll() {
         }
       }
 
-      try {
-        if (typeof localStorage !== 'undefined' && Array.isArray(workerResult.prunedRows)) {
-          const utf16 = compressForLocalCache({
-            sprintId: item.draftSprintId,
-            sprintName: item.sprintName,
-            prunedRows: workerResult.prunedRows,
-            newlyDetectedColumns: workerResult.newlyDetectedColumns || [],
-            ingestionAudit: effectiveAudit
-          })
-          if (utf16) {
-            localStorage.setItem(`epic_v1_sprint_utf16:${item.draftSprintId}`, utf16)
-          }
-        }
-      } catch {}
-
       const startDt = item.startIso ? new Date(item.startIso) : null
       const endDt = item.endIso ? new Date(item.endIso) : null
       const rawDiffDays =
@@ -1882,7 +1866,7 @@ async function acceptBatchPreIngestionAndSaveAll() {
 
       const auditSummaryPayload = effectiveAudit
         ? {
-            exportType: effectiveAudit.exportType,
+            exportType: effectiveAudit?.exportType || '',
             rawColumnCount: Number(effectiveAudit.rawColumnCount || 0),
             canonicalTotalCount: Number(effectiveAudit.canonicalTotalCount || 42),
             canonicalMatchedCount: Number(effectiveAudit.canonicalMatchedCount || 0),
@@ -1912,6 +1896,7 @@ async function acceptBatchPreIngestionAndSaveAll() {
         hasCsvDataset: true,
         detectedSprintName: item.detectedRawSprintName || item.sprintName,
         csvExportType: effectiveAudit?.exportType || '',
+        exportType: effectiveAudit?.exportType || '',
         csvColumnCount: Number(effectiveAudit?.rawColumnCount || 0),
         ingestionAuditSummary: auditSummaryPayload,
         rowCount: Number(workerResult.rowCount) || 0,
@@ -2365,25 +2350,11 @@ function submitSprintForm(openSprintImmediately = false) {
         })
       }
     }
-    try {
-      if (typeof localStorage !== 'undefined' && Array.isArray(csvBundle.prunedRows)) {
-        const utf16 = compressForLocalCache({
-          sprintId: targetSprintId,
-          sprintName: cleanName,
-          prunedRows: csvBundle.prunedRows,
-          newlyDetectedColumns: csvBundle.newlyDetectedColumns || [],
-          ingestionAudit: effectiveAudit
-        })
-        if (utf16) {
-          localStorage.setItem(`epic_v1_sprint_utf16:${targetSprintId}`, utf16)
-        }
-      }
-    } catch {}
   }
 
   const auditSummaryPayload = effectiveAudit
     ? {
-        exportType: effectiveAudit.exportType,
+        exportType: effectiveAudit?.exportType || '',
         rawColumnCount: Number(effectiveAudit.rawColumnCount || 0),
         canonicalTotalCount: Number(effectiveAudit.canonicalTotalCount || 42),
         canonicalMatchedCount: Number(effectiveAudit.canonicalMatchedCount || 0),
@@ -2415,9 +2386,8 @@ function submitSprintForm(openSprintImmediately = false) {
     detectedSprintName: hasCsv
       ? detectedClickUpSprintName.value
       : props.modelValue?.detectedSprintName || '',
-    csvExportType: effectiveAudit
-      ? effectiveAudit.exportType
-      : props.modelValue?.csvExportType || '',
+    csvExportType: effectiveAudit?.exportType || props.modelValue?.csvExportType || '',
+    exportType: effectiveAudit?.exportType || props.modelValue?.csvExportType || '',
     csvColumnCount: effectiveAudit
       ? Number(effectiveAudit.rawColumnCount || 0)
       : Number(props.modelValue?.csvColumnCount || 0),

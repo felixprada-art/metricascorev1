@@ -92,8 +92,13 @@ function buildWorkerCompressedArtifacts(persistableData, config = {}) {
     return null
   }
 
-  const firestorePacket = compressForFirestore(persistableData)
-  const localCacheUtf16 = compressForLocalCache(persistableData)
+  // Evitar serializar por duplicado `incongruentTasks` dentro del paquete comprimido:
+  // `useSchemaCatalogStore` lo reconstruye al 100% desde `prunedRows` (`resolveIncongruentTasksFromBundle`).
+  const { incongruentTasks: _omittedDuplicateIncongruent, ...dedupedData } =
+    persistableData && typeof persistableData === 'object' ? persistableData : {}
+
+  const firestorePacket = compressForFirestore(dedupedData)
+  const localCacheUtf16 = compressForLocalCache(dedupedData)
 
   return {
     firestorePayloadBase64: firestorePacket.payloadBase64,
@@ -197,7 +202,6 @@ async function processRawCsvFullPipeline(
       sprintName: metricsReport.sprintName,
       exportFormat,
       prunedRows,
-      incongruentTasks: metricsReport.incongruentTasks,
       columnAvailability: metricsReport.columnAvailability,
       newlyDetectedColumns,
       ingestionAudit,
@@ -361,7 +365,6 @@ async function reconcileWeeklyCsvUpdate(
       sprintName: metricsReport.sprintName,
       exportFormat,
       prunedRows: mergedRows,
-      incongruentTasks: metricsReport.incongruentTasks,
       columnAvailability: metricsReport.columnAvailability,
       newlyDetectedColumns,
       ingestionAudit,

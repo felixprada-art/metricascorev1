@@ -169,6 +169,7 @@ const BENTO_KPI08_DEVS_STORAGE_PREFIX = 'metricasv2_kpi08_devs_'
 
 const CANONICAL_TOP_KPIS_ORDER = Object.freeze(['kpi01', 'kpi02', 'kpi03', 'kpi04', 'kpi04_hours'])
 const CANONICAL_SECTION2_KPIS_ORDER = Object.freeze(['kpi07', 'kpi05'])
+const CANONICAL_SECTION2_DEEP_BUG_ORDER = Object.freeze(['bug_kpi_1', 'bug_kpi_2', 'bug_kpi_3'])
 const CANONICAL_SECTION3A_KPIS_ORDER = Object.freeze(['kpi06', 'bottleneck'])
 const CANONICAL_SECTION4_KPIS_ORDER = Object.freeze(['kpi08', 'workload'])
 
@@ -193,6 +194,7 @@ function readInitialSectionOrdersSync(productId, squadLabel) {
   const defaults = {
     top: [...CANONICAL_TOP_KPIS_ORDER],
     sec2: [...CANONICAL_SECTION2_KPIS_ORDER],
+    sec2DeepBugs: [...CANONICAL_SECTION2_DEEP_BUG_ORDER],
     sec3a: [...CANONICAL_SECTION3A_KPIS_ORDER],
     sec4: [...CANONICAL_SECTION4_KPIS_ORDER]
   }
@@ -223,6 +225,9 @@ function readInitialSectionOrdersSync(productId, squadLabel) {
     }
     if (isSameKeySetSync(parsed?.section2KpisOrder, CANONICAL_SECTION2_KPIS_ORDER)) {
       defaults.sec2 = [...parsed.section2KpisOrder]
+    }
+    if (isSameKeySetSync(parsed?.section2DeepBugsOrder, CANONICAL_SECTION2_DEEP_BUG_ORDER)) {
+      defaults.sec2DeepBugs = [...parsed.section2DeepBugsOrder]
     }
     if (isSameKeySetSync(parsed?.section3AKpisOrder, CANONICAL_SECTION3A_KPIS_ORDER)) {
       defaults.sec3a = [...parsed.section3AKpisOrder]
@@ -282,6 +287,7 @@ const hiddenAnexoASeriesKeys = ref([])
 // Inicialización 100% síncrona dentro de ref() (CERO mutación de orden en onMounted)
 const topKpisOrder = ref(initialOrdersSnapshot.top)
 const section2KpisOrder = ref(initialOrdersSnapshot.sec2)
+const section2DeepBugOrder = ref(initialOrdersSnapshot.sec2DeepBugs)
 const section3AKpisOrder = ref(initialOrdersSnapshot.sec3a)
 const section4KpisOrder = ref(initialOrdersSnapshot.sec4)
 const customDevOrderKeys = ref([])
@@ -632,9 +638,12 @@ const bentoStorageSuffix = computed(() =>
 const hasCustomKpiOrder = computed(() => {
   const topChanged = CANONICAL_TOP_KPIS_ORDER.some((k, idx) => topKpisOrder.value[idx] !== k)
   const s2Changed = CANONICAL_SECTION2_KPIS_ORDER.some((k, idx) => section2KpisOrder.value[idx] !== k)
+  const s2DeepChanged = CANONICAL_SECTION2_DEEP_BUG_ORDER.some(
+    (k, idx) => section2DeepBugOrder.value[idx] !== k
+  )
   const s3aChanged = CANONICAL_SECTION3A_KPIS_ORDER.some((k, idx) => section3AKpisOrder.value[idx] !== k)
   const s4Changed = CANONICAL_SECTION4_KPIS_ORDER.some((k, idx) => section4KpisOrder.value[idx] !== k)
-  return topChanged || s2Changed || s3aChanged || s4Changed
+  return topChanged || s2Changed || s2DeepChanged || s3aChanged || s4Changed
 })
 
 watch(
@@ -669,6 +678,7 @@ function loadPersistedBentoOrders() {
   const nextOrders = readInitialSectionOrdersSync(props.productId, props.squadLabel)
   topKpisOrder.value = nextOrders.top
   section2KpisOrder.value = nextOrders.sec2
+  section2DeepBugOrder.value = nextOrders.sec2DeepBugs
   section3AKpisOrder.value = nextOrders.sec3a
   section4KpisOrder.value = nextOrders.sec4
   customDevOrderKeys.value = []
@@ -682,6 +692,7 @@ function savePersistedBentoPanelsOrder() {
       JSON.stringify({
         topKpisOrder: enforceHoursLastInTopOrder(topKpisOrder.value),
         section2KpisOrder: section2KpisOrder.value,
+        section2DeepBugsOrder: section2DeepBugOrder.value,
         section3AKpisOrder: section3AKpisOrder.value,
         section4KpisOrder: section4KpisOrder.value
       })
@@ -692,6 +703,7 @@ function savePersistedBentoPanelsOrder() {
 function resetCanonicalKpiOrder() {
   topKpisOrder.value = [...CANONICAL_TOP_KPIS_ORDER]
   section2KpisOrder.value = [...CANONICAL_SECTION2_KPIS_ORDER]
+  section2DeepBugOrder.value = [...CANONICAL_SECTION2_DEEP_BUG_ORDER]
   section3AKpisOrder.value = [...CANONICAL_SECTION3A_KPIS_ORDER]
   section4KpisOrder.value = [...CANONICAL_SECTION4_KPIS_ORDER]
   if (typeof localStorage !== 'undefined') {
@@ -716,6 +728,7 @@ watch(
 const SECTION_ORDER_REFS = {
   sec1: topKpisOrder,
   sec2: section2KpisOrder,
+  sec2DeepBugs: section2DeepBugOrder,
   sec3a: section3AKpisOrder,
   sec4: section4KpisOrder
 }
@@ -9530,24 +9543,56 @@ const filteredBugQualityModalRows = computed(() => {
       <!-- ================================================================== -->
       <!-- FILA EJECUTIVA DE 3 INDICADORES PROFUNDOS DE RESOLUCIÓN Y CALIDAD  -->
       <!-- ================================================================== -->
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
-        <!-- CAJA 1: Bugs Resueltos por Corrección e Intervención -->
-        <article
-          class="epic-exec-card bento-quality-deep-card group/bqcard cursor-pointer relative flex flex-col justify-between gap-3"
-          :class="isAnyTipActive(['bug_kpi_1']) ? 'z-[85]' : 'z-10'"
-          @click="openBugQualityModal('bug_kpi_1')"
-        >
-          <div class="space-y-2">
-            <!-- Cabecera con icono técnico, título nativo EPIC, popover ⓘ homologado y badge de estado -->
-            <div
-              data-exec-tip-container
-              class="relative flex items-start justify-between gap-2 pb-2 border-b border-white/[0.07]"
-              @mouseleave="onTipMouseLeave('bug_kpi_1')"
-            >
-              <div class="flex items-center gap-2 min-w-0">
-                <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-cyan-400/35 bg-cyan-500/12 text-cyan-300">
-                  <Bug class="h-3.5 w-3.5" />
-                </span>
+      <div
+        class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch"
+        @dragover.prevent
+        @drop.prevent="onDropCard('sec2DeepBugs', dragOverPanelId, $event)"
+      >
+        <template v-for="bugDeepId in section2DeepBugOrder" :key="bugDeepId">
+          <!-- CAJA 1: Bugs Resueltos por Corrección e Intervención -->
+          <article
+            v-if="bugDeepId === 'bug_kpi_1'"
+            data-dnd-id="bug_kpi_1"
+            :draggable="armedDragId === 'bug_kpi_1'"
+            @dragstart="onDragStartCard('sec2DeepBugs', 'bug_kpi_1', $event)"
+            @dragover.prevent="onDragOverCard('sec2DeepBugs', 'bug_kpi_1', $event)"
+            @dragleave="onDragLeaveCard('bug_kpi_1', $event)"
+            @drop.prevent="onDropCard('sec2DeepBugs', 'bug_kpi_1', $event)"
+            @dragend="onDragEndCard"
+            class="epic-exec-card bento-quality-deep-card group/bqcard cursor-pointer relative flex flex-col justify-between gap-3"
+            :class="[
+              isAnyTipActive(['bug_kpi_1']) ? 'z-[85]' : 'z-10',
+              draggingPanelId === 'bug_kpi_1'
+                ? 'opacity-60 epic-dnd-placeholder'
+                : dragOverPanelId === 'bug_kpi_1'
+                  ? 'ring-2 ring-sky-400/45 !border-sky-400/70'
+                  : ''
+            ]"
+            @click="openBugQualityModal('bug_kpi_1')"
+          >
+            <div class="space-y-2">
+              <!-- Cabecera con grip Drag & Drop, icono técnico, título nativo EPIC, popover ⓘ homologado y badge de estado -->
+              <div
+                data-exec-tip-container
+                class="relative flex items-start justify-between gap-2 pb-2 border-b border-white/[0.07]"
+                @mouseleave="onTipMouseLeave('bug_kpi_1')"
+              >
+                <div class="flex items-center gap-2 min-w-0">
+                  <span
+                    class="inline-flex items-center justify-center w-5 h-5 rounded border border-white/[0.08] bg-[#162137] text-xs leading-none select-none cursor-grab active:cursor-grabbing text-slate-400 hover:text-sky-300 transition-colors shrink-0"
+                    aria-hidden="true"
+                    title="Arrastra desde aquí para reordenar"
+                    @mouseenter="armHandleDrag('bug_kpi_1')"
+                    @mouseleave="disarmHandleDrag('bug_kpi_1')"
+                    @mousedown="armHandleDrag('bug_kpi_1')"
+                    @mouseup="disarmHandleDrag('bug_kpi_1')"
+                    @click.stop.prevent
+                  >
+                    ⠿
+                  </span>
+                  <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-cyan-400/35 bg-cyan-500/12 text-cyan-300">
+                    <Bug class="h-3.5 w-3.5" />
+                  </span>
                 <div
                   class="min-w-0"
                   @mouseenter="onTipMouseEnter('bug_kpi_1')"
@@ -9700,8 +9745,23 @@ const filteredBugQualityModalRows = computed(() => {
 
         <!-- CAJA 2: Tiempo de Resolución vs. Complejidad del Bug -->
         <article
+          v-else-if="bugDeepId === 'bug_kpi_2'"
+          data-dnd-id="bug_kpi_2"
+          :draggable="armedDragId === 'bug_kpi_2'"
+          @dragstart="onDragStartCard('sec2DeepBugs', 'bug_kpi_2', $event)"
+          @dragover.prevent="onDragOverCard('sec2DeepBugs', 'bug_kpi_2', $event)"
+          @dragleave="onDragLeaveCard('bug_kpi_2', $event)"
+          @drop.prevent="onDropCard('sec2DeepBugs', 'bug_kpi_2', $event)"
+          @dragend="onDragEndCard"
           class="epic-exec-card bento-quality-deep-card group/bqcard cursor-pointer relative flex flex-col justify-between gap-3"
-          :class="isAnyTipActive(['bug_kpi_2']) ? 'z-[85]' : 'z-10'"
+          :class="[
+            isAnyTipActive(['bug_kpi_2']) ? 'z-[85]' : 'z-10',
+            draggingPanelId === 'bug_kpi_2'
+              ? 'opacity-60 epic-dnd-placeholder'
+              : dragOverPanelId === 'bug_kpi_2'
+                ? 'ring-2 ring-sky-400/45 !border-sky-400/70'
+                : ''
+          ]"
           @click="openBugQualityModal('bug_kpi_2')"
         >
           <div class="space-y-2">
@@ -9712,6 +9772,18 @@ const filteredBugQualityModalRows = computed(() => {
               @mouseleave="onTipMouseLeave('bug_kpi_2')"
             >
               <div class="flex items-center gap-2 min-w-0">
+                <span
+                  class="inline-flex items-center justify-center w-5 h-5 rounded border border-white/[0.08] bg-[#162137] text-xs leading-none select-none cursor-grab active:cursor-grabbing text-slate-400 hover:text-sky-300 transition-colors shrink-0"
+                  aria-hidden="true"
+                  title="Arrastra desde aquí para reordenar"
+                  @mouseenter="armHandleDrag('bug_kpi_2')"
+                  @mouseleave="disarmHandleDrag('bug_kpi_2')"
+                  @mousedown="armHandleDrag('bug_kpi_2')"
+                  @mouseup="disarmHandleDrag('bug_kpi_2')"
+                  @click.stop.prevent
+                >
+                  ⠿
+                </span>
                 <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-lime-400/35 bg-lime-500/12 text-lime-300">
                   <Clock class="h-3.5 w-3.5" />
                 </span>
@@ -9878,8 +9950,23 @@ const filteredBugQualityModalRows = computed(() => {
 
         <!-- CAJA 3: Bugs Reiterativos y Bloqueos de Salida -->
         <article
+          v-else-if="bugDeepId === 'bug_kpi_3'"
+          data-dnd-id="bug_kpi_3"
+          :draggable="armedDragId === 'bug_kpi_3'"
+          @dragstart="onDragStartCard('sec2DeepBugs', 'bug_kpi_3', $event)"
+          @dragover.prevent="onDragOverCard('sec2DeepBugs', 'bug_kpi_3', $event)"
+          @dragleave="onDragLeaveCard('bug_kpi_3', $event)"
+          @drop.prevent="onDropCard('sec2DeepBugs', 'bug_kpi_3', $event)"
+          @dragend="onDragEndCard"
           class="epic-exec-card bento-quality-deep-card group/bqcard cursor-pointer relative flex flex-col justify-between gap-3"
-          :class="isAnyTipActive(['bug_kpi_3']) ? 'z-[85]' : 'z-10'"
+          :class="[
+            isAnyTipActive(['bug_kpi_3']) ? 'z-[85]' : 'z-10',
+            draggingPanelId === 'bug_kpi_3'
+              ? 'opacity-60 epic-dnd-placeholder'
+              : dragOverPanelId === 'bug_kpi_3'
+                ? 'ring-2 ring-sky-400/45 !border-sky-400/70'
+                : ''
+          ]"
           @click="openBugQualityModal('bug_kpi_3')"
         >
           <div class="space-y-2">
@@ -9890,6 +9977,18 @@ const filteredBugQualityModalRows = computed(() => {
               @mouseleave="onTipMouseLeave('bug_kpi_3')"
             >
               <div class="flex items-center gap-2 min-w-0">
+                <span
+                  class="inline-flex items-center justify-center w-5 h-5 rounded border border-white/[0.08] bg-[#162137] text-xs leading-none select-none cursor-grab active:cursor-grabbing text-slate-400 hover:text-sky-300 transition-colors shrink-0"
+                  aria-hidden="true"
+                  title="Arrastra desde aquí para reordenar"
+                  @mouseenter="armHandleDrag('bug_kpi_3')"
+                  @mouseleave="disarmHandleDrag('bug_kpi_3')"
+                  @mousedown="armHandleDrag('bug_kpi_3')"
+                  @mouseup="disarmHandleDrag('bug_kpi_3')"
+                  @click.stop.prevent
+                >
+                  ⠿
+                </span>
                 <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-amber-400/35 bg-amber-500/12 text-amber-300">
                   <AlertOctagon class="h-3.5 w-3.5" />
                 </span>
@@ -10059,19 +10158,20 @@ const filteredBugQualityModalRows = computed(() => {
             </div>
           </div>
 
-          <!-- Nota compacta de recomendación ClickUp -->
-          <div class="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-[10.5px]">
-            <span
-              v-if="bugIndicator3.recommendationNote"
-              class="text-amber-300/95 font-medium leading-snug"
-            >
-              {{ bugIndicator3.recommendationNote }}
-            </span>
-            <span v-else class="text-emerald-300 font-medium">
-              ✔ Control de reincidencia y bloqueos activo
-            </span>
-          </div>
-        </article>
+            <!-- Nota compacta de recomendación ClickUp -->
+            <div class="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-[10.5px]">
+              <span
+                v-if="bugIndicator3.recommendationNote"
+                class="text-amber-300/95 font-medium leading-snug"
+              >
+                {{ bugIndicator3.recommendationNote }}
+              </span>
+              <span v-else class="text-emerald-300 font-medium">
+                ✔ Control de reincidencia y bloqueos activo
+              </span>
+            </div>
+          </article>
+        </template>
       </div>
 
       <CustomSectionKpiCards

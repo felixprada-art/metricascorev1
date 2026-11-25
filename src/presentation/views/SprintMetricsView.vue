@@ -707,12 +707,40 @@ const filteredIncongruentItems = computed(() => {
 })
 
 let isHydratingSprintDataset = false
+let lastEvaluatedRowsSignature = ''
+const attemptedMissingDatasetKeys = new Set()
+
+function buildActiveRowsSignature(targetSprintId, rows) {
+  const safeRows = Array.isArray(rows) ? rows : []
+  let hash = 2166136261
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const r = safeRows[i]
+    if (!r || typeof r !== 'object') continue
+    const token = `${r['Task ID'] ?? r.task_id ?? i}|${r['Status'] ?? r.status ?? ''}|${r.primaryAssignee ?? r['Assignee'] ?? ''}|${r.updatedAtCorte ?? ''}`
+    for (let j = 0; j < token.length; j += 1) {
+      hash ^= token.charCodeAt(j)
+      hash = Math.imul(hash, 16777619)
+    }
+  }
+  return `${targetSprintId || ''}::${safeRows.length}::${hash >>> 0}`
+}
+
+function buildMissingDatasetAttemptKey(targetSprintId, sprintRecord) {
+  const b64Len =
+    typeof sprintRecord?.compressedDatasetBase64 === 'string'
+      ? sprintRecord.compressedDatasetBase64.length
+      : 0
+  return `${targetSprintId || ''}::${b64Len}::${sprintRecord?.lastCsvUpdatedAt || ''}`
+}
 
 watch(
   () => activeSprintRows.value,
   async (newRows) => {
     if (isHydratingSprintDataset) return
     if (hasRealSprintCsv.value && sprintId.value) {
+      const nextSig = buildActiveRowsSignature(sprintId.value, newRows)
+      if (nextSig === lastEvaluatedRowsSignature) return
+      lastEvaluatedRowsSignature = nextSig
       try {
         const res = await metricsStore.recalculateMetricsFromRows(
           newRows,
@@ -752,16 +780,25 @@ const lastSyncLabel = computed(() => {
 // ============================================================================
 async function hydrateActiveSprintIfNeeded() {
   const targetHydrateSprintId = sprintId.value
-  if (!targetHydrateSprintId) return
+  if (!targetHydrateSprintId || isHydratingSprintDataset) return
+
+  const sprintRecord =
+    currentSprint.value || sprintsStore.getSprintById(productId.value, targetHydrateSprintId)
+  const attemptKey = buildMissingDatasetAttemptKey(targetHydrateSprintId, sprintRecord)
+  if (!hasRealSprintCsv.value && attemptedMissingDatasetKeys.has(attemptKey)) {
+    return
+  }
 
   isHydratingSprintDataset = true
   try {
     const activatedFromCache = schemaStore.activateSprintDataset(targetHydrateSprintId, {
       squadId: productId.value,
       squadName: currentProject.value?.name || '',
-      productId: productId.value
+      productId: productId.value,
+      skipAutoRecalculate: true
     })
     if (activatedFromCache) {
+      attemptedMissingDatasetKeys.delete(attemptKey)
       if (schemaStore.prunedRows && schemaStore.prunedRows.length > 0) {
         usersStore
           .syncDevelopersFromCsv(
@@ -774,9 +811,15 @@ async function hydrateActiveSprintIfNeeded() {
             console.warn('Error sincronizando usuarios en hidratación desde caché:', err)
           )
       }
+      const rowsForCalc = activeSprintRows.value
+      lastEvaluatedRowsSignature = buildActiveRowsSignature(targetHydrateSprintId, rowsForCalc)
       const res = await metricsStore.recalculateMetricsFromRows(
-        activeSprintRows.value,
+        rowsForCalc,
         buildMetricsRecalcConfig(targetHydrateSprintId)
+      )
+      lastEvaluatedRowsSignature = buildActiveRowsSignature(
+        targetHydrateSprintId,
+        activeSprintRows.value
       )
       if (res?.executiveSummary) {
         sprintsStore.syncSprintLiveExecutiveSummary(
@@ -788,11 +831,9 @@ async function hydrateActiveSprintIfNeeded() {
       return
     }
 
-    const sprintRecord =
-      currentSprint.value || sprintsStore.getSprintById(productId.value, targetHydrateSprintId)
     if (sprintRecord?.compressedDatasetBase64) {
       try {
-        await schemaStore.hydrateSprintFromFirestorePayload(
+        const hydrated = await schemaStore.hydrateSprintFromFirestorePayload(
           targetHydrateSprintId,
           sprintRecord.compressedDatasetBase64,
           {
@@ -802,6 +843,11 @@ async function hydrateActiveSprintIfNeeded() {
             productId: productId.value
           }
         )
+        if (!hydrated) {
+          attemptedMissingDatasetKeys.add(attemptKey)
+          return
+        }
+        attemptedMissingDatasetKeys.delete(attemptKey)
         if (schemaStore.prunedRows && schemaStore.prunedRows.length > 0) {
           usersStore
             .syncDevelopersFromCsv(
@@ -814,9 +860,15 @@ async function hydrateActiveSprintIfNeeded() {
               console.warn('Error sincronizando usuarios en hidratación desde Firestore:', err)
             )
         }
+        const rowsForCalc = activeSprintRows.value
+        lastEvaluatedRowsSignature = buildActiveRowsSignature(targetHydrateSprintId, rowsForCalc)
         const res = await metricsStore.recalculateMetricsFromRows(
-          activeSprintRows.value,
+          rowsForCalc,
           buildMetricsRecalcConfig(targetHydrateSprintId)
+        )
+        lastEvaluatedRowsSignature = buildActiveRowsSignature(
+          targetHydrateSprintId,
+          activeSprintRows.value
         )
         if (res?.executiveSummary) {
           sprintsStore.syncSprintLiveExecutiveSummary(
@@ -826,12 +878,17 @@ async function hydrateActiveSprintIfNeeded() {
           )
         }
       } catch (err) {
+        attemptedMissingDatasetKeys.add(attemptKey)
         console.warn('Error hidratando payload CSV comprimido desde Firestore:', err)
       }
-    } else if (schemaStore.activeSprintId && schemaStore.activeSprintId !== targetHydrateSprintId) {
-      schemaStore.activeSprintId = ''
+    } else {
+      attemptedMissingDatasetKeys.add(attemptKey)
+      if (schemaStore.activeSprintId && schemaStore.activeSprintId !== targetHydrateSprintId) {
+        schemaStore.activeSprintId = ''
+      }
     }
   } finally {
+    await nextTick()
     isHydratingSprintDataset = false
   }
 }
@@ -857,6 +914,8 @@ async function onCsvFileSelected(event) {
 
   csvUpdateError.value = ''
   isUpdatingFridayCsv.value = true
+  attemptedMissingDatasetKeys.clear()
+  lastEvaluatedRowsSignature = ''
 
   try {
     // Asegurar que las filas previas estén hidratadas antes de conciliar por Task ID
@@ -1060,8 +1119,13 @@ watch(
     sprintsStore.sprints.length
   ],
   async () => {
-    if (!hasRealSprintCsv.value) {
-      await hydrateActiveSprintIfNeeded()
+    if (!hasRealSprintCsv.value && sprintId.value) {
+      const sprintRecord =
+        currentSprint.value || sprintsStore.getSprintById(productId.value, sprintId.value)
+      const attemptKey = buildMissingDatasetAttemptKey(sprintId.value, sprintRecord)
+      if (!attemptedMissingDatasetKeys.has(attemptKey)) {
+        await hydrateActiveSprintIfNeeded()
+      }
     }
   }
 )

@@ -24,7 +24,7 @@
  */
 
 import { defineStore } from 'pinia'
-import { computed, shallowRef } from 'vue'
+import { computed, shallowRef, toRaw } from 'vue'
 import {
   compressForLocalCache,
   decompressFromFirestore,
@@ -72,18 +72,25 @@ function createEmptyGroupedFieldsForUi() {
  * @param {Array<Object>} [explicitIncongruent] - Lista explícita provista por el Worker
  * @returns {Array<Object>} Tareas marcadas fuera del alcance oficial del Sprint
  */
-function resolveIncongruentTasksFromBundle(rows = [], explicitIncongruent) {
-  if (Array.isArray(explicitIncongruent)) {
-    return explicitIncongruent
+export function resolveIncongruentTasksFromBundle(rows = [], explicitIncongruent) {
+  const rawExplicit = toRaw(explicitIncongruent)
+  if (Array.isArray(rawExplicit) && rawExplicit.length > 0) {
+    return rawExplicit
   }
-  if (Array.isArray(rows?.incongruentTasks)) {
-    return rows.incongruentTasks
+  const rawRows = toRaw(rows)
+  if (Array.isArray(rawRows?.incongruentTasks) && rawRows.incongruentTasks.length > 0) {
+    return rawRows.incongruentTasks
   }
-  if (!Array.isArray(rows) || rows.length === 0) {
-    return []
+  if (!Array.isArray(rawRows) || rawRows.length === 0) {
+    return Array.isArray(rawExplicit) ? rawExplicit : []
   }
-  return rows.filter(
-    (row) => row && (row.isIncongruent === true || row.isOfficialSprintTask === false)
+  return rawRows.filter(
+    (row) =>
+      row &&
+      (row.isIncongruent === true ||
+        row.isOfficialSprintTask === false ||
+        row.isForeignSquadTask === true ||
+        Boolean(row.incongruenceType))
   )
 }
 
@@ -104,17 +111,51 @@ function safeReadLocalStorage(storageKey) {
 }
 
 /**
- * Escribe de manera segura en `localStorage` sin interrumpir el flujo en caso de cuota llena.
+ * Escribe de manera segura en `localStorage`. Si se alcanza `QuotaExceededError`,
+ * desaloja únicamente las entradas más antiguas `epic_v1_sprint_utf16:*` sin tocar
+ * `epic_sprints_v1` ni abortar el flujo.
  *
  * @param {string} storageKey - Clave en `localStorage`
  * @param {string} utf16Payload - Cadena comprimida en UTF-16
  */
 function safeWriteLocalStorage(storageKey, utf16Payload) {
+  if (typeof localStorage === 'undefined' || !utf16Payload) return
   try {
-    if (typeof localStorage === 'undefined' || !utf16Payload) return
     localStorage.setItem(storageKey, utf16Payload)
-  } catch {
-    // Si el almacenamiento del navegador está lleno, continuar operando en RAM + LRUCache
+  } catch (err) {
+    const isQuotaErr =
+      err?.name === 'QuotaExceededError' ||
+      err?.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      err?.code === 22 ||
+      err?.code === 1014 ||
+      /quota/i.test(String(err?.message || err?.name || ''))
+
+    if (!isQuotaErr) return
+
+    try {
+      const candidateKeys = []
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i)
+        if (
+          key &&
+          key !== storageKey &&
+          key.startsWith(LOCAL_CACHE_SPRINT_KEY_PREFIX)
+        ) {
+          candidateKeys.push(key)
+        }
+      }
+      for (const oldKey of candidateKeys) {
+        localStorage.removeItem(oldKey)
+        try {
+          localStorage.setItem(storageKey, utf16Payload)
+          return
+        } catch {
+          // Seguir liberando la siguiente entrada UTF-16 más antigua
+        }
+      }
+    } catch {
+      // Si el almacenamiento sigue lleno, continuar operando en RAM + LRUCache
+    }
   }
 }
 
@@ -324,7 +365,6 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
         sprintName: resolvedName,
         exportFormat: datasetRecord.exportFormat,
         prunedRows: datasetRecord.prunedRows,
-        incongruentTasks: datasetRecord.incongruentTasks,
         columnAvailability: datasetRecord.columnAvailability,
         newlyDetectedColumns: datasetRecord.newlyDetectedColumns,
         ingestionAudit: datasetRecord.ingestionAudit,
@@ -400,7 +440,6 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
                 decompressed.sprintName || reprofiled.detectedSprintName || cleanId,
               exportFormat: reprofiled.exportFormat,
               prunedRows: reprofiled.prunedRows,
-              incongruentTasks: resolvedIncongruent,
               columnAvailability: reprofiled.columnAvailability,
               newlyDetectedColumns: reprofiled.newlyDetectedColumns,
               ingestionAudit: resolvedAudit,
@@ -429,10 +468,8 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
             updatedAt: new Date().toISOString(),
           })
 
-          sprintsDatasetMap.value = {
-            ...sprintsDatasetMap.value,
-            [cleanId]: hydratedRecord,
-          }
+          // No mutar sprintsDatasetMap.value dentro de un getter de consulta (puede invocarse desde computed);
+          // se cachea en LRUCache en O(1) y solo se publica en sprintsDatasetMap dentro de acciones explícitas.
           datasetLruCache.set(cleanId, hydratedRecord)
           return hydratedRecord
         }
@@ -607,6 +644,13 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     const dataset = getSprintDatasetById(sprintId, options)
     if (!dataset) return false
 
+    if (sprintsDatasetMap.value[dataset.sprintId] !== dataset) {
+      sprintsDatasetMap.value = {
+        ...sprintsDatasetMap.value,
+        [dataset.sprintId]: dataset,
+      }
+    }
+
     activeSprintId.value = dataset.sprintId
     detectedSprintName.value = dataset.detectedSprintName
     exportFormat.value = dataset.exportFormat || 'SOLO_VISIBLES'
@@ -628,6 +672,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
       dataset.sprintId
     )
     if (
+      !options?.skipAutoRecalculate &&
       !restored &&
       Array.isArray(dataset.prunedRows) &&
       dataset.prunedRows.length > 0

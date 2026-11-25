@@ -45,6 +45,129 @@ export const FIRESTORE_MAX_DOCUMENT_BYTES = 1_048_576
 export const FIRESTORE_SAFE_PAYLOAD_BYTES = 921_600
 
 /**
+ * Umbral de recorte progresivo preventivo (`900,000` caracteres Base64) para garantizar
+ * que ningún sprint gigante sea rechazado por la regla `<= 921600` de `firestore.rules`.
+ */
+export const FIRESTORE_PROGRESSIVE_TRIM_THRESHOLD = 900_000
+
+/**
+ * Construye una copia no destructiva recortando progresivamente textos largos auxiliares
+ * (`webHuContext`, `webLatestComment`) y exceso de `taskAnomalies` únicamente cuando
+ * un sprint gigante supera los `900,000` bytes comprimidos en Base64.
+ *
+ * @param {Object} sourceObj - Objeto original del paquete a comprimir (no se muta)
+ * @param {{ maxAuxTextChars: number, maxAnomaliesCount: number, dropVerboseAuditLists?: boolean }} limits
+ * @returns {Object} Copia aligerada preservando filas, columnas, estados y KPIs
+ */
+function buildProgressivelyTrimmedPayload(sourceObj, limits) {
+  const { maxAuxTextChars, maxAnomaliesCount, dropVerboseAuditLists = false } = limits
+  const { incongruentTasks: _omittedIncongruent, ...cloned } = sourceObj
+
+  const trimAuxString = (val) => {
+    if (typeof val !== 'string') return val
+    if (maxAuxTextChars <= 0) return ''
+    return val.length > maxAuxTextChars ? val.slice(0, maxAuxTextChars) : val
+  }
+
+  if (Array.isArray(cloned.prunedRows)) {
+    cloned.prunedRows = cloned.prunedRows.map((row) => {
+      if (!row || typeof row !== 'object') return row
+      let rowCopied = false
+      let nextRow = row
+
+      const ensureRowCopy = () => {
+        if (!rowCopied) {
+          nextRow = { ...row }
+          rowCopied = true
+        }
+      }
+
+      if (
+        typeof row.webHuContext === 'string' &&
+        row.webHuContext.length > maxAuxTextChars
+      ) {
+        ensureRowCopy()
+        nextRow.webHuContext = trimAuxString(row.webHuContext)
+      }
+
+      if (
+        typeof row.webLatestComment === 'string' &&
+        row.webLatestComment.length > maxAuxTextChars
+      ) {
+        ensureRowCopy()
+        nextRow.webLatestComment = trimAuxString(row.webLatestComment)
+      }
+
+      if (
+        Array.isArray(row.taskAnomalies) &&
+        row.taskAnomalies.length > maxAnomaliesCount
+      ) {
+        ensureRowCopy()
+        nextRow.taskAnomalies =
+          maxAnomaliesCount <= 0 ? [] : row.taskAnomalies.slice(0, maxAnomaliesCount)
+      }
+
+      if (dropVerboseAuditLists) {
+        for (const auxField of ['Task Content', 'Latest Comment', 'comments', 'description']) {
+          if (typeof nextRow[auxField] === 'string' && nextRow[auxField].length > maxAuxTextChars) {
+            ensureRowCopy()
+            nextRow[auxField] = trimAuxString(nextRow[auxField])
+          }
+        }
+      }
+
+      return nextRow
+    })
+  }
+
+  if (Array.isArray(cloned.taskAnomalies) && cloned.taskAnomalies.length > maxAnomaliesCount) {
+    cloned.taskAnomalies =
+      maxAnomaliesCount <= 0 ? [] : cloned.taskAnomalies.slice(0, maxAnomaliesCount)
+  }
+
+  if (cloned.ingestionAudit && typeof cloned.ingestionAudit === 'object') {
+    const nextAudit = { ...cloned.ingestionAudit }
+    let auditTouched = false
+
+    if (
+      Array.isArray(nextAudit.taskAnomalies) &&
+      nextAudit.taskAnomalies.length > maxAnomaliesCount
+    ) {
+      nextAudit.taskAnomalies =
+        maxAnomaliesCount <= 0 ? [] : nextAudit.taskAnomalies.slice(0, maxAnomaliesCount)
+      auditTouched = true
+    }
+
+    if (dropVerboseAuditLists) {
+      if (Array.isArray(nextAudit.preIngestionBullets) && nextAudit.preIngestionBullets.length > 10) {
+        nextAudit.preIngestionBullets = nextAudit.preIngestionBullets.slice(0, 10)
+        auditTouched = true
+      }
+      if (nextAudit.corruptRowsPurged?.items?.length > 10) {
+        nextAudit.corruptRowsPurged = {
+          ...nextAudit.corruptRowsPurged,
+          items: nextAudit.corruptRowsPurged.items.slice(0, 10),
+        }
+        auditTouched = true
+      }
+      if (nextAudit.duplicateTaskIdsConsolidated?.items?.length > 10) {
+        nextAudit.duplicateTaskIdsConsolidated = {
+          ...nextAudit.duplicateTaskIdsConsolidated,
+          items: nextAudit.duplicateTaskIdsConsolidated.items.slice(0, 10),
+        }
+        auditTouched = true
+      }
+    }
+
+    if (auditTouched) {
+      cloned.ingestionAudit = nextAudit
+    }
+  }
+
+  return cloned
+}
+
+/**
  * Mide de forma exacta e isomórfica el tamaño en bytes UTF-8 de una cadena.
  *
  * @param {string} str - Cadena a medir
@@ -96,8 +219,35 @@ export function compressForFirestore(dataObject) {
   }
 
   const rawBytes = measureUtf8Bytes(rawJson)
-  const payloadBase64 = LZString.compressToBase64(rawJson)
-  const compressedBytes = measureUtf8Bytes(payloadBase64)
+  let payloadBase64 = LZString.compressToBase64(rawJson)
+  let compressedBytes = measureUtf8Bytes(payloadBase64)
+  let trimmedForFirestoreLimit = false
+
+  if (
+    payloadBase64.length > FIRESTORE_PROGRESSIVE_TRIM_THRESHOLD &&
+    dataObject &&
+    typeof dataObject === 'object' &&
+    !Array.isArray(dataObject)
+  ) {
+    const trimStages = [
+      { maxAuxTextChars: 200, maxAnomaliesCount: 80, dropVerboseAuditLists: false },
+      { maxAuxTextChars: 60, maxAnomaliesCount: 20, dropVerboseAuditLists: false },
+      { maxAuxTextChars: 0, maxAnomaliesCount: 0, dropVerboseAuditLists: true },
+    ]
+
+    for (const stage of trimStages) {
+      const trimmedCandidate = buildProgressivelyTrimmedPayload(dataObject, stage)
+      const trimmedJson = JSON.stringify(trimmedCandidate)
+      if (typeof trimmedJson === 'string') {
+        payloadBase64 = LZString.compressToBase64(trimmedJson)
+        compressedBytes = measureUtf8Bytes(payloadBase64)
+        trimmedForFirestoreLimit = true
+        if (payloadBase64.length <= FIRESTORE_PROGRESSIVE_TRIM_THRESHOLD) {
+          break
+        }
+      }
+    }
+  }
 
   const savedBytes = Math.max(0, rawBytes - compressedBytes)
   const savedPercent =
@@ -111,6 +261,7 @@ export function compressForFirestore(dataObject) {
     compressionRatioPercent: savedPercent,
     withinFirestoreLimit: compressedBytes < FIRESTORE_MAX_DOCUMENT_BYTES,
     withinSafeThreshold: compressedBytes <= FIRESTORE_SAFE_PAYLOAD_BYTES,
+    trimmedForFirestoreLimit,
     encoding: 'lz-base64',
     compressedAt: new Date().toISOString(),
   })
@@ -238,6 +389,7 @@ export function decompressFromLocalCache(utf16String) {
 export const PayloadCompressionService = Object.freeze({
   FIRESTORE_MAX_DOCUMENT_BYTES,
   FIRESTORE_SAFE_PAYLOAD_BYTES,
+  FIRESTORE_PROGRESSIVE_TRIM_THRESHOLD,
   measureUtf8Bytes,
   compressForFirestore,
   decompressFromFirestore,

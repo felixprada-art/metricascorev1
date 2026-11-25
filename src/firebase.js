@@ -19,7 +19,7 @@ import {
   getAuth,
   setPersistence,
 } from 'firebase/auth'
-import { getFirestore } from 'firebase/firestore'
+import { getFirestore, initializeFirestore } from 'firebase/firestore'
 
 /**
  * Normaliza una variable de entorno eliminando espacios residuales.
@@ -130,7 +130,17 @@ if (auth && typeof window !== 'undefined') {
   })
 }
 
-const db = app ? getFirestore(app) : null
+let db = null
+if (app) {
+  try {
+    db = initializeFirestore(app, {
+      ignoreUndefinedProperties: true,
+      experimentalAutoDetectLongPolling: true,
+    })
+  } catch {
+    db = getFirestore(app)
+  }
+}
 
 export { app, analytics, auth, db }
 export default app

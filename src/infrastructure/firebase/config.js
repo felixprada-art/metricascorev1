@@ -9,7 +9,7 @@
  */
 
 import { getApps, getApp } from 'firebase/app'
-import { getFirestore } from 'firebase/firestore'
+import { getFirestore, initializeFirestore } from 'firebase/firestore'
 import {
   app,
   analytics,
@@ -39,7 +39,15 @@ export function resolveFirestoreDb() {
   }
   try {
     if (getApps().length > 0) {
-      return getFirestore(getApp())
+      const existingApp = getApp()
+      try {
+        return initializeFirestore(existingApp, {
+          ignoreUndefinedProperties: true,
+          experimentalAutoDetectLongPolling: true,
+        })
+      } catch {
+        return getFirestore(existingApp)
+      }
     }
   } catch {
     return null
