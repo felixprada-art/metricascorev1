@@ -174,23 +174,54 @@ function applyOptionToChart(opt, forceReplay = false) {
 }
 
 function scheduleChartResize() {
-  if (!chartInstance || typeof requestAnimationFrame !== 'function') return
+  if (typeof requestAnimationFrame !== 'function') {
+    const el = containerRef.value
+    if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) return
+    if (!chartInstance) {
+      mountEChart()
+    } else {
+      chartInstance.resize()
+    }
+    return
+  }
   if (resizeRafId) cancelAnimationFrame(resizeRafId)
   resizeRafId = requestAnimationFrame(() => {
     resizeRafId = 0
-    if (chartInstance) {
-      try {
-        chartInstance.resize()
-      } catch {
-        // Ignorar si el nodo está oculto temporalmente
-      }
+    const el = containerRef.value
+    if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) return
+    if (!chartInstance) {
+      mountEChart()
+      return
+    }
+    try {
+      chartInstance.resize()
+    } catch {
+      // Ignorar si el nodo está oculto temporalmente
     }
   })
+}
+
+function ensureResizeObserver(el) {
+  if (!el) return
+  if (typeof ResizeObserver !== 'undefined') {
+    if (!resizeObserver) {
+      resizeObserver = new ResizeObserver(() => {
+        scheduleChartResize()
+      })
+      resizeObserver.observe(el)
+    }
+  } else if (typeof window !== 'undefined') {
+    window.addEventListener('resize', scheduleChartResize, { passive: true })
+  }
 }
 
 function mountEChart() {
   const el = containerRef.value
   if (!el) return
+
+  ensureResizeObserver(el)
+  if (chartInstance) return
+  if (el.clientWidth <= 0 || el.clientHeight <= 0) return
 
   chartInstance = init(el, null, { renderer: 'canvas' })
   applyOptionToChart(props.option, props.replayKey > 0)
@@ -215,15 +246,6 @@ function mountEChart() {
   chartInstance.on('legendselectchanged', (event) => {
     emit('legend-change', event)
   })
-
-  if (typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(() => {
-      scheduleChartResize()
-    })
-    resizeObserver.observe(el)
-  } else if (typeof window !== 'undefined') {
-    window.addEventListener('resize', scheduleChartResize, { passive: true })
-  }
 }
 
 watch(

@@ -480,20 +480,25 @@ function resolveSprintCachedAudit(sprint) {
   ) {
     return sprint.ingestionAuditSummary
   }
-  return (
-    schemaStore.getSprintDatasetById(sprint.id)?.ingestionAudit ||
-    sprint.ingestionAuditSummary ||
-    null
-  )
+  const inMemoryDataset =
+    typeof schemaStore.peekSprintDatasetById === 'function'
+      ? schemaStore.peekSprintDatasetById(sprint.id)
+      : schemaStore.sprintsDatasetMap?.[sprint.id] || null
+  return inMemoryDataset?.ingestionAudit || sprint.ingestionAuditSummary || null
 }
 
-function getSprintExecutiveCutBadge(sprint) {
+function getSprintExecutiveCutBadge(sprint, precalculatedAudit = undefined) {
   if (!sprint || !sprint.hasCsvDataset) return null
-  return resolveSprintExecutiveCutBadge({
-    sprint,
-    audit: resolveSprintCachedAudit(sprint),
-    areaName: currentProject.value?.name
-  })
+  if (sprint.executiveCutBadge !== undefined) return sprint.executiveCutBadge
+  const audit =
+    precalculatedAudit !== undefined ? precalculatedAudit : resolveSprintCachedAudit(sprint)
+  return (
+    resolveSprintExecutiveCutBadge({
+      sprint,
+      audit,
+      areaName: currentProject.value?.name
+    }) || null
+  )
 }
 
 const PARITY_MANUAL_BLOCKS_STORAGE_KEY = 'epic_v1_parity_blocks_by_squad'
@@ -618,7 +623,24 @@ const groupedFilteredSprints = computed(() => {
     })
   }
 
-  return groupSprintsByParity(list, buildParityGroupingOptions())
+  const rawGroups = groupSprintsByParity(list, buildParityGroupingOptions())
+  return rawGroups.map((group) => ({
+    ...group,
+    sprints: (Array.isArray(group.sprints) ? group.sprints : []).map((sp) => {
+      const cachedAudit = resolveSprintCachedAudit(sp)
+      const executiveCutBadge =
+        resolveSprintExecutiveCutBadge({
+          sprint: sp,
+          audit: cachedAudit,
+          areaName: currentProject.value?.name
+        }) || null
+      return {
+        ...sp,
+        cachedAudit,
+        executiveCutBadge
+      }
+    })
+  }))
 })
 
 const filteredSprints = computed(() =>
@@ -2494,7 +2516,7 @@ const breadcrumbItems = computed(() => [
                           <CsvSchemaBadge
                             v-if="sprint.hasCsvDataset"
                             :sprint="sprint"
-                            :audit="resolveSprintCachedAudit(sprint)"
+                            :audit="sprint.cachedAudit ?? resolveSprintCachedAudit(sprint)"
                           />
 
                           <!-- Fechas Agrandadas -->
@@ -2510,16 +2532,16 @@ const breadcrumbItems = computed(() => [
                               {{ formatCleanSprintTitle(sprint.name, Boolean(sprint.startDate || sprint.endDate)) }}
                             </h3>
                             <span
-                              v-if="getSprintExecutiveCutBadge(sprint)"
+                              v-if="sprint.executiveCutBadge"
                               class="sprint-exec-cut-badge"
                               :class="
-                                getSprintExecutiveCutBadge(sprint).isAllColumns
+                                sprint.executiveCutBadge?.isAllColumns
                                   ? 'sprint-exec-cut-badge--complete'
                                   : 'sprint-exec-cut-badge--summary'
                               "
                               title="Perfil de exportación CSV cargado para este corte del Sprint"
                             >
-                              {{ getSprintExecutiveCutBadge(sprint).label }}
+                              {{ sprint.executiveCutBadge?.label || '' }}
                             </span>
                           </div>
                           <p class="mt-1 text-xs text-slate-200 leading-relaxed">

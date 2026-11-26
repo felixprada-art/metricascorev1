@@ -31,8 +31,7 @@ import {
   ref,
   reactive,
   computed,
-  watch,
-  defineAsyncComponent
+  watch
 } from 'vue'
 import {
   Calendar,
@@ -73,8 +72,7 @@ import {
   WEB_EXCLUSIVE_TIME_COLUMNS,
   isAppWebSquad
 } from '../../domain/schema/clickupSchemaConstants.js'
-
-const apexchart = defineAsyncComponent(() => import('vue3-apexcharts'))
+import EpicEChart from './charts/EpicEChart.vue'
 
 const props = defineProps({
   sprintId: {
@@ -1618,16 +1616,14 @@ defineExpose({
           </div>
         </div>
 
-        <!-- Gráfico Interactivo ApexCharts -->
+        <!-- Gráfico Interactivo ECharts -->
         <div class="flex-1 min-h-[290px] flex flex-col justify-center bg-[#182235]/90 border border-white/[0.05] rounded-xl p-3.5">
           <div v-if="previewChartRenderModel.hasData" class="space-y-3">
-            <apexchart
+            <EpicEChart
               :key="`dyn-prev-${previewChartRenderModel.apexType}-${activeThemeKey}`"
-              :type="previewChartRenderModel.apexType"
-              height="285"
+              :height="285"
               class="w-full dynamic-builder-chart transition-all duration-300 ease-out"
-              :options="previewChartRenderModel.options"
-              :series="previewChartRenderModel.series"
+              :option="previewChartRenderModel.options"
             />
 
             <!-- Leyenda Inferior con Sombreado Tipo Filtro -->
@@ -1820,14 +1816,12 @@ defineExpose({
             </div>
           </div>
 
-          <!-- Lienzo ApexCharts -->
+          <!-- Lienzo ECharts -->
           <div class="dynamic-builder-chart rounded-xl border border-white/[0.05] bg-[#111827] p-2.5">
-            <apexchart
+            <EpicEChart
               v-if="card.chartModel.hasData"
-              height="220"
-              :type="card.chartModel.apexType"
-              :options="card.chartModel.options"
-              :series="card.chartModel.series"
+              :height="220"
+              :option="card.chartModel.options"
             />
             <div
               v-else

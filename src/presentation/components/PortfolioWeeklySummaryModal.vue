@@ -739,7 +739,7 @@ function getIncompleteCount(summary) {
                     :segments="getActiveFlowSegments(globalKpis)"
                     :badge-label="`${globalKpis.activeTeamsCount} ${globalKpis.activeTeamsCount === 1 ? 'equipo activo' : 'equipos activos'}`"
                     :reference-label="globalKpis.referenceSummaryLabel"
-                    :size="172"
+                    :size="216"
                   />
                 </div>
 
@@ -1153,7 +1153,7 @@ function getIncompleteCount(summary) {
                     :progress-pct="card.currentSummary.progress"
                     :active-count="getActiveDeliverablesCount(card.currentSummary)"
                     :segments="getActiveFlowSegments(card.currentSummary)"
-                    :size="164"
+                    :size="208"
                   />
 
                   <div
@@ -1564,10 +1564,11 @@ function getIncompleteCount(summary) {
 
 .ew-global-banner-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
   gap: 22px;
   align-items: stretch;
   width: 100%;
+  overflow: visible;
 }
 
 .ew-editable-heading-btn {
@@ -2378,10 +2379,17 @@ function getIncompleteCount(summary) {
 /* Flujo activo (torta) vs. Freno operativo */
 .ew-flow-panel {
   display: grid;
-  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.72fr) minmax(208px, 0.88fr);
   gap: 16px;
   align-items: stretch;
   width: 100%;
+  overflow: visible;
+}
+
+@media (min-width: 1280px) and (max-width: 1520px) {
+  .ew-flow-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .ew-brake-panel {

@@ -74,7 +74,7 @@ import { useUsersStore } from '../stores/usersStore.js'
 import { useDynamicMetricsStore } from '../../state/useDynamicMetricsStore.js'
 import { buildEChartOption, withAlpha } from '../charts/echartsKit.js'
 import { CHART_THEME_LIST, DEFAULT_THEME_KEY } from '../charts/chartThemes.js'
-import EpicEChart from './EpicEChart.vue'
+import EpicEChart from './charts/EpicEChart.vue'
 import EpicCopilotAgent from './EpicCopilotAgent.vue'
 
 const props = defineProps({

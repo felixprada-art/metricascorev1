@@ -376,6 +376,19 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
   }
 
   /**
+   * Consulta pura en memoria (O(1), sin descompresión LZW ni escrituras a localStorage)
+   * ideal para usarse dentro de `computed` y ciclos de render de vistas.
+   *
+   * @param {string} sprintId - Identificador del Sprint
+   * @returns {Object|null} Registro en memoria del Sprint o `null`
+   */
+  function peekSprintDatasetById(sprintId) {
+    const cleanId = String(sprintId ?? '').trim()
+    if (!cleanId) return null
+    return datasetLruCache.get(cleanId) || sprintsDatasetMap.value[cleanId] || null
+  }
+
+  /**
    * Recupera el paquete de datos de un Sprint buscando primero en `LRUCache`, luego
    * en `sprintsDatasetMap` y finalmente descomprimiendo desde `localStorage` UTF-16.
    *
@@ -818,6 +831,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     ingestCsvForSprintCreation,
     updateActiveSprintCsvMidSprint,
     activateSprintDataset,
+    peekSprintDatasetById,
     getSprintDatasetById,
     hydrateSprintFromFirestorePayload,
     clearSchemaContext,

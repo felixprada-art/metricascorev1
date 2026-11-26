@@ -568,22 +568,29 @@ export async function executeMasterSystemFlush(options = { showConfirmation: fal
     // 5. Purgar IndexedDB mientras las suscripciones onSnapshot están cerradas
     await purgeMetricsAndSprintsIndexedDb()
 
-    // 6. Reabrir suscripciones limpias tras el vaciado completo
-    if (typeof sprintsStore.initRealtimeSubscription === 'function') {
-      sprintsStore.initRealtimeSubscription()
+    // 5.1 Si la vista solicitó navegar a una ruta limpia antes de reabrir listeners, ejecutarlo aquí
+    if (typeof options?.onBeforeResubscribe === 'function') {
+      await options.onBeforeResubscribe()
     }
-    if (typeof usersStore.initRealtimeSubscription === 'function') {
-      usersStore.initRealtimeSubscription()
-    }
-    if (typeof areasStore.rehydrateFromFirestore === 'function') {
-      areasStore.rehydrateFromFirestore()
-    }
-    try {
-      const portfolioStore = usePortfolioStore()
-      if (portfolioStore && typeof portfolioStore.initRealtimeSubscription === 'function') {
-        portfolioStore.initRealtimeSubscription()
+
+    // 6. Reabrir suscripciones limpias tras el vaciado completo y transición de ruta
+    if (!options?.skipResubscribe) {
+      if (typeof sprintsStore.initRealtimeSubscription === 'function') {
+        sprintsStore.initRealtimeSubscription()
       }
-    } catch { }
+      if (typeof usersStore.initRealtimeSubscription === 'function') {
+        usersStore.initRealtimeSubscription()
+      }
+      if (typeof areasStore.rehydrateFromFirestore === 'function') {
+        areasStore.rehydrateFromFirestore()
+      }
+      try {
+        const portfolioStore = usePortfolioStore()
+        if (portfolioStore && typeof portfolioStore.initRealtimeSubscription === 'function') {
+          portfolioStore.initRealtimeSubscription()
+        }
+      } catch { }
+    }
 
     return true
   } catch (err) {

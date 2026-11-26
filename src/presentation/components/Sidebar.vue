@@ -221,22 +221,23 @@ async function confirmSidebarMasterPurge() {
   if (isFlushingDevCache.value) return
   isFlushingDevCache.value = true
   try {
-    const executed = await executeMasterSystemFlush({ showConfirmation: false })
-    if (executed) {
-      isPurgeConfirmModalOpen.value = false
-      emit('update:isMobileOpen', false)
-      const currentPath = router.currentRoute.value?.path || ''
-      if (
-        currentPath &&
-        currentPath !== '/dashboard' &&
-        currentPath !== '/users' &&
-        currentPath !== '/crear-kpi' &&
-        currentPath !== '/registered-users'
-      ) {
-        await router.replace('/dashboard')
+    await executeMasterSystemFlush({
+      showConfirmation: false,
+      onBeforeResubscribe: async () => {
+        isPurgeConfirmModalOpen.value = false
+        emit('update:isMobileOpen', false)
+        const currentPath = router.currentRoute.value?.path || ''
+        if (
+          currentPath &&
+          currentPath !== '/dashboard' &&
+          currentPath !== '/users' &&
+          currentPath !== '/crear-kpi' &&
+          currentPath !== '/registered-users'
+        ) {
+          await router.replace('/dashboard')
+        }
       }
-      window.location.reload()
-    }
+    })
   } catch (err) {
     console.error('Error al ejecutar Purgar Data desde el Sidebar:', err)
   } finally {

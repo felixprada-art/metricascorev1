@@ -24,20 +24,20 @@ export const EXECUTIVE_CUT_LABELS = Object.freeze({
 
 export const CSV_SCHEMA_PILL_PREFIXES = Object.freeze({
   SUMMARY_VIEW: 'CSV Vista Activa',
-  COMPLETE_EXPORT: 'CSV Completo'
+  COMPLETE_EXPORT: 'CSV Completo',
 })
 
 const SPANISH_MONTHS =
   '(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic|jan|apr|aug|dec)'
 
-export const DATE_RANGE_PAREN_REGEX = new RegExp(
+const DATE_RANGE_PAREN_PATTERN =
   '\\(\\s*\\d{1,2}(?:\\s+' +
-    SPANISH_MONTHS +
-    '[a-z]*|[\\/.-]\\d{1,2}(?:[\\/.-]\\d{2,4})?)\\s*[-–—~ al]+\\s*\\d{1,2}(?:\\s+' +
-    SPANISH_MONTHS +
-    '[a-z]*|[\\/.-]\\d{1,2})?(?:[\\/.-]\\d{2,4})?\\s*\\)',
-  'gi'
-)
+  SPANISH_MONTHS +
+  '[a-z]*|[\\/.-]\\d{1,2}(?:[\\/.-]\\d{2,4})?)\\s*[-–—~ al]+\\s*\\d{1,2}(?:\\s+' +
+  SPANISH_MONTHS +
+  '[a-z]*|[\\/.-]\\d{1,2})?(?:[\\/.-]\\d{2,4})?\\s*\\)'
+
+export const DATE_RANGE_PAREN_REGEX = new RegExp(DATE_RANGE_PAREN_PATTERN, 'i')
 
 export function stripCsvExportModeSuffix(rawTitle) {
   if (!rawTitle) return ''
@@ -48,11 +48,11 @@ export function stripCsvExportModeSuffix(rawTitle) {
     .replace(/^[\s—–\-_:|·•]+|[\s—–\-_:|·•]+$/g, '')
     .trim()
 }
-
+l
 export function stripDateRangeParentheses(rawTitle) {
   if (!rawTitle) return ''
   return String(rawTitle)
-    .replace(DATE_RANGE_PAREN_REGEX, '')
+    .replace(new RegExp(DATE_RANGE_PAREN_PATTERN, 'gi'), '')
     .replace(TRAILING_IDENTIFIER_BRACKET_REGEX, '')
     .replace(TRAILING_NUMERIC_DISAMBIGUATOR_REGEX, '')
     .replace(/\s*([—–\-_])\s*([—–\-_])\s*/g, ' $1 ')
@@ -72,7 +72,7 @@ export function formatCleanSprintTitle(rawTitle, hasDateRangeBadge = true) {
     .trim()
 
   if (hasDateRangeBadge) {
-    clean = clean.replace(DATE_RANGE_PAREN_REGEX, '').trim()
+    clean = clean.replace(new RegExp(DATE_RANGE_PAREN_PATTERN, 'gi'), '').trim()
   }
 
   clean = clean
@@ -107,7 +107,7 @@ export function resolveSquadAcronym(areaName = '', fallbackTitle = '') {
   if (/\bqa\b|\bquality\b|\btesting\b/i.test(source)) return 'QA'
   if (/\bdevops\b|\binfraestructura\b/i.test(source)) return 'DO'
 
-  const afterDashMatch = source.match(/\bsprint\s*#?\d*\s*[—–-]+\s*([^(—–\-[\]]+)/i)
+  const afterDashMatch = source.match(/\bsprint\s*#?\d*\s*[—–-]+\s*([^(—–\-\[\]]+)/i)
   const cleanSegment = (afterDashMatch ? afterDashMatch[1] : source)
     .replace(/\bsprint\s*#?\d*\b/gi, '')
     .replace(/[^a-zA-Z0-9\s]/g, ' ')
@@ -142,10 +142,10 @@ export function resolveSprintExecutiveCutBadge({
 
   const rawTitle = String(
     sprintName ||
-      sprint?.name ||
-      sprint?.detectedSprintName ||
-      audit?.detectedSprintName ||
-      ''
+    sprint?.name ||
+    sprint?.detectedSprintName ||
+    audit?.detectedSprintName ||
+    ''
   ).trim()
 
   const numMatch = rawTitle.match(/\bsprint\s*#?0*(\d+)\b/i)
@@ -534,11 +534,11 @@ export function groupSprintsByParity(sprintsList = [], options = {}) {
       : ignoreSortIndex
         ? []
         : validIndexed
-            .filter(({ sprint }) => hasValidSortIndex(sprint))
-            .sort((a, b) => {
-              const diff = a.sprint.sortIndex - b.sprint.sortIndex
-              return diff !== 0 ? diff : a.originalIndex - b.originalIndex
-            })
+          .filter(({ sprint }) => hasValidSortIndex(sprint))
+          .sort((a, b) => {
+            const diff = a.sprint.sortIndex - b.sprint.sortIndex
+            return diff !== 0 ? diff : a.originalIndex - b.originalIndex
+          })
 
     const autoEntries = preserveManualOrder
       ? []
