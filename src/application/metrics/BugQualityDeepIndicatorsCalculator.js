@@ -7,19 +7,13 @@
  *   de Resolución y Calidad de Bugs integrados en:
  *     `SECCIÓN 2 · CALIDAD, INCIDENCIAS Y BALANCE DE CONSTRUCCIÓN`
  *
- *   Indicadores calculados:
- *     1. `indicator1`: Bugs Resueltos por Corrección e Intervención del Equipo
- *     2. `indicator2`: Tiempo de Resolución vs. Complejidad del Bug Reportado
- *     3. `indicator3`: Bugs Reiterativos y Bloqueos de Salida a Producción
- *
- *   Garantías de Gobernanza:
- *     - Cero alteración de Paridad Matemática, Horas-Hombre o KPIs 01–07.
- *     - Exclusión total de `'Due Date'` en cualquier cómputo cronológico.
- *     - Cero falsos `0 días` o `0%` cuando las columnas QA no existen o están
- *       vacías en ClickUp (`NAD · Sin campo en ClickUp` / `NAD · Faltan fechas QA en ClickUp`).
- *     - Exposición en vivo de los datos piloto que SÍ vienen homologados hoy
- *       (conteo real Resueltos/Reportados, distribución real de Complejidad
- *       Alta/Media/Baja, tiempos Dev e Historias de Usuario asociadas).
+ *   Conectado 1:1 a los 6 campos oficiales de ClickUp (Hito #26.9-C):
+ *     - `qaStartDate` (`Fecha Inicio QA`)
+ *     - `qaEndDate` (`Fecha Fin QA`)
+ *     - `qaReincidenceCount` (`Reincidencia Bug QA`, celda vacía = `0`)
+ *     - `qaImpact` (`Impacto QA`: Funcionalidad, Flujo, Regla de Negocio)
+ *     - `releaseVersion` (`Version` / `Versión`)
+ *     - `platform` (`Plataforma`)
  * ============================================================================
  */
 
@@ -30,11 +24,10 @@ import {
   buildQualityKpiFieldsAudit,
   extractBugQualityRawCell,
   isOfficialSprintBugRow,
-  parseFixIdValue,
-  parseInterventionCountValue,
+  parseCleanQualityTextValue,
   parseQaDateValue,
-  parseRecurringBugValue,
-  parseReleaseBlockerValue,
+  parseQaImpactValue,
+  parseQaReincidenceCountValue,
   resolveBugQualityHeaderMap,
   resolveEffectiveCsvHeaders,
 } from '../../domain/schema/bugQualityFieldsDictionary.js'
@@ -42,6 +35,7 @@ import { resolveOfficialStatusProgress } from '../../domain/schema/clickupSchema
 import { resolveClickUpStatusDescriptor } from '../../domain/schema/clickupStatusVocabulary.js'
 import {
   calculateConstructionDays,
+  parseClickUpDate,
   resolveExplicitDevEndDate,
   resolveExplicitStartDate,
 } from '../../domain/schema/dateResolutionPolicy.js'
@@ -49,9 +43,6 @@ import { normalizeTaskId } from '../../domain/schema/taskHierarchy.js'
 
 const MS_PER_DAY = 86_400_000
 
-/**
- * Niveles de complejidad ejecutivos mostrados en el desglose del Indicador 2.
- */
 export const BUG_COMPLEXITY_TIERS = Object.freeze([
   'Alta',
   'Media',
@@ -59,21 +50,9 @@ export const BUG_COMPLEXITY_TIERS = Object.freeze([
   'Sin estimar',
 ])
 
-/**
- * Etiquetas canónicas de gobernanza para distinguir:
- *   - `ORIGIN_FIELD_MISSING_LABEL`: Columna inexistente en el tablero/CSV de ClickUp.
- *   - `EXISTING_FIELD_UNASSIGNED_LABEL`: Columna existente en ClickUp pero dejada vacía (`NAD`).
- */
 export const ORIGIN_FIELD_MISSING_LABEL = 'Falta campo en origen'
-export const EXISTING_FIELD_UNASSIGNED_LABEL = 'NAD'
+export const EXISTING_FIELD_UNASSIGNED_LABEL = 'Sin dato'
 
-/**
- * Normaliza el campo `Complejidad (drop down)` / `Complejidad` hacia los niveles
- * ejecutivos (`Alta`, `Media`, `Baja`, `Sin estimar`).
- *
- * @param {Object} row
- * @returns {'Alta'|'Media'|'Baja'|'Sin estimar'}
- */
 function resolveBugComplexityTier(row) {
   if (!row || typeof row !== 'object') return 'Sin estimar'
   const raw =
@@ -104,12 +83,6 @@ function resolveBugComplexityTier(row) {
   return 'Sin estimar'
 }
 
-/**
- * Extrae un prefijo modular limpio desde `Task Name` cuando el Bug no tiene `Parent ID`.
- *
- * @param {string} taskName
- * @returns {string}
- */
 function inferModuleFromBugTitle(taskName) {
   const clean = String(taskName ?? '').trim()
   if (!clean) return 'General'
@@ -128,12 +101,6 @@ function inferModuleFromBugTitle(taskName) {
   return 'General'
 }
 
-/**
- * Formatea una fecha válida a `DD/MM/YYYY` en UTC/local estable para tablas de auditoría.
- *
- * @param {Date|null} dateObj
- * @returns {string|null}
- */
 function formatAuditShortDate(dateObj) {
   if (!(dateObj instanceof Date) || Number.isNaN(dateObj.getTime())) return null
   const dd = String(dateObj.getDate()).padStart(2, '0')
@@ -142,12 +109,6 @@ function formatAuditShortDate(dateObj) {
   return `${dd}/${mm}/${yyyy}`
 }
 
-/**
- * Calcula la mediana redondeada a 2 decimales.
- *
- * @param {Array<number>} values
- * @returns {number|null}
- */
 function computeMedianOrNull(values) {
   if (!Array.isArray(values) || values.length === 0) return null
   const sorted = [...values].sort((a, b) => a - b)
@@ -158,15 +119,390 @@ function computeMedianOrNull(values) {
   return round(sorted[mid], 2)
 }
 
-/**
- * Calcula de forma íntegra y determinista los 3 Indicadores Ejecutivos de Bugs/Calidad
- * para la `SECCIÓN 2 · CALIDAD, INCIDENCIAS Y BALANCE DE CONSTRUCCIÓN`, junto con el
- * perfil de exportación CSV y la auditoría de campos de origen.
- *
- * @param {Array<Object>} [rows=[]] - Filas activas del Sprint
- * @param {Object} [options={}] - `{ allSprintRows, rawHeaders, ingestionAudit, exportFormat }`
- * @returns {Object} Paquete completo `bugQualityIndicators`
- */
+function resolveExplicitHeadersList(safeRows, options) {
+  if (Array.isArray(options?.rawHeaders) && options.rawHeaders.length > 0) {
+    return options.rawHeaders
+  }
+  if (
+    Array.isArray(options?.ingestionAudit?.detectedHeaders) &&
+    options.ingestionAudit.detectedHeaders.length > 0
+  ) {
+    return options.ingestionAudit.detectedHeaders
+  }
+  if (Array.isArray(safeRows.__csvRawHeaders) && safeRows.__csvRawHeaders.length > 0) {
+    return safeRows.__csvRawHeaders
+  }
+  return []
+}
+
+function resolveEarliestStartDate(devStartDate, qaStartDate) {
+  if (devStartDate && qaStartDate) {
+    return devStartDate.getTime() <= qaStartDate.getTime() ? devStartDate : qaStartDate
+  }
+  return devStartDate || qaStartDate || null
+}
+
+function measureDiffDays(startObj, endObj) {
+  if (!startObj || !endObj || endObj.getTime() < startObj.getTime()) return null
+  return round((endObj.getTime() - startObj.getTime()) / MS_PER_DAY, 2)
+}
+
+function resolveStoryContext(bugRow, taskName, taskByIdMap) {
+  const rawParentId = normalizeTaskId(bugRow['Parent ID'] ?? bugRow.parentId)
+  const parentRow = rawParentId
+    ? taskByIdMap.get(rawParentId.toLowerCase()) || null
+    : null
+  const parentName = String(
+    parentRow?.['Task Name'] ??
+      parentRow?.taskName ??
+      bugRow['Parent Name'] ??
+      bugRow.parentName ??
+      ''
+  ).trim()
+  const moduleName =
+    String(bugRow.moduleName || '').trim() || inferModuleFromBugTitle(taskName)
+  const hasParentStory = Boolean(rawParentId || parentName)
+  const storyKey = hasParentStory
+    ? (rawParentId || parentName).toLowerCase()
+    : `mod:${moduleName.toLowerCase()}`
+  const storyDisplayName = hasParentStory
+    ? parentName || `Historia #${rawParentId}`
+    : `Módulo: ${moduleName}`
+  const storyUrl = rawParentId ? `https://app.clickup.com/t/${rawParentId}` : null
+
+  return { rawParentId, hasParentStory, storyKey, storyDisplayName, storyUrl }
+}
+
+function buildIndicator1Payload(ctx) {
+  const {
+    fieldsByKey,
+    totalBugs,
+    bugsApprovedCount,
+    bugsInQaCount,
+    resolvedBugsCount,
+    openBugsCount,
+    isReincidenceColumnInCsv,
+    isVersionColumnInCsv,
+    reincidenceSamples,
+    zeroReincidenceBugsCount,
+    firstPassBugsCount,
+    reopenedBugsCount,
+    bugsWithVersionCount,
+  } = ctx
+
+  const ind1Fields = [fieldsByKey.qaReincidenceCount, fieldsByKey.releaseVersion]
+  const ind1MissingFields = ind1Fields
+    .filter((f) => f.status !== QUALITY_ORIGIN_FIELD_STATUS.READY)
+    .map((f) => f.recommendedClickUpName)
+  const isInd1Active = ind1MissingFields.length === 0
+
+  const effectivenessPercent =
+    totalBugs > 0 ? round((bugsApprovedCount / totalBugs) * 100, 1) : 0
+
+  const hasReincidenceData = isReincidenceColumnInCsv
+  const firstPassPercent =
+    hasReincidenceData && totalBugs > 0
+      ? round((firstPassBugsCount / totalBugs) * 100, 1)
+      : hasReincidenceData
+        ? 0
+        : null
+  const reopenedPercent =
+    hasReincidenceData && totalBugs > 0
+      ? round((reopenedBugsCount / totalBugs) * 100, 1)
+      : hasReincidenceData
+        ? 0
+        : null
+  const avgReincidenceCount =
+    hasReincidenceData && reincidenceSamples.length > 0
+      ? round(meanBy(reincidenceSamples), 2)
+      : hasReincidenceData
+        ? 0
+        : null
+  const maxReincidenceCount =
+    hasReincidenceData && reincidenceSamples.length > 0
+      ? Math.max(...reincidenceSamples)
+      : hasReincidenceData
+        ? 0
+        : null
+
+  return {
+    id: 'bug_kpi_1',
+    title: 'Efectividad de Corrección y Ciclos QA',
+    whatItMeasures:
+      'La proporción de bugs certificados en Aprobado (100%) sobre el total reportado en el Sprint (separando los que siguen en QA) y la precisión de entrega medida con Reincidencia Bug QA (limpios en 1ra pasada vs. reabiertos ≥ 2).',
+    directiveReading:
+      'Homologa 1:1 los Bugs Aprobados con KPI 07 y el Resumen Ejecutivo, exponiendo cuántos defectos pasan limpios sin reapertura frente al promedio y máximo de reincidencias en QA.',
+    businessQuestion:
+      'Evalúa cuántos bugs quedaron 100% Aprobados, cuántos están en validación QA y qué porcentaje superó QA sin reaperturas.',
+    formulaText:
+      'Efectividad = (Bugs Aprobados 100% / Total Bugs) × 100 (+ En QA aparte) · Limpios 1ra = Reincidencia ≤ 1 (vacío = 0) · Reabiertos = Reincidencia ≥ 2',
+    status: isInd1Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
+    isFullyActive: isInd1Active,
+    totalBugs,
+    bugsApprovedCount,
+    strictlyApprovedBugsCount: bugsApprovedCount,
+    bugsInQaCount,
+    resolvedBugsCount,
+    openBugsCount,
+    effectivenessPercent,
+    liveResolutionSummary: `${bugsApprovedCount} / ${totalBugs}`,
+    inQaBadgeText: bugsInQaCount > 0 ? `+ ${bugsInQaCount} en QA` : '',
+    hasReincidenceData,
+    isReincidenceColumnInCsv,
+    isVersionColumnInCsv,
+    bugsWithVersionCount,
+    zeroReincidenceBugsCount: hasReincidenceData ? zeroReincidenceBugsCount : null,
+    firstPassBugsCount: hasReincidenceData ? firstPassBugsCount : null,
+    reopenedBugsCount: hasReincidenceData ? reopenedBugsCount : null,
+    firstPassPercent,
+    reopenedPercent,
+    avgReincidenceCount,
+    maxReincidenceCount,
+    reincidenceBreakdown: {
+      cleanFirstPass: hasReincidenceData ? firstPassBugsCount : null,
+      zeroReincidence: hasReincidenceData ? zeroReincidenceBugsCount : null,
+      reopened: hasReincidenceData ? reopenedBugsCount : null,
+      firstPassPercent,
+      reopenedPercent,
+      avgReincidence: avgReincidenceCount,
+      maxReincidence: maxReincidenceCount,
+    },
+    reincidenceStatusDisplay: hasReincidenceData
+      ? totalBugs > 0
+        ? `Limpios: ${firstPassBugsCount} (${firstPassPercent}%) · Reabiertos: ${reopenedBugsCount}`
+        : '0 bugs en Sprint'
+      : ORIGIN_FIELD_MISSING_LABEL,
+    reincidenceStatsDisplay: hasReincidenceData
+      ? `Prom.: ${avgReincidenceCount} · Máx.: ${maxReincidenceCount}`
+      : ORIGIN_FIELD_MISSING_LABEL,
+    requiredFieldsChecklist: ind1Fields,
+    missingRecommendedFields: ind1MissingFields,
+    recommendationNote:
+      ind1MissingFields.length > 0
+        ? `Recomendación ClickUp: agregar ${ind1MissingFields.join(', ')}`
+        : '',
+  }
+}
+
+function buildIndicator2Payload(ctx) {
+  const {
+    fieldsByKey,
+    totalBugs,
+    hasComplexityColumnInCsv,
+    hasDevDatesColumnsInCsv,
+    isQaStartColumnInCsv,
+    isQaEndColumnInCsv,
+    areBothQaDateColumnsInCsv,
+    complexityStatsMap,
+    allDevBuildDaysSamples,
+    allEndToEndDaysSamples,
+    allQaCycleDaysSamples,
+  } = ctx
+
+  const ind2Fields = [fieldsByKey.qaStartDate, fieldsByKey.qaEndDate]
+  const ind2MissingFields = ind2Fields
+    .filter((f) => f.status !== QUALITY_ORIGIN_FIELD_STATUS.READY)
+    .map((f) => f.recommendedClickUpName)
+  const isInd2Active = ind2MissingFields.length === 0
+
+  const hasQaResolutionDates =
+    areBothQaDateColumnsInCsv && allEndToEndDaysSamples.length > 0
+  const avgEndToEndDays = hasQaResolutionDates
+    ? round(meanBy(allEndToEndDaysSamples), 2)
+    : null
+  const medianEndToEndDays = hasQaResolutionDates
+    ? computeMedianOrNull(allEndToEndDaysSamples)
+    : null
+  const avgQaCycleDays =
+    areBothQaDateColumnsInCsv && allQaCycleDaysSamples.length > 0
+      ? round(meanBy(allQaCycleDaysSamples), 2)
+      : null
+  const avgDevBuildDays =
+    allDevBuildDaysSamples.length > 0
+      ? round(meanBy(allDevBuildDaysSamples), 2)
+      : null
+
+  const complexityBreakdown = BUG_COMPLEXITY_TIERS.map((tier) => {
+    const bucket = complexityStatsMap.get(tier)
+    const count = bucket.count
+    return {
+      level: tier,
+      count,
+      resolvedCount: bucket.resolvedCount,
+      percent: totalBugs > 0 ? round((count / totalBugs) * 100, 1) : 0,
+      devAvgDays:
+        bucket.devDaysSamples.length > 0 ? round(meanBy(bucket.devDaysSamples), 2) : null,
+      qaEndToEndAvgDays:
+        hasQaResolutionDates && bucket.endToEndDaysSamples.length > 0
+          ? round(meanBy(bucket.endToEndDaysSamples), 2)
+          : null,
+    }
+  })
+
+  const bugsWithExplicitComplexityCount = complexityBreakdown
+    .filter((item) => item.level !== 'Sin estimar')
+    .reduce((acc, item) => acc + item.count, 0)
+
+  const primaryTimeDisplay = hasQaResolutionDates
+    ? `${avgEndToEndDays} días`
+    : !areBothQaDateColumnsInCsv
+      ? ORIGIN_FIELD_MISSING_LABEL
+      : totalBugs === 0
+        ? '0 bugs en Sprint'
+        : 'Sin cierres QA aún'
+
+  return {
+    id: 'bug_kpi_2',
+    title: 'Tiempos de Saneamiento por Dificultad',
+    whatItMeasures:
+      'La duración integral de atención de una incidencia (desde inicio en desarrollo o Fecha Inicio QA hasta Fecha Fin QA) cruzada contra el nivel de Complejidad (Alta, Media o Baja).',
+    directiveReading:
+      'Contrasta la velocidad real de cierre frente al peso técnico del defecto para distinguir demoras por alta dificultad de cuellos de botella en validación.',
+    businessQuestion:
+      'Cruza los días reales de construcción y cierre en QA frente a la distribución de Complejidad (Alta, Media, Baja) de las incidencias del Sprint.',
+    formulaText:
+      'Ciclo Integral = Fecha Fin QA − mín(Start Date Dev, Fecha Inicio QA) [días], segmentado por nivel de Complejidad homologada',
+    status: isInd2Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
+    isFullyActive: isInd2Active,
+    totalBugs,
+    hasPilotComplexityData: bugsWithExplicitComplexityCount > 0,
+    hasComplexityColumnInCsv,
+    bugsWithExplicitComplexityCount,
+    hasPilotDevDatesData: allDevBuildDaysSamples.length > 0,
+    hasDevDatesColumnsInCsv,
+    measuredDevBugsCount: allDevBuildDaysSamples.length,
+    avgDevBuildDays,
+    devCycleEmptyDisplay: !hasDevDatesColumnsInCsv
+      ? ORIGIN_FIELD_MISSING_LABEL
+      : 'Sin cierre Dev',
+    hasQaResolutionDates,
+    isQaStartColumnInCsv,
+    isQaEndColumnInCsv,
+    isQaCloseColumnInCsv: isQaEndColumnInCsv,
+    areBothQaDateColumnsInCsv,
+    measuredQaEndToEndBugsCount: allEndToEndDaysSamples.length,
+    avgEndToEndDays,
+    medianEndToEndDays,
+    avgQaCycleDays,
+    qaTierFallbackDisplay: !areBothQaDateColumnsInCsv
+      ? ORIGIN_FIELD_MISSING_LABEL
+      : 'Sin cierre QA',
+    primaryTimeDisplay,
+    complexityBreakdown,
+    requiredFieldsChecklist: ind2Fields,
+    missingRecommendedFields: ind2MissingFields,
+    recommendationNote:
+      ind2MissingFields.length > 0
+        ? `Recomendación ClickUp: agregar ${ind2MissingFields.join(', ')}`
+        : '',
+  }
+}
+
+function buildIndicator3Payload(ctx) {
+  const {
+    fieldsByKey,
+    totalBugs,
+    bugsLinkedToStoryCount,
+    distinctStoriesCount,
+    isReincidenceColumnInCsv,
+    isImpactColumnInCsv,
+    isPlatformColumnInCsv,
+    firstPassBugsCount,
+    reopenedBugsCount,
+    impactCategoryCounts,
+    storyRecurringMap,
+  } = ctx
+
+  const ind3Fields = [
+    fieldsByKey.qaReincidenceCount,
+    fieldsByKey.qaImpact,
+    fieldsByKey.platform,
+  ]
+  const ind3MissingFields = ind3Fields
+    .filter((f) => f.status !== QUALITY_ORIGIN_FIELD_STATUS.READY)
+    .map((f) => f.recommendedClickUpName)
+  const isInd3Active = ind3MissingFields.length === 0
+
+  const hasRecurringData = isReincidenceColumnInCsv
+  const hasBlockerData = isImpactColumnInCsv
+
+  const recurringPercent =
+    hasRecurringData && totalBugs > 0
+      ? round((reopenedBugsCount / totalBugs) * 100, 1)
+      : hasRecurringData
+        ? 0
+        : null
+
+  const totalBlockersCount = hasBlockerData
+    ? impactCategoryCounts.funcionalidad +
+      impactCategoryCounts.flujo +
+      impactCategoryCounts.regla_negocio
+    : null
+  const blockersPercent =
+    hasBlockerData && totalBugs > 0
+      ? round((totalBlockersCount / totalBugs) * 100, 1)
+      : hasBlockerData
+        ? 0
+        : null
+
+  const byUserStory = Array.from(storyRecurringMap.values()).sort(
+    (a, b) =>
+      b.recurringCount - a.recurringCount ||
+      b.blockerCount - a.blockerCount ||
+      b.totalBugsInStory - a.totalBugsInStory
+  )
+
+  return {
+    id: 'bug_kpi_3',
+    title: 'Reincidencia e Impacto para Salida',
+    whatItMeasures:
+      'El volumen de defectos reabiertos en QA (Reincidencia Bug QA ≥ 2) y su distribución de criticidad según Impacto QA sobre Funcionalidad, Flujo o Regla de Negocio.',
+    directiveReading:
+      'Actúa como semáforo preventivo de pase a producción: visibiliza reaperturas recurrentes y desglosa el impacto operativo real reportado por QA.',
+    businessQuestion:
+      'Identifica incidencias reabiertas (≥ 2 ciclos QA) y cuantifica su impacto directo en Funcionalidad, Flujo y Regla de Negocio.',
+    formulaText:
+      'Reabiertos = Bugs con Reincidencia Bug QA ≥ 2 · Impacto QA = Desglose directo en Funcionalidad + Flujo + Regla de Negocio',
+    status: isInd3Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
+    isFullyActive: isInd3Active,
+    totalAuditedBugs: totalBugs,
+    bugsLinkedToStoryCount,
+    distinctStoriesWithBugsCount: distinctStoriesCount,
+    hasRecurringData,
+    isRecurringColumnInCsv: isReincidenceColumnInCsv,
+    recurringBugsCount: hasRecurringData ? reopenedBugsCount : null,
+    nonRecurringBugsCount: hasRecurringData ? firstPassBugsCount : null,
+    recurringPercent,
+    recurringDisplay: hasRecurringData
+      ? `${reopenedBugsCount} reabiertos (${recurringPercent}%)`
+      : ORIGIN_FIELD_MISSING_LABEL,
+    hasBlockerData,
+    hasImpactData: hasBlockerData,
+    isBlockerColumnInCsv: isImpactColumnInCsv,
+    isImpactColumnInCsv,
+    isPlatformColumnInCsv,
+    totalBlockersCount,
+    blockersPercent,
+    blockerDisplay: hasBlockerData
+      ? `${totalBlockersCount} con impacto (${blockersPercent}%)`
+      : ORIGIN_FIELD_MISSING_LABEL,
+    primaryCombinedEmptyDisplay: ORIGIN_FIELD_MISSING_LABEL,
+    blockerBreakdown: {
+      funcionalidad: hasBlockerData ? impactCategoryCounts.funcionalidad : null,
+      flujo: hasBlockerData ? impactCategoryCounts.flujo : null,
+      reglaNegocio: hasBlockerData ? impactCategoryCounts.regla_negocio : null,
+      noBloqueante: hasBlockerData ? impactCategoryCounts.no_bloqueante : null,
+    },
+    byUserStory,
+    requiredFieldsChecklist: ind3Fields,
+    missingRecommendedFields: ind3MissingFields,
+    recommendationNote:
+      ind3MissingFields.length > 0
+        ? `Recomendación ClickUp: agregar ${ind3MissingFields.join(', ')}`
+        : '',
+  }
+}
+
 export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
   const safeRows = (Array.isArray(rows) ? rows : []).filter(
     (r) => r && typeof r === 'object'
@@ -176,20 +512,9 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
       ? options.allSprintRows.filter((r) => r && typeof r === 'object')
       : safeRows
 
-  const explicitHeaders =
-    (Array.isArray(options?.rawHeaders) && options.rawHeaders.length > 0
-      ? options.rawHeaders
-      : null) ||
-    (Array.isArray(options?.ingestionAudit?.detectedHeaders) &&
-    options.ingestionAudit.detectedHeaders.length > 0
-      ? options.ingestionAudit.detectedHeaders
-      : null) ||
-    (Array.isArray(safeRows.__csvRawHeaders) && safeRows.__csvRawHeaders.length > 0
-      ? safeRows.__csvRawHeaders
-      : [])
-
+  const explicitHeaders = resolveExplicitHeadersList(safeRows, options)
   const effectiveHeaders = resolveEffectiveCsvHeaders(explicitHeaders, lookupUniverse)
-  const headerMap = resolveBugQualityHeaderMap(effectiveHeaders)
+  const headerMap = resolveBugQualityHeaderMap(effectiveHeaders, lookupUniverse)
 
   const csvExportProfile =
     options?.ingestionAudit?.csvExportProfile ||
@@ -203,7 +528,6 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
   const qualityKpiFieldsAudit = buildQualityKpiFieldsAudit(safeRows, effectiveHeaders)
   const fieldsByKey = qualityKpiFieldsAudit.fieldsByKey
 
-  // Detectar existencia física en el CSV de las 6 columnas nuevas y de las columnas piloto base
   const lowerHeadersSet = new Set(effectiveHeaders.map((h) => h.toLowerCase()))
   const hasComplexityColumnInCsv = effectiveHeaders.some((h) =>
     /complejidad|complexity/i.test(h)
@@ -217,24 +541,20 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
   )
   const hasDevDatesColumnsInCsv = hasDevStartColumnInCsv && hasDevEndColumnInCsv
 
-  const isFixColumnInCsv =
-    fieldsByKey.fixId.status !== QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
-  const isInterventionColumnInCsv =
-    fieldsByKey.interventionCount.status !==
-    QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
   const isQaStartColumnInCsv =
-    fieldsByKey.qaStartDate.status !== QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
-  const isQaCloseColumnInCsv =
-    fieldsByKey.qaCloseDate.status !== QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
-  const areBothQaDateColumnsInCsv = isQaStartColumnInCsv && isQaCloseColumnInCsv
-  const isRecurringColumnInCsv =
-    fieldsByKey.isRecurringBug.status !==
-    QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
-  const isBlockerColumnInCsv =
-    fieldsByKey.releaseBlockerType.status !==
-    QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
+    fieldsByKey.qaStartDate.status === QUALITY_ORIGIN_FIELD_STATUS.READY
+  const isQaEndColumnInCsv =
+    fieldsByKey.qaEndDate.status === QUALITY_ORIGIN_FIELD_STATUS.READY
+  const areBothQaDateColumnsInCsv = isQaStartColumnInCsv && isQaEndColumnInCsv
+  const isReincidenceColumnInCsv =
+    fieldsByKey.qaReincidenceCount.status === QUALITY_ORIGIN_FIELD_STATUS.READY
+  const isImpactColumnInCsv =
+    fieldsByKey.qaImpact.status === QUALITY_ORIGIN_FIELD_STATUS.READY
+  const isVersionColumnInCsv =
+    fieldsByKey.releaseVersion.status === QUALITY_ORIGIN_FIELD_STATUS.READY
+  const isPlatformColumnInCsv =
+    fieldsByKey.platform.status === QUALITY_ORIGIN_FIELD_STATUS.READY
 
-  // Índice O(1) por Task ID sobre todo el Sprint para resolver Historia de Usuario / Padre
   const taskByIdMap = new Map()
   for (const r of lookupUniverse) {
     const tid = normalizeTaskId(r['Task ID'] ?? r.taskId ?? r.id)
@@ -244,23 +564,17 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
   const bugRows = safeRows.filter(isOfficialSprintBugRow)
   const totalBugs = bugRows.length
 
+  let bugsApprovedCount = 0
+  let bugsInQaCount = 0
   let resolvedBugsCount = 0
-  let strictlyApprovedBugsCount = 0
   let openBugsCount = 0
 
-  // Acumuladores Indicador 1
-  const fixGroupsMap = new Map()
-  let bugsWithFixCount = 0
-  let resolvedBugsWithFixCount = 0
-  const interventionBuckets = {
-    '1ra': 0,
-    '2da': 0,
-    '3ra+': 0,
-    '0': 0,
-  }
-  let bugsWithInterventionCount = 0
+  const reincidenceSamples = []
+  let zeroReincidenceBugsCount = 0
+  let firstPassBugsCount = 0
+  let reopenedBugsCount = 0
+  let bugsWithVersionCount = 0
 
-  // Acumuladores Indicador 2
   const complexityStatsMap = new Map(
     BUG_COMPLEXITY_TIERS.map((tier) => [
       tier,
@@ -278,17 +592,10 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
   const allEndToEndDaysSamples = []
   const allQaCycleDaysSamples = []
 
-  // Acumuladores Indicador 3
-  let bugsWithRecurringFieldCount = 0
-  let recurringBugsCount = 0
-  let nonRecurringBugsCount = 0
   const storyRecurringMap = new Map()
   let bugsLinkedToStoryCount = 0
   const distinctStoryKeys = new Set()
-
-  let bugsWithBlockerFieldCount = 0
-  let totalBlockersCount = 0
-  const blockerCategoryCounts = {
+  const impactCategoryCounts = {
     funcionalidad: 0,
     flujo: 0,
     regla_negocio: 0,
@@ -304,69 +611,33 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
     const taskName = String(
       bugRow['Task Name'] ?? bugRow.taskName ?? 'Bug sin título'
     ).trim()
-    const statusDesc = resolveClickUpStatusDescriptor(bugRow['Status'] ?? bugRow.status)
-    const progressPct = resolveOfficialStatusProgress(bugRow['Status'] ?? bugRow.status)
+    const rawStatus = bugRow['Status'] ?? bugRow['Estado'] ?? bugRow.status ?? bugRow.estado
+    const statusDesc = resolveClickUpStatusDescriptor(rawStatus)
+    const progressPct = resolveOfficialStatusProgress(rawStatus)
 
-    // Paridad exacta con KPI 07: resuelto = Aprobado / Listo para QA / En QA
-    const isResolved = Boolean(
-      statusDesc.isDeliveredToProduction || statusDesc.isQaStage
-    )
     const isStrictlyApproved = Boolean(statusDesc.isDeliveredToProduction)
-    const hasExitedDev = Boolean(
-      statusDesc.hasExitedDevelopment ||
-        statusDesc.isQaStage ||
-        statusDesc.isDeliveredToProduction
-    )
+    const isInQaStage = Boolean(statusDesc.isQaStage && !statusDesc.isDeliveredToProduction)
+    const isResolved = isStrictlyApproved || isInQaStage
+    const hasExitedDev = Boolean(statusDesc.hasExitedDevelopment || isResolved)
 
-    if (isResolved) {
-      resolvedBugsCount += 1
-    } else {
-      openBugsCount += 1
-    }
-    if (isStrictlyApproved) {
-      strictlyApprovedBugsCount += 1
-    }
+    if (isStrictlyApproved) bugsApprovedCount += 1
+    if (isInQaStage) bugsInQaCount += 1
+    if (isResolved) resolvedBugsCount += 1
+    else openBugsCount += 1
 
     const primaryAssignee =
       String(bugRow.primaryAssignee || bugRow['Assignee'] || '').trim() ||
       'Sin responsable'
 
-    // Resolución de Historia de Usuario / Tarea Padre asociada
-    const rawParentId = normalizeTaskId(bugRow['Parent ID'] ?? bugRow.parentId)
-    const parentRow = rawParentId
-      ? taskByIdMap.get(rawParentId.toLowerCase()) || null
-      : null
-    const parentName = String(
-      parentRow?.['Task Name'] ??
-        parentRow?.taskName ??
-        bugRow['Parent Name'] ??
-        bugRow.parentName ??
-        ''
-    ).trim()
-    const moduleName =
-      String(bugRow.moduleName || '').trim() || inferModuleFromBugTitle(taskName)
+    const storyCtx = resolveStoryContext(bugRow, taskName, taskByIdMap)
+    if (storyCtx.hasParentStory) bugsLinkedToStoryCount += 1
+    distinctStoryKeys.add(storyCtx.storyKey)
 
-    const hasParentStory = Boolean(rawParentId || parentName)
-    if (hasParentStory) {
-      bugsLinkedToStoryCount += 1
-    }
-    const storyKey = hasParentStory
-      ? (rawParentId || parentName).toLowerCase()
-      : `mod:${moduleName.toLowerCase()}`
-    const storyDisplayName = hasParentStory
-      ? parentName || `Historia #${rawParentId}`
-      : `Módulo: ${moduleName}`
-    const storyUrl = rawParentId ? `https://app.clickup.com/t/${rawParentId}` : null
-    distinctStoryKeys.add(storyKey)
-
-    // Complejidad y tiempos de desarrollo (datos piloto)
     const complexityTier = resolveBugComplexityTier(bugRow)
     const complexityBucket =
       complexityStatsMap.get(complexityTier) || complexityStatsMap.get('Sin estimar')
     complexityBucket.count += 1
-    if (isResolved) {
-      complexityBucket.resolvedCount += 1
-    }
+    if (isResolved) complexityBucket.resolvedCount += 1
 
     const devStartDate = resolveExplicitStartDate(bugRow)
     const devEndDate = resolveExplicitDevEndDate(bugRow)
@@ -375,119 +646,76 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
       typeof rawDevBuildDays === 'number' && Number.isFinite(rawDevBuildDays) && rawDevBuildDays >= 0
         ? round(rawDevBuildDays, 2)
         : null
-
     if (devBuildDays !== null) {
       allDevBuildDaysSamples.push(devBuildDays)
       complexityBucket.devDaysSamples.push(devBuildDays)
     }
 
-    // Extracción de los 6 campos nuevos de Calidad/QA
-    const parsedFix = parseFixIdValue(
-      extractBugQualityRawCell(bugRow, 'fixId', headerMap)
-    )
-    const parsedIntervention = parseInterventionCountValue(
-      extractBugQualityRawCell(bugRow, 'interventionCount', headerMap)
-    )
     const parsedQaStart = parseQaDateValue(
       extractBugQualityRawCell(bugRow, 'qaStartDate', headerMap)
     )
-    const parsedQaClose = parseQaDateValue(
-      extractBugQualityRawCell(bugRow, 'qaCloseDate', headerMap)
+    const parsedQaEnd = parseQaDateValue(
+      extractBugQualityRawCell(bugRow, 'qaEndDate', headerMap)
     )
-    const parsedRecurring = parseRecurringBugValue(
-      extractBugQualityRawCell(bugRow, 'isRecurringBug', headerMap)
+    const parsedReincidence = parseQaReincidenceCountValue(
+      extractBugQualityRawCell(bugRow, 'qaReincidenceCount', headerMap),
+      isReincidenceColumnInCsv
     )
-    const parsedBlocker = parseReleaseBlockerValue(
-      extractBugQualityRawCell(bugRow, 'releaseBlockerType', headerMap)
+    const parsedImpact = parseQaImpactValue(
+      extractBugQualityRawCell(bugRow, 'qaImpact', headerMap)
+    )
+    const parsedVersion =
+      parseCleanQualityTextValue(
+        extractBugQualityRawCell(bugRow, 'releaseVersion', headerMap)
+      ) || parseCleanQualityTextValue(bugRow.versionLabel)
+    const parsedPlatform = parseCleanQualityTextValue(
+      extractBugQualityRawCell(bugRow, 'platform', headerMap)
     )
 
-    // Indicador 1: Fix ID + N° Intervención
-    if (parsedFix) {
-      bugsWithFixCount += 1
-      if (isResolved) {
-        resolvedBugsWithFixCount += 1
-      }
-      if (!fixGroupsMap.has(parsedFix.normalizedKey)) {
-        fixGroupsMap.set(parsedFix.normalizedKey, {
-          fixId: parsedFix.id,
-          totalBugs: 0,
-          resolvedBugs: 0,
-          bugIds: [],
-        })
-      }
-      const fixEntry = fixGroupsMap.get(parsedFix.normalizedKey)
-      fixEntry.totalBugs += 1
-      if (isResolved) fixEntry.resolvedBugs += 1
-      if (rawId) fixEntry.bugIds.push(rawId)
+    if (parsedVersion) bugsWithVersionCount += 1
+
+    if (parsedReincidence) {
+      reincidenceSamples.push(parsedReincidence.count)
+      if (parsedReincidence.count === 0) zeroReincidenceBugsCount += 1
+      if (parsedReincidence.isReopened) reopenedBugsCount += 1
+      else firstPassBugsCount += 1
     }
 
-    if (parsedIntervention) {
-      bugsWithInterventionCount += 1
-      const bKey = parsedIntervention.bucket
-      interventionBuckets[bKey] = (interventionBuckets[bKey] || 0) + 1
-    }
-
-    // Indicador 2: Tiempo punta a punta (Dev + QA -> Cierre QA) y ciclo QA puro
-    let endToEndDays = null
-    let qaCycleDays = null
-
-    if (parsedQaStart && parsedQaClose && parsedQaClose.getTime() >= parsedQaStart.getTime()) {
-      qaCycleDays = round(
-        (parsedQaClose.getTime() - parsedQaStart.getTime()) / MS_PER_DAY,
-        2
-      )
+    const qaCycleDays = measureDiffDays(parsedQaStart, parsedQaEnd)
+    if (qaCycleDays !== null) {
       allQaCycleDaysSamples.push(qaCycleDays)
       complexityBucket.qaCycleDaysSamples.push(qaCycleDays)
     }
 
-    const earliestStart =
-      devStartDate && parsedQaStart
-        ? devStartDate.getTime() <= parsedQaStart.getTime()
-          ? devStartDate
-          : parsedQaStart
-        : devStartDate || parsedQaStart || null
-
-    if (earliestStart && parsedQaClose && parsedQaClose.getTime() >= earliestStart.getTime()) {
-      endToEndDays = round(
-        (parsedQaClose.getTime() - earliestStart.getTime()) / MS_PER_DAY,
-        2
-      )
+    const earliestStart = resolveEarliestStartDate(devStartDate, parsedQaStart)
+    const endToEndDays = measureDiffDays(earliestStart, parsedQaEnd)
+    if (endToEndDays !== null) {
       allEndToEndDaysSamples.push(endToEndDays)
       complexityBucket.endToEndDaysSamples.push(endToEndDays)
     }
 
-    // Indicador 3: ¿Bug repetitivo? + Impacto de bloqueo para salida
-    if (!storyRecurringMap.has(storyKey)) {
-      storyRecurringMap.set(storyKey, {
-        storyKey,
-        storyId: rawParentId || null,
-        storyName: storyDisplayName,
-        storyUrl,
-        isExplicitStory: hasParentStory,
+    if (!storyRecurringMap.has(storyCtx.storyKey)) {
+      storyRecurringMap.set(storyCtx.storyKey, {
+        storyKey: storyCtx.storyKey,
+        storyId: storyCtx.rawParentId || null,
+        storyName: storyCtx.storyDisplayName,
+        storyUrl: storyCtx.storyUrl,
+        isExplicitStory: storyCtx.hasParentStory,
         totalBugsInStory: 0,
         recurringCount: 0,
         blockerCount: 0,
       })
     }
-    const storyEntry = storyRecurringMap.get(storyKey)
+    const storyEntry = storyRecurringMap.get(storyCtx.storyKey)
     storyEntry.totalBugsInStory += 1
-
-    if (parsedRecurring) {
-      bugsWithRecurringFieldCount += 1
-      if (parsedRecurring.isRecurring) {
-        recurringBugsCount += 1
-        storyEntry.recurringCount += 1
-      } else {
-        nonRecurringBugsCount += 1
-      }
+    if (parsedReincidence?.isReopened) {
+      storyEntry.recurringCount += 1
     }
 
-    if (parsedBlocker) {
-      bugsWithBlockerFieldCount += 1
-      blockerCategoryCounts[parsedBlocker.categoryKey] =
-        (blockerCategoryCounts[parsedBlocker.categoryKey] || 0) + 1
-      if (parsedBlocker.isBlocker) {
-        totalBlockersCount += 1
+    if (parsedImpact) {
+      impactCategoryCounts[parsedImpact.categoryKey] =
+        (impactCategoryCounts[parsedImpact.categoryKey] || 0) + 1
+      if (parsedImpact.isBlocker) {
         storyEntry.blockerCount += 1
       }
     }
@@ -502,6 +730,7 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
       progressPct,
       isResolved,
       isStrictlyApproved,
+      isInQaStage,
       hasExitedDev,
       primaryAssignee,
       complexity: complexityTier,
@@ -517,27 +746,25 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
         : !hasExitedDev
           ? 'En curso'
           : EXISTING_FIELD_UNASSIGNED_LABEL,
-      storyId: rawParentId || null,
-      storyName: storyDisplayName,
-      storyUrl,
-      hasParentStory,
-      // 6 Campos de Calidad/QA (distingue columna inexistente «Falta campo en origen» vs celda vacía «NAD» / «En curso»)
-      fixId: parsedFix ? parsedFix.id : null,
-      isFixOriginMissing: !isFixColumnInCsv,
-      fixFallbackLabel: !isFixColumnInCsv
+      storyId: storyCtx.rawParentId || null,
+      storyName: storyCtx.storyDisplayName,
+      storyUrl: storyCtx.storyUrl,
+      hasParentStory: storyCtx.hasParentStory,
+      reincidenceCount: parsedReincidence ? parsedReincidence.count : null,
+      reincidenceLabel: parsedReincidence ? parsedReincidence.label : null,
+      isReopened: parsedReincidence ? parsedReincidence.isReopened : false,
+      isReincidenceOriginMissing: !isReincidenceColumnInCsv,
+      reincidenceFallbackLabel: !isReincidenceColumnInCsv
         ? ORIGIN_FIELD_MISSING_LABEL
-        : !hasExitedDev
-          ? 'En curso'
-          : EXISTING_FIELD_UNASSIGNED_LABEL,
-      interventionLabel: parsedIntervention ? parsedIntervention.label : null,
-      interventionBucket: parsedIntervention ? parsedIntervention.bucket : null,
-      isInterventionRework: parsedIntervention ? parsedIntervention.isRework : null,
-      isInterventionOriginMissing: !isInterventionColumnInCsv,
-      interventionFallbackLabel: !isInterventionColumnInCsv
+        : '0 (Limpio 1ra)',
+      releaseVersion: parsedVersion || null,
+      isVersionOriginMissing: !isVersionColumnInCsv,
+      versionFallbackLabel: !isVersionColumnInCsv
         ? ORIGIN_FIELD_MISSING_LABEL
-        : EXISTING_FIELD_UNASSIGNED_LABEL,
+        : 'Sin versión',
       qaStartDateFormatted: formatAuditShortDate(parsedQaStart),
-      qaCloseDateFormatted: formatAuditShortDate(parsedQaClose),
+      qaEndDateFormatted: formatAuditShortDate(parsedQaEnd),
+      qaCloseDateFormatted: formatAuditShortDate(parsedQaEnd),
       qaCycleDays,
       endToEndDays,
       isQaDatesOriginMissing: !areBothQaDateColumnsInCsv,
@@ -546,7 +773,7 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
         : !isResolved
           ? 'En curso'
           : EXISTING_FIELD_UNASSIGNED_LABEL,
-      qaCloseFallbackLabel: !isQaCloseColumnInCsv
+      qaCloseFallbackLabel: !isQaEndColumnInCsv
         ? ORIGIN_FIELD_MISSING_LABEL
         : !isStrictlyApproved
           ? 'En curso'
@@ -556,329 +783,70 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
         : !isStrictlyApproved
           ? 'En curso'
           : EXISTING_FIELD_UNASSIGNED_LABEL,
-      isRecurring: parsedRecurring ? parsedRecurring.isRecurring : null,
-      isRecurringLabel: parsedRecurring ? parsedRecurring.label : null,
-      isRecurringOriginMissing: !isRecurringColumnInCsv,
-      recurringFallbackLabel: !isRecurringColumnInCsv
+      qaImpactLabel: parsedImpact ? parsedImpact.label : null,
+      qaImpactCategory: parsedImpact ? parsedImpact.categoryKey : null,
+      isImpactBlocker: parsedImpact ? parsedImpact.isBlocker : false,
+      isImpactOriginMissing: !isImpactColumnInCsv,
+      impactFallbackLabel: !isImpactColumnInCsv
         ? ORIGIN_FIELD_MISSING_LABEL
-        : EXISTING_FIELD_UNASSIGNED_LABEL,
-      releaseBlockerLabel: parsedBlocker ? parsedBlocker.label : null,
-      releaseBlockerCategory: parsedBlocker ? parsedBlocker.categoryKey : null,
-      isReleaseBlocker: parsedBlocker ? parsedBlocker.isBlocker : null,
-      isBlockerOriginMissing: !isBlockerColumnInCsv,
-      blockerFallbackLabel: !isBlockerColumnInCsv
+        : 'Sin impacto asignado',
+      platformLabel: parsedPlatform || null,
+      isPlatformOriginMissing: !isPlatformColumnInCsv,
+      platformFallbackLabel: !isPlatformColumnInCsv
         ? ORIGIN_FIELD_MISSING_LABEL
-        : EXISTING_FIELD_UNASSIGNED_LABEL,
+        : 'Sin plataforma',
     })
   }
 
-  // ==========================================================================
-  // CONSTRUCCIÓN DEL INDICADOR 1
-  // ==========================================================================
-  const fixAudit = fieldsByKey.fixId
-  const interventionAudit = fieldsByKey.interventionCount
-  const ind1Fields = [fixAudit, interventionAudit]
-  const ind1MissingFields = ind1Fields
-    .filter((f) => f.status !== QUALITY_ORIGIN_FIELD_STATUS.READY)
-    .map((f) => f.recommendedClickUpName)
-  const isInd1Active = ind1MissingFields.length === 0
-
-  const effectivenessPercent =
-    totalBugs > 0 ? round((resolvedBugsCount / totalBugs) * 100, 1) : 0
-
-  const uniqueFixesCount = fixGroupsMap.size
-  const hasFixData =
-    fixAudit.status === QUALITY_ORIGIN_FIELD_STATUS.READY && uniqueFixesCount > 0
-  const avgBugsResolvedPerFix = hasFixData
-    ? round(resolvedBugsWithFixCount / uniqueFixesCount, 2)
-    : null
-  const avgBugsLinkedPerFix = hasFixData
-    ? round(bugsWithFixCount / uniqueFixesCount, 2)
-    : null
-  const multiBugFixesCount = hasFixData
-    ? Array.from(fixGroupsMap.values()).filter((g) => g.totalBugs >= 2).length
-    : 0
-
-  const activeInterventionsTotal =
-    interventionBuckets['1ra'] +
-    interventionBuckets['2da'] +
-    interventionBuckets['3ra+']
-  const hasInterventionData =
-    interventionAudit.status === QUALITY_ORIGIN_FIELD_STATUS.READY &&
-    bugsWithInterventionCount > 0
-  const reworkInterventionsCount =
-    interventionBuckets['2da'] + interventionBuckets['3ra+']
-  const firstInterventionPercent =
-    hasInterventionData && activeInterventionsTotal > 0
-      ? round((interventionBuckets['1ra'] / activeInterventionsTotal) * 100, 1)
-      : null
-  const reworkInterventionPercent =
-    hasInterventionData && activeInterventionsTotal > 0
-      ? round((reworkInterventionsCount / activeInterventionsTotal) * 100, 1)
-      : null
-
-  const indicator1 = {
-    id: 'bug_kpi_1',
-    title: 'Efectividad de Corrección y Ciclos QA',
-    whatItMeasures:
-      'La proporción de incidencias saneadas sobre el total detectado en el Sprint, cuántas fallas quedan cubiertas por cada entrega correctiva (ID de Corrección) y cuántas aprueban en 1ra validación frente a ciclos adicionales (2da o 3ra+).',
-    directiveReading:
-      'Permite evaluar la precisión técnica de los ajustes enviados a QA: un ratio alto en 1ra validación reduce devoluciones y acelera la estabilización del ciclo.',
-    businessQuestion:
-      'Evalúa la tasa real de defectos cerrados, la cobertura lograda por cada fix entregado y el nivel de aprobación en primera revisión de QA sin retrabajos.',
-    formulaText:
-      'Efectividad = (Resueltos / Reportados) × 100 · Densidad por Fix = Defectos Cerrados / IDs de Corrección Únicos · Precisión QA = Validados en 1ra vs. Ciclos 2da / 3ra+',
-    status: isInd1Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
-    isFullyActive: isInd1Active,
+  const indicator1 = buildIndicator1Payload({
+    fieldsByKey,
     totalBugs,
+    bugsApprovedCount,
+    bugsInQaCount,
     resolvedBugsCount,
-    strictlyApprovedBugsCount,
     openBugsCount,
-    effectivenessPercent,
-    liveResolutionSummary: `${resolvedBugsCount} / ${totalBugs}`,
-    hasFixData,
-    isFixColumnInCsv,
-    uniqueFixesCount: hasFixData ? uniqueFixesCount : null,
-    avgBugsResolvedPerFix,
-    avgBugsLinkedPerFix,
-    multiBugFixesCount: hasFixData ? multiBugFixesCount : null,
-    fixRatioDisplay: hasFixData
-      ? `${avgBugsResolvedPerFix} bugs / fix`
-      : !isFixColumnInCsv
-        ? ORIGIN_FIELD_MISSING_LABEL
-        : EXISTING_FIELD_UNASSIGNED_LABEL,
-    fixGroups: Array.from(fixGroupsMap.values()).sort(
-      (a, b) => b.resolvedBugs - a.resolvedBugs || b.totalBugs - a.totalBugs
-    ),
-    hasInterventionData,
-    isInterventionColumnInCsv,
-    bugsWithInterventionCount,
-    interventionBreakdown: {
-      first: hasInterventionData ? interventionBuckets['1ra'] : null,
-      second: hasInterventionData ? interventionBuckets['2da'] : null,
-      thirdPlus: hasInterventionData ? interventionBuckets['3ra+'] : null,
-      reworkTotal: hasInterventionData ? reworkInterventionsCount : null,
-      firstPercent: firstInterventionPercent,
-      reworkPercent: reworkInterventionPercent,
-    },
-    interventionDisplay: hasInterventionData
-      ? `1ra: ${interventionBuckets['1ra']} (${firstInterventionPercent ?? 0}%) · Retrabajo: ${reworkInterventionsCount}`
-      : !isInterventionColumnInCsv
-        ? ORIGIN_FIELD_MISSING_LABEL
-        : EXISTING_FIELD_UNASSIGNED_LABEL,
-    requiredFieldsChecklist: ind1Fields,
-    missingRecommendedFields: ind1MissingFields,
-    recommendationNote:
-      ind1MissingFields.length > 0
-        ? `Recomendación ClickUp: agregar ${ind1MissingFields.join(', ')}`
-        : '',
-  }
-
-  // ==========================================================================
-  // CONSTRUCCIÓN DEL INDICADOR 2
-  // ==========================================================================
-  const qaStartAudit = fieldsByKey.qaStartDate
-  const qaCloseAudit = fieldsByKey.qaCloseDate
-  const ind2Fields = [qaStartAudit, qaCloseAudit]
-  const ind2MissingFields = ind2Fields
-    .filter((f) => f.status !== QUALITY_ORIGIN_FIELD_STATUS.READY)
-    .map((f) => f.recommendedClickUpName)
-  const isInd2Active = ind2MissingFields.length === 0
-
-  const hasQaResolutionDates =
-    isInd2Active && allEndToEndDaysSamples.length > 0
-
-  const avgEndToEndDays = hasQaResolutionDates
-    ? round(meanBy(allEndToEndDaysSamples), 2)
-    : null
-  const medianEndToEndDays = hasQaResolutionDates
-    ? computeMedianOrNull(allEndToEndDaysSamples)
-    : null
-  const avgQaCycleDays =
-    qaStartAudit.status === QUALITY_ORIGIN_FIELD_STATUS.READY &&
-    qaCloseAudit.status === QUALITY_ORIGIN_FIELD_STATUS.READY &&
-    allQaCycleDaysSamples.length > 0
-      ? round(meanBy(allQaCycleDaysSamples), 2)
-      : null
-
-  const avgDevBuildDays =
-    allDevBuildDaysSamples.length > 0
-      ? round(meanBy(allDevBuildDaysSamples), 2)
-      : null
-
-  const complexityBreakdown = BUG_COMPLEXITY_TIERS.map((tier) => {
-    const bucket = complexityStatsMap.get(tier)
-    const count = bucket.count
-    const percent = totalBugs > 0 ? round((count / totalBugs) * 100, 1) : 0
-    const devAvgDays =
-      bucket.devDaysSamples.length > 0
-        ? round(meanBy(bucket.devDaysSamples), 2)
-        : null
-    const qaEndToEndAvgDays =
-      hasQaResolutionDates && bucket.endToEndDaysSamples.length > 0
-        ? round(meanBy(bucket.endToEndDaysSamples), 2)
-        : null
-    return {
-      level: tier,
-      count,
-      resolvedCount: bucket.resolvedCount,
-      percent,
-      devAvgDays,
-      qaEndToEndAvgDays,
-    }
+    isReincidenceColumnInCsv,
+    isVersionColumnInCsv,
+    reincidenceSamples,
+    zeroReincidenceBugsCount,
+    firstPassBugsCount,
+    reopenedBugsCount,
+    bugsWithVersionCount,
   })
 
-  const bugsWithExplicitComplexityCount = complexityBreakdown
-    .filter((item) => item.level !== 'Sin estimar')
-    .reduce((acc, item) => acc + item.count, 0)
-
-  const indicator2 = {
-    id: 'bug_kpi_2',
-    title: 'Tiempos de Saneamiento por Dificultad',
-    whatItMeasures:
-      'La duración integral de atención de una incidencia (desde el arranque en desarrollo hasta la certificación final de QA) cruzada contra el nivel de Complejidad asignado (Alta, Media o Baja).',
-    directiveReading:
-      'Contrasta la velocidad real de cierre frente al peso técnico del defecto para distinguir demoras justificadas por alta dificultad de cuellos de botella en validación.',
-    businessQuestion:
-      'Cruza los días reales de construcción y cierre en QA frente a la distribución de Complejidad (Alta, Media, Baja) de las incidencias del Sprint.',
-    formulaText:
-      'Ciclo Integral = Fecha fin cierre QA − mín(Start Date Dev, Fecha inicio QA) [días], segmentado por nivel de Complejidad homologada',
-    status: isInd2Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
-    isFullyActive: isInd2Active,
+  const indicator2 = buildIndicator2Payload({
+    fieldsByKey,
     totalBugs,
-    hasPilotComplexityData: bugsWithExplicitComplexityCount > 0,
     hasComplexityColumnInCsv,
-    bugsWithExplicitComplexityCount,
-    hasPilotDevDatesData: allDevBuildDaysSamples.length > 0,
     hasDevDatesColumnsInCsv,
-    measuredDevBugsCount: allDevBuildDaysSamples.length,
-    avgDevBuildDays,
-    devCycleEmptyDisplay: !hasDevDatesColumnsInCsv
-      ? ORIGIN_FIELD_MISSING_LABEL
-      : EXISTING_FIELD_UNASSIGNED_LABEL,
-    hasQaResolutionDates,
     isQaStartColumnInCsv,
-    isQaCloseColumnInCsv,
+    isQaEndColumnInCsv,
     areBothQaDateColumnsInCsv,
-    measuredQaEndToEndBugsCount: allEndToEndDaysSamples.length,
-    avgEndToEndDays,
-    medianEndToEndDays,
-    avgQaCycleDays,
-    qaTierFallbackDisplay: !areBothQaDateColumnsInCsv
-      ? ORIGIN_FIELD_MISSING_LABEL
-      : EXISTING_FIELD_UNASSIGNED_LABEL,
-    primaryTimeDisplay: hasQaResolutionDates
-      ? `${avgEndToEndDays} días`
-      : totalBugs === 0 && isInd2Active
-        ? '0 bugs en Sprint'
-        : !areBothQaDateColumnsInCsv
-          ? ORIGIN_FIELD_MISSING_LABEL
-          : EXISTING_FIELD_UNASSIGNED_LABEL,
-    complexityBreakdown,
-    requiredFieldsChecklist: ind2Fields,
-    missingRecommendedFields: ind2MissingFields,
-    recommendationNote:
-      ind2MissingFields.length > 0
-        ? `Recomendación ClickUp: agregar ${ind2MissingFields.join(', ')}`
-        : '',
-  }
+    complexityStatsMap,
+    allDevBuildDaysSamples,
+    allEndToEndDaysSamples,
+    allQaCycleDaysSamples,
+  })
 
-  // ==========================================================================
-  // CONSTRUCCIÓN DEL INDICADOR 3
-  // ==========================================================================
-  const recurringAudit = fieldsByKey.isRecurringBug
-  const blockerAudit = fieldsByKey.releaseBlockerType
-  const ind3Fields = [recurringAudit, blockerAudit]
-  const ind3MissingFields = ind3Fields
-    .filter((f) => f.status !== QUALITY_ORIGIN_FIELD_STATUS.READY)
-    .map((f) => f.recommendedClickUpName)
-  const isInd3Active = ind3MissingFields.length === 0
-
-  const hasRecurringData =
-    recurringAudit.status === QUALITY_ORIGIN_FIELD_STATUS.READY &&
-    (bugsWithRecurringFieldCount > 0 || totalBugs === 0)
-  const hasBlockerData =
-    blockerAudit.status === QUALITY_ORIGIN_FIELD_STATUS.READY &&
-    (bugsWithBlockerFieldCount > 0 || totalBugs === 0)
-
-  const recurringPercent =
-    hasRecurringData && totalBugs > 0
-      ? round((recurringBugsCount / totalBugs) * 100, 1)
-      : hasRecurringData && totalBugs === 0
-        ? 0
-        : null
-
-  const blockersPercent =
-    hasBlockerData && totalBugs > 0
-      ? round((totalBlockersCount / totalBugs) * 100, 1)
-      : hasBlockerData && totalBugs === 0
-        ? 0
-        : null
-
-  const byUserStory = Array.from(storyRecurringMap.values()).sort(
-    (a, b) =>
-      b.recurringCount - a.recurringCount ||
-      b.blockerCount - a.blockerCount ||
-      b.totalBugsInStory - a.totalBugsInStory
-  )
-
-  const indicator3 = {
-    id: 'bug_kpi_3',
-    title: 'Reincidencia e Impacto para Salida',
-    whatItMeasures:
-      'El volumen de defectos reincidentes asociados a una misma Historia o módulo y cuántos comprometen criterios críticos de liberación (Funcionalidad, Flujo operativo o Regla de negocio).',
-    directiveReading:
-      'Actúa como semáforo preventivo de pase a producción: visibiliza regresiones recurrentes y separa incidencias menores de aquellas que condicionan la salida comercial.',
-    businessQuestion:
-      'Identifica incidencias con recurrencia en Historias de Usuario y cuantifica su criticidad operativa sobre Funcionalidades, Flujos o Reglas de negocio antes del despliegue.',
-    formulaText:
-      '% Reincidencia = (Defectos Repetitivos / Auditados) × 100 por HU · Riesgo de Salida = Σ Bloqueantes (Funcionalidad + Flujo + Regla de Negocio)',
-    status: isInd3Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
-    isFullyActive: isInd3Active,
-    totalAuditedBugs: totalBugs,
+  const indicator3 = buildIndicator3Payload({
+    fieldsByKey,
+    totalBugs,
     bugsLinkedToStoryCount,
-    distinctStoriesWithBugsCount: distinctStoryKeys.size,
-    hasRecurringData,
-    isRecurringColumnInCsv,
-    recurringBugsCount: hasRecurringData ? recurringBugsCount : null,
-    nonRecurringBugsCount: hasRecurringData ? nonRecurringBugsCount : null,
-    recurringPercent,
-    recurringDisplay: hasRecurringData
-      ? `${recurringBugsCount} reiterativos (${recurringPercent}%)`
-      : !isRecurringColumnInCsv
-        ? ORIGIN_FIELD_MISSING_LABEL
-        : EXISTING_FIELD_UNASSIGNED_LABEL,
-    hasBlockerData,
-    isBlockerColumnInCsv,
-    totalBlockersCount: hasBlockerData ? totalBlockersCount : null,
-    blockersPercent,
-    blockerDisplay: hasBlockerData
-      ? `${totalBlockersCount} bloqueantes (${blockersPercent}%)`
-      : !isBlockerColumnInCsv
-        ? ORIGIN_FIELD_MISSING_LABEL
-        : EXISTING_FIELD_UNASSIGNED_LABEL,
-    primaryCombinedEmptyDisplay:
-      !isRecurringColumnInCsv || !isBlockerColumnInCsv
-        ? ORIGIN_FIELD_MISSING_LABEL
-        : EXISTING_FIELD_UNASSIGNED_LABEL,
-    blockerBreakdown: {
-      funcionalidad: hasBlockerData ? blockerCategoryCounts.funcionalidad : null,
-      flujo: hasBlockerData ? blockerCategoryCounts.flujo : null,
-      reglaNegocio: hasBlockerData ? blockerCategoryCounts.regla_negocio : null,
-      noBloqueante: hasBlockerData ? blockerCategoryCounts.no_bloqueante : null,
-    },
-    byUserStory,
-    requiredFieldsChecklist: ind3Fields,
-    missingRecommendedFields: ind3MissingFields,
-    recommendationNote:
-      ind3MissingFields.length > 0
-        ? `Recomendación ClickUp: agregar ${ind3MissingFields.join(', ')}`
-        : '',
-  }
+    distinctStoriesCount: distinctStoryKeys.size,
+    isReincidenceColumnInCsv,
+    isImpactColumnInCsv,
+    isPlatformColumnInCsv,
+    firstPassBugsCount,
+    reopenedBugsCount,
+    impactCategoryCounts,
+    storyRecurringMap,
+  })
 
   return {
     kpiGroupId: 'section-2-deep-bug-quality-indicators',
     totalSprintBugs: totalBugs,
+    approvedSprintBugs: bugsApprovedCount,
+    inQaSprintBugs: bugsInQaCount,
     resolvedSprintBugs: resolvedBugsCount,
     openSprintBugs: openBugsCount,
     csvExportProfile,
@@ -892,3 +860,89 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
 }
 
 export default calculateDeepBugQualityIndicators
+
+// ============================================================================
+// INDICADORES QA SOBRE CAMPOS VISIBLES (`Inicio QA`, `Fin QA`, `Reincidencia QA`)
+// ============================================================================
+
+const VISIBLE_QA_START_KEYS = Object.freeze([
+  'qaStartDate',
+  'Fecha Inicio QA',
+  'Inicio QA',
+  'Fecha de inicio de QA',
+  'Fecha de Inicio QA',
+  'Fecha inicio QA',
+])
+const VISIBLE_QA_END_KEYS = Object.freeze([
+  'qaEndDate',
+  'Fecha Fin QA',
+  'Fin QA',
+  'Fecha de fin de QA',
+  'Fecha de Fin QA',
+  'Fecha fin QA',
+])
+const VISIBLE_QA_REINCIDENCE_KEYS = Object.freeze([
+  'qaReincidenceCount',
+  'Reincidencia Bug QA',
+  'Reincidencia Bugs QA',
+  'Reincidencia QA',
+  'Reincidencias QA',
+])
+
+function readFirstPopulatedKey(row, candidateKeys) {
+  for (const key of candidateKeys) {
+    const value = row?.[key]
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      return value
+    }
+  }
+  return null
+}
+
+function measureQaTimingDays(bugRow) {
+  const startDate = parseClickUpDate(readFirstPopulatedKey(bugRow, VISIBLE_QA_START_KEYS))
+  const endDate = parseClickUpDate(readFirstPopulatedKey(bugRow, VISIBLE_QA_END_KEYS))
+  if (!startDate || !endDate || endDate.getTime() < startDate.getTime()) return null
+  return round((endDate.getTime() - startDate.getTime()) / MS_PER_DAY, 1)
+}
+
+function readReincidenceCount(bugRow) {
+  const raw = readFirstPopulatedKey(bugRow, VISIBLE_QA_REINCIDENCE_KEYS)
+  if (raw === null) {
+    return bugRow && Object.prototype.hasOwnProperty.call(bugRow, 'qaReincidenceCount')
+      ? 0
+      : null
+  }
+  const parsed = Number.parseInt(String(raw).replace(/[^\d-]/g, ''), 10)
+  return Number.isFinite(parsed) ? Math.max(0, parsed) : null
+}
+
+export function calculateVisibleQaIndicators(bugRows = []) {
+  const safeRows = Array.isArray(bugRows) ? bugRows : []
+  const timingSamples = []
+  let reincidenceEvaluated = 0
+  let reopenedCount = 0
+
+  for (const bugRow of safeRows) {
+    const days = measureQaTimingDays(bugRow)
+    if (days !== null) timingSamples.push(days)
+
+    const reincidence = readReincidenceCount(bugRow)
+    if (reincidence === null) continue
+    reincidenceEvaluated += 1
+    if (reincidence >= 2) reopenedCount += 1
+  }
+
+  return {
+    timing: {
+      hasSourceData: timingSamples.length > 0,
+      evaluatedCount: timingSamples.length,
+      averageDays: timingSamples.length > 0 ? round(meanBy(timingSamples), 1) : 0,
+    },
+    reopened: {
+      hasSourceData: reincidenceEvaluated > 0,
+      evaluatedCount: reincidenceEvaluated,
+      reopenedCount,
+    },
+  }
+}

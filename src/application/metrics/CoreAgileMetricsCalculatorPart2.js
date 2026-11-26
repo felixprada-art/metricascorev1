@@ -56,7 +56,6 @@ import {
 } from './BugQualityDeepIndicatorsCalculator.js'
 import {
   hasExitedDevelopmentStatus,
-  isEpicMilestoneTask,
   isProductionDeliveredStatus,
   isRejectedStatus,
   resolveClickUpStatusDescriptor,
@@ -1013,9 +1012,12 @@ export function calculateKpi06DeveloperRhythmAndLoad(
 
     const totalAssignedCount = items.length
     const deliverableAssignedCount = scoringUniverse.length
+    const activeItems = scoringUniverse.filter(
+      (i) => i.statusKey !== 'pausado' && i.statusKey !== 'bloqueado'
+    )
     const progressPercent =
-      scoringUniverse.length > 0
-        ? round(meanBy(scoringUniverse, 'progressPercent'), 1)
+      activeItems.length > 0
+        ? round(meanBy(activeItems, 'progressPercent'), 1)
         : 0
 
     const approvedCount = scoringUniverse.filter((i) => i.isApproved).length
@@ -1178,7 +1180,8 @@ export function calculateKpi07BugTraceabilityAndResolution(rows = [], options = 
     }
   }
 
-  const bugRows = safeRows.filter(
+  const officialUniverseRows = resolveDeliverableCountingUniverse(safeRows).deliverableRows
+  const bugRows = officialUniverseRows.filter(
     (row) =>
       isBugTaskRow(row) ||
       row.agileTaskType === 'Bug / Error' ||
@@ -1190,6 +1193,7 @@ export function calculateKpi07BugTraceabilityAndResolution(rows = [], options = 
   const openBugs = []
   const prApprovedBugs = []
   const strictlyApprovedBugs = []
+  const inQaBugs = []
   const crossSupportBugs = []
 
   const byDeveloperMap = new Map()
@@ -1214,6 +1218,7 @@ export function calculateKpi07BugTraceabilityAndResolution(rows = [], options = 
     // Gobernanza 06C: resueltos (aprobado / listo para qa / en qa) vs abiertos (PR Aprobado pendiente de pasar a QA)
     const isResolved = statusDesc.isReadyToDeliver
     const isStrictlyApproved = statusDesc.key === 'aprobado'
+    const isInQaBug = statusDesc.key === 'listo para qa'
     const isPrApprovedBug = statusDesc.key === 'pr aprobado'
 
     const solverAssignees = resolveCapitalizedAssignees(bugRow)
@@ -1327,6 +1332,7 @@ export function calculateKpi07BugTraceabilityAndResolution(rows = [], options = 
     if (isResolved) resolvedBugs.push(tracedBug)
     else openBugs.push(tracedBug)
     if (isStrictlyApproved) strictlyApprovedBugs.push(tracedBug)
+    if (isInQaBug) inQaBugs.push(tracedBug)
     if (isPrApprovedBug) prApprovedBugs.push(tracedBug)
     if (isCrossSupport) crossSupportBugs.push(tracedBug)
 
@@ -1491,6 +1497,8 @@ export function calculateKpi07BugTraceabilityAndResolution(rows = [], options = 
         ? round((openBugs.length / totalReportedBugs) * 100, 1)
         : 0,
     strictlyApprovedBugsCount: strictlyApprovedBugs.length,
+    bugsApprovedCount: strictlyApprovedBugs.length,
+    bugsInQaCount: inQaBugs.length,
     prApprovedBugsCount: prApprovedBugs.length,
     crossSupportCount: crossSupportBugs.length,
     crossSupportPercent:
@@ -1530,9 +1538,7 @@ export function calculateKpi07BugTraceabilityAndResolution(rows = [], options = 
  */
 export function calculateAdv05CrossSquadDependencies(rows = []) {
   const safeRows = Array.isArray(rows) ? rows : []
-  const nonEpicRows = safeRows.filter(
-    (row) => row && typeof row === 'object' && !isEpicMilestoneTask(row)
-  )
+  const nonEpicRows = resolveDeliverableCountingUniverse(safeRows).deliverableRows
   const totalTasks = nonEpicRows.length
 
   const platformCounts = {
@@ -1550,7 +1556,19 @@ export function calculateAdv05CrossSquadDependencies(rows = []) {
   for (const row of nonEpicRows) {
     if (!row || typeof row !== 'object') continue
 
-    const tags = extractNormalizedRowTags(row['tags'])
+    let tags = extractNormalizedRowTags(row['tags'])
+    if (tags.length === 0 && row.platform) {
+      const normPlat = String(row.platform)
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+      const derived = []
+      if (normPlat.includes('android')) derived.push('android')
+      if (normPlat.includes('ios')) derived.push('ios')
+      if (normPlat.includes('sae')) derived.push('sae')
+      if (normPlat.includes('qa')) derived.push('qa')
+      tags = derived
+    }
     if (tags.length === 0) continue
 
     const matchedPlatforms = []
@@ -1672,9 +1690,7 @@ export function calculateAdv05CrossSquadDependencies(rows = []) {
  */
 export function calculateAdv06ReworkIndexByComplexity(rows = []) {
   const safeRows = Array.isArray(rows) ? rows : []
-  const nonEpicRows = safeRows.filter(
-    (row) => row && typeof row === 'object' && !isEpicMilestoneTask(row)
-  )
+  const nonEpicRows = resolveDeliverableCountingUniverse(safeRows).deliverableRows
   const qaEvaluatedItems = []
 
   for (const row of nonEpicRows) {
@@ -1820,9 +1836,7 @@ export function calculateAdv06ReworkIndexByComplexity(rows = []) {
  */
 export function calculateAdv07PostDevValidationGap(rows = []) {
   const safeRows = Array.isArray(rows) ? rows : []
-  const nonEpicRows = safeRows.filter(
-    (row) => row && typeof row === 'object' && !isEpicMilestoneTask(row)
-  )
+  const nonEpicRows = resolveDeliverableCountingUniverse(safeRows).deliverableRows
   const completedValidationItems = []
   let activeInValidationCount = 0
 
@@ -1856,8 +1870,9 @@ export function calculateAdv07PostDevValidationGap(rows = []) {
     const dateClosed = parseClickUpDate(
       row['Date Closed'] || row['date_closed'] || row['Date Closed Text']
     )
+    const qaEndDate = parseClickUpDate(row.qaEndDate || row['Fin QA'])
 
-    const certificationDate = dateDone || dateClosed
+    const certificationDate = dateDone || dateClosed || qaEndDate
 
     if (!certificationDate) {
       if (!isCompleted) {
@@ -1866,7 +1881,7 @@ export function calculateAdv07PostDevValidationGap(rows = []) {
       continue
     }
 
-    if (!isCompleted && !dateDone && !dateClosed) {
+    if (!isCompleted && !dateDone && !dateClosed && !qaEndDate) {
       activeInValidationCount += 1
       continue
     }
@@ -1956,6 +1971,10 @@ export function calculateAdv07PostDevValidationGap(rows = []) {
 
   return {
     kpiId: 'kpi-07',
+    missingSourceColumns: !hasPopulatedSourceColumn(nonEpicRows, ADV07_CERTIFICATION_SOURCE_KEYS),
+    missingSourceColumnNames: hasPopulatedSourceColumn(nonEpicRows, ADV07_CERTIFICATION_SOURCE_KEYS)
+      ? []
+      : ['Date Closed', 'Fin QA'],
     totalSprintTasks: safeRows.length,
     totalNonEpicTasks: nonEpicRows.length,
     evaluatedCertifiedTasksCount: evaluatedCount,
@@ -1991,9 +2010,7 @@ export function calculateAdv07PostDevValidationGap(rows = []) {
  */
 export function calculateAdv08QueueTimeAndOriginMatrix(rows = []) {
   const safeRows = Array.isArray(rows) ? rows : []
-  const nonEpicRows = safeRows.filter(
-    (row) => row && typeof row === 'object' && !isEpicMilestoneTask(row)
-  )
+  const nonEpicRows = resolveDeliverableCountingUniverse(safeRows).deliverableRows
   const timedQueueItems = []
   const matrixRecords = []
 
@@ -2156,6 +2173,10 @@ export function calculateAdv08QueueTimeAndOriginMatrix(rows = []) {
 
   return {
     kpiId: 'kpi-08',
+    missingSourceColumns: !hasPopulatedSourceColumn(nonEpicRows, ADV08_QUEUE_SOURCE_KEYS),
+    missingSourceColumnNames: hasPopulatedSourceColumn(nonEpicRows, ADV08_QUEUE_SOURCE_KEYS)
+      ? []
+      : ['Date Created'],
     totalSprintTasks: totalTasks,
     totalNonEpicTasks: nonEpicRows.length,
     evaluatedQueueTasksCount: evaluatedCount,
@@ -2532,3 +2553,42 @@ export const CoreAgileMetricsCalculatorPart2 = Object.freeze({
 
 export { calculateDeepBugQualityIndicators, BUG_COMPLEXITY_TIERS }
 export default CoreAgileMetricsCalculatorPart2
+
+// ============================================================================
+// COLUMNAS FUENTE OPCIONALES (Vista Activa vs. Todas las Columnas)
+// ============================================================================
+
+const ADV07_CERTIFICATION_SOURCE_KEYS = Object.freeze([
+  'Date Closed',
+  'date_closed',
+  'Date Closed Text',
+  'Date Done',
+  'date_done',
+  'Date Done Text',
+  'Fin QA',
+  'qaEndDate',
+])
+
+const ADV08_QUEUE_SOURCE_KEYS = Object.freeze([
+  'Date Created',
+  'date_created',
+  'Date Created Text',
+])
+
+/**
+ * Indica si alguna fila trae poblada al menos una de las columnas fuente indicadas.
+ * Permite exponer `missingSourceColumns: true` en lugar de ceros engañosos en `Vista Activa`.
+ *
+ * @param {Array<Object>} rows - Filas evaluadas
+ * @param {ReadonlyArray<string>} candidateKeys - Claves de columna aceptadas
+ * @returns {boolean}
+ */
+function hasPopulatedSourceColumn(rows, candidateKeys) {
+  const safeRows = Array.isArray(rows) ? rows : []
+  return safeRows.some((row) =>
+    candidateKeys.some((key) => {
+      const value = row?.[key]
+      return value !== undefined && value !== null && String(value).trim() !== ''
+    })
+  )
+}

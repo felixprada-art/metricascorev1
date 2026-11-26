@@ -474,7 +474,7 @@ test('Escenario 4: Sección 1 por defecto, conexión real 15 vs Todas las column
   assert.equal(spanishTags.fieldName, 'tags')
   assert.equal(spanishTags.originStatus, FIELD_ORIGIN_STATUS.EXTENDED_ALL_COLUMNS)
 
-  const qaAudit = inspectFieldOriginStatus('N° de Intervención')
+  const qaAudit = inspectFieldOriginStatus('Reincidencia Bug QA')
   assert.equal(qaAudit.existsInStandardOrigin, false)
   assert.equal(qaAudit.originStatus, FIELD_ORIGIN_STATUS.MISSING_QA_RECOMMENDED)
   assert.equal(qaAudit.badgeText, 'Falta campo en origen')

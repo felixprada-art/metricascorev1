@@ -54,6 +54,82 @@ import PortfolioFixedTooltip, {
   dismissActivePortfolioTooltip,
   hasPinnedPortfolioTooltip,
 } from './PortfolioFixedTooltip.vue'
+import PortfolioFlowDonut from './PortfolioFlowDonut.vue'
+
+const ACTIVE_FLOW_SEGMENT_DEFS = Object.freeze([
+  { key: 'aprobado', prop: 'approvedTasks', label: 'Aprobado', color: '#34d399' },
+  { key: 'listo para qa', prop: 'readyForQaTasks', label: 'Listo QA', color: '#22d3ee' },
+  { key: 'pr aprobado', prop: 'prApprovedTasks', label: 'PR Aprob.', color: '#818cf8' },
+  { key: 'en revision', prop: 'inReviewWithoutPrTasks', label: 'En Revisión', color: '#fbbf24' },
+  { key: 'en progreso', prop: 'inProgressOnlyTasks', label: 'En Progreso', color: '#0ea5e9' },
+  { key: 'por hacer', prop: 'todoTasks', label: 'Por Hacer', color: '#64748b' },
+  { key: 'rechazado', prop: 'rejectedTasks', label: 'Rechazado', color: '#f97316' },
+])
+
+const QA_HOMOLOGATED_CARD_DEFS = Object.freeze([
+  {
+    slotKey: 'indicator1',
+    id: 'qa_1',
+    title: 'Bugs Resueltos',
+    tooltipLead:
+      'Mide cuántos bugs reportados han sido resueltos y aprobados en primera intervención frente a los que requirieron retrabajo.',
+  },
+  {
+    slotKey: 'indicator2',
+    id: 'qa_2',
+    title: 'Tiempo de Resolución y Complejidad',
+    tooltipLead:
+      'Mide el tiempo promedio de resolución del desarrollador (Inicio a Fin Desarrollo en el bug) junto con la validación QA, desglosado por complejidad Alta, Media y Baja.',
+  },
+  {
+    slotKey: 'indicator3',
+    id: 'qa_3',
+    title: 'Reincidencia e Impacto QA',
+    tooltipLead:
+      'Identifica los bugs reportados reiterativamente y clasifica si comprometen una Funcionalidad, un Flujo o una Regla de Negocio bloqueante para la operación y aprobación de salida del producto.',
+  },
+])
+
+function getActiveDeliverablesCount(summary) {
+  return Number(summary?.activeDeliverablesCount ?? summary?.totalTasks ?? 0)
+}
+
+function getActiveFlowSegments(summary) {
+  const activeCount = getActiveDeliverablesCount(summary)
+  const breakdownList = summary?.statusBreakdown || summary?.globalStatusBreakdown || []
+  const countByKey = new Map(breakdownList.map((st) => [st.key, st.count]))
+
+  return ACTIVE_FLOW_SEGMENT_DEFS.map((def) => {
+    const directPropVal = summary?.[def.prop]
+    const count = Number(
+      directPropVal !== undefined ? directPropVal : countByKey.get(def.key) ?? 0
+    )
+    return {
+      key: def.key,
+      label: def.label,
+      color: def.color,
+      count,
+      pct: activeCount > 0 ? Math.round((count / activeCount) * 1000) / 10 : 0,
+    }
+  })
+}
+
+function getSquadHomologatedQaCards(summary) {
+  const qaObj = summary?.qaIndicators || {}
+  return QA_HOMOLOGATED_CARD_DEFS.map((spec) => {
+    const raw = qaObj[spec.slotKey] || {}
+    return {
+      id: raw.id || spec.id,
+      title: spec.title,
+      tooltipLead: spec.tooltipLead,
+      displayValue: raw.displayValue ?? '—',
+      badgeLabel: raw.badgeLabel ?? '',
+      missingOriginField: Boolean(raw.missingOriginField),
+      isZeroBugs: Boolean(raw.isZeroBugs),
+      executiveNote: raw.executiveNote || '',
+    }
+  })
+}
 
 const GLOBAL_HEADING_STORAGE_KEY = 'epic.weeklySummary.globalHeading'
 const DEFAULT_GLOBAL_HEADING = 'CONSOLIDADO SEMANAL DE PROYECTOS'
@@ -338,17 +414,21 @@ function onSquadActualSprintChange(projectId, nextSprintId) {
   const prevOv = manualOverrides.value?.[projectId]
   const hadExplicitBaseline =
     Boolean(prevOv) && Object.prototype.hasOwnProperty.call(prevOv, 'baselineKey')
-  const nextEntry = { currentSprintId: nextSprintId }
 
-  if (hadExplicitBaseline && NO_COMPARE_KEYS.has(prevOv.baselineKey)) {
-    nextEntry.baselineKey = ''
-  } else if (hadExplicitBaseline && prevOv.baselineKey !== `sprint:${nextSprintId}`) {
-    nextEntry.baselineKey = prevOv.baselineKey
-  }
+  // Cero auto-swap: conserva lo que el usuario ve a la izquierda (explícito o por defecto).
+  // Solo cae a "Sin comparar" si compararía un sprint contra sí mismo.
+  const keptBaselineKey = hadExplicitBaseline
+    ? prevOv.baselineKey
+    : squadCards.value.find((card) => card.project.id === projectId)?.selectedBaselineKey || ''
+  const collidesWithCurrent = keptBaselineKey === `sprint:${nextSprintId}`
 
   manualOverrides.value = {
     ...manualOverrides.value,
-    [projectId]: nextEntry,
+    [projectId]: {
+      currentSprintId: nextSprintId,
+      baselineKey:
+        collidesWithCurrent || NO_COMPARE_KEYS.has(keptBaselineKey) ? '' : keptBaselineKey,
+    },
   }
 }
 
@@ -650,211 +730,137 @@ function getIncompleteCount(summary) {
               </div>
 
               <div class="ew-global-banner-grid">
-                <!-- Columna Izquierda (270px exactos, contenida en su celda) -->
+                <!-- Panel 1: Torta KPI Global de Flujo Activo (% | Cant., 7 estados activos) -->
                 <div class="ew-global-left-cell">
-                  <PortfolioFixedTooltip fill :width="360">
-                    <div class="ew-global-progress-card">
-                      <div class="ew-global-progress-card__top">
-                        <span class="ew-eyebrow-lime">
-                          Avance Global Ponderado
-                        </span>
-                        <div class="ew-global-kpi-row">
-                          <span class="ew-global-pct">
-                            {{ globalKpis.globalProgress }}%
-                          </span>
-                        </div>
-                        <p class="ew-global-submeta">
-                          {{ globalKpis.approvedTasks }} aprobadas de {{ globalKpis.totalTasks }} entregables ·
-                          {{ globalKpis.activeTeamsCount }} {{ globalKpis.activeTeamsCount === 1 ? 'equipo activo' : 'equipos activos' }}
-                        </p>
-                      </div>
-
-                      <div class="ew-global-progress-card__bottom">
-                        <div class="ew-progress-track">
-                          <div
-                            v-for="seg in globalKpis.globalBarSegments"
-                            :key="`glob-seg-${seg.key}`"
-                            class="ew-progress-segment"
-                            :class="seg.colorClass"
-                            :style="{ width: `${seg.widthPct}%` }"
-                          />
-                        </div>
-
-                        <div class="ew-global-ref-box">
-                          <p class="ew-global-ref-text">
-                            {{ globalKpis.referenceSummaryLabel }}
-                          </p>
-                          <div
-                            v-if="globalKpis.hasReferenceHistory && globalKpis.symmetricBaseProgress !== null"
-                            class="ew-progress-track ew-progress-track--thin"
-                          >
-                            <div
-                              class="ew-progress-segment bg-cyan-400/70"
-                              :style="{ width: `${Math.min(100, Math.max(0, globalKpis.symmetricBaseProgress))}%` }"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <template #content>
-                      <p class="font-bold text-[#a3e635] mb-1">Avance Actual del Portafolio ({{ globalKpis.globalProgress }}%)</p>
-                      <p class="text-slate-200 text-[11px] mb-1">
-                        Pondera los {{ globalKpis.totalTasks }} entregables de los {{ globalKpis.activeTeamsCount }} equipos activos según la escala oficial:
-                        Aprobado (100%), Listo QA (90%), PR Aprob. (70%), En Revisión (50%) y En Progreso (25%).
-                      </p>
-                      <p class="text-slate-300 text-[11px]">
-                        La referencia histórica se presenta por separado para distinguir entre sprints en ejecución y cierres previos concluidos.
-                      </p>
-                    </template>
-                  </PortfolioFixedTooltip>
+                  <PortfolioFlowDonut
+                    heading="Flujo Activo del Portafolio"
+                    :progress-pct="globalKpis.globalProgress"
+                    :active-count="getActiveDeliverablesCount(globalKpis)"
+                    :segments="getActiveFlowSegments(globalKpis)"
+                    :badge-label="`${globalKpis.activeTeamsCount} ${globalKpis.activeTeamsCount === 1 ? 'equipo activo' : 'equipos activos'}`"
+                    :reference-label="globalKpis.referenceSummaryLabel"
+                    :size="172"
+                  />
                 </div>
 
-                <!-- Columna Derecha Compacta sin Huecos Muertos -->
-                <div class="ew-global-right-col">
-                  <div class="ew-global-statuses-wrap">
-                    <div
-                      v-if="globalKpis.rejectedTasks > 0"
-                      class="ew-section-head justify-end"
-                    >
-                      <span class="ew-rejected-pill">
-                        Rechazado: {{ globalKpis.rejectedTasks }}
+                <!-- Panel 2: Freno Operativo Global y Salud -->
+                <div class="ew-global-health-panel">
+                  <div class="ew-global-health-header">
+                    <div>
+                      <span class="ew-global-alerts-eyebrow">
+                        FRENO OPERATIVO GLOBAL Y SALUD DEL PORTAFOLIO
                       </span>
-                    </div>
-
-                    <div class="ew-global-status-grid">
-                      <PortfolioFixedTooltip
-                        v-for="stGlobal in globalKpis.globalStatusBreakdown"
-                        :key="`glob-box-${stGlobal.key}`"
-                        fill
-                        :width="290"
-                      >
-                        <div
-                          class="ew-status-box ew-status-box--global"
-                          :class="getStatusBoxClass(stGlobal.key, stGlobal.count)"
-                        >
-                          <span class="ew-status-box__label">
-                            {{ stGlobal.shortLabel }}
-                          </span>
-                          <strong class="ew-status-box__count">
-                            {{ stGlobal.count }}
-                          </strong>
-                          <span class="ew-status-box__pct">
-                            {{ stGlobal.pct }}%
-                          </span>
-                        </div>
-
-                        <template #content>
-                          <p class="font-bold text-white mb-0.5">
-                            {{ stGlobal.label }} · Peso Oficial {{ stGlobal.weight }}%
-                          </p>
-                          <p class="font-mono text-[11px] text-[#22d3ee] mb-1">
-                            {{ stGlobal.count }} de {{ globalKpis.totalTasks }} entregables ({{ stGlobal.pct }}%)
-                          </p>
-                          <p class="text-slate-200 text-[11px]">
-                            {{ getStatusScaleExplanation(stGlobal.key) }}
-                          </p>
-                        </template>
-                      </PortfolioFixedTooltip>
+                      <p class="ew-global-health-sub">
+                        Pausadas y bloqueadas se reportan fuera del % de avance activo
+                      </p>
                     </div>
                   </div>
 
-                  <!-- Separador sutil + 5 Píldoras de Alertas Operativas, Higiene y Calidad QA -->
-                  <div class="ew-global-alerts-section">
-                    <div class="ew-global-alerts-divider">
-                      <span class="ew-global-alerts-eyebrow">
-                        ALERTAS OPERATIVAS, HIGIENE DE DATOS Y CALIDAD QA
-                      </span>
-                      <span class="ew-global-alerts-rule" aria-hidden="true" />
-                    </div>
-
-                    <div class="ew-global-alerts-grid">
-                      <PortfolioFixedTooltip fill :width="310">
-                        <div
-                          class="ew-alert-chip"
-                          :class="globalKpis.inReviewWithoutPrTasks > 0 ? 'ew-alert-chip--amber' : 'ew-alert-chip--muted'"
-                        >
-                          <GitPullRequest class="h-3.5 w-3.5 shrink-0" />
-                          <span>En revisión sin PR: {{ globalKpis.inReviewWithoutPrTasks }}</span>
+                  <div class="ew-global-brake-grid">
+                    <PortfolioFixedTooltip fill :width="300">
+                      <div
+                        class="ew-brake-stat ew-brake-stat--paused ew-brake-stat--lg"
+                      >
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="inline-flex items-center gap-1.5">
+                            <PauseCircle class="h-3.5 w-3.5 shrink-0 text-slate-300" />
+                            <span>Pausadas</span>
+                          </span>
+                          <span class="text-[10px] font-semibold text-slate-400">Freno</span>
                         </div>
-                        <template #content>
-                          <p class="font-bold text-amber-300 mb-1">Entregables en Revisión sin PR</p>
-                          <p class="text-slate-200 text-[11px]">
-                            {{ globalKpis.inReviewWithoutPrTasks }} entregable(s) aguardando aprobación técnica para avanzar a pruebas de calidad.
-                          </p>
-                        </template>
-                      </PortfolioFixedTooltip>
+                        <strong>{{ globalKpis.pausedTasks || 0 }}</strong>
+                      </div>
+                      <template #content>
+                        <p class="font-bold text-slate-200 mb-1">Tareas Pausadas</p>
+                        <p class="text-slate-300 text-[11px]">
+                          {{ globalKpis.pausedTasks || 0 }} entregable(s) detenido(s) temporalmente por priorización, excluidos del denominador activo.
+                        </p>
+                      </template>
+                    </PortfolioFixedTooltip>
 
-                      <PortfolioFixedTooltip fill :width="320">
-                        <div
-                          class="ew-alert-chip"
-                          :class="globalKpis.blockedTasks > 0 ? 'ew-alert-chip--rose' : 'ew-alert-chip--muted'"
-                        >
-                          <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-                          <span>Bloqueadas: {{ globalKpis.blockedTasks }}</span>
-                        </div>
-                        <template #content>
-                          <p class="font-bold text-rose-300 mb-1">Impedimentos Activos vs. Pausas</p>
-                          <p class="text-slate-200 text-[11px]">
-                            Bloqueadas reales: <strong>{{ globalKpis.blockedTasks }}</strong>. Tareas en pausa contabilizadas aparte: <strong>{{ globalKpis.pausedTasks }}</strong>.
-                          </p>
-                        </template>
-                      </PortfolioFixedTooltip>
-
-                      <PortfolioFixedTooltip fill :width="280">
-                        <div
-                          class="ew-alert-chip"
-                          :class="globalKpis.pausedTasks > 0 ? 'ew-alert-chip--slate' : 'ew-alert-chip--muted'"
-                        >
-                          <PauseCircle class="h-3.5 w-3.5 shrink-0" />
-                          <span>Pausadas: {{ globalKpis.pausedTasks }}</span>
-                        </div>
-                        <template #content>
-                          <p class="font-bold text-slate-200 mb-1">Tareas Pausadas</p>
-                          <p class="text-slate-300 text-[11px]">
-                            {{ globalKpis.pausedTasks }} entregable(s) detenido(s) temporalmente por priorización, separados de bloqueos.
-                          </p>
-                        </template>
-                      </PortfolioFixedTooltip>
-
-                      <PortfolioFixedTooltip fill :width="320">
-                        <div
-                          class="ew-alert-chip"
-                          :class="globalKpis.incompleteFieldsCount > 0 ? 'ew-alert-chip--amber' : 'ew-alert-chip--emerald'"
-                        >
-                          <span>Datos sin completar: {{ globalKpis.incompleteFieldsCount }}</span>
-                        </div>
-                        <template #content>
-                          <p class="font-bold text-amber-300 mb-1">Higiene de Datos en Tablero</p>
-                          <p class="text-slate-200 text-[11px]">
-                            {{ globalKpis.incompleteFieldsCount }} dato(s) pendiente(s) distribuidos en {{ globalKpis.incompleteTasksCount }} entregable(s) principal(es).
-                          </p>
-                        </template>
-                      </PortfolioFixedTooltip>
-
-                      <PortfolioFixedTooltip fill :width="350">
-                        <div class="ew-alert-chip ew-alert-chip--cyan">
-                          <Bug class="h-3.5 w-3.5 text-[#22d3ee] shrink-0" />
-                          <span>
-                            {{ globalKpis.globalQaSummary.indicator1.pillText || `Calidad QA: ${globalKpis.globalQaSummary.indicator1.displayValue}` }}
+                    <PortfolioFixedTooltip fill :width="320">
+                      <div
+                        class="ew-brake-stat ew-brake-stat--blocked ew-brake-stat--lg"
+                      >
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="inline-flex items-center gap-1.5">
+                            <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-rose-300" />
+                            <span>Bloqueadas</span>
+                          </span>
+                          <span
+                            v-if="globalKpis.overdueBlockedCount > 0"
+                            class="rounded bg-rose-500/25 px-1.5 py-0.5 text-[9.5px] font-extrabold text-rose-200"
+                          >
+                            {{ globalKpis.overdueBlockedCount }} vencida(s)
                           </span>
                         </div>
-                        <template #content>
-                          <p class="font-bold text-[#22d3ee] mb-1">Consolidado de Indicadores QA</p>
-                          <ul class="space-y-0.5 text-[11px] text-slate-200">
-                            <li>
-                              • Bugs Resueltos:
-                              <strong>{{ globalKpis.globalQaSummary.indicator1.displayValue }}</strong>
-                              <span v-if="!globalKpis.globalQaSummary.indicator1.isZeroBugs">
-                                ({{ globalKpis.globalQaSummary.indicator1.badgeLabel }})
-                              </span>
-                            </li>
-                            <li>• Tiempo Resolución QA: <strong>{{ globalKpis.globalQaSummary.indicator2.displayValue }}</strong> ({{ globalKpis.globalQaSummary.indicator2.badgeLabel }})</li>
-                            <li>• Bugs Reabiertos: <strong>{{ globalKpis.globalQaSummary.indicator3.displayValue }}</strong> ({{ globalKpis.globalQaSummary.indicator3.badgeLabel }})</li>
-                          </ul>
-                        </template>
-                      </PortfolioFixedTooltip>
-                    </div>
+                        <strong>{{ globalKpis.blockedTasks || 0 }}</strong>
+                      </div>
+                      <template #content>
+                        <p class="font-bold text-rose-300 mb-1">Impedimentos Activos</p>
+                        <p class="text-slate-200 text-[11px]">
+                          Bloqueadas reales: <strong>{{ globalKpis.blockedTasks || 0 }}</strong>
+                          (con fecha límite vencida: <strong>{{ globalKpis.overdueBlockedCount || 0 }}</strong>).
+                          Excluidas del denominador del avance activo.
+                        </p>
+                      </template>
+                    </PortfolioFixedTooltip>
+                  </div>
+
+                  <div class="ew-global-alerts-grid">
+                    <PortfolioFixedTooltip fill :width="310">
+                      <div
+                        class="ew-alert-chip"
+                        :class="globalKpis.prApprovedTasks > 0 ? 'ew-alert-chip--amber' : 'ew-alert-chip--muted'"
+                      >
+                        <GitPullRequest class="h-3.5 w-3.5 shrink-0" />
+                        <span>Listas en código pend. QA: {{ globalKpis.prApprovedTasks }}</span>
+                      </div>
+                      <template #content>
+                        <p class="font-bold text-amber-300 mb-1">Listas en código pend. QA</p>
+                        <p class="text-slate-200 text-[11px]">
+                          {{ globalKpis.prApprovedTasks }} entregable(s) con PR aprobado (70%) esperando el pase formal a QA.
+                        </p>
+                      </template>
+                    </PortfolioFixedTooltip>
+
+                    <PortfolioFixedTooltip fill :width="320">
+                      <div
+                        class="ew-alert-chip"
+                        :class="globalKpis.incompleteFieldsCount > 0 ? 'ew-alert-chip--amber' : 'ew-alert-chip--emerald'"
+                      >
+                        <span>Datos sin completar: {{ globalKpis.incompleteFieldsCount }}</span>
+                      </div>
+                      <template #content>
+                        <p class="font-bold text-amber-300 mb-1">Higiene de Datos en Tablero</p>
+                        <p class="text-slate-200 text-[11px]">
+                          {{ globalKpis.incompleteFieldsCount }} dato(s) pendiente(s) distribuidos en {{ globalKpis.incompleteTasksCount }} entregable(s) principal(es).
+                        </p>
+                      </template>
+                    </PortfolioFixedTooltip>
+
+                    <PortfolioFixedTooltip fill :width="350">
+                      <div class="ew-alert-chip ew-alert-chip--cyan">
+                        <Bug class="h-3.5 w-3.5 text-[#22d3ee] shrink-0" />
+                        <span>
+                          {{ globalKpis.globalQaSummary.indicator1.pillText || `Calidad QA: ${globalKpis.globalQaSummary.indicator1.displayValue}` }}
+                        </span>
+                      </div>
+                      <template #content>
+                        <p class="font-bold text-[#22d3ee] mb-1">Consolidado de Indicadores QA</p>
+                        <ul class="space-y-0.5 text-[11px] text-slate-200">
+                          <li>
+                            • Bugs Resueltos:
+                            <strong>{{ globalKpis.globalQaSummary.indicator1.displayValue }}</strong>
+                            <span v-if="!globalKpis.globalQaSummary.indicator1.isZeroBugs">
+                              ({{ globalKpis.globalQaSummary.indicator1.badgeLabel }})
+                            </span>
+                          </li>
+                          <li>• Tiempo de Resolución y Complejidad: <strong>{{ globalKpis.globalQaSummary.indicator2.displayValue }}</strong> ({{ globalKpis.globalQaSummary.indicator2.badgeLabel }})</li>
+                          <li>• Reincidencia e Impacto QA: <strong>{{ globalKpis.globalQaSummary.indicator3.displayValue }}</strong> ({{ globalKpis.globalQaSummary.indicator3.badgeLabel }})</li>
+                        </ul>
+                      </template>
+                    </PortfolioFixedTooltip>
                   </div>
                 </div>
               </div>
@@ -903,7 +909,7 @@ function getIncompleteCount(summary) {
                           {{ card.health.reason }}
                         </p>
                         <p class="text-slate-400 text-[10px]">
-                          Evalúa bloqueos activos y acumulación en revisión sin PR, sin penalizar por campos opcionales vacíos.
+                          Evalúa bloqueos activos o vencidos y acumulación en revisión; las tareas pausadas no disparan riesgo.
                         </p>
                       </template>
                     </PortfolioFixedTooltip>
@@ -1139,141 +1145,146 @@ function getIncompleteCount(summary) {
                 </div>
 
                 <!-- ======================================================== -->
-                <!-- FILA 3: BARRAS DE AVANCE ACTUAL Y ANTERIOR (WIDTH 100%)  -->
+                <!-- FILA 3: GRID CENTRAL (TORTA FLUJO ACTIVO + FRENO/SALUD)  -->
                 <!-- ======================================================== -->
-                <div class="ew-bars-stack">
-                  <PortfolioFixedTooltip fill :width="330">
-                    <div class="ew-bar-card">
-                      <div class="ew-bar-card__meta">
-                        <span class="font-extrabold text-white">
-                          Actual · {{ card.currentSprint.shortCodeLabel }}
-                        </span>
-                        <span class="font-semibold text-slate-300">
-                          {{ card.currentSummary.approvedTasks }} aprobadas de {{ card.currentSummary.totalTasks }} entregables
-                        </span>
-                      </div>
+                <div class="ew-flow-panel">
+                  <PortfolioFlowDonut
+                    heading="Flujo Activo del Sprint"
+                    :progress-pct="card.currentSummary.progress"
+                    :active-count="getActiveDeliverablesCount(card.currentSummary)"
+                    :segments="getActiveFlowSegments(card.currentSummary)"
+                    :size="164"
+                  />
 
-                      <div class="ew-progress-track">
-                        <div
-                          v-for="seg in card.barSegments"
-                          :key="`${card.project.id}-seg-${seg.key}`"
-                          class="ew-progress-segment"
-                          :class="seg.colorClass"
-                          :style="{ width: `${seg.widthPct}%` }"
-                        />
-                      </div>
-                    </div>
-
-                    <template #content>
-                      <p class="font-bold text-white mb-1">
-                        Distribución Actual · {{ card.currentSprint.shortCodeLabel }} ({{ card.currentSummary.progress }}%)
-                      </p>
-                      <ul class="space-y-0.5 text-[11px] text-slate-200">
-                        <li v-for="seg in card.barSegments" :key="`tip-${seg.key}`">
-                          • {{ seg.label }}: <strong>{{ seg.count }}</strong> ({{ seg.widthPct }}%)
-                        </li>
-                      </ul>
-                    </template>
-                  </PortfolioFixedTooltip>
-
-                  <PortfolioFixedTooltip
-                    v-if="card.hasBaseline && card.baselineSummary"
-                    fill
-                    :width="330"
+                  <div
+                    class="ew-brake-panel"
+                    :class="{ 'ew-brake-panel--idle': !(card.currentSummary.operationalBrakeCount > 0) }"
                   >
-                    <div class="ew-bar-card ew-bar-card--ref">
-                      <div class="ew-bar-card__meta ew-bar-card__meta--ref">
-                        <span class="font-bold text-slate-300">
-                          {{ card.baselineRelationLabel || 'Anterior' }} · {{ card.baselineTitleWithShortDates }}
-                        </span>
-                        <span class="font-semibold text-slate-300">
-                          Cerró en <strong class="font-mono text-[#67e8f9]">{{ card.baselineSummary.progress }}%</strong>
-                          · {{ card.baselineSummary.approvedTasks }} aprobadas de {{ card.baselineSummary.totalTasks }} entregables
-                        </span>
+                    <div class="flex items-center justify-between gap-2">
+                      <div>
+                        <span class="ew-brake-panel__title">Freno Operativo</span>
+                        <span class="block ew-brake-panel__hint">Fuera del % de avance activo</span>
                       </div>
 
-                      <div class="ew-progress-track ew-progress-track--ref">
-                        <template v-if="card.baselineBarSegments.length > 0">
-                          <div
-                            v-for="bSeg in card.baselineBarSegments"
-                            :key="`${card.project.id}-bseg-${bSeg.key}`"
-                            class="ew-progress-segment opacity-80"
-                            :class="bSeg.colorClass"
-                            :style="{ width: `${bSeg.widthPct}%` }"
-                          />
+                      <PortfolioFixedTooltip :width="300">
+                        <template #default="{ isPinned }">
+                          <button
+                            type="button"
+                            class="ew-info-pin-btn"
+                            :class="{ 'ew-info-pin-btn--pinned': isPinned }"
+                            :aria-label="`Detalle de freno operativo en ${card.project.name}`"
+                          >
+                            ⓘ
+                          </button>
                         </template>
-                        <div
-                          v-else
-                          class="ew-progress-segment bg-cyan-400/75"
-                          :style="{ width: `${Math.min(100, Math.max(0, card.baselineSummary.progress))}%` }"
-                        />
+                        <template #content>
+                          <p class="font-bold text-slate-100 mb-1">Freno operativo del sprint</p>
+                          <ul class="space-y-0.5 text-[11px] text-slate-200">
+                            <li>• Pausadas: <strong>{{ card.currentSummary.pausedTasks || 0 }}</strong></li>
+                            <li>• Bloqueadas: <strong>{{ card.currentSummary.blockedTasks || 0 }}</strong></li>
+                            <li>• Total en freno: <strong>{{ card.currentSummary.operationalBrakeCount || 0 }}</strong></li>
+                            <li>• Bloqueadas vencidas: <strong>{{ card.currentSummary.overdueBlockedCount || 0 }}</strong></li>
+                          </ul>
+                          <p class="mt-1.5 text-[10.5px] text-slate-400">
+                            Se reportan aparte del avance: no suman ni restan al porcentaje del equipo.
+                          </p>
+                        </template>
+                      </PortfolioFixedTooltip>
+                    </div>
+
+                    <div class="ew-brake-panel__stats">
+                      <div class="ew-brake-stat ew-brake-stat--paused">
+                        <span>⏸ Pausadas</span>
+                        <strong>{{ card.currentSummary.pausedTasks || 0 }}</strong>
+                      </div>
+                      <div class="ew-brake-stat ew-brake-stat--blocked">
+                        <span>⛔ Bloqueadas</span>
+                        <strong>{{ card.currentSummary.blockedTasks || 0 }}</strong>
                       </div>
                     </div>
 
-                    <template #content>
-                      <p class="font-bold text-[#67e8f9] mb-1">
-                        Referencia Anterior · {{ card.baselineTitleWithShortDates }}
-                      </p>
-                      <p class="text-slate-200 text-[11px]">
-                        Avance final registrado: <strong>{{ card.baselineSummary.progress }}%</strong>
-                        ({{ card.baselineSummary.approvedTasks }} aprobadas sobre {{ card.baselineSummary.totalTasks }} entregables).
-                      </p>
-                    </template>
-                  </PortfolioFixedTooltip>
+                    <span v-if="card.currentSummary.overdueBlockedCount > 0" class="ew-brake-panel__overdue">
+                      ⚠ {{ card.currentSummary.overdueBlockedCount }} bloqueada(s) con fecha límite vencida
+                    </span>
+
+                    <!-- Píldoras operativas conservadas: Listas en código pend. QA + Datos sin completar (+ Horas App Web) -->
+                    <div class="ew-brake-panel__pills">
+                      <PortfolioFixedTooltip fill :width="300">
+                        <div
+                          class="ew-friction-pill"
+                          :class="card.currentSummary.prApprovedTasks > 0 ? 'ew-alert-chip--amber' : 'ew-alert-chip--muted'"
+                        >
+                          <GitPullRequest class="h-3 w-3 shrink-0" />
+                          <span>{{ card.currentSummary.prApprovedTasks }} Listas en código pend. QA</span>
+                        </div>
+                        <template #content>
+                          <p class="font-bold text-amber-300 mb-1">Listas en código pend. QA</p>
+                          <p class="text-slate-200 text-[11px]">
+                            {{ card.currentSummary.prApprovedTasks }} entregable(s) con PR aprobado esperando el pase formal a QA.
+                            <span v-if="card.currentSummary.avgReviewWaitDays !== null">
+                              Espera media en revisión: <strong>{{ card.currentSummary.avgReviewWaitDays }} días</strong>.
+                            </span>
+                          </p>
+                        </template>
+                      </PortfolioFixedTooltip>
+
+                      <PortfolioFixedTooltip fill :width="340">
+                        <div
+                          class="ew-friction-pill"
+                          :class="getIncompleteCount(card.currentSummary) > 0 ? 'ew-alert-chip--amber' : 'ew-alert-chip--emerald'"
+                        >
+                          <span>{{ getIncompleteCount(card.currentSummary) }} Datos sin completar</span>
+                        </div>
+                        <template #content>
+                          <p class="font-bold text-amber-300 mb-1">Datos Pendientes en Tablero</p>
+                          <ul
+                            v-if="(card.currentSummary.incompleteByField || []).length > 0"
+                            class="mb-1.5 space-y-0.5 text-[11px] text-amber-100"
+                          >
+                            <li v-for="fld in card.currentSummary.incompleteByField" :key="fld.key">
+                              • {{ fld.label }}: <strong>{{ fld.count }}</strong> pendiente(s)
+                            </li>
+                          </ul>
+                          <p v-else class="text-[11px] text-emerald-300 font-semibold">
+                            ✓ Todos los entregables principales tienen sus campos completos.
+                          </p>
+
+                          <div
+                            v-if="(card.currentSummary.incompleteTasks || []).length > 0"
+                            class="mt-1 border-t border-slate-800 pt-1"
+                          >
+                            <p class="text-[10px] font-bold uppercase text-slate-400 mb-0.5">Entregables afectados:</p>
+                            <ul class="space-y-0.5 text-[11px] text-slate-200">
+                              <li
+                                v-for="tItem in card.currentSummary.incompleteTasks.slice(0, 4)"
+                                :key="tItem.taskId"
+                                class="truncate"
+                              >
+                                • {{ tItem.taskName }} ({{ tItem.missingFields.join(', ') }})
+                              </li>
+                            </ul>
+                          </div>
+                        </template>
+                      </PortfolioFixedTooltip>
+
+                      <PortfolioFixedTooltip v-if="card.appWebHours" fill :width="280">
+                        <div class="ew-friction-pill ew-alert-chip--cyan">
+                          <Clock class="h-3 w-3 text-[#22d3ee] shrink-0" />
+                          <span>Horas: {{ card.appWebHours.formattedNetHours }}</span>
+                        </div>
+                        <template #content>
+                          <p class="font-bold text-[#22d3ee] mb-0.5">Tiempo Registrado · {{ card.project.name }}</p>
+                          <p class="text-slate-200 text-[11px]">
+                            Esfuerzo neto del periodo: <strong>{{ card.appWebHours.formattedNetHours }}</strong> ({{ card.appWebHours.readyNetHoursPct }}% en entregables listos).
+                          </p>
+                        </template>
+                      </PortfolioFixedTooltip>
+                    </div>
+                  </div>
                 </div>
 
                 <!-- ======================================================== -->
-                <!-- FILA 4: 8 CAJAS DE ESTADO UNIFORMES (3 LÍNEAS LIMPIAS)   -->
-                <!-- ======================================================== -->
-                <div class="ew-status-section">
-                  <div v-if="card.currentSummary.rejectedTasks > 0" class="ew-status-microhead">
-                    <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Estados del periodo
-                    </span>
-                    <span class="ew-rejected-pill">
-                      Rechazado: {{ card.currentSummary.rejectedTasks }}
-                    </span>
-                  </div>
-
-                  <div class="ew-team-status-grid">
-                    <PortfolioFixedTooltip
-                      v-for="st in card.currentSummary.statusBreakdown"
-                      :key="`${card.project.id}-st-${st.key}`"
-                      fill
-                      :width="280"
-                    >
-                      <div
-                        class="ew-status-box"
-                        :class="getStatusBoxClass(st.key, st.count)"
-                      >
-                        <span class="ew-status-box__label">
-                          {{ st.shortLabel }}
-                        </span>
-                        <strong class="ew-status-box__count">
-                          {{ st.count }}
-                        </strong>
-                        <span class="ew-status-box__pct">
-                          {{ st.pct }}%
-                        </span>
-                      </div>
-
-                      <template #content>
-                        <p class="font-bold text-white mb-0.5">
-                          {{ st.label }} · Peso Oficial {{ st.weight }}%
-                        </p>
-                        <p class="font-mono text-[11px] text-[#22d3ee] mb-1">
-                          {{ st.count }} de {{ card.currentSummary.totalTasks }} entregables ({{ st.pct }}%)
-                        </p>
-                        <p class="text-slate-200 text-[11px]">
-                          {{ getStatusScaleExplanation(st.key) }}
-                        </p>
-                      </template>
-                    </PortfolioFixedTooltip>
-                  </div>
-                </div>
-
-                <!-- ======================================================== -->
-                <!-- FILA 5: RESPONSABLES ELÁSTICO (WIDTH 100% + FLEX: 1)     -->
+                <!-- FILA 4: RESPONSABLES ELÁSTICO (INTACTO)                  -->
                 <!-- ======================================================== -->
                 <div class="ew-assignees-box">
                   <div class="ew-assignees-head">
@@ -1297,20 +1308,34 @@ function getIncompleteCount(summary) {
                           class="h-2 w-2 shrink-0 rounded-full"
                           :class="getAssigneeDotClasses(person)"
                         />
-                        <span>{{ person.name }} ({{ person.count }})</span>
+                        <span>{{ person.name }} ({{ person.activeCount ?? person.count }} act.)</span>
                         <span class="text-slate-500">·</span>
                         <strong class="font-mono text-[#bef264]">{{ person.progressPct }}%</strong>
+                        <span v-if="person.pausedCount > 0" class="ew-brake-tag ew-brake-tag--paused">
+                          ⏸ {{ person.pausedCount }} pausadas
+                        </span>
+                        <span v-if="person.blockedCount > 0" class="ew-brake-tag ew-brake-tag--blocked">
+                          ⛔ {{ person.blockedCount }} bloqueadas
+                        </span>
                       </span>
 
                       <template #content>
                         <p class="font-bold text-white mb-1">{{ person.name }}</p>
                         <ul class="space-y-0.5 text-[11px] text-slate-200 font-mono">
+                          <li>• Avance activo: {{ person.progressPct }}%</li>
+                          <li>• Tareas activas (base del %): {{ person.activeCount ?? person.count }}</li>
                           <li>• Entregables asignados: {{ person.count }}</li>
-                          <li>• Avance ponderado: {{ person.progressPct }}%</li>
                           <li>• Aprobados (100%): {{ person.approvedCount }}</li>
                           <li v-if="person.inCourseCount !== undefined">• En curso / revisión: {{ person.inCourseCount }}</li>
-                          <li>• Bloqueados: {{ person.blockedCount }}</li>
                         </ul>
+                        <ul class="mt-1.5 space-y-0.5 border-t border-slate-800 pt-1.5 text-[11px] text-slate-300 font-mono">
+                          <li>⏸ Pausadas: {{ person.pausedCount || 0 }}</li>
+                          <li>⛔ Bloqueadas: {{ person.blockedCount || 0 }}</li>
+                          <li v-if="person.overdueBlockedCount > 0">• Bloqueadas vencidas: {{ person.overdueBlockedCount }}</li>
+                        </ul>
+                        <p class="mt-1 text-[10px] text-slate-400">
+                          Pausadas y bloqueadas quedan fuera del % de avance.
+                        </p>
                       </template>
                     </PortfolioFixedTooltip>
 
@@ -1341,160 +1366,63 @@ function getIncompleteCount(summary) {
                 </div>
 
                 <!-- ======================================================== -->
-                <!-- FILA 6: FRICCIÓN OPERATIVA DE EXTREMO A EXTREMO          -->
-                <!-- ======================================================== -->
-                <div class="ew-friction-grid">
-                  <PortfolioFixedTooltip fill :width="300">
-                    <div
-                      class="ew-friction-pill"
-                      :class="card.currentSummary.inReviewWithoutPrTasks > 0 ? 'ew-alert-chip--amber' : 'ew-alert-chip--muted'"
-                    >
-                      <GitPullRequest class="h-3 w-3 shrink-0" />
-                      <span>{{ card.currentSummary.inReviewWithoutPrTasks }} En revisión sin PR</span>
-                    </div>
-                    <template #content>
-                      <p class="font-bold text-amber-300 mb-1">Entregables en Revisión sin PR</p>
-                      <p class="text-slate-200 text-[11px]">
-                        {{ card.currentSummary.inReviewWithoutPrTasks }} entregable(s) aguardando aprobación técnica.
-                        <span v-if="card.currentSummary.avgReviewWaitDays !== null">
-                          Espera media: <strong>{{ card.currentSummary.avgReviewWaitDays }} días</strong>.
-                        </span>
-                      </p>
-                    </template>
-                  </PortfolioFixedTooltip>
-
-                  <PortfolioFixedTooltip fill :width="300">
-                    <div
-                      class="ew-friction-pill"
-                      :class="card.currentSummary.blockedTasks > 0 ? 'ew-alert-chip--rose' : 'ew-alert-chip--muted'"
-                    >
-                      <AlertTriangle class="h-3 w-3 shrink-0" />
-                      <span>{{ card.currentSummary.blockedTasks }} Bloqueadas</span>
-                    </div>
-                    <template #content>
-                      <p class="font-bold text-rose-300 mb-1">Tareas Bloqueadas</p>
-                      <p class="text-slate-200 text-[11px]">
-                        Impedimentos reales activos: <strong>{{ card.currentSummary.blockedTasks }}</strong>
-                        (prioridad alta/urgente: {{ card.currentSummary.urgentBlockedTasks }}).
-                      </p>
-                    </template>
-                  </PortfolioFixedTooltip>
-
-                  <PortfolioFixedTooltip fill :width="260">
-                    <div
-                      class="ew-friction-pill"
-                      :class="card.currentSummary.pausedTasks > 0 ? 'ew-alert-chip--slate' : 'ew-alert-chip--muted'"
-                    >
-                      <PauseCircle class="h-3 w-3 shrink-0" />
-                      <span>{{ card.currentSummary.pausedTasks }} Pausadas</span>
-                    </div>
-                    <template #content>
-                      <p class="font-bold text-slate-200 mb-0.5">Tareas Pausadas</p>
-                      <p class="text-slate-300 text-[11px]">
-                        {{ card.currentSummary.pausedTasks }} entregable(s) detenido(s) por priorización, separados de las tareas bloqueadas.
-                      </p>
-                    </template>
-                  </PortfolioFixedTooltip>
-
-                  <PortfolioFixedTooltip fill :width="340">
-                    <div
-                      class="ew-friction-pill"
-                      :class="getIncompleteCount(card.currentSummary) > 0 ? 'ew-alert-chip--amber' : 'ew-alert-chip--emerald'"
-                    >
-                      <span>{{ getIncompleteCount(card.currentSummary) }} Datos sin completar</span>
-                    </div>
-                    <template #content>
-                      <p class="font-bold text-amber-300 mb-1">Datos Pendientes en Tablero</p>
-                      <ul
-                        v-if="(card.currentSummary.incompleteByField || []).length > 0"
-                        class="mb-1.5 space-y-0.5 text-[11px] text-amber-100"
-                      >
-                        <li v-for="fld in card.currentSummary.incompleteByField" :key="fld.key">
-                          • {{ fld.label }}: <strong>{{ fld.count }}</strong> pendiente(s)
-                        </li>
-                      </ul>
-                      <p v-else class="text-[11px] text-emerald-300 font-semibold">
-                        ✓ Todos los entregables principales tienen sus campos completos.
-                      </p>
-
-                      <div
-                        v-if="(card.currentSummary.incompleteTasks || []).length > 0"
-                        class="mt-1 border-t border-slate-800 pt-1"
-                      >
-                        <p class="text-[10px] font-bold uppercase text-slate-400 mb-0.5">Entregables afectados:</p>
-                        <ul class="space-y-0.5 text-[11px] text-slate-200">
-                          <li
-                            v-for="tItem in card.currentSummary.incompleteTasks.slice(0, 4)"
-                            :key="tItem.taskId"
-                            class="truncate"
-                          >
-                            • {{ tItem.taskName }} ({{ tItem.missingFields.join(', ') }})
-                          </li>
-                        </ul>
-                      </div>
-                    </template>
-                  </PortfolioFixedTooltip>
-
-                  <PortfolioFixedTooltip v-if="card.appWebHours" fill :width="280">
-                    <div class="ew-friction-pill ew-alert-chip--cyan">
-                      <Clock class="h-3 w-3 text-[#22d3ee] shrink-0" />
-                      <span>Horas: {{ card.appWebHours.formattedNetHours }}</span>
-                    </div>
-                    <template #content>
-                      <p class="font-bold text-[#22d3ee] mb-0.5">Tiempo Registrado · {{ card.project.name }}</p>
-                      <p class="text-slate-200 text-[11px]">
-                        Esfuerzo neto del periodo: <strong>{{ card.appWebHours.formattedNetHours }}</strong> ({{ card.appWebHours.readyNetHoursPct }}% en entregables listos).
-                      </p>
-                    </template>
-                  </PortfolioFixedTooltip>
-                </div>
-
-                <!-- ======================================================== -->
-                <!-- FILA 7: 3 CAJAS DE CALIDAD QA (1/3 EXACTOS AL 100%)      -->
+                <!-- FILA 5: 3 TARJETAS QA HOMOLOGADAS CON TOOLTIP (i)        -->
                 <!-- ======================================================== -->
                 <div class="ew-qa-grid">
-                  <PortfolioFixedTooltip
-                    v-for="qaItem in [
-                      card.currentSummary.qaIndicators?.indicator1,
-                      card.currentSummary.qaIndicators?.indicator2,
-                      card.currentSummary.qaIndicators?.indicator3,
-                    ].filter(Boolean)"
+                  <div
+                    v-for="qaItem in getSquadHomologatedQaCards(card.currentSummary)"
                     :key="`${card.project.id}-${qaItem.id}`"
-                    fill
-                    :width="310"
+                    class="ew-qa-box"
                   >
-                    <div class="ew-qa-box">
-                      <div class="ew-qa-box__top">
-                        <Bug class="h-3.5 w-3.5 shrink-0 text-[#22d3ee]" />
-                        <span class="ew-qa-box__title">{{ qaItem.label }}</span>
+                    <div class="ew-qa-box__top">
+                      <div class="inline-flex items-center gap-1.5 min-w-0">
+                        <Bug v-if="qaItem.id === 'qa_1'" class="h-3.5 w-3.5 shrink-0 text-[#22d3ee]" />
+                        <Clock v-else-if="qaItem.id === 'qa_2'" class="h-3.5 w-3.5 shrink-0 text-[#a3e635]" />
+                        <AlertTriangle v-else class="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                        <span class="ew-qa-box__title">{{ qaItem.title }}</span>
                       </div>
 
-                      <div class="ew-qa-box__bottom">
-                        <strong
-                          class="ew-qa-box__value"
-                          :class="{ 'ew-qa-box__value--compact': qaItem.isZeroBugs }"
-                        >
-                          {{ qaItem.displayValue }}
-                        </strong>
-                        <span
-                          v-if="qaItem.badgeLabel"
-                          class="ew-qa-box__badge"
-                          :class="qaItem.missingOriginField ? 'ew-qa-box__badge--missing' : 'ew-qa-box__badge--active'"
-                        >
-                          {{ qaItem.badgeLabel }}
-                        </span>
-                      </div>
+                      <PortfolioFixedTooltip :width="330">
+                        <template #default="{ isPinned }">
+                          <button
+                            type="button"
+                            class="ew-info-pin-btn ew-info-pin-btn--sm"
+                            :class="{ 'ew-info-pin-btn--pinned': isPinned }"
+                            :aria-label="`Información sobre ${qaItem.title}`"
+                          >
+                            ⓘ
+                          </button>
+                        </template>
+                        <template #content>
+                          <p class="font-bold text-[#22d3ee] mb-1">
+                            {{ qaItem.title }} ({{ qaItem.displayValue }})
+                          </p>
+                          <p class="text-slate-100 text-[11px] mb-1">
+                            {{ qaItem.tooltipLead }}
+                          </p>
+                          <p v-if="qaItem.executiveNote" class="text-slate-300 text-[10.5px] border-t border-slate-800 pt-1">
+                            {{ qaItem.executiveNote }}
+                          </p>
+                        </template>
+                      </PortfolioFixedTooltip>
                     </div>
 
-                    <template #content>
-                      <p class="font-bold text-[#22d3ee] mb-1">
-                        {{ qaItem.label }} ({{ qaItem.displayValue }})
-                      </p>
-                      <p class="text-slate-200 text-[11px]">
-                        {{ qaItem.executiveNote }}
-                      </p>
-                    </template>
-                  </PortfolioFixedTooltip>
+                    <div class="ew-qa-box__bottom">
+                      <strong
+                        class="ew-qa-box__value"
+                        :class="{ 'ew-qa-box__value--compact': qaItem.isZeroBugs }"
+                      >
+                        {{ qaItem.displayValue }}
+                      </strong>
+                      <span
+                        v-if="qaItem.badgeLabel"
+                        class="ew-qa-box__badge"
+                        :class="qaItem.missingOriginField ? 'ew-qa-box__badge--missing' : 'ew-qa-box__badge--active'"
+                      >
+                        {{ qaItem.badgeLabel }}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </article>
             </section>
@@ -1636,8 +1564,8 @@ function getIncompleteCount(summary) {
 
 .ew-global-banner-grid {
   display: grid;
-  grid-template-columns: 270px minmax(0, 1fr);
-  gap: 18px;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 22px;
   align-items: stretch;
   width: 100%;
 }
@@ -1857,16 +1785,54 @@ function getIncompleteCount(summary) {
   white-space: nowrap;
 }
 
-.ew-global-status-grid {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 10px;
+.ew-global-health-panel {
   width: 100%;
+  height: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(51, 65, 85, 0.85);
+  background: rgba(9, 15, 29, 0.94);
+}
+
+.ew-global-health-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.ew-global-health-sub {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.ew-global-brake-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+
+.ew-brake-stat--lg {
+  padding: 10px 12px;
+  gap: 6px;
+}
+
+.ew-brake-stat--lg strong {
+  font-size: 22px;
 }
 
 .ew-global-alerts-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   width: 100%;
 }
@@ -2064,7 +2030,7 @@ function getIncompleteCount(summary) {
 .ew-squad-card {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
   padding: 22px;
   height: 100%;
   width: 100%;
@@ -2194,6 +2160,13 @@ function getIncompleteCount(summary) {
   background: rgba(163, 230, 53, 0.22);
   color: #bef264;
   box-shadow: 0 0 12px rgba(163, 230, 53, 0.35);
+}
+
+.ew-info-pin-btn--sm {
+  width: 19px;
+  height: 19px;
+  font-size: 11px;
+  flex-shrink: 0;
 }
 
 .ew-kpi-col__eyebrow {
@@ -2402,6 +2375,128 @@ function getIncompleteCount(summary) {
   font-size: 11px;
 }
 
+/* Flujo activo (torta) vs. Freno operativo */
+.ew-flow-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+  width: 100%;
+}
+
+.ew-brake-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(244, 63, 94, 0.32);
+  background: rgba(244, 63, 94, 0.06);
+}
+
+.ew-brake-panel__pills {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.ew-brake-panel--idle {
+  border-color: rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.7);
+}
+
+.ew-brake-panel__title {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #fda4af;
+}
+
+.ew-brake-panel--idle .ew-brake-panel__title {
+  color: #94a3b8;
+}
+
+.ew-brake-panel__hint {
+  font-size: 9.5px;
+  color: #94a3b8;
+}
+
+.ew-brake-panel__stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.ew-brake-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.ew-brake-stat strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.ew-brake-stat--paused {
+  background: rgba(51, 65, 85, 0.5);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  color: #e2e8f0;
+}
+
+.ew-brake-stat--blocked {
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(244, 63, 94, 0.55);
+  color: #fecdd3;
+}
+
+.ew-brake-panel__overdue {
+  font-size: 10px;
+  font-weight: 700;
+  color: #fda4af;
+}
+
+.ew-brake-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.ew-brake-tag--paused {
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(51, 65, 85, 0.45);
+  color: #cbd5e1;
+}
+
+.ew-brake-tag--blocked {
+  border: 1px solid rgba(244, 63, 94, 0.5);
+  background: rgba(244, 63, 94, 0.14);
+  color: #fda4af;
+}
+
+@media (max-width: 767px) {
+  .ew-flow-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Fila 4: 8 Cajas de Estado Uniformes */
 .ew-status-section {
   width: 100%;
@@ -2462,30 +2557,31 @@ function getIncompleteCount(summary) {
   width: 100%;
 }
 
-/* Fila 7: 3 Cajas de Calidad QA */
+/* Fila 5: 3 Cajas de Calidad QA Homologadas */
 .ew-qa-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 16px;
   width: 100%;
 }
 
 .ew-qa-box {
   width: 100%;
   height: 100%;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: 12px;
   border: 1px solid rgba(30, 41, 59, 0.95);
   background: #090f1d;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
 }
 
 .ew-qa-box__top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
+  justify-content: space-between;
   gap: 6px;
   width: 100%;
 }

@@ -5,47 +5,41 @@
  * Capa: Domain / Schema
  * Descripción:
  *   Fuente Única de Verdad (JavaScript puro, cero dependencias externas) para:
- *     1. Homologación flexible (insensible a mayúsculas, acentos, signos ¿?,
- *        sufijos de tipo de ClickUp y espacios extra) de los 6 campos de
- *        ClickUp que completan los 3 Indicadores Ejecutivos de Calidad/Bugs
- *        en la SECCIÓN 2 del Dashboard Bento.
+ *     1. Homologación flexible (insensible a mayúsculas, acentos, sufijos de
+ *        tipo de ClickUp y espacios extra) de los 6 campos oficiales de ClickUp
+ *        mapeados por `CsvIngestionAdapter`:
+ *          - `qaStartDate` (`Fecha Inicio QA`)
+ *          - `qaEndDate` (`Fecha Fin QA`)
+ *          - `qaReincidenceCount` (`Reincidencia Bug QA`)
+ *          - `qaImpact` (`Impacto QA`)
+ *          - `releaseVersion` (`Version` / `Versión`)
+ *          - `platform` (`Plataforma`)
  *     2. Clasificación determinista del perfil de exportación CSV
  *        (`csvExportProfile`: `ALL_COLUMNS` vs `VISIBLE_ONLY`).
  *     3. Auditoría no bloqueante de higiene de campos de origen en CSV
- *        (`qualityKpiFieldsAudit`: `READY`, `EMPTY_IN_CLICKUP`, `MISSING_IN_CLICKUP`)
- *        totalmente desacoplada de la Paridad Matemática Positiva.
+ *        (`qualityKpiFieldsAudit`: si la columna existe en el CSV, queda ACTIVA
+ *        `READY` aunque tenga celdas en blanco; en `qaReincidenceCount` celda
+ *        vacía equivale a `0`).
  * ============================================================================
  */
 
 import { parseClickUpDate, stripOrdinalDateSuffixes } from './dateResolutionPolicy.js'
 import { classifyClickUpTaskType } from './clickupStatusVocabulary.js'
 
-/**
- * Estados oficiales de auditoría por columna de origen para los KPIs de Calidad/QA.
- */
 export const QUALITY_ORIGIN_FIELD_STATUS = Object.freeze({
   READY: 'READY',
   EMPTY_IN_CLICKUP: 'EMPTY_IN_CLICKUP',
   MISSING_IN_CLICKUP: 'MISSING_IN_CLICKUP',
 })
 
-/**
- * Modos canónicos del perfil de exportación CSV (`csvExportProfile`).
- */
 export const CSV_EXPORT_PROFILE_MODES = Object.freeze({
   ALL_COLUMNS: 'ALL_COLUMNS',
   VISIBLE_ONLY: 'VISIBLE_ONLY',
 })
 
-/**
- * Sufijos automáticos de tipo de columna que ClickUp agrega al exportar Custom Fields a CSV.
- */
 const CLICKUP_HEADER_TYPE_SUFFIX_RE =
   /\s*\((?:drop\s*down|dropdown|short\s*text|long\s*text|text|number|numeric|date|checkbox|labels?|custom|formula|users?|url|emoji|rating)\)\s*$/i
 
-/**
- * Marcadores vacíos o nulos habituales en celdas exportadas desde ClickUp.
- */
 const EMPTY_CELL_PLACEHOLDERS = new Set([
   '',
   '-',
@@ -62,10 +56,6 @@ const EMPTY_CELL_PLACEHOLDERS = new Set([
   'sin asignar',
 ])
 
-/**
- * Propiedades sintéticas internas que jamás deben contarse como columnas crudas de ClickUp
- * cuando se infieren cabeceras a partir de objetos fila hidratados.
- */
 const SYNTHETIC_ROW_KEYS_SET = new Set([
   'clickupUrl',
   'previousStatus',
@@ -98,6 +88,12 @@ const SYNTHETIC_ROW_KEYS_SET = new Set([
   'appVersions',
   'versionLabel',
   'platform',
+  'qaStartDate',
+  'qaEndDate',
+  'qaReincidenceCount',
+  'qaImpact',
+  'releaseVersion',
+  'dueDate',
   'isOfficialSprintTask',
   'isForeignSquadTask',
   'foreignSquadFamily',
@@ -114,22 +110,30 @@ const SYNTHETIC_ROW_KEYS_SET = new Set([
   'sprintsList',
 ])
 
+function stripChainedHeaderSuffixes(text) {
+  let current = text
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = current.replace(CLICKUP_HEADER_TYPE_SUFFIX_RE, '').trim()
+    if (next === current) break
+    current = next
+  }
+  return current
+}
+
 /**
- * Normaliza un encabezado de columna de ClickUp eliminando BOM, comillas, signos
- * de interrogación/exclamación, tildes (NFD), sufijos de tipo `(drop down)`/`(date)`
- * y homologando `n°`/`nº` para un emparejamiento 100% flexible.
+ * Normaliza un encabezado de columna de ClickUp eliminando BOM, comillas, signos,
+ * tildes (NFD) y sufijos automáticos de tipo (`(date)`, `(number)`, `(drop down)`, etc.).
  *
- * @param {unknown} rawHeader - Nombre crudo de la cabecera en el CSV
- * @returns {string} Clave normalizada en minúsculas
+ * @param {unknown} rawHeader
+ * @returns {string}
  */
 export function normalizeFlexibleQualityHeader(rawHeader) {
   if (rawHeader === null || rawHeader === undefined) return ''
-  return String(rawHeader)
+  const trimmed = String(rawHeader)
     .replace(/^[\uFEFF\u200B-\u200D"']+|["'\uFEFF\u200B-\u200D]+$/g, '')
     .trim()
-    .replace(CLICKUP_HEADER_TYPE_SUFFIX_RE, '')
+  return stripChainedHeaderSuffixes(trimmed)
     .replace(/[¿?¡!]/g, '')
-    .replace(/\bn\s*[°º]\b/gi, 'n°')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[_]+/g, ' ')
@@ -139,135 +143,116 @@ export function normalizeFlexibleQualityHeader(rawHeader) {
 }
 
 /**
- * Catálogo Oficial de los 6 Campos de ClickUp requeridos por los 3 Indicadores
- * Ejecutivos de Calidad/Resolución de Bugs en la SECCIÓN 2.
+ * Catálogo Oficial de los 6 Campos Reales de ClickUp (Hito #26.9-C).
  */
 export const BUG_QUALITY_CLICKUP_FIELDS = Object.freeze([
   Object.freeze({
-    key: 'fixId',
-    recommendedClickUpName: 'ID de Corrección',
-    enablesIndicatorId: 'bug_kpi_1',
-    enablesIndicatorNumber: 1,
-    enablesIndicatorTitle: 'Efectividad de Corrección y Ciclos QA',
-    fieldType: 'text',
-    acceptedVariants: Object.freeze([
-      'id de correccion',
-      'id correccion',
-      'fix id',
-      'fix',
-      'correccion asociada',
-      'pr fix',
-      'id de fix',
-      'mr fix',
-    ]),
-  }),
-  Object.freeze({
-    key: 'interventionCount',
-    recommendedClickUpName: 'N° de Intervención',
-    enablesIndicatorId: 'bug_kpi_1',
-    enablesIndicatorNumber: 1,
-    enablesIndicatorTitle: 'Efectividad de Corrección y Ciclos QA',
-    fieldType: 'cycle',
-    acceptedVariants: Object.freeze([
-      'n° de intervencion',
-      'n de intervencion',
-      'nro de intervencion',
-      'numero de intervenciones',
-      'numero de intervencion',
-      'intervenciones',
-      'intervencion',
-      'ciclo de intervencion',
-      'correcciones',
-      'retrabajo',
-      'retrabajos',
-      'devoluciones qa',
-      'devolucion qa',
-    ]),
-  }),
-  Object.freeze({
     key: 'qaStartDate',
-    recommendedClickUpName: 'Fecha de inicio de QA',
+    recommendedClickUpName: 'Fecha Inicio QA',
     enablesIndicatorId: 'bug_kpi_2',
     enablesIndicatorNumber: 2,
-    enablesIndicatorTitle: 'Tiempos de Saneamiento por Dificultad',
+    enablesIndicatorTitle: 'Tiempo de Resolución y Complejidad',
     fieldType: 'date',
     acceptedVariants: Object.freeze([
-      'fecha de inicio de qa',
       'fecha inicio qa',
-      'fecha de inicio qa',
-      'fecha inicio (qa)',
-      'fecha de inicio (qa)',
       'inicio qa',
       'inicio de qa',
+      'fecha de inicio qa',
+      'fecha de inicio de qa',
+      'fecha inicio (qa)',
+      'fecha de inicio (qa)',
       'qa start date',
       'start date qa',
+      'qastartdate',
     ]),
   }),
   Object.freeze({
-    key: 'qaCloseDate',
-    recommendedClickUpName: 'Fecha fin de cierre del bug de QA',
+    key: 'qaEndDate',
+    recommendedClickUpName: 'Fecha Fin QA',
     enablesIndicatorId: 'bug_kpi_2',
     enablesIndicatorNumber: 2,
-    enablesIndicatorTitle: 'Tiempos de Saneamiento por Dificultad',
+    enablesIndicatorTitle: 'Tiempo de Resolución y Complejidad',
     fieldType: 'date',
     acceptedVariants: Object.freeze([
+      'fecha fin qa',
+      'fin qa',
+      'fin de qa',
+      'fecha de fin qa',
+      'fecha de fin de qa',
+      'fecha fin (qa)',
+      'fecha de fin (qa)',
       'fecha fin de cierre del bug de qa',
       'fecha de fin de cierre del bug de qa',
       'fecha cierre bug qa',
-      'fecha de cierre bug qa',
-      'fecha de cierre del bug de qa',
-      'fecha fin qa',
-      'fecha de fin qa',
-      'fecha de fin (qa)',
       'cierre qa',
       'cierre de qa',
-      'qa close date',
       'qa end date',
+      'qa close date',
+      'qaenddate',
     ]),
   }),
   Object.freeze({
-    key: 'isRecurringBug',
-    recommendedClickUpName: '¿Bug repetitivo?',
-    enablesIndicatorId: 'bug_kpi_3',
-    enablesIndicatorNumber: 3,
-    enablesIndicatorTitle: 'Reincidencia e Impacto para Salida',
-    fieldType: 'boolean',
+    key: 'qaReincidenceCount',
+    recommendedClickUpName: 'Reincidencia Bug QA',
+    enablesIndicatorId: 'bug_kpi_1',
+    enablesIndicatorNumber: 1,
+    enablesIndicatorTitle: 'Bugs Resueltos',
+    fieldType: 'reincidence',
     acceptedVariants: Object.freeze([
-      'bug repetitivo',
-      'bug reiterativo',
-      'reiterativo',
-      'repetitivo',
-      'regresion',
-      'es regresion',
+      'reincidencia bug qa',
+      'reincidencia bugs qa',
+      'reincidencia qa',
+      'reincidencias qa',
+      'reincidencias bug qa',
+      'reincidencias bugs qa',
+      'qa reincidence',
       'reincidencia',
-      'bug reincidente',
-      'recurring bug',
+      'qareincidencecount',
     ]),
   }),
   Object.freeze({
-    key: 'releaseBlockerType',
-    recommendedClickUpName: 'Impacto de bloqueo para salida',
+    key: 'qaImpact',
+    recommendedClickUpName: 'Impacto QA',
     enablesIndicatorId: 'bug_kpi_3',
     enablesIndicatorNumber: 3,
-    enablesIndicatorTitle: 'Reincidencia e Impacto para Salida',
-    fieldType: 'blocker',
+    enablesIndicatorTitle: 'Reincidencia e Impacto QA',
+    fieldType: 'impact',
     acceptedVariants: Object.freeze([
-      'impacto de bloqueo para salida',
-      'impacto bloqueo para salida',
-      'bloqueo para salida',
-      'bloqueo de salida',
-      'bloqueante de salida',
-      'bloqueante para salida',
-      'impacto bloqueante',
-      'release blocker',
-      'release blocker type',
+      'impacto qa',
+      'impacto de qa',
+      'qa impact',
+      'qaimpact',
+    ]),
+  }),
+  Object.freeze({
+    key: 'releaseVersion',
+    recommendedClickUpName: 'Version',
+    enablesIndicatorId: 'bug_kpi_1',
+    enablesIndicatorNumber: 1,
+    enablesIndicatorTitle: 'Bugs Resueltos',
+    fieldType: 'version',
+    acceptedVariants: Object.freeze([
+      'version',
+      'version de release',
+      'release version',
+      'version app',
+      'releaseversion',
+    ]),
+  }),
+  Object.freeze({
+    key: 'platform',
+    recommendedClickUpName: 'Plataforma',
+    enablesIndicatorId: 'bug_kpi_3',
+    enablesIndicatorNumber: 3,
+    enablesIndicatorTitle: 'Reincidencia e Impacto QA',
+    fieldType: 'platform',
+    acceptedVariants: Object.freeze([
+      'plataforma',
+      'platform',
     ]),
   }),
 ])
 
-/**
- * Índice O(1) de variantes normalizadas -> descriptor oficial de campo.
- */
 const NORMALIZED_VARIANT_TO_FIELD_MAP = (() => {
   const map = new Map()
   for (const descriptor of BUG_QUALITY_CLICKUP_FIELDS) {
@@ -279,44 +264,21 @@ const NORMALIZED_VARIANT_TO_FIELD_MAP = (() => {
   return map
 })()
 
-/**
- * Mapa O(1) por `key` canónico (`fixId`, `interventionCount`, etc.).
- */
 export const BUG_QUALITY_FIELD_BY_KEY = Object.freeze(
   Object.fromEntries(BUG_QUALITY_CLICKUP_FIELDS.map((f) => [f.key, f]))
 )
 
-/**
- * Identifica si una cabecera cruda del CSV corresponde a alguno de los 6 campos
- * homologados de Calidad/QA.
- *
- * @param {unknown} rawHeader - Nombre de columna en el CSV
- * @returns {Object|null} Descriptor en `BUG_QUALITY_CLICKUP_FIELDS` o `null`
- */
 export function matchBugQualityFieldDescriptor(rawHeader) {
   const norm = normalizeFlexibleQualityHeader(rawHeader)
   if (!norm) return null
   return NORMALIZED_VARIANT_TO_FIELD_MAP.get(norm) || null
 }
 
-/**
- * Determina si una cabecera del CSV corresponde a un campo de fecha de QA (`qaStartDate` o `qaCloseDate`)
- * para aplicar limpieza de sufijos ordinales (`st`, `nd`, `rd`, `th`) en la ingesta.
- *
- * @param {unknown} rawHeader
- * @returns {boolean}
- */
 export function isBugQualityDateColumnHeader(rawHeader) {
   const matched = matchBugQualityFieldDescriptor(rawHeader)
   return Boolean(matched && matched.fieldType === 'date')
 }
 
-/**
- * Verifica si una celda tiene un valor significativo (no vacío ni placeholder nulo).
- *
- * @param {unknown} rawVal
- * @returns {boolean}
- */
 export function hasNonEmptyQualityCellValue(rawVal) {
   if (rawVal === null || rawVal === undefined) return false
   if (typeof rawVal === 'boolean') return true
@@ -331,52 +293,62 @@ export function hasNonEmptyQualityCellValue(rawVal) {
   return !EMPTY_CELL_PLACEHOLDERS.has(cleaned.toLowerCase())
 }
 
-/**
- * Resuelve el mapa `{ [fieldKey]: matchedRawHeaderName | null }` contra un listado de cabeceras.
- *
- * @param {Array<string>} headers
- * @returns {Record<string, string|null>}
- */
-export function resolveBugQualityHeaderMap(headers = []) {
+const CANONICAL_NON_SYNTHETIC_FALLBACK_KEYS = Object.freeze([
+  'qaStartDate',
+  'qaEndDate',
+  'qaReincidenceCount',
+  'qaImpact',
+  'releaseVersion',
+])
+
+export function resolveBugQualityHeaderMap(headers = [], rows = []) {
   const resolved = {}
   for (const field of BUG_QUALITY_CLICKUP_FIELDS) {
     resolved[field.key] = null
   }
-  if (!Array.isArray(headers)) return resolved
 
-  for (const rawHeader of headers) {
-    if (!rawHeader) continue
-    const cleanName = String(rawHeader)
-      .replace(/^[\uFEFF\u200B-\u200D"']+|["'\uFEFF\u200B-\u200D]+$/g, '')
-      .trim()
-    if (!cleanName || SYNTHETIC_ROW_KEYS_SET.has(cleanName)) continue
-    const descriptor = matchBugQualityFieldDescriptor(cleanName)
-    if (descriptor && !resolved[descriptor.key]) {
-      resolved[descriptor.key] = cleanName
+  if (Array.isArray(headers)) {
+    for (const rawHeader of headers) {
+      if (!rawHeader) continue
+      const cleanName = String(rawHeader)
+        .replace(/^[\uFEFF\u200B-\u200D"']+|["'\uFEFF\u200B-\u200D]+$/g, '')
+        .trim()
+      if (!cleanName) continue
+      const descriptor = matchBugQualityFieldDescriptor(cleanName)
+      if (descriptor && !resolved[descriptor.key]) {
+        resolved[descriptor.key] = cleanName
+      }
     }
   }
+
+  if (Array.isArray(rows) && rows.length > 0) {
+    for (const canonicalKey of CANONICAL_NON_SYNTHETIC_FALLBACK_KEYS) {
+      if (resolved[canonicalKey]) continue
+      const existsOnRow = rows.some(
+        (r) => r && typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, canonicalKey)
+      )
+      if (existsOnRow) {
+        resolved[canonicalKey] = BUG_QUALITY_FIELD_BY_KEY[canonicalKey].recommendedClickUpName
+      }
+    }
+  }
+
   return resolved
 }
 
-/**
- * Extrae el valor crudo de uno de los 6 campos homologados en una fila de ClickUp,
- * usando primero la cabecera detectada (si existe) y como respaldo búsqueda flexible
- * en las propiedades de la fila.
- *
- * @param {Object} row - Fila sanitizada de ClickUp
- * @param {string} fieldKey - Clave canónica (`fixId`, `interventionCount`, etc.)
- * @param {Record<string, string|null>} [headerMap=null] - Mapa precalculado opcional
- * @returns {unknown}
- */
 export function extractBugQualityRawCell(row, fieldKey, headerMap = null) {
   if (!row || typeof row !== 'object') return undefined
 
   const directCol = headerMap?.[fieldKey]
   if (directCol && Object.prototype.hasOwnProperty.call(row, directCol)) {
-    return row[directCol]
+    const directVal = row[directCol]
+    if (hasNonEmptyQualityCellValue(directVal)) return directVal
   }
   if (Object.prototype.hasOwnProperty.call(row, fieldKey)) {
     return row[fieldKey]
+  }
+  if (directCol && Object.prototype.hasOwnProperty.call(row, directCol)) {
+    return row[directCol]
   }
 
   for (const [k, v] of Object.entries(row)) {
@@ -390,93 +362,9 @@ export function extractBugQualityRawCell(row, fieldKey, headerMap = null) {
 }
 
 // ============================================================================
-// PARSERS DE VALORES HOMOLOGADOS PARA LOS 6 CAMPOS DE CALIDAD / BUGS
+// PARSERS DE VALORES HOMOLOGADOS PARA LOS 6 CAMPOS OFICIALES DE CLICKUP
 // ============================================================================
 
-/**
- * 1. Parser de `fixId` (`ID de Corrección`).
- * Normaliza identificadores de PR/MR/Fix (`PR-142`, `#890`, `FIX-12`, etc.).
- *
- * @param {unknown} rawValue
- * @returns {{ id: string, normalizedKey: string } | null}
- */
-export function parseFixIdValue(rawValue) {
-  if (!hasNonEmptyQualityCellValue(rawValue)) return null
-  const text = Array.isArray(rawValue)
-    ? rawValue.map((x) => String(x ?? '').trim()).filter(Boolean).join(', ')
-    : String(rawValue)
-        .replace(/^[\[\]"]+|[\[\]"]+$/g, '')
-        .trim()
-  if (!text || EMPTY_CELL_PLACEHOLDERS.has(text.toLowerCase())) return null
-  return {
-    id: text,
-    normalizedKey: text.toLowerCase().replace(/\s+/g, ' '),
-  }
-}
-
-/**
- * 2. Parser de `interventionCount` (`N° de Intervención`).
- * Soporta etiquetas ordinales (`1ra`, `2da`, `3ra+`) o numéricas (`1`, `2`, `3`, `4+`).
- *
- * @param {unknown} rawValue
- * @returns {{ cycle: number, bucket: '1ra'|'2da'|'3ra+'|'0', label: string, isRework: boolean } | null}
- */
-export function parseInterventionCountValue(rawValue) {
-  if (!hasNonEmptyQualityCellValue(rawValue)) return null
-  const rawText = String(Array.isArray(rawValue) ? rawValue[0] : rawValue)
-    .replace(/^[\[\]"]+|[\[\]"]+$/g, '')
-    .trim()
-  if (!rawText) return null
-
-  const norm = rawText
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim()
-
-  if (EMPTY_CELL_PLACEHOLDERS.has(norm)) return null
-
-  // Coincidencia explícita textual / ordinal
-  if (/^(?:1\s*(?:ra|era|a|ro|er)?|primera|primer\s*ciclo)(?:\s+intervencion|\s+ciclo|\s+correccion)?$/.test(norm)) {
-    return { cycle: 1, bucket: '1ra', label: '1ra intervención', isRework: false }
-  }
-  if (/^(?:2\s*(?:da|a|do)?|segunda|segundo\s*ciclo)(?:\s+intervencion|\s+ciclo|\s+correccion)?$/.test(norm)) {
-    return { cycle: 2, bucket: '2da', label: '2da intervención', isRework: true }
-  }
-  if (/^(?:[3-9]\d*\s*(?:ra|era|ta|to|va|a|\+)?|tercera|cuarta|3ra\+|mas\s+de\s+2)/.test(norm)) {
-    const numMatch = norm.match(/\d+/)
-    const parsedNum = numMatch ? Math.max(3, Number(numMatch[0])) : 3
-    return { cycle: parsedNum, bucket: '3ra+', label: '3ra+ intervención', isRework: true }
-  }
-
-  // Extracción numérica directa (1, 2, 3...)
-  const numericMatch = norm.match(/-?\d+(?:\.\d+)?/)
-  if (numericMatch) {
-    const n = Math.round(Number(numericMatch[0]))
-    if (Number.isFinite(n)) {
-      if (n <= 0) {
-        return { cycle: 0, bucket: '0', label: 'Sin intervención (0)', isRework: false }
-      }
-      if (n === 1) {
-        return { cycle: 1, bucket: '1ra', label: '1ra intervención', isRework: false }
-      }
-      if (n === 2) {
-        return { cycle: 2, bucket: '2da', label: '2da intervención', isRework: true }
-      }
-      return { cycle: n, bucket: '3ra+', label: '3ra+ intervención', isRework: true }
-    }
-  }
-
-  return null
-}
-
-/**
- * 3 y 4. Parser de fechas de QA (`qaStartDate` / `qaCloseDate`).
- * Limpia sufijos ordinales y delega en `parseClickUpDate` sin tocar jamás `'Due Date'`.
- *
- * @param {unknown} rawValue
- * @returns {Date|null}
- */
 export function parseQaDateValue(rawValue) {
   if (!hasNonEmptyQualityCellValue(rawValue)) return null
   const cleaned =
@@ -485,78 +373,56 @@ export function parseQaDateValue(rawValue) {
 }
 
 /**
- * 5. Parser de `isRecurringBug` (`¿Bug repetitivo?`).
- * Soporta `Sí/No`, `Si/No`, `True/False`, `Yes/No`, `1/0`, `Reiterativo`, `Regresión`.
- *
- * @param {unknown} rawValue
- * @returns {{ isRecurring: boolean, label: 'Sí'|'No' } | null}
+ * Parser de `qaReincidenceCount` (`Reincidencia Bug QA`).
+ * Si la columna existe en el CSV (`columnExistsInCsv === true`), una celda en blanco
+ * equivale explícitamente a `0` (sin reincidencia).
  */
-export function parseRecurringBugValue(rawValue) {
-  if (rawValue === null || rawValue === undefined) return null
-  if (typeof rawValue === 'boolean') {
-    return { isRecurring: rawValue, label: rawValue ? 'Sí' : 'No' }
-  }
-  if (typeof rawValue === 'number' && Number.isFinite(rawValue)) {
-    return { isRecurring: rawValue > 0, label: rawValue > 0 ? 'Sí' : 'No' }
+export function parseQaReincidenceCountValue(rawValue, columnExistsInCsv = false) {
+  if (!hasNonEmptyQualityCellValue(rawValue)) {
+    if (!columnExistsInCsv) return null
+    return {
+      count: 0,
+      isCleanFirstPass: true,
+      isReopened: false,
+      label: '0 (Limpio 1ra)',
+    }
   }
 
   const rawText = String(Array.isArray(rawValue) ? rawValue[0] ?? '' : rawValue)
     .replace(/^[\[\]"]+|[\[\]"]+$/g, '')
     .trim()
-  if (!rawText) return null
-
-  const norm = rawText
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim()
-
-  if (!norm || EMPTY_CELL_PLACEHOLDERS.has(norm)) return null
-
-  if (
-    norm === 'no' ||
-    norm === 'false' ||
-    norm === '0' ||
-    norm === 'no repetitivo' ||
-    norm === 'no reiterativo' ||
-    norm === 'nuevo' ||
-    norm === 'unico'
-  ) {
-    return { isRecurring: false, label: 'No' }
+  const numericMatch = rawText.match(/-?\d+(?:\.\d+)?/)
+  if (!numericMatch) {
+    return columnExistsInCsv
+      ? { count: 0, isCleanFirstPass: true, isReopened: false, label: '0 (Limpio 1ra)' }
+      : null
   }
 
-  if (
-    norm === 'si' ||
-    norm === 'yes' ||
-    norm === 'true' ||
-    norm === '1' ||
-    norm.includes('repetitiv') ||
-    norm.includes('reiterativ') ||
-    norm.includes('regresion') ||
-    norm.includes('reinciden')
-  ) {
-    return { isRecurring: true, label: 'Sí' }
-  }
+  const parsedNum = Math.max(0, Math.round(Number(numericMatch[0])))
+  const isReopened = parsedNum >= 2
+  const label =
+    parsedNum === 0
+      ? '0 (Limpio 1ra)'
+      : parsedNum === 1
+        ? '1 (1er ciclo)'
+        : `${parsedNum} (Reabierto)`
 
-  return null
+  return {
+    count: parsedNum,
+    isCleanFirstPass: !isReopened,
+    isReopened,
+    label,
+  }
 }
 
 /**
- * 6. Parser de `releaseBlockerType` (`Impacto de bloqueo para salida`).
- * Clasifica en:
- *   - `Funcionalidad bloqueante`
- *   - `Flujo bloqueante`
- *   - `Regla de negocio bloqueante`
- *   - `No bloqueante`
- *
- * @param {unknown} rawValue
- * @returns {{
- *   isBlocker: boolean,
- *   categoryKey: 'funcionalidad'|'flujo'|'regla_negocio'|'no_bloqueante',
- *   label: string
- * } | null}
+ * Parser de `qaImpact` (`Impacto QA`), normalizando tildes y mayúsculas hacia:
+ *   - `funcionalidad` (`Funcionalidad`)
+ *   - `flujo` (`Flujo`)
+ *   - `regla_negocio` (`Regla de Negocio`)
+ *   - `no_bloqueante` (`Menor / No bloqueante`)
  */
-export function parseReleaseBlockerValue(rawValue) {
+export function parseQaImpactValue(rawValue) {
   if (!hasNonEmptyQualityCellValue(rawValue)) return null
   const rawText = String(Array.isArray(rawValue) ? rawValue[0] ?? '' : rawValue)
     .replace(/^[\[\]"]+|[\[\]"]+$/g, '')
@@ -577,6 +443,7 @@ export function parseReleaseBlockerValue(rawValue) {
     norm === '0' ||
     norm === 'ninguno' ||
     norm === 'ninguna' ||
+    norm === 'sin impacto' ||
     norm === 'sin bloqueo' ||
     norm.startsWith('no bloquea') ||
     norm.includes('no bloqueante')
@@ -584,7 +451,7 @@ export function parseReleaseBlockerValue(rawValue) {
     return {
       isBlocker: false,
       categoryKey: 'no_bloqueante',
-      label: 'No bloqueante',
+      label: 'Sin impacto crítico',
     }
   }
 
@@ -592,7 +459,7 @@ export function parseReleaseBlockerValue(rawValue) {
     return {
       isBlocker: true,
       categoryKey: 'regla_negocio',
-      label: 'Regla de negocio bloqueante',
+      label: 'Regla de Negocio',
     }
   }
 
@@ -600,7 +467,7 @@ export function parseReleaseBlockerValue(rawValue) {
     return {
       isBlocker: true,
       categoryKey: 'flujo',
-      label: 'Flujo bloqueante',
+      label: 'Flujo',
     }
   }
 
@@ -609,17 +476,17 @@ export function parseReleaseBlockerValue(rawValue) {
     norm.includes('funcion') ||
     norm.includes('modulo') ||
     norm.includes('feature') ||
+    norm.includes('critico') ||
+    norm.includes('critica') ||
+    norm.includes('alto') ||
+    norm.includes('alta') ||
     norm.includes('bloqueant') ||
-    norm.includes('bloqueo') ||
-    norm === 'si' ||
-    norm === 'true' ||
-    norm === 'critico' ||
-    norm === 'critica'
+    norm.includes('bloqueo')
   ) {
     return {
       isBlocker: true,
       categoryKey: 'funcionalidad',
-      label: 'Funcionalidad bloqueante',
+      label: 'Funcionalidad',
     }
   }
 
@@ -630,14 +497,24 @@ export function parseReleaseBlockerValue(rawValue) {
   }
 }
 
+export function parseCleanQualityTextValue(rawValue) {
+  if (!hasNonEmptyQualityCellValue(rawValue)) return null
+  const text = Array.isArray(rawValue)
+    ? rawValue.map((x) => String(x ?? '').trim()).filter(Boolean).join(', ')
+    : String(rawValue)
+        .replace(/^[\[\]"]+|[\[\]"]+$/g, '')
+        .trim()
+  if (!text || EMPTY_CELL_PLACEHOLDERS.has(text.toLowerCase())) return null
+  return text
+}
+
+// Alias de compatibilidad de exportaciones
+export const parseReleaseBlockerValue = parseQaImpactValue
+
 // ============================================================================
-// 3.2 DETECTOR DE PERFIL DE EXPORTACIÓN CSV Y AUDITOR DE CAMPOS DE ORIGEN
+// DETECTOR DE PERFIL DE EXPORTACIÓN CSV Y AUDITOR DE CAMPOS DE ORIGEN QA
 // ============================================================================
 
-/**
- * Metadatos nativos del sistema ClickUp evaluados para distinguir entre una
- * exportación completa (`ALL_COLUMNS`) y una de vista filtrada (`VISIBLE_ONLY`).
- */
 const NATIVE_CLICKUP_SYSTEM_METADATA_HEADERS = Object.freeze([
   'Task ID',
   'Parent ID',
@@ -650,69 +527,47 @@ const NATIVE_CLICKUP_SYSTEM_METADATA_HEADERS = Object.freeze([
   'List',
 ])
 
-/**
- * Extrae las cabeceras efectivas de ClickUp desde un arreglo explícito de columnas
- * o, como respaldo, desde las claves no sintéticas de las filas hidratadas.
- *
- * @param {Array<string>} [rawHeaders=[]]
- * @param {Array<Object>} [rows=[]]
- * @returns {Array<string>}
- */
+function deduplicateCleanHeaders(headerList, skipSynthetic) {
+  const seen = new Set()
+  const cleanList = []
+  for (const h of headerList) {
+    const clean = String(h ?? '')
+      .replace(/^[\uFEFF\u200B-\u200D"']+|["'\uFEFF\u200B-\u200D]+$/g, '')
+      .trim()
+    if (!clean) continue
+    if (skipSynthetic && SYNTHETIC_ROW_KEYS_SET.has(clean)) continue
+    const low = clean.toLowerCase()
+    if (!seen.has(low)) {
+      seen.add(low)
+      cleanList.push(clean)
+    }
+  }
+  return cleanList
+}
+
 export function resolveEffectiveCsvHeaders(rawHeaders = [], rows = []) {
-  const explicit = Array.isArray(rawHeaders) && rawHeaders.length > 0
-    ? rawHeaders
-    : Array.isArray(rows?.__csvRawHeaders) && rows.__csvRawHeaders.length > 0
-      ? rows.__csvRawHeaders
-      : []
+  const explicit =
+    Array.isArray(rawHeaders) && rawHeaders.length > 0
+      ? rawHeaders
+      : Array.isArray(rows?.__csvRawHeaders) && rows.__csvRawHeaders.length > 0
+        ? rows.__csvRawHeaders
+        : []
 
   if (explicit.length > 0) {
-    const seen = new Set()
-    const cleanList = []
-    for (const h of explicit) {
-      const clean = String(h ?? '')
-        .replace(/^[\uFEFF\u200B-\u200D"']+|["'\uFEFF\u200B-\u200D]+$/g, '')
-        .trim()
-      if (!clean || SYNTHETIC_ROW_KEYS_SET.has(clean)) continue
-      const low = clean.toLowerCase()
-      if (!seen.has(low)) {
-        seen.add(low)
-        cleanList.push(clean)
-      }
-    }
-    if (cleanList.length > 0) return cleanList
+    const explicitCleaned = deduplicateCleanHeaders(explicit, false)
+    if (explicitCleaned.length > 0) return explicitCleaned
   }
 
-  const inferredSeen = new Set()
-  const inferred = []
+  const rowKeys = []
   if (Array.isArray(rows)) {
     for (const r of rows) {
       if (!r || typeof r !== 'object') continue
-      for (const key of Object.keys(r)) {
-        if (!key || SYNTHETIC_ROW_KEYS_SET.has(key)) continue
-        const low = key.toLowerCase()
-        if (!inferredSeen.has(low)) {
-          inferredSeen.add(low)
-          inferred.push(key)
-        }
-      }
+      rowKeys.push(...Object.keys(r))
     }
   }
-  return inferred
+  return deduplicateCleanHeaders(rowKeys, true)
 }
 
-/**
- * Clasifica el perfil de exportación de un archivo CSV de ClickUp (`csvExportProfile`):
- *   - `ALL_COLUMNS`: `"Exportación ClickUp: Todas las columnas"`
- *   - `VISIBLE_ONLY`: `"Exportación ClickUp: Solo columnas visibles"`
- *
- * Totalmente alineado con `resolveStrictCsvExportMode` (`totalHeadersCount >= 28` o
- * presencia simultánea de `Date Created` + `Date Closed`) para garantizar coherencia 1:1
- * en todos los badges del sistema.
- *
- * @param {Array<string>} [rawHeaders=[]]
- * @param {Object} [options={}] - `{ rows, fallbackColumnCount, explicitExportType }`
- * @returns {Object} `csvExportProfile`
- */
 export function buildCsvExportProfile(rawHeaders = [], options = {}) {
   const effectiveHeaders = resolveEffectiveCsvHeaders(rawHeaders, options?.rows)
   const lowerSet = new Set(effectiveHeaders.map((h) => h.toLowerCase()))
@@ -766,12 +621,6 @@ export function buildCsvExportProfile(rawHeaders = [], options = {}) {
   }
 }
 
-/**
- * Determina si una fila pertenece al universo auditable de Bugs del Sprint activo.
- *
- * @param {Object} row
- * @returns {boolean}
- */
 export function isOfficialSprintBugRow(row) {
   if (!row || typeof row !== 'object') return false
   if (row.isOfficialSprintTask === false) return false
@@ -791,25 +640,70 @@ export function isOfficialSprintBugRow(row) {
   return classifyClickUpTaskType(row).isBug
 }
 
-/**
- * Construye el objeto `qualityKpiFieldsAudit` evaluando los 6 campos requeridos
- * para las 3 métricas ejecutivas de Calidad/Bugs sin degradar ni tocar la Paridad Positiva.
- *
- * Clasificación estricta por campo:
- *   - `READY`: Columna presente en el CSV y con datos cargados en los bugs
- *              (o sin bugs en el sprint pero columna existente en el CSV).
- *   - `EMPTY_IN_CLICKUP`: La columna existe en el CSV exportado, pero viene 100% vacía
- *                         en los registros de tipo Bug del Sprint.
- *   - `MISSING_IN_CLICKUP`: La columna NO existe en el tablero/exportación de ClickUp.
- *
- * @param {Array<Object>} [rows=[]] - Filas del Sprint
- * @param {Array<string>} [rawHeaders=[]] - Cabeceras crudas del CSV (opcional)
- * @returns {Object} `qualityKpiFieldsAudit`
- */
+function isFieldPopulatedOnBugRow(bugRow, descriptor, headerMap) {
+  if (descriptor.fieldType === 'reincidence') {
+    return true
+  }
+  const rawCell = extractBugQualityRawCell(bugRow, descriptor.key, headerMap)
+  if (descriptor.fieldType === 'date') {
+    return Boolean(parseQaDateValue(rawCell))
+  }
+  if (descriptor.fieldType === 'impact') {
+    return Boolean(parseQaImpactValue(rawCell))
+  }
+  return Boolean(parseCleanQualityTextValue(rawCell))
+}
+
+function buildSingleFieldAuditEntry(descriptor, matchedCsvHeader, bugRows, headerMap) {
+  const columnExistsInCsv = Boolean(matchedCsvHeader)
+  const totalBugCount = bugRows.length
+  let filledBugCount = 0
+
+  if (columnExistsInCsv && totalBugCount > 0) {
+    for (const bugRow of bugRows) {
+      if (isFieldPopulatedOnBugRow(bugRow, descriptor, headerMap)) {
+        filledBugCount += 1
+      }
+    }
+  }
+
+  // Hito #26.9-C: Si la columna existe en el CSV, queda ACTIVA (`READY`) aunque tenga celdas en blanco
+  const status = columnExistsInCsv
+    ? QUALITY_ORIGIN_FIELD_STATUS.READY
+    : QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
+
+  const statusReasonLabel = columnExistsInCsv
+    ? totalBugCount > 0 && filledBugCount > 0
+      ? `Con datos (${filledBugCount}/${totalBugCount} bugs)`
+      : 'Columna activa en CSV'
+    : 'No existe en el CSV'
+
+  const checklistBadge = columnExistsInCsv
+    ? filledBugCount > 0
+      ? '✔ Activo con datos'
+      : '✔ Columna activa en CSV'
+    : '✖ No existe en tablero ClickUp'
+
+  return {
+    fieldKey: descriptor.key,
+    recommendedClickUpName: descriptor.recommendedClickUpName,
+    acceptedVariants: descriptor.acceptedVariants,
+    matchedCsvHeader,
+    status,
+    statusReasonLabel,
+    checklistBadge,
+    filledBugCount,
+    totalBugCount,
+    enablesIndicatorId: descriptor.enablesIndicatorId,
+    enablesIndicatorNumber: descriptor.enablesIndicatorNumber,
+    enablesIndicatorTitle: descriptor.enablesIndicatorTitle,
+  }
+}
+
 export function buildQualityKpiFieldsAudit(rows = [], rawHeaders = []) {
   const safeRows = Array.isArray(rows) ? rows : []
   const effectiveHeaders = resolveEffectiveCsvHeaders(rawHeaders, safeRows)
-  const headerMap = resolveBugQualityHeaderMap(effectiveHeaders)
+  const headerMap = resolveBugQualityHeaderMap(effectiveHeaders, safeRows)
   const bugRows = safeRows.filter(isOfficialSprintBugRow)
   const totalBugCount = bugRows.length
 
@@ -817,73 +711,12 @@ export function buildQualityKpiFieldsAudit(rows = [], rawHeaders = []) {
   const fieldsByKey = {}
 
   for (const descriptor of BUG_QUALITY_CLICKUP_FIELDS) {
-    const matchedCsvHeader = headerMap[descriptor.key] || null
-    const columnExistsInCsv = Boolean(matchedCsvHeader)
-
-    let filledBugCount = 0
-    if (columnExistsInCsv && totalBugCount > 0) {
-      for (const bugRow of bugRows) {
-        const rawCell = extractBugQualityRawCell(bugRow, descriptor.key, headerMap)
-        let isValidCell = false
-        if (descriptor.fieldType === 'text') {
-          isValidCell = Boolean(parseFixIdValue(rawCell))
-        } else if (descriptor.fieldType === 'cycle') {
-          isValidCell = Boolean(parseInterventionCountValue(rawCell))
-        } else if (descriptor.fieldType === 'date') {
-          isValidCell = Boolean(parseQaDateValue(rawCell))
-        } else if (descriptor.fieldType === 'boolean') {
-          isValidCell = Boolean(parseRecurringBugValue(rawCell))
-        } else if (descriptor.fieldType === 'blocker') {
-          isValidCell = Boolean(parseReleaseBlockerValue(rawCell))
-        } else {
-          isValidCell = hasNonEmptyQualityCellValue(rawCell)
-        }
-        if (isValidCell) {
-          filledBugCount += 1
-        }
-      }
-    }
-
-    let status = QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
-    if (columnExistsInCsv) {
-      if (totalBugCount === 0 || filledBugCount > 0) {
-        status = QUALITY_ORIGIN_FIELD_STATUS.READY
-      } else {
-        status = QUALITY_ORIGIN_FIELD_STATUS.EMPTY_IN_CLICKUP
-      }
-    }
-
-    const statusReasonLabel =
-      status === QUALITY_ORIGIN_FIELD_STATUS.READY
-        ? totalBugCount > 0
-          ? `Con datos (${filledBugCount}/${totalBugCount} bugs)`
-          : 'Columna presente en CSV'
-        : status === QUALITY_ORIGIN_FIELD_STATUS.EMPTY_IN_CLICKUP
-          ? 'Existe pero está vacía'
-          : 'No existe en el CSV'
-
-    const checklistBadge =
-      status === QUALITY_ORIGIN_FIELD_STATUS.READY
-        ? '✔ Detectado con datos'
-        : status === QUALITY_ORIGIN_FIELD_STATUS.EMPTY_IN_CLICKUP
-          ? '⚠ Columna vacía'
-          : '✖ No existe en tablero ClickUp'
-
-    const entry = {
-      fieldKey: descriptor.key,
-      recommendedClickUpName: descriptor.recommendedClickUpName,
-      acceptedVariants: descriptor.acceptedVariants,
-      matchedCsvHeader,
-      status,
-      statusReasonLabel,
-      checklistBadge,
-      filledBugCount,
-      totalBugCount,
-      enablesIndicatorId: descriptor.enablesIndicatorId,
-      enablesIndicatorNumber: descriptor.enablesIndicatorNumber,
-      enablesIndicatorTitle: descriptor.enablesIndicatorTitle,
-    }
-
+    const entry = buildSingleFieldAuditEntry(
+      descriptor,
+      headerMap[descriptor.key] || null,
+      bugRows,
+      headerMap
+    )
     fields.push(entry)
     fieldsByKey[descriptor.key] = entry
   }
@@ -891,13 +724,9 @@ export function buildQualityKpiFieldsAudit(rows = [], rawHeaders = []) {
   const readyCount = fields.filter(
     (f) => f.status === QUALITY_ORIGIN_FIELD_STATUS.READY
   ).length
-  const emptyCount = fields.filter(
-    (f) => f.status === QUALITY_ORIGIN_FIELD_STATUS.EMPTY_IN_CLICKUP
-  ).length
-  const missingCount = fields.filter(
-    (f) => f.status === QUALITY_ORIGIN_FIELD_STATUS.MISSING_IN_CLICKUP
-  ).length
-  const pendingCount = emptyCount + missingCount
+  const emptyCount = 0
+  const missingCount = fields.length - readyCount
+  const pendingCount = missingCount
 
   const recommendedClickUpFields = fields
     .filter((f) => f.status !== QUALITY_ORIGIN_FIELD_STATUS.READY)
@@ -929,6 +758,6 @@ export function buildQualityKpiFieldsAudit(rows = [], rawHeaders = []) {
         ? `Paridad Positiva Confirmada · Faltan ${pendingCount} ${pendingCount === 1 ? 'campo' : 'campos'} en ClickUp para completar métricas de Calidad/QA`
         : 'Paridad Positiva Confirmada · 6/6 campos de Calidad/QA activos en ClickUp',
     recommendationLead:
-      'Recomendación: Agregar en el tablero de ClickUp los siguientes campos con sus nombres correspondientes:',
+      'Recomendación: Incluir en la vista/exportación de ClickUp los siguientes campos oficiales de Calidad/QA:',
   }
 }

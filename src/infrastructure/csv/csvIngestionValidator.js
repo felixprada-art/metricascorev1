@@ -29,6 +29,7 @@ import {
   CLICKUP_BASE_COLUMNS,
   CSV_CORRUPTION_CODES,
   EXCLUDED_DOMAIN_COLUMNS,
+  stripClickUpHeaderTypeSuffix,
   validateCsvIntegrity,
   inspectCoreClickUpColumns,
   isValidClickUpTaskIdFormat,
@@ -421,8 +422,37 @@ function computeCanonicalHeaderDiff(cleanedHeaders = []) {
  * @param {Array<string>} cleanedHeaders
  * @returns {Object}
  */
+function isReleaseVersionHeaderAlias(rawHeader) {
+  const norm = stripClickUpHeaderTypeSuffix(
+    String(rawHeader ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim()
+  )
+  return (
+    norm === 'version' ||
+    norm === 'version de release' ||
+    norm === 'release version' ||
+    norm === 'version app'
+  )
+}
+
+function isPlatformHeaderAlias(rawHeader) {
+  const norm = stripClickUpHeaderTypeSuffix(
+    String(rawHeader ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim()
+  )
+  return norm === 'plataforma' || norm === 'platform'
+}
+
 function computePresentKeysFromHeaders(cleanedHeaders = []) {
   const normalizedSet = new Set(cleanedHeaders.map(normalizeHeaderLower))
+  const hasReleaseVersion = cleanedHeaders.some(isReleaseVersionHeaderAlias)
+  const hasPlatform = cleanedHeaders.some(isPlatformHeaderAlias)
   return {
     taskId:
       normalizedSet.has('task id') ||
@@ -439,6 +469,8 @@ function computePresentKeysFromHeaders(cleanedHeaders = []) {
       normalizedSet.has('assignees') ||
       normalizedSet.has('personas asignadas'),
     tags: normalizedSet.has('tags'),
+    releaseVersion: hasReleaseVersion,
+    platform: hasPlatform,
     sprints: normalizedSet.has('sprints') || normalizedSet.has('sprint'),
     parentId: normalizedSet.has('parent id') || normalizedSet.has('parent_id'),
     complexity: cleanedHeaders.some((h) => {
@@ -1443,6 +1475,7 @@ function summarizePreviousSprintRows(previousRows = []) {
     }
     if (
       row.versionLabel ||
+      String(row.releaseVersion ?? '').trim() ||
       (Array.isArray(row.appVersions) && row.appVersions.length > 0)
     ) {
       appVersionsCount += 1
@@ -1554,6 +1587,7 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
   let heuristicTypeCount = 0
   let explicitSprintCount = 0
   let rowsWithTagsCount = 0
+  let rowsWithVersionOrPlatformCount = 0
   let bugsWithVersionCount = 0
   let rowsWithParentIdCount = 0
   let rowsWithComplexityCount = 0
@@ -1612,7 +1646,8 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     if (lacksName) missingTaskNameCount += 1
 
     const typeDesc = classifyClickUpTaskType(row)
-    const isContainerEpic = isContainerEpicTask(row)
+    // Hito #26.9-A: toda Épica/Hito (con o sin hijas) queda fuera de los conteos de entregables
+    const isContainerEpic = Boolean(typeDesc.isEpic) || isContainerEpicTask(row)
     const rawType = extractRawTaskType(row)
     const hasExplicitType = Boolean(normalizeClickUpVocabularyKey(rawType))
 
@@ -1639,13 +1674,16 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
       : hasCellData(row.tags)
     if (hasTags) rowsWithTagsCount += 1
 
-    // Recolección de versiones y plataformas para chips de inventario
+    // Recolección de versiones y plataformas desde tags o columnas explícitas Version / Plataforma
+    const explicitReleaseVer = String(row.releaseVersion ?? '').trim()
     const rowVersions =
       Array.isArray(row.appVersions) && row.appVersions.length > 0
         ? row.appVersions
         : row.versionLabel
           ? [row.versionLabel]
-          : []
+          : explicitReleaseVer
+            ? [explicitReleaseVer]
+            : []
     for (const ver of rowVersions) {
       const cleanVer = String(ver || '').trim()
       if (cleanVer) {
@@ -1653,13 +1691,25 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
       }
     }
 
-    if (row.platform) {
-      if (row.platform === 'Android & iOS') {
+    const cleanPlat = String(row.platform ?? '').trim()
+    if (cleanPlat) {
+      const lowPlat = cleanPlat.toLowerCase()
+      if (cleanPlat === 'Android & iOS' || (lowPlat.includes('android') && lowPlat.includes('ios'))) {
         platformsSet.add('Android')
         platformsSet.add('iOS')
+      } else if (lowPlat === 'android') {
+        platformsSet.add('Android')
+      } else if (lowPlat === 'ios') {
+        platformsSet.add('iOS')
+      } else if (lowPlat === 'sae') {
+        platformsSet.add('SAE')
       } else {
-        platformsSet.add(String(row.platform).trim())
+        platformsSet.add(cleanPlat)
       }
+    }
+
+    if (hasTags || Boolean(explicitReleaseVer) || Boolean(cleanPlat)) {
+      rowsWithVersionOrPlatformCount += 1
     }
 
     const hasVersion = rowVersions.length > 0
@@ -1963,9 +2013,13 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
   const sortedVersions = Array.from(versionCountsMap.entries())
     .sort((a, b) => b[1] - a[1])
     .map(([ver]) => ver)
-  const detectedPlatforms = ['Android', 'iOS', 'SAE'].filter((p) =>
+  const canonicalPlatforms = ['Android', 'iOS', 'SAE'].filter((p) =>
     platformsSet.has(p)
   )
+  const extraPlatforms = Array.from(platformsSet).filter(
+    (p) => p && !canonicalPlatforms.includes(p)
+  )
+  const detectedPlatforms = [...canonicalPlatforms, ...extraPlatforms]
   const uniqueDeveloperNames = Array.from(uniqueDevelopersMap.values())
   const dominantDetectedSprint =
     options.detectedSprintName ||
@@ -1992,9 +2046,19 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     rowsWithParentIdCount,
   }
 
-  // ==========================================================================
-  // MATRIZ COMPLETA DE 15 CAMPOS CLAVE Y OCUPACIÓN (X/Total filas con dato)
-  // ==========================================================================
+  const hasVersionColumnInCsv =
+    Boolean(headerMeta.presentKeys.releaseVersion) ||
+    safeRows.some(
+      (r) => r && typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, 'releaseVersion')
+    )
+  const hasPlatformColumnInCsv =
+    Boolean(headerMeta.presentKeys.platform) ||
+    headerMeta.detectedHeaders.some(isPlatformHeaderAlias)
+  const hasVersionOrPlatformColumns = hasVersionColumnInCsv || hasPlatformColumnInCsv
+  const effectiveVersionOrTagsCount = Math.max(
+    rowsWithTagsCount,
+    rowsWithVersionOrPlatformCount
+  )
   const tagChips = [
     ...sortedVersions.map((ver) => ({ label: ver, tone: 'lime' })),
     ...detectedPlatforms.map((plat) => ({ label: plat, tone: 'cyan' })),
@@ -2091,15 +2155,30 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     }),
     buildFieldEntry({
       key: 'tags',
-      label: 'Tags / Etiquetas',
-      canonicalHeader: 'tags',
-      isPresent: headerMeta.presentKeys.tags,
-      filledCount: rowsWithTagsCount,
+      label:
+        headerMeta.presentKeys.tags || !hasVersionOrPlatformColumns
+          ? 'Tags / Etiquetas'
+          : 'Versión / Plataforma',
+      canonicalHeader:
+        headerMeta.presentKeys.tags || !hasVersionOrPlatformColumns
+          ? 'tags'
+          : [
+              hasVersionColumnInCsv ? 'Version' : '',
+              hasPlatformColumnInCsv ? 'Plataforma' : '',
+            ]
+              .filter(Boolean)
+              .join(' + '),
+      isPresent: headerMeta.presentKeys.tags || hasVersionOrPlatformColumns,
+      filledCount: hasVersionOrPlatformColumns
+        ? Math.max(effectiveVersionOrTagsCount, validRowCount > 0 ? 1 : 0)
+        : rowsWithTagsCount,
       chips: tagChips,
       metaNote:
         sortedVersions.length > 0 || detectedPlatforms.length > 0
           ? `${sortedVersions.length} versión(es) extraída(s) · ${bugsWithVersionCount}/${typeSummary.bugsCount} Bugs con versión`
-          : 'Sin etiquetas de versión ni plataforma Android/iOS en el archivo',
+          : hasVersionOrPlatformColumns
+            ? 'Columnas Version / Plataforma activas en el CSV'
+            : 'Sin etiquetas de versión ni plataforma Android/iOS en el archivo',
     }),
     buildFieldEntry({
       key: 'sprints',
@@ -2216,7 +2295,9 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     headerMeta.presentKeys.sprints,
     explicitSprintCount
   )
-  const tagsState = resolveColState(headerMeta.presentKeys.tags, rowsWithTagsCount)
+  const tagsState = hasVersionOrPlatformColumns
+    ? COLUMN_AUDIT_STATES.WITH_DATA
+    : resolveColState(headerMeta.presentKeys.tags, rowsWithTagsCount)
   const complexityState = resolveColState(
     headerMeta.presentKeys.complexity,
     rowsWithComplexityCount
@@ -2282,23 +2363,30 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     },
     {
       key: 'tags',
-      columnName: `${CLICKUP_ACTIVE_COLUMNS[5]} / Tags`,
+      columnName:
+        headerMeta.presentKeys.tags || !hasVersionOrPlatformColumns
+          ? `${CLICKUP_ACTIVE_COLUMNS[5]} / Tags`
+          : 'Version / Plataforma',
       state: tagsState,
       stateLabel: COLUMN_AUDIT_STATE_LABELS[tagsState],
-      filledCount: rowsWithTagsCount,
+      filledCount: effectiveVersionOrTagsCount,
       targetCount: validRowCount,
       bugsWithVersionCount,
       detailText:
         tagsState === COLUMN_AUDIT_STATES.WITH_DATA
-          ? `${rowsWithTagsCount}/${validRowCount} tareas con tags (${bugsWithVersionCount}/${typeSummary.bugsCount} Bugs con versión)`
+          ? hasVersionOrPlatformColumns && !headerMeta.presentKeys.tags
+            ? `${effectiveVersionOrTagsCount}/${validRowCount} tareas con Version/Plataforma (${bugsWithVersionCount}/${typeSummary.bugsCount} Bugs con versión)`
+            : `${effectiveVersionOrTagsCount}/${validRowCount} tareas con tags (${bugsWithVersionCount}/${typeSummary.bugsCount} Bugs con versión)`
           : 'Sin etiquetas de versión ni plataforma',
       kpiImpact: 'Desglose de versiones de App y plataforma Android/iOS en KPI 02 y KPI 05',
       bulletAlert:
-        tagsState === COLUMN_AUDIT_STATES.MISSING
-          ? 'Columna tags ausente en el CSV → Sin versiones de App ni plataforma Android/iOS en KPI 02 y KPI 05'
-          : tagsState === COLUMN_AUDIT_STATES.EMPTY
-            ? `Columna tags vacía en ${validRowCount}/${validRowCount} filas → KPI 02 y KPI 05 sin versiones ni Android/iOS`
-            : null,
+        hasVersionOrPlatformColumns
+          ? null
+          : tagsState === COLUMN_AUDIT_STATES.MISSING
+            ? 'Columna tags ausente en el CSV → Sin versiones de App ni plataforma Android/iOS en KPI 02 y KPI 05'
+            : tagsState === COLUMN_AUDIT_STATES.EMPTY
+              ? `Columna tags vacía en ${validRowCount}/${validRowCount} filas → KPI 02 y KPI 05 sin versiones ni Android/iOS`
+              : null,
     },
     {
       key: 'complexity',

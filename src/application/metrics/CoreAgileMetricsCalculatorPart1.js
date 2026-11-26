@@ -325,16 +325,13 @@ export function resolveDeliverableCountingUniverse(rows = []) {
     }
   }
 
+  // Hito #26.9-A: descarte universal de Épicas/Hitos (con o sin hijas detectadas por
+  // `Parent ID`) para que `Vista Activa` y `Todas las Columnas` den el mismo universo.
   const deliverableRows = []
   const containerEpicsWithSubtasks = []
 
   for (const row of allRows) {
-    const taskId = normalizeTaskIdToken(row['Task ID'] ?? row.taskId ?? row.id)
-    const hasChildrenInCurrentDataset =
-      row.hasSubtasksInCsv === true ||
-      (Boolean(taskId) && parentIdsWithChildrenInCsv.has(taskId))
-
-    if (isAgileEpicOrMilestone(row) && hasChildrenInCurrentDataset) {
+    if (isAgileEpicOrMilestone(row)) {
       containerEpicsWithSubtasks.push(row)
     } else {
       deliverableRows.push(row)
@@ -345,9 +342,21 @@ export function resolveDeliverableCountingUniverse(rows = []) {
     allRows,
     deliverableRows,
     containerEpicsWithSubtasks,
+    excludedEpicRows: containerEpicsWithSubtasks,
     parentIdsWithChildrenInCsv,
     childrenByParentId,
   }
+}
+
+/**
+ * Atajo único hacia el universo oficial de entregables (sin Épicas/Hitos, sin tareas
+ * foráneas ni archivadas) consumido por KPIs, ADVs, desarrolladores y Resumen Ejecutivo.
+ *
+ * @param {Array<Object>} rows - Filas del Sprint
+ * @returns {Array<Object>} Entregables oficiales
+ */
+export function resolveOfficialDeliverableRows(rows = []) {
+  return resolveDeliverableCountingUniverse(rows).deliverableRows
 }
 
 /**
@@ -410,6 +419,87 @@ export function resolveCanonicalNineStatus(rawStatus) {
   if (vocabDesc?.key === FLOW_STAGE_KEYS.REJECTED) return STATUS_DESCRIPTOR_BY_KEY.get('rechazado')
 
   return STATUS_DESCRIPTOR_BY_KEY.get('por hacer')
+}
+
+/**
+ * Estados de freno operativo: se reportan aparte y quedan fuera del denominador del `%` de avance.
+ */
+export const OPERATIONAL_BRAKE_STATUS_KEYS = Object.freeze(['pausado', 'bloqueado'])
+const BRAKE_STATUS_KEY_SET = new Set(OPERATIONAL_BRAKE_STATUS_KEYS)
+const DUE_DATE_HEADER_TOKENS = new Set(['fecha limite', 'due date', 'due date text'])
+
+function resolveRowDueDate(row) {
+  if (!row || typeof row !== 'object') return null
+  for (const key of Object.keys(row)) {
+    if (!DUE_DATE_HEADER_TOKENS.has(normalizeToken(key))) continue
+    const parsed = parseClickUpDate(row[key])
+    if (parsed) return parsed
+  }
+  return parseClickUpDate(row.dueDate)
+}
+
+function isRowDueDateExpired(row, referenceDate) {
+  const due = resolveRowDueDate(row)
+  if (!due) return false
+  const endOfDay = new Date(due.getTime())
+  endOfDay.setHours(23, 59, 59, 999)
+  return endOfDay.getTime() < referenceDate.getTime()
+}
+
+/**
+ * Única fuente de verdad del flujo activo vs. freno operativo (Hito #26.9-A).
+ * El `%` neto se calcula solo sobre entregables activos (`Por Hacer`, `En Progreso`,
+ * `En Revisión`, `PR Aprobado`, `Listo QA`, `Aprobado` y `Rechazado`); `Pausado` y
+ * `Bloqueado` no suman ni restan. Si no hay entregables activos retorna `0%`.
+ *
+ * @param {Array<Object>} deliverableRows - Entregables oficiales (sin Épicas)
+ * @param {{ referenceDate?: Date }} [options]
+ * @returns {Object} Conteos por estado, avance neto y KPIs de freno operativo
+ */
+export function summarizeDeliverableFlow(deliverableRows = [], options = {}) {
+  const referenceDate = options?.referenceDate instanceof Date ? options.referenceDate : new Date()
+  const safeRows = Array.isArray(deliverableRows) ? deliverableRows : []
+  const countsByStatusKey = {}
+  for (const descriptor of OFFICIAL_CLICKUP_STATUS_DESCRIPTORS) {
+    countsByStatusKey[descriptor.key] = 0
+  }
+
+  let weightedSum = 0
+  let activeDeliverablesCount = 0
+  let overdueBlockedCount = 0
+
+  for (const row of safeRows) {
+    const descriptor = resolveCanonicalNineStatus(
+      row['Status'] ?? row['Estado'] ?? row.status ?? row.estado
+    )
+    countsByStatusKey[descriptor.key] += 1
+    if (BRAKE_STATUS_KEY_SET.has(descriptor.key)) {
+      if (descriptor.key === 'bloqueado' && isRowDueDateExpired(row, referenceDate)) {
+        overdueBlockedCount += 1
+      }
+      continue
+    }
+    activeDeliverablesCount += 1
+    weightedSum += descriptor.progressWeight
+  }
+
+  const pausedCount = countsByStatusKey.pausado
+  const blockedCount = countsByStatusKey.bloqueado
+
+  return {
+    totalDeliverablesCount: safeRows.length,
+    activeDeliverablesCount,
+    weightedSum,
+    activeDeliverablesCount,
+    netProgressPercent:
+      activeDeliverablesCount > 0 ? round(weightedSum / activeDeliverablesCount, 1) : 0,
+    countsByStatusKey,
+    pausedCount,
+    blockedCount,
+    rejectedCount: countsByStatusKey.rechazado,
+    operationalBrakeCount: pausedCount + blockedCount,
+    overdueBlockedCount,
+  }
 }
 
 /**
@@ -651,6 +741,7 @@ function buildFilterableTaskSummary(row) {
     taskId: rawTaskId || null,
     taskName,
     agileTaskType,
+    isBug: isBugTask(row) || agileTaskType === 'Bug / Error',
     rawTaskType: row['Task Type'] ?? row['Type'] ?? null,
     statusKey: statusDescriptor.key,
     statusLabel: statusDescriptor.label,
@@ -767,6 +858,36 @@ function resolveEffectiveCutoffDate(allRows, referenceCorteDate) {
  * @param {Array<Object>} rows - Filas del Sprint (`SOLO_VISIBLES` o `TODAS_LAS_COLUMNAS`)
  * @returns {Object} Resumen estadístico y trazabilidad filtrable del Avance General
  */
+/**
+ * Media ponderada por complejidad solo sobre trabajo activo de Historias/Tareas:
+ * excluye `Pausado`/`Bloqueado` y los Bugs (categoría propia, sin inflar `Sin estimar`).
+ */
+function computeComplexityWeightedProgress(filterableTasks) {
+  let numerator = 0
+  let denominator = 0
+  for (const task of filterableTasks) {
+    if (task.isBug || BRAKE_STATUS_KEY_SET.has(task.statusKey)) continue
+    const weight = resolveWeightForComplexity(task.complexity, DEFAULT_COMPLEXITY_WEIGHTS)
+    numerator += task.progressPercent * weight
+    denominator += weight
+  }
+  return denominator > 0 ? round(numerator / denominator, 1) : 0
+}
+
+function countProgressBuckets(filterableTasks) {
+  const buckets = { active: 0, completed: 0, inFlight: 0, notStartedOrStopped: 0 }
+  for (const task of filterableTasks) {
+    if (task.progressPercent <= 0) {
+      buckets.notStartedOrStopped += 1
+      continue
+    }
+    buckets.active += 1
+    if (task.progressPercent >= 100) buckets.completed += 1
+    else buckets.inFlight += 1
+  }
+  return buckets
+}
+
 export function calculateKpi01GeneralProgress(rows = []) {
   const {
     allRows,
@@ -779,45 +900,20 @@ export function calculateKpi01GeneralProgress(rows = []) {
     buildFilterableTaskSummary(row)
   )
 
+  const flow = summarizeDeliverableFlow(deliverableRows)
   const totalTasksCount = filterableTasks.length
-  const progressScores = filterableTasks.map((task) => task.progressPercent)
+  const progressScores = filterableTasks
+    .filter((task) => !BRAKE_STATUS_KEY_SET.has(task.statusKey))
+    .map((task) => task.progressPercent)
 
-  // Media ponderada según OFFICIAL_STATUS_PROGRESS_SCALE sobre el universo entregable
-  const weightedProgressPercent =
-    totalTasksCount > 0 ? round(meanBy(filterableTasks, 'progressPercent'), 1) : 0
-
-  // Ponderación complementaria combinando escala de estado y peso de Complejidad
-  let weightedComplexityNumerator = 0
-  let weightedComplexityDenominator = 0
-  let activeTasksCount = 0
-  let completedTasksCount = 0
-  let inFlightTasksCount = 0
-  let notStartedOrStoppedCount = 0
-
-  for (const task of filterableTasks) {
-    const complexityWeight = resolveWeightForComplexity(
-      task.complexity,
-      DEFAULT_COMPLEXITY_WEIGHTS
-    )
-    weightedComplexityNumerator += task.progressPercent * complexityWeight
-    weightedComplexityDenominator += complexityWeight
-
-    if (task.progressPercent > 0) {
-      activeTasksCount += 1
-      if (task.progressPercent >= 100) {
-        completedTasksCount += 1
-      } else {
-        inFlightTasksCount += 1
-      }
-    } else {
-      notStartedOrStoppedCount += 1
-    }
-  }
-
-  const complexityWeightedProgressPercent =
-    weightedComplexityDenominator > 0
-      ? round(weightedComplexityNumerator / weightedComplexityDenominator, 1)
-      : 0
+  // Avance neto sobre flujo activo (Pausado/Bloqueado fuera del denominador)
+  const weightedProgressPercent = flow.netProgressPercent
+  const complexityWeightedProgressPercent = computeComplexityWeightedProgress(filterableTasks)
+  const progressBuckets = countProgressBuckets(filterableTasks)
+  const activeTasksCount = progressBuckets.active
+  const completedTasksCount = progressBuckets.completed
+  const inFlightTasksCount = progressBuckets.inFlight
+  const notStartedOrStoppedCount = progressBuckets.notStartedOrStopped
 
   const medianProgressPercent = computeMedian(progressScores)
   const stdDevProgressPercent = computeStandardDeviation(progressScores)
@@ -830,6 +926,13 @@ export function calculateKpi01GeneralProgress(rows = []) {
     medianProgressPercent,
     stdDevProgressPercent,
     totalTasksCount,
+    totalDeliverablesCount: flow.totalDeliverablesCount,
+    activeDeliverablesCount: flow.activeDeliverablesCount,
+    pausedCount: flow.pausedCount,
+    blockedCount: flow.blockedCount,
+    operationalBrakeCount: flow.operationalBrakeCount,
+    overdueBlockedCount: flow.overdueBlockedCount,
+    bugItemsExcludedFromComplexityCount: filterableTasks.filter((task) => task.isBug).length,
     activeTasksCount,
     completedTasksCount,
     inFlightTasksCount,
@@ -892,10 +995,13 @@ export function calculateKpi02ReadyToDeliverAndWorkState(rows = []) {
     }
   }
 
+  const flow = summarizeDeliverableFlow(deliverableRows)
   const totalTasksCount = allDeliverableSummaries.length
   const readyToDeliverCount = readyToDeliverTasks.length
   const readyToDeliverPercent =
-    totalTasksCount > 0 ? round((readyToDeliverCount / totalTasksCount) * 100, 1) : 0
+    flow.activeDeliverablesCount > 0
+      ? round((readyToDeliverCount / flow.activeDeliverablesCount) * 100, 1)
+      : 0
 
   const statusBreakdown = []
   const byStatus = {}
@@ -905,6 +1011,11 @@ export function calculateKpi02ReadyToDeliverAndWorkState(rows = []) {
     const count = statusTasks.length
     const percentage =
       totalTasksCount > 0 ? round((count / totalTasksCount) * 100, 1) : 0
+    const activePercentage = BRAKE_STATUS_KEY_SET.has(descriptor.key)
+      ? null
+      : flow.activeDeliverablesCount > 0
+        ? round((count / flow.activeDeliverablesCount) * 100, 1)
+        : 0
 
     const entry = {
       key: descriptor.key,
@@ -914,6 +1025,7 @@ export function calculateKpi02ReadyToDeliverAndWorkState(rows = []) {
       enabledByDefault: true,
       count,
       percentage,
+      activePercentage,
       tasks: statusTasks,
     }
 
@@ -931,6 +1043,12 @@ export function calculateKpi02ReadyToDeliverAndWorkState(rows = []) {
   return {
     kpiId: 'kpi-02-ready-and-work-state',
     totalTasksCount,
+    totalDeliverablesCount: flow.totalDeliverablesCount,
+    activeDeliverablesCount: flow.activeDeliverablesCount,
+    pausedCount: flow.pausedCount,
+    blockedCount: flow.blockedCount,
+    operationalBrakeCount: flow.operationalBrakeCount,
+    overdueBlockedCount: flow.overdueBlockedCount,
     rawCsvRowCount: allRows.length,
     containerEpicsExcludedCount: containerEpicsWithSubtasks.length,
     readyToDeliverCount,
@@ -1009,6 +1127,7 @@ export function calculateKpi03WaitTimesAndComplexity(
       { level, tasks: [], measuredWaitDays: [] },
     ])
   )
+  const bugComplexityBucket = { tasks: [], measuredWaitDays: [] }
 
   for (const row of deliverableRows) {
     const summary = buildFilterableTaskSummary(row)
@@ -1058,8 +1177,9 @@ export function calculateKpi03WaitTimesAndComplexity(
       }
     }
 
-    const compBucket =
-      complexityBuckets.get(summary.complexity) || complexityBuckets.get('Sin estimar')
+    const compBucket = summary.isBug
+      ? bugComplexityBucket
+      : complexityBuckets.get(summary.complexity) || complexityBuckets.get('Sin estimar')
     compBucket.tasks.push({
       ...summary,
       approvers,
@@ -1119,8 +1239,10 @@ export function calculateKpi03WaitTimesAndComplexity(
       ? safeInputRows.length
       : deliverableRows.length - populatedMrDeliverableCount
 
-  // 3. Candado obligatorio en Complejidad
+  // 3. Candado obligatorio en Complejidad (los Bugs viven en su propia categoría `Bug`)
   const totalDeliverables = deliverableRows.length
+  const bugItemsCount = bugComplexityBucket.tasks.length
+  const storyDeliverables = totalDeliverables - bugItemsCount
   const complexityBreakdown = []
   const byComplexity = {}
 
@@ -1128,7 +1250,7 @@ export function calculateKpi03WaitTimesAndComplexity(
     const bucket = complexityBuckets.get(level)
     const count = bucket.tasks.length
     const percentage =
-      totalDeliverables > 0 ? round((count / totalDeliverables) * 100, 1) : 0
+      storyDeliverables > 0 ? round((count / storyDeliverables) * 100, 1) : 0
     const measuredCount = bucket.measuredWaitDays.length
 
     const levelSummary = {
@@ -1148,15 +1270,15 @@ export function calculateKpi03WaitTimesAndComplexity(
   }
 
   const unestimatedCount = byComplexity['Sin estimar']?.count ?? 0
-  const estimatedCount = totalDeliverables - unestimatedCount
+  const estimatedCount = storyDeliverables - unestimatedCount
   const isComplexityEmptyByProfiler =
     columnAvailability?.['Complejidad (drop down)']?.isEmptyInCsv === true
   const complexityDataMissing =
-    isComplexityEmptyByProfiler || totalDeliverables === 0 || estimatedCount === 0
+    isComplexityEmptyByProfiler || storyDeliverables === 0 || estimatedCount === 0
   const complexityCoverageStatus = complexityDataMissing ? 'SIN_DATOS_CSV' : 'DISPONIBLE'
   const complexityCoveragePercent = complexityDataMissing
     ? null
-    : round((estimatedCount / totalDeliverables) * 100, 1)
+    : round((estimatedCount / storyDeliverables) * 100, 1)
 
   return {
     kpiId: 'kpi-03-wait-times-and-complexity',
@@ -1190,6 +1312,12 @@ export function calculateKpi03WaitTimesAndComplexity(
     unestimatedComplexityCount: unestimatedCount,
     complexityBreakdown,
     byComplexity,
+    bugComplexityGroup: {
+      key: 'bug',
+      label: 'Bug',
+      count: bugItemsCount,
+      tasks: bugComplexityBucket.tasks,
+    },
   }
 }
 
@@ -1390,12 +1518,20 @@ export function calculateKpi04ImpedimentsOrWebHours(
   const totalTasksCount = deliverableRows.length
   const stoppedTasksCount = stoppedTasks.length
   const criticalTasksCount = criticalTasks.length
+  const brakeFlow = summarizeDeliverableFlow(deliverableRows)
+  const operationalBrakeFields = {
+    activeDeliverablesCount: brakeFlow.activeDeliverablesCount,
+    totalDeliverablesCount: brakeFlow.totalDeliverablesCount,
+    operationalBrakeCount: brakeFlow.operationalBrakeCount,
+    overdueBlockedCount: brakeFlow.overdueBlockedCount,
+  }
 
   if (!webHoursAllowed) {
     return {
       kpiId: 'kpi-04-impediments-or-web-hours',
       isHoursEnabled: false,
       totalTasksCount,
+      ...operationalBrakeFields,
       rawCsvRowCount: allRows.length,
       containerEpicsExcludedCount: containerEpicsWithSubtasks.length,
       stoppedTasksCount,
@@ -1448,6 +1584,7 @@ export function calculateKpi04ImpedimentsOrWebHours(
     kpiId: 'kpi-04-impediments-or-web-hours',
     isHoursEnabled: true,
     totalTasksCount,
+    ...operationalBrakeFields,
     rawCsvRowCount: allRows.length,
     containerEpicsExcludedCount: containerEpicsWithSubtasks.length,
     stoppedTasksCount,
@@ -1542,10 +1679,16 @@ function evaluateTaskRejectionState(row) {
  */
 export function calculateAdv01LeadTimeByComplexity(rows = []) {
   const safeRows = Array.isArray(rows) ? rows : []
-  const nonEpicRows = safeRows.filter(
-    (row) => row && typeof row === 'object' && !isEpicMilestoneTask(row)
-  )
+  const officialRows = resolveOfficialDeliverableRows(safeRows)
+  const nonEpicRows = officialRows.filter((row) => !isBugTaskRow(row))
+  const bugDeliverableRows = officialRows.filter((row) => isBugTaskRow(row))
   const evaluatedTasks = []
+  const evaluatedBugDays = []
+
+  for (const bugRow of bugDeliverableRows) {
+    const bugDays = calculateConstructionDays(bugRow)
+    if (bugDays !== null) evaluatedBugDays.push(bugDays)
+  }
 
   for (const row of nonEpicRows) {
     // Paridad exacta (Δ 0): calcula días reales de construcción exclusivamente con
@@ -1638,6 +1781,12 @@ export function calculateAdv01LeadTimeByComplexity(rows = []) {
     kpiId: 'kpi-01',
     totalSprintTasks: safeRows.length,
     totalNonEpicTasks: nonEpicRows.length,
+    bugLeadTime: {
+      bugItemsCount: bugDeliverableRows.length,
+      evaluatedCount: evaluatedBugDays.length,
+      averageDays:
+        evaluatedBugDays.length > 0 ? round(meanBy(evaluatedBugDays), 2) : 0,
+    },
     evaluatedTasksCount: totalEvaluated,
     coveragePercent,
     isReliableSample,
@@ -1667,7 +1816,7 @@ export function calculateAdv01LeadTimeByComplexity(rows = []) {
  */
 export function calculateAdv02IntegralBugMetrics(rows = []) {
   const safeRows = Array.isArray(rows) ? rows : []
-  const bugRows = safeRows.filter((row) => isBugTaskRow(row))
+  const bugRows = resolveOfficialDeliverableRows(safeRows).filter((row) => isBugTaskRow(row))
 
   const sprintDeveloperSet = new Set()
   for (const row of safeRows) {
@@ -1841,7 +1990,8 @@ export function calculateAdv02IntegralBugMetrics(rows = []) {
 
   const bugsByVersionMap = new Map()
   for (const bugRow of bugRows) {
-    const vLabel = bugRow.versionLabel || 'Sin versión'
+    const vLabel =
+      String(bugRow.versionLabel || bugRow.releaseVersion || '').trim() || 'Sin versión'
     if (!bugsByVersionMap.has(vLabel)) {
       bugsByVersionMap.set(vLabel, {
         version: vLabel,
@@ -1977,7 +2127,8 @@ export function calculateAdv03WeightedDeveloperImpact(
   rows = [],
   complexityWeights = DEFAULT_COMPLEXITY_WEIGHTS
 ) {
-  const safeRows = Array.isArray(rows) ? rows : []
+  const adv03Universe = resolveDeliverableCountingUniverse(Array.isArray(rows) ? rows : [])
+  const safeRows = adv03Universe.deliverableRows
   const mergedWeights = {
     ...DEFAULT_COMPLEXITY_WEIGHTS,
     ...(complexityWeights && typeof complexityWeights === 'object' ? complexityWeights : {}),
@@ -2023,7 +2174,7 @@ export function calculateAdv03WeightedDeveloperImpact(
   let blockedStoriesCount = 0
   let rejectedStoriesCount = 0
   let backlogStoriesCount = 0
-  let epicsCount = 0
+  let epicsCount = adv03Universe.excludedEpicRows.length
 
   const codeReviewTasks = []
   const prApprovedTasks = []
@@ -2037,7 +2188,7 @@ export function calculateAdv03WeightedDeveloperImpact(
   const rejectedTasks = []
   const backlogTasks = []
   const deliverableStories = []
-  const epicTasks = []
+  const epicTasks = [...adv03Universe.excludedEpicRows]
 
   for (const row of safeRows) {
     if (!row || typeof row !== 'object') continue
@@ -2299,9 +2450,7 @@ export function calculateAdv03WeightedDeveloperImpact(
  */
 export function calculateAdv04MrBottlenecks(rows = []) {
   const safeRows = Array.isArray(rows) ? rows : []
-  const nonEpicRows = safeRows.filter(
-    (row) => row && typeof row === 'object' && !isEpicMilestoneTask(row)
-  )
+  const nonEpicRows = resolveOfficialDeliverableRows(safeRows)
 
   let totalMrsEvaluated = 0
   let tasksWithoutApproverCount = 0

@@ -37,6 +37,8 @@ import {
   CLICKUP_EXPORT_VARIANTS,
   CSV_CORRUPTION_CODES,
   EXCLUDED_DOMAIN_COLUMNS,
+  DUE_DATE_HEADER_ALIASES,
+  stripClickUpHeaderTypeSuffix,
   EXTENDED_CANONICAL_COLUMNS,
   FIELD_UI_GROUPS,
   WEB_EXCLUSIVE_TIME_COLUMNS,
@@ -373,6 +375,99 @@ function normalizeExplicitBugTaskTypeAlias(rawType) {
     return 'Bug'
   }
   return rawType
+}
+
+// Hito #26.9-A: encabezados visibles de QA en `Vista Activa` -> campos canónicos
+const QA_VISIBLE_FIELD_ALIASES = Object.freeze({
+  qaStartDate: [
+    'inicio qa',
+    'inicio de qa',
+    'fecha inicio qa',
+    'fecha de inicio qa',
+    'fecha de inicio de qa',
+    'qa start date',
+  ],
+  qaEndDate: [
+    'fin qa',
+    'fin de qa',
+    'fecha fin qa',
+    'fecha de fin qa',
+    'fecha de fin de qa',
+    'qa end date',
+  ],
+  qaReincidenceCount: [
+    'reincidencia qa',
+    'reincidencias qa',
+    'reincidencia bug qa',
+    'reincidencia bugs qa',
+    'reincidencias bug qa',
+    'reincidencias bugs qa',
+    'qa reincidence',
+  ],
+  qaImpact: ['impacto qa', 'qa impact'],
+  releaseVersion: ['version', 'version de release', 'release version'],
+  platform: ['plataforma', 'platform'],
+})
+
+const QA_CANONICAL_KEY_BY_ALIAS = new Map(
+  Object.entries(QA_VISIBLE_FIELD_ALIASES).flatMap(([canonicalKey, aliases]) =>
+    aliases.map((alias) => [alias, canonicalKey])
+  )
+)
+
+/**
+ * Resuelve el campo canónico QA (`qaStartDate`, `qaEndDate`, `qaReincidenceCount`,
+ * `qaImpact`, `releaseVersion`, `platform`) para un encabezado visible de ClickUp.
+ *
+ * @param {unknown} rawHeader - Encabezado crudo (ej. `'Inicio QA'`, `'Versión'`)
+ * @returns {string} Clave canónica o `''` si no corresponde a un campo QA
+ */
+export function resolveQaVisibleFieldKey(rawHeader) {
+  const norm = stripClickUpHeaderTypeSuffix(normalizeHeaderKeyNoAccents(rawHeader))
+  return QA_CANONICAL_KEY_BY_ALIAS.get(norm) || ''
+}
+
+/**
+ * Indica si una cabecera corresponde a la fecha límite (`Due Date`, `Fecha límite`,
+ * `Fecha de vencimiento`) ignorando sufijos de tipo y tildes.
+ *
+ * @param {unknown} rawHeader
+ * @returns {boolean}
+ */
+export function isDueDateHeader(rawHeader) {
+  const norm = stripClickUpHeaderTypeSuffix(normalizeHeaderKeyNoAccents(rawHeader))
+  return DUE_DATE_HEADER_ALIASES.includes(norm)
+}
+
+function extractRowDueDate(rawRow) {
+  const stored = String(rawRow?.dueDate ?? '').trim()
+  if (stored) return stored
+  for (const [headerKey, headerValue] of Object.entries(rawRow || {})) {
+    if (!isDueDateHeader(headerKey)) continue
+    const text = stripOrdinalDateSuffixes(String(headerValue ?? '')).trim()
+    if (text) return text
+  }
+  return ''
+}
+
+function parseQaReincidenceValue(text) {
+  const parsed = Number.parseInt(String(text).replace(/[^\d-]/g, ''), 10)
+  return Number.isFinite(parsed) ? parsed : ''
+}
+
+function applyQaVisibleField(sanitizedRow, canonicalKey, originalKey, value) {
+  const text = String(value ?? '').replace(/[[\]{}"']/g, '').trim()
+  let normalizedValue = text
+  if (canonicalKey === 'qaStartDate' || canonicalKey === 'qaEndDate') {
+    normalizedValue = stripOrdinalDateSuffixes(text).trim()
+  } else if (canonicalKey === 'qaReincidenceCount') {
+    normalizedValue = parseQaReincidenceValue(text)
+  }
+  if (canonicalKey !== 'platform' && (normalizedValue !== '' || !(canonicalKey in sanitizedRow))) {
+    sanitizedRow[canonicalKey] = normalizedValue
+  }
+  sanitizedRow[originalKey] = typeof value === 'string' ? value.trim() : value
+  return normalizedValue
 }
 
 /**
@@ -770,6 +865,7 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
   const prunedSource = omit(rawRow, [...EXCLUDED_DOMAIN_COLUMNS, 'Due Date', 'Due Date Text'])
   const sanitizedRow = {}
   let explicitTaskTypeValue = ''
+  let explicitPlatformValue = ''
 
   const hasExplicitSquadOption = Boolean(
     options && (options.squadId || options.productId || options.squadName || options.squad)
@@ -793,6 +889,16 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
       (col) => col.toLowerCase() === lowerKey
     )
     if (isWebTimeHeader && !allowWebHours) {
+      continue
+    }
+
+    // Hito #26.9-A: campos QA visibles (`Inicio QA`, `Fin QA`, `Reincidencia QA`, `Impacto QA`, `Versión`, `Plataforma`)
+    const qaFieldKey = key === 'platform' ? '' : resolveQaVisibleFieldKey(key)
+    if (qaFieldKey) {
+      const appliedQaValue = applyQaVisibleField(sanitizedRow, qaFieldKey, key, value)
+      if (qaFieldKey === 'platform' && appliedQaValue) {
+        explicitPlatformValue = String(appliedQaValue)
+      }
       continue
     }
 
@@ -946,6 +1052,11 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
   sanitizedRow.coAssigneesCount = resolvedAssignees.coAssigneesCount
   sanitizedRow.allAssignees = resolvedAssignees.allAssignees
 
+  // Hito #26.9-B: `Due Date` / `Fecha límite` / `Fecha de vencimiento` -> `dueDate` (solo para bloqueos vencidos)
+  const resolvedDueDate = extractRowDueDate(rawRow)
+  if (resolvedDueDate) {
+    sanitizedRow.dueDate = resolvedDueDate
+  }
   // Asegurar arreglo de tags para compatibilidad con calculadoras existentes
   if (!Array.isArray(sanitizedRow['tags'])) {
     sanitizedRow['tags'] = []
@@ -999,7 +1110,8 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
     versionInfo.appVersions.length > 0 ? versionInfo.appVersions : preservedVersions
   sanitizedRow.versionLabel =
     versionInfo.versionLabel || rawRow.versionLabel || sanitizedRow.appVersions[0] || null
-  sanitizedRow.platform = extractTaskPlatform(sanitizedRow) || rawRow.platform || null
+  sanitizedRow.platform =
+    explicitPlatformValue || extractTaskPlatform(sanitizedRow) || rawRow.platform || null
 
   // EXCLUSIVO APP WEB: Preservar resumen limpio y acotado (<= 4000 chars) de Contexto HU y Comentarios
   // únicamente para el exportador Excel de App Web, antes de podar las columnas crudas pesadas.
@@ -2146,6 +2258,9 @@ function resolveTaskIndexKey(row, fallbackIndex) {
  */
 function registerBilingualHeaderAliases(normalizedSet, rawHeader) {
   const clean = sanitizeCsvHeaderName(rawHeader)
+  if (clean && isDueDateHeader(clean)) {
+    normalizedSet.add('duedate')
+  }
   if (!clean || isAdministrativelyExcludedHeader(clean)) return
   const low = clean.toLowerCase()
   const norm = normalizeHeaderKeyNoAccents(clean)
@@ -2220,6 +2335,10 @@ function registerBilingualHeaderAliases(normalizedSet, rawHeader) {
   if (norm === 'sprint' || norm === 'sprints') {
     normalizedSet.add('sprints')
     normalizedSet.add('sprint')
+  }
+  const qaCanonicalKey = resolveQaVisibleFieldKey(clean)
+  if (qaCanonicalKey) {
+    normalizedSet.add(qaCanonicalKey.toLowerCase())
   }
 }
 
@@ -2405,7 +2524,10 @@ export function reconcileAndMergeWeeklyCsvRows(
         existingTask.versionLabel ||
         null
       mergedTask.platform =
-        (allowedLowerCols.has('tags') && cleanIncoming.platform) ||
+        ((allowedLowerCols.has('tags') ||
+          allowedLowerCols.has('plataforma') ||
+          allowedLowerCols.has('platform')) &&
+          cleanIncoming.platform) ||
         existingTask.platform ||
         null
 

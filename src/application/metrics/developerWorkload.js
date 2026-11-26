@@ -9,15 +9,14 @@
  *       de una tarea co-asignada no cuenta como ejecutor.
  *     - Integrantes desvinculados del sprint se omiten.
  *     - Los nombres se unifican con el padrón de usuarios registrados.
- *     - Regla Universal de Jerarquía (Padres / Subtareas):
- *         * `deliverableRows` incluye TODOS los ítems asignados a la persona
- *           (subtareas hijas, tareas directas y Épicas / Hitos / Milestones),
- *           para que nunca se oculte el estado real (`PR Aprobado`, `En Progreso`,
- *           etc.) de una Épica asignada.
- *         * `epicRows` incluye ÚNICAMENTE Épicas contenedoras que posean
- *           subtareas hijas reales en el CSV (`isContainerEpicTask(row)`), de
- *           modo que una Épica sin subtareas hijas se muestre solo en la tabla
- *           principal y jamás se duplique en la tabla secundaria inferior.
+ *     - Regla Universal de Jerarquía (Padres / Subtareas) · Hito #26.9-A:
+ *         * `deliverableRows` incluye únicamente ítems ejecutables asignados a la persona
+ *           (subtareas hijas y tareas directas). Las Épicas / Hitos / Milestones se
+ *           descartan SIEMPRE (con o sin hijas) para que `Vista Activa` y
+ *           `Todas las Columnas` den el mismo universo.
+ *         * El `%` de avance por integrante es neto sobre flujo activo: `Pausado` y
+ *           `Bloqueado` quedan fuera del denominador y se reportan como freno operativo
+ *           (`buildDeveloperWorkloadSummary`).
  * ============================================================================
  */
 
@@ -26,6 +25,7 @@ import {
   isContainerEpicTask
 } from '../../domain/schema/clickupStatusVocabulary.js'
 import { normalizePersonName, splitAssignees } from '../../domain/entities/User.js'
+import { summarizeDeliverableFlow } from './CoreAgileMetricsCalculatorPart1.js'
 
 function pushUniqueRow(list, row) {
   if (!Array.isArray(list) || !row) return
@@ -279,4 +279,101 @@ export function resolveEffectiveDeliverables(bucket, options = {}) {
   }
 
   return candidateRows
+}
+
+const UNASSIGNED_BUCKET_NAME = 'Sin asignar'
+
+/**
+ * Calcula el avance activo neto de un desarrollador sobre su universo de entregables
+ * (`sumaPesosActivos / activeDeliverablesCount`), excluyendo `Pausado` y `Bloqueado`
+ * del denominador para homologarse 1:1 entre el Tablero Principal y el Resumen Ejecutivo.
+ *
+ * @param {Array<Object>} deliverables
+ * @param {{ referenceDate?: Date }} [options={}]
+ * @returns {{
+ *   totalDeliverablesCount: number,
+ *   activeDeliverablesCount: number,
+ *   pausedCount: number,
+ *   blockedCount: number,
+ *   operationalBrakeCount: number,
+ *   activePointsSum: number,
+ *   activeProgressPct: number
+ * }}
+ */
+export function computeDeveloperActiveProgress(deliverables = [], options = {}) {
+  const flow = summarizeDeliverableFlow(deliverables, options)
+  return {
+    totalDeliverablesCount: flow.totalDeliverablesCount,
+    activeDeliverablesCount: flow.activeDeliverablesCount,
+    pausedCount: flow.pausedCount,
+    blockedCount: flow.blockedCount,
+    operationalBrakeCount: flow.operationalBrakeCount,
+    activePointsSum: flow.weightedSum,
+    activeProgressPct: flow.netProgressPercent,
+  }
+}
+
+function buildDeveloperSummaryEntry(name, deliverables, options) {
+  const flow = summarizeDeliverableFlow(deliverables, options)
+  const counts = flow.countsByStatusKey
+  const inCourseCount =
+    counts['en progreso'] + counts['en revision'] + counts['pr aprobado'] + counts['listo para qa']
+  return {
+    name,
+    count: flow.totalDeliverablesCount,
+    totalDeliverablesCount: flow.totalDeliverablesCount,
+    activeDeliverablesCount: flow.activeDeliverablesCount,
+    progressPct: flow.netProgressPercent,
+    approvedCount: counts.aprobado,
+    inCourseCount,
+    pausedCount: flow.pausedCount,
+    blockedCount: flow.blockedCount,
+    operationalBrakeCount: flow.operationalBrakeCount,
+    overdueBlockedCount: flow.overdueBlockedCount,
+  }
+}
+
+function compareDeveloperSummaryEntries(a, b) {
+  if (b.count !== a.count) return b.count - a.count
+  if (b.progressPct !== a.progressPct) return b.progressPct - a.progressPct
+  return a.name.localeCompare(b.name)
+}
+
+/**
+ * Resumen único por integrante (Hito #26.9-A): reparte con `distributeRowsToDevelopers`
+ * (respetando la exclusión del Aprobador MR co-asignado) y calcula avance neto activo y
+ * freno operativo con `summarizeDeliverableFlow`. Reutilizado por Tablero y Resumen Ejecutivo.
+ *
+ * @param {Array<Object>} rows - Filas del sprint (el reparto descarta Épicas/foráneas/archivadas)
+ * @param {{ isDeveloperExcluded?: Function, referenceDate?: Date }} [options]
+ * @returns {{ developers: Array<Object>, unassigned: Object|null, unassignedCount: number }}
+ */
+export function buildDeveloperWorkloadSummary(rows = [], options = {}) {
+  const buckets = new Map()
+  distributeRowsToDevelopers(Array.isArray(rows) ? rows : [], {
+    isDeveloperExcluded: options?.isDeveloperExcluded,
+    getOrCreateBucket: (name) => {
+      if (!buckets.has(name)) {
+        buckets.set(name, { name, deliverableRows: [], epicRows: [] })
+      }
+      return buckets.get(name)
+    },
+  })
+
+  const developers = []
+  let unassigned = null
+  for (const bucket of buckets.values()) {
+    const deliverables = resolveEffectiveDeliverables(bucket)
+    if (deliverables.length === 0) continue
+    const entry = buildDeveloperSummaryEntry(bucket.name, deliverables, options)
+    if (bucket.name === UNASSIGNED_BUCKET_NAME) unassigned = entry
+    else developers.push(entry)
+  }
+
+  developers.sort(compareDeveloperSummaryEntries)
+  return {
+    developers,
+    unassigned,
+    unassignedCount: unassigned ? unassigned.totalDeliverablesCount : 0,
+  }
 }

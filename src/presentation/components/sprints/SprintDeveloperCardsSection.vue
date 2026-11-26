@@ -60,6 +60,7 @@ import {
   resolveBarHeightPct
 } from '../../../domain/schema/developerOrdering.js'
 import {
+  computeDeveloperActiveProgress,
   distributeRowsToDevelopers,
   resolveEffectiveDeliverables
 } from '../../../application/metrics/developerWorkload.js'
@@ -990,7 +991,8 @@ const processedData = computed(() => {
           : 0
 
       const versionData = extractAppVersions(r)
-      const versionLabel = r.versionLabel || versionData.versionLabel || null
+      const versionLabel =
+        r.versionLabel || r.releaseVersion || versionData.versionLabel || null
 
       const dateCandidateRow =
         r['Start Date'] && (r['Fecha de Fin (DES) (date)'] || r['Fecha de Fin (DES)'])
@@ -1157,13 +1159,13 @@ const processedData = computed(() => {
       maxDeliverables = totalDeliverables
     }
 
-    // Evalúa exactamente el mismo universo de tareas activas asignadas y visibles
-    // en el desglose de estados de la tarjeta (coherencia 1:1 numerador/denominador)
-    const scoringSumPct = sumProgressPct
-    const percentage =
-      totalDeliverables > 0
-        ? Math.round((scoringSumPct / totalDeliverables) * 10) / 10
-        : 0
+    // Hito #26.9-C: Avance Activo homologado 1:1 con el Resumen Ejecutivo
+    // (excluye Pausado y Bloqueado del denominador sin ocultarlos de la lista de estados)
+    const activeProgress = computeDeveloperActiveProgress(effectiveDeliverables)
+    const scoringSumPct = activeProgress.activePointsSum
+    const activeDeliverables = activeProgress.activeDeliverablesCount
+    const operationalBrakeCount = activeProgress.operationalBrakeCount
+    const percentage = activeProgress.activeProgressPct
 
     const avgDays =
       cycleDurations.length > 0
@@ -1190,8 +1192,11 @@ const processedData = computed(() => {
       .filter((st) => st && st.count > 0)
       .map((st) => {
         const stateMins = Math.round(Math.max(0, Number(st.stateNetMs || 0)) / 60_000)
+        const isOperationalBrake =
+          st.canonical === 'pausado' || st.canonical === 'bloqueado'
         return {
           ...st,
+          isOperationalBrake,
           points: st.count * st.progressPct,
           pct: totalDeliverables > 0 ? Math.round((st.count / totalDeliverables) * 100) : 0,
           stateMinutes: stateMins,
@@ -1235,6 +1240,8 @@ const processedData = computed(() => {
       terminadoCount: aprobadasCount,
       prApprovedCount,
       totalDeliverables,
+      activeDeliverables,
+      operationalBrakeCount,
       totalPoints: scoringSumPct,
       percentage,
       huCount,
@@ -2377,24 +2384,32 @@ const modalFilteredDeliverables = computed(() => {
                   >
                     <span class="flex items-center gap-1.5 truncate">
                       <span class="h-1.5 w-1.5 rounded-full shrink-0" :style="{ backgroundColor: st.color }" />
-                      <span class="truncate">{{ st.count }} {{ st.label }} × {{ st.progressPct }}%</span>
+                      <span class="truncate">
+                        {{ st.count }} {{ st.label }}{{ st.isOperationalBrake ? '' : ` × ${st.progressPct}%` }}
+                      </span>
                     </span>
-                    <span class="font-bold text-white shrink-0">= {{ st.points }}%</span>
+                    <span
+                      v-if="st.isOperationalBrake"
+                      class="text-[10px] font-semibold text-amber-300 shrink-0"
+                    >
+                      Freno (fuera denom.)
+                    </span>
+                    <span v-else class="font-bold text-white shrink-0">= {{ st.points }}%</span>
                   </div>
 
                   <div class="pt-1.5 mt-1.5 border-t border-white/[0.08] flex items-center justify-between gap-1 text-[11px] whitespace-nowrap">
-                    <strong class="text-slate-300">Total:</strong>
+                    <strong class="text-slate-300">Avance activo:</strong>
                     <strong class="text-cyan-300">
-                      {{ dev.totalPoints }}% acum. / {{ dev.totalDeliverables }} {{ dev.totalDeliverables === 1 ? 'tarea' : 'tareas' }} = {{ dev.percentage }}%
+                      {{ dev.totalPoints }}% / {{ dev.activeDeliverables }} {{ dev.activeDeliverables === 1 ? 'activa' : 'activas' }} = {{ dev.percentage }}%
                     </strong>
                   </div>
                 </div>
                 <p v-else class="text-[11px] font-kpi text-slate-400">
-                  Total: 0% acum. / 0 tareas = 0%
+                  Avance activo: 0% / 0 activas = 0%
                 </p>
 
                 <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] text-slate-400 leading-snug">
-                  Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Bloq./Rech.
+                  Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Rech. · Pausado/Bloqueado = Freno operativo (fuera del denominador).
                 </p>
                 <p class="mt-1 text-[10px] text-amber-300/90 leading-snug">
                   ⓘ {{ PR_APPROVED_GOVERNANCE_NOTE }}
@@ -2434,6 +2449,13 @@ const modalFilteredDeliverables = computed(() => {
                   :title="PR_APPROVED_GOVERNANCE_NOTE"
                 >
                   ⓘ
+                </span>
+                <span
+                  v-else-if="st?.isOperationalBrake"
+                  class="rounded border border-amber-400/30 bg-amber-500/10 px-1 py-0 text-[9.5px] font-kpi font-semibold text-amber-300 shrink-0"
+                  title="Freno operativo: visible en carga pero excluido del denominador del % de avance activo"
+                >
+                  Freno
                 </span>
               </div>
               <span class="inline-flex items-center gap-1 shrink-0 font-kpi tabular-nums">
@@ -2601,24 +2623,32 @@ const modalFilteredDeliverables = computed(() => {
                         >
                           <span class="flex items-center gap-1.5 truncate">
                             <span class="h-1.5 w-1.5 rounded-full shrink-0" :style="{ backgroundColor: st.color }" />
-                            <span class="truncate">{{ st.count }} {{ st.label }} × {{ st.progressPct }}%</span>
+                            <span class="truncate">
+                              {{ st.count }} {{ st.label }}{{ st.isOperationalBrake ? '' : ` × ${st.progressPct}%` }}
+                            </span>
                           </span>
-                          <span class="font-bold text-white shrink-0">= {{ st.points }}%</span>
+                          <span
+                            v-if="st.isOperationalBrake"
+                            class="text-[10px] font-semibold text-amber-300 shrink-0"
+                          >
+                            Freno (fuera denom.)
+                          </span>
+                          <span v-else class="font-bold text-white shrink-0">= {{ st.points }}%</span>
                         </div>
 
                         <div class="pt-1.5 mt-1.5 border-t border-white/[0.08] flex items-center justify-between text-xs">
-                          <strong class="text-slate-300">Total:</strong>
+                          <strong class="text-slate-300">Avance activo:</strong>
                           <strong class="text-cyan-300">
-                            {{ selectedDev.totalPoints }}% acum. / {{ selectedDev.totalDeliverables }} {{ selectedDev.totalDeliverables === 1 ? 'tarea' : 'tareas' }} = {{ selectedDev.percentage }}%
+                            {{ selectedDev.totalPoints }}% / {{ selectedDev.activeDeliverables }} {{ selectedDev.activeDeliverables === 1 ? 'activa' : 'activas' }} = {{ selectedDev.percentage }}%
                           </strong>
                         </div>
                       </div>
                       <p v-else class="text-[11px] font-kpi text-slate-400">
-                        Total: 0% acum. / 0 tareas = 0%
+                        Avance activo: 0% / 0 activas = 0%
                       </p>
 
                       <p class="mt-2 pt-1.5 border-t border-white/[0.06] text-[10px] text-slate-400 leading-snug">
-                        Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Bloq./Rech.
+                        Escala: 100% Aprob. · 90% QA · 70% PR · 50% Rev. · 25% Prog. · 0% Pend./Rech. · Pausado/Bloqueado = Freno operativo (fuera del denominador).
                       </p>
                     </div>
                   </div>

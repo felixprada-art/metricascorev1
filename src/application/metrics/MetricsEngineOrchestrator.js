@@ -786,6 +786,12 @@ function buildScalarCoreKpisSummary(coreKpis) {
     kpi01StdDevProgressPercent: Number(kpi01?.stdDevProgressPercent ?? 0),
     kpi01ActiveTasksCount: Number(kpi01?.activeTasksCount ?? 0),
     kpi01CompletedTasksCount: Number(kpi01?.completedTasksCount ?? 0),
+    kpi01ActiveDeliverablesCount: Number(kpi01?.activeDeliverablesCount ?? 0),
+    kpi01TotalDeliverablesCount: Number(kpi01?.totalDeliverablesCount ?? 0),
+    kpi01PausedCount: Number(kpi01?.pausedCount ?? 0),
+    kpi01BlockedCount: Number(kpi01?.blockedCount ?? 0),
+    kpi01OperationalBrakeCount: Number(kpi01?.operationalBrakeCount ?? 0),
+    kpi01OverdueBlockedCount: Number(kpi01?.overdueBlockedCount ?? 0),
     // KPI 02
     kpi02ReadyToDeliverCount: Number(kpi02?.readyToDeliverCount ?? 0),
     kpi02ReadyToDeliverPercent: Number(kpi02?.readyToDeliverPercent ?? 0),
@@ -1027,9 +1033,11 @@ export function runAllAdvancedMetrics(prunedRows = [], config = {}) {
   const { deliverableRows } = resolveDeliverableCountingUniverse(effectiveRowsForKpis)
   const doughnutData = corePacket.charts.doughnut?.datasets?.[0]?.data || [0, 0, 0, 0, 0]
   const completedTasksCount = Number(doughnutData[0] || 0)
+  const activeDeliverablesForRate =
+    Number(corePacket.coreSummary.kpi01ActiveDeliverablesCount ?? 0) || 0
   const completionRatePercent =
-    deliverableRows.length > 0
-      ? round((completedTasksCount / deliverableRows.length) * 100, 1)
+    activeDeliverablesForRate > 0
+      ? round((completedTasksCount / activeDeliverablesForRate) * 100, 1)
       : 0
 
   const executiveSummary = {

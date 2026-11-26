@@ -55,6 +55,7 @@ import {
   stripOrdinalDateSuffixes,
 } from '../../domain/schema/dateResolutionPolicy.js'
 import { normalizeTaskId } from '../../domain/schema/taskHierarchy.js'
+import { summarizeDeliverableFlow } from './CoreAgileMetricsCalculatorPart1.js'
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000
 
@@ -1496,7 +1497,10 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
     r.incongruenceType !== 'INFILTRACION_SQUAD_EXTERNO' &&
     r.incongruenceType !== 'TAREA_ARCHIVADA'
 
-  const safeRows = Array.isArray(rawRows) ? rawRows.filter(isEligibleSprintRow) : []
+  // Hito #26.9-A: universo único sin Épicas/Hitos (el índice de horas padre-hija conserva todas las filas)
+  const safeRows = Array.isArray(rawRows)
+    ? rawRows.filter(isEligibleSprintRow).filter((r) => !classifyClickUpTaskType(r).isEpic)
+    : []
   const universeRows =
     Array.isArray(context.allUnfilteredRows) && context.allUnfilteredRows.length > 0
       ? context.allUnfilteredRows.filter(isEligibleSprintRow)
@@ -1645,12 +1649,16 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
   const totalTasks = normalizedTasks.length
 
   // ==========================================================================
-  // KPI 1 — AVANCE GENERAL (%)
+  // KPI 1 — AVANCE GENERAL (%) · neto sobre flujo activo (Pausado/Bloqueado fuera del denominador)
   // ==========================================================================
-  const progressValues = normalizedTasks.map((t) => t.progressPct)
-  const sumProgress = progressValues.reduce((acc, val) => acc + val, 0)
-  const avgProgressPct = totalTasks > 0 ? round1(sumProgress / totalTasks) : 0
-  const medianProgressPct = totalTasks > 0 ? round1(computeMedian(progressValues)) : 0
+  const flowSummary = summarizeDeliverableFlow(safeRows)
+  const activeFlowTasks = normalizedTasks.filter(
+    (t) => t.statusInfo.canonical !== 'pausado' && t.statusInfo.canonical !== 'bloqueado'
+  )
+  const progressValues = activeFlowTasks.map((t) => t.progressPct)
+  const avgProgressPct = flowSummary.netProgressPercent
+  const medianProgressPct =
+    progressValues.length > 0 ? round1(computeMedian(progressValues)) : 0
   const activeMovingTasks = normalizedTasks.filter(
     (t) => t.progressPct > 0 && t.progressPct < 100
   )
@@ -1665,6 +1673,12 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
     progressedCount: startedOrDoneTasks.length,
     approvedCount: approvedTasks.length,
     totalCount: totalTasks,
+    activeDeliverablesCount: flowSummary.activeDeliverablesCount,
+    totalDeliverablesCount: flowSummary.totalDeliverablesCount,
+    pausedCount: flowSummary.pausedCount,
+    blockedCount: flowSummary.blockedCount,
+    operationalBrakeCount: flowSummary.operationalBrakeCount,
+    overdueBlockedCount: flowSummary.overdueBlockedCount,
     tasks: normalizedTasks,
   }
 
@@ -1829,6 +1843,9 @@ export function computeBentoSprintDashboardModel(rawRows = [], context = {}) {
     stoppedPct: pctOfTotal(stoppedBucketTasks.length),
     blockedOrRejectedCount: blockedOrRejectedTasks.length,
     pausedCount: pausedOnlyTasks.length,
+    blockedCount: flowSummary.blockedCount,
+    operationalBrakeCount: flowSummary.operationalBrakeCount,
+    overdueBlockedCount: flowSummary.overdueBlockedCount,
     criticalPriorityCount: criticalPriorityTasks.length,
     stoppedTasks: stoppedBucketTasks,
     criticalTasks: criticalPriorityTasks,

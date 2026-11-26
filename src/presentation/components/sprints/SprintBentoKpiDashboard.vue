@@ -101,6 +101,7 @@ import { formatCleanSprintTitle } from '../../../application/utils/sprintTitleFo
 import EpicEChart from '../charts/EpicEChart.vue'
 import RestrictedActionModal from '../RestrictedActionModal.vue'
 import CustomSectionKpiCards from './CustomSectionKpiCards.vue'
+import SprintQaInteractiveCard from '../SprintQaInteractiveCard.vue'
 
 const props = defineProps({
   rows: {
@@ -7689,34 +7690,30 @@ const bugQualityModalSummaryCards = computed(() => {
     const k1 = bugIndicator1.value
     return [
       {
-        label: 'Bugs Resueltos / Reportados (Dato Vivo)',
-        value: `${k1.resolvedBugsCount} / ${k1.totalBugs}`,
-        hint: `${fmtNum(k1.effectivenessPercent)}% efectividad · ${k1.strictlyApprovedBugsCount} Aprobados (100%)`,
+        label: 'Bugs Aprobados / Reportados (100%)',
+        value: `${k1.bugsApprovedCount} / ${k1.totalBugs}`,
+        hint: `${fmtNum(k1.effectivenessPercent)}% aprobados${k1.bugsInQaCount > 0 ? ` · + ${k1.bugsInQaCount} en QA` : ''}`,
         isPendingValue: false
       },
       {
-        label: 'Ratio Bugs por Corrección',
-        value: k1.hasFixData
-          ? `${fmtNum(k1.avgBugsResolvedPerFix)} bugs / fix`
-          : k1.fixRatioDisplay,
-        hint: k1.hasFixData
-          ? `${k1.uniqueFixesCount} ID(s) de corrección · ${k1.multiBugFixesCount} fix múltiple`
-          : k1.isFixColumnInCsv
-            ? 'Columna «ID de Corrección» presente en CSV sin asignar en bugs'
-            : 'Columna «ID de Corrección» aún no creada en el tablero ClickUp',
-        isPendingValue: !k1.hasFixData
+        label: 'Limpios en 1ra vs. Reabiertos QA',
+        value: k1.hasReincidenceData
+          ? `${k1.firstPassBugsCount} limpios (${fmtNum(k1.firstPassPercent)}%)`
+          : k1.reincidenceStatusDisplay,
+        hint: k1.hasReincidenceData
+          ? `Reabiertos (≥2): ${k1.reopenedBugsCount} (${fmtNum(k1.reopenedPercent)}%) · Cero reincid.: ${k1.zeroReincidenceBugsCount}`
+          : 'Columna «Reincidencia Bug QA» no incluida en el CSV',
+        isPendingValue: !k1.hasReincidenceData
       },
       {
-        label: 'Ciclos de Intervención QA',
-        value: k1.hasInterventionData
-          ? `1ra: ${fmtNum(k1.interventionBreakdown.firstPercent)}%`
-          : k1.interventionDisplay,
-        hint: k1.hasInterventionData
-          ? `1ra: ${k1.interventionBreakdown.first} · 2da: ${k1.interventionBreakdown.second} · 3ra+: ${k1.interventionBreakdown.thirdPlus}`
-          : k1.isInterventionColumnInCsv
-            ? 'Columna «N° de Intervención» presente en CSV sin asignar en bugs'
-            : 'Columna «N° de Intervención» aún no creada en el tablero ClickUp',
-        isPendingValue: !k1.hasInterventionData
+        label: 'Promedio y Máximo de Reincidencias',
+        value: k1.hasReincidenceData
+          ? `Prom.: ${fmtNum(k1.avgReincidenceCount)} · Máx.: ${k1.maxReincidenceCount}`
+          : k1.reincidenceStatsDisplay,
+        hint: k1.isVersionColumnInCsv
+          ? `Trazabilidad de versión activa (${k1.bugsWithVersionCount}/${k1.totalBugs} bugs con dato)`
+          : 'Columna «Version» no incluida en el CSV',
+        isPendingValue: !k1.hasReincidenceData
       }
     ]
   }
@@ -7734,8 +7731,8 @@ const bugQualityModalSummaryCards = computed(() => {
         hint: k2.hasQaResolutionDates
           ? `Mediana: ${fmtNum(k2.medianEndToEndDays)}d · Solo QA: ${k2.avgQaCycleDays !== null ? `${fmtNum(k2.avgQaCycleDays)}d` : '—'}`
           : k2.areBothQaDateColumnsInCsv
-            ? 'Columnas QA presentes en CSV pero sin fechas registradas en bugs cerrados'
-            : 'Requiere crear «Fecha de inicio de QA» y «Fecha fin de cierre del bug de QA»',
+            ? 'Columnas «Fecha Inicio QA» y «Fecha Fin QA» activas en CSV (sin cierres QA aún)'
+            : 'Requiere incluir «Fecha Inicio QA» y «Fecha Fin QA» en ClickUp',
         isPendingValue: !k2.hasQaResolutionDates
       },
       {
@@ -7761,27 +7758,23 @@ const bugQualityModalSummaryCards = computed(() => {
   const k3 = bugIndicator3.value
   return [
     {
-      label: 'Bugs Reiterativos (¿Bug repetitivo? = Sí)',
+      label: 'Bugs Reabiertos (Reincidencia QA ≥ 2)',
       value: k3.hasRecurringData
         ? `${k3.recurringBugsCount} (${fmtNum(k3.recurringPercent)}%)`
         : k3.recurringDisplay,
       hint: k3.hasRecurringData
-        ? `${k3.nonRecurringBugsCount} no reiterativos en ${k3.distinctStoriesWithBugsCount} HU/módulo(s)`
-        : k3.isRecurringColumnInCsv
-          ? 'Columna «¿Bug repetitivo?» presente en CSV sin asignar en bugs'
-          : 'Columna «¿Bug repetitivo?» aún no creada en el tablero ClickUp',
+        ? `${k3.nonRecurringBugsCount} limpios (≤1) en ${k3.distinctStoriesWithBugsCount} HU/módulo(s)`
+        : 'Columna «Reincidencia Bug QA» no incluida en el CSV',
       isPendingValue: !k3.hasRecurringData
     },
     {
-      label: 'Impacto Bloqueante para Salida',
+      label: 'Impacto QA para Salida',
       value: k3.hasBlockerData
-        ? `${k3.totalBlockersCount} bloqueantes (${fmtNum(k3.blockersPercent)}%)`
+        ? `${k3.totalBlockersCount} con impacto (${fmtNum(k3.blockersPercent)}%)`
         : k3.blockerDisplay,
       hint: k3.hasBlockerData
         ? `Func.: ${k3.blockerBreakdown.funcionalidad} · Flujo: ${k3.blockerBreakdown.flujo} · Regla: ${k3.blockerBreakdown.reglaNegocio}`
-        : k3.isBlockerColumnInCsv
-          ? 'Columna «Impacto de bloqueo para salida» presente en CSV sin asignar'
-          : 'Columna «Impacto de bloqueo para salida» aún no creada en ClickUp',
+        : 'Columna «Impacto QA» no incluida en el CSV',
       isPendingValue: !k3.hasBlockerData
     },
     {
@@ -7808,8 +7801,9 @@ const filteredBugQualityModalRows = computed(() => {
       String(bug.storyName || '').toLowerCase().includes(q) ||
       String(bug.primaryAssignee || '').toLowerCase().includes(q) ||
       String(bug.complexity || '').toLowerCase().includes(q) ||
-      String(bug.fixId || '').toLowerCase().includes(q) ||
-      String(bug.releaseBlockerLabel || '').toLowerCase().includes(q)
+      String(bug.releaseVersion || '').toLowerCase().includes(q) ||
+      String(bug.qaImpactLabel || '').toLowerCase().includes(q) ||
+      String(bug.platformLabel || '').toLowerCase().includes(q)
     )
   })
 })
@@ -9549,7 +9543,7 @@ const filteredBugQualityModalRows = computed(() => {
         @drop.prevent="onDropCard('sec2DeepBugs', dragOverPanelId, $event)"
       >
         <template v-for="bugDeepId in section2DeepBugOrder" :key="bugDeepId">
-          <!-- CAJA 1: Bugs Resueltos por Corrección e Intervención -->
+          <!-- CAJA 1: Bugs Resueltos -->
           <article
             v-if="bugDeepId === 'bug_kpi_1'"
             data-dnd-id="bug_kpi_1"
@@ -9570,606 +9564,91 @@ const filteredBugQualityModalRows = computed(() => {
             ]"
             @click="openBugQualityModal('bug_kpi_1')"
           >
-            <div class="space-y-2">
-              <!-- Cabecera con grip Drag & Drop, icono técnico, título nativo EPIC, popover ⓘ homologado y badge de estado -->
-              <div
-                data-exec-tip-container
-                class="relative flex items-start justify-between gap-2 pb-2 border-b border-white/[0.07]"
-                @mouseleave="onTipMouseLeave('bug_kpi_1')"
-              >
-                <div class="flex items-center gap-2 min-w-0">
-                  <span
-                    class="inline-flex items-center justify-center w-5 h-5 rounded border border-white/[0.08] bg-[#162137] text-xs leading-none select-none cursor-grab active:cursor-grabbing text-slate-400 hover:text-sky-300 transition-colors shrink-0"
-                    aria-hidden="true"
-                    title="Arrastra desde aquí para reordenar"
-                    @mouseenter="armHandleDrag('bug_kpi_1')"
-                    @mouseleave="disarmHandleDrag('bug_kpi_1')"
-                    @mousedown="armHandleDrag('bug_kpi_1')"
-                    @mouseup="disarmHandleDrag('bug_kpi_1')"
-                    @click.stop.prevent
-                  >
-                    ⠿
-                  </span>
-                  <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-cyan-400/35 bg-cyan-500/12 text-cyan-300">
-                    <Bug class="h-3.5 w-3.5" />
-                  </span>
-                <div
-                  class="min-w-0"
-                  @mouseenter="onTipMouseEnter('bug_kpi_1')"
-                  @click.stop
-                >
-                  <button
-                    type="button"
-                    class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none"
-                    @click.stop="toggleTipPin('bug_kpi_1')"
-                  >
-                    <h3 class="text-[12.5px] font-bold leading-snug text-white group-hover/bqcard:text-cyan-300 transition-colors">
-                      {{ bugIndicator1.title }}
-                    </h3>
-                    <span
-                      class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border shrink-0 transition-colors"
-                      :class="isTipPinned('bug_kpi_1') ? 'bg-sky-400 text-slate-950 border-sky-300' : 'bg-[#0d1424] text-slate-400 border-white/15'"
-                    >
-                      <Info class="w-2.5 h-2.5" />
-                    </span>
-                  </button>
-                </div>
-              </div>
+            <SprintQaInteractiveCard
+              card-id="bug_kpi_1"
+              :indicator="bugIndicator1"
+              :audit-rows="deepBugQualityPack.bugAuditRows"
+              :tip-open="isTipOpen('bug_kpi_1')"
+              :tip-pinned="isTipPinned('bug_kpi_1')"
+              @audit="openBugQualityModal('bug_kpi_1')"
+              @tip-enter="onTipMouseEnter('bug_kpi_1')"
+              @tip-leave="onTipMouseLeave('bug_kpi_1')"
+              @tip-toggle="toggleTipPin('bug_kpi_1')"
+              @arm-drag="armHandleDrag('bug_kpi_1')"
+              @disarm-drag="disarmHandleDrag('bug_kpi_1')"
+            />
+          </article>
 
-              <span
-                class="shrink-0 inline-flex items-center rounded-md border px-2 py-0.5 text-[9.5px] font-kpi font-bold uppercase tracking-wider"
-                :class="
-                  bugIndicator1.isFullyActive
-                    ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
-                    : 'border-amber-400/45 bg-amber-500/15 text-amber-300'
-                "
-              >
-                {{ bugIndicator1.status }}
-              </span>
+          <!-- CAJA 2: Tiempo de Resolución y Complejidad -->
+          <article
+            v-else-if="bugDeepId === 'bug_kpi_2'"
+            data-dnd-id="bug_kpi_2"
+            :draggable="armedDragId === 'bug_kpi_2'"
+            @dragstart="onDragStartCard('sec2DeepBugs', 'bug_kpi_2', $event)"
+            @dragover.prevent="onDragOverCard('sec2DeepBugs', 'bug_kpi_2', $event)"
+            @dragleave="onDragLeaveCard('bug_kpi_2', $event)"
+            @drop.prevent="onDropCard('sec2DeepBugs', 'bug_kpi_2', $event)"
+            @dragend="onDragEndCard"
+            class="epic-exec-card bento-quality-deep-card group/bqcard cursor-pointer relative flex flex-col justify-between gap-3"
+            :class="[
+              isAnyTipActive(['bug_kpi_2']) ? 'z-[85]' : 'z-10',
+              draggingPanelId === 'bug_kpi_2'
+                ? 'opacity-60 epic-dnd-placeholder'
+                : dragOverPanelId === 'bug_kpi_2'
+                  ? 'ring-2 ring-sky-400/45 !border-sky-400/70'
+                  : ''
+            ]"
+            @click="openBugQualityModal('bug_kpi_2')"
+          >
+            <SprintQaInteractiveCard
+              card-id="bug_kpi_2"
+              :indicator="bugIndicator2"
+              :audit-rows="deepBugQualityPack.bugAuditRows"
+              :tip-open="isTipOpen('bug_kpi_2')"
+              :tip-pinned="isTipPinned('bug_kpi_2')"
+              @audit="openBugQualityModal('bug_kpi_2')"
+              @tip-enter="onTipMouseEnter('bug_kpi_2')"
+              @tip-leave="onTipMouseLeave('bug_kpi_2')"
+              @tip-toggle="toggleTipPin('bug_kpi_2')"
+              @arm-drag="armHandleDrag('bug_kpi_2')"
+              @disarm-drag="disarmHandleDrag('bug_kpi_2')"
+            />
+          </article>
 
-              <div
-                v-show="isTipOpen('bug_kpi_1')"
-                role="dialog"
-                class="absolute inset-x-0 top-full mt-1.5 rounded-xl bg-[#0B0F19]/98 border p-3 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[95] backdrop-blur-md pointer-events-auto"
-                :class="isTipPinned('bug_kpi_1') ? 'border-sky-400/75 ring-1 ring-sky-400/30' : 'border-sky-400/40'"
-                @mouseenter="onTipMouseEnter('bug_kpi_1')"
-                @click.stop
-              >
-                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                  <span class="text-[10.5px] font-bold font-kpi text-cyan-300 uppercase">
-                    Calidad QA · Efectividad y Ciclos
-                  </span>
-                  <button
-                    type="button"
-                    class="cursor-pointer rounded px-1.5 py-0.5 text-[9px] font-semibold border transition-colors"
-                    :class="isTipPinned('bug_kpi_1') ? 'border-sky-400/50 bg-sky-500/20 text-sky-200' : 'border-white/[0.08] bg-white/[0.05] text-slate-300 hover:text-white'"
-                    @click.stop="toggleTipPin('bug_kpi_1')"
-                  >
-                    {{ isTipPinned('bug_kpi_1') ? '📌 Fijo en pantalla' : '📌 Fijar' }}
-                  </button>
-                </div>
-                <div class="mt-2 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5 text-[11px] leading-relaxed">
-                  <p class="text-slate-200">
-                    <strong class="text-cyan-300">Qué mide:</strong> {{ bugIndicator1.whatItMeasures }}
-                  </p>
-                  <p class="text-slate-300 pt-1 border-t border-white/[0.06]">
-                    <strong class="text-sky-300">Lectura Directiva:</strong> {{ bugIndicator1.directiveReading }}
-                  </p>
-                  <p class="text-[10px] text-slate-400 pt-1 border-t border-white/[0.06]">
-                    <strong class="text-amber-300">Campos ClickUp:</strong> «ID de Corrección» (fix / PR fix) y «N° de Intervención» (1ra, 2da, 3ra+ / devoluciones QA).
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <!-- Valor Principal + Dato Vivo Resueltos/Reportados -->
-            <div class="flex flex-wrap items-baseline justify-between gap-2 pt-0.5">
-              <div>
-                <span class="block text-[10px] font-kpi uppercase tracking-wider text-slate-400">
-                  Bugs Resueltos / Reportados (Vivo)
-                </span>
-                <div class="flex items-baseline gap-2 mt-0.5">
-                  <strong class="text-xl font-extrabold font-kpi text-white tabular-nums">
-                    {{ bugIndicator1.resolvedBugsCount }} / {{ bugIndicator1.totalBugs }}
-                  </strong>
-                  <span
-                    class="rounded border px-1.5 py-0.5 text-[10.5px] font-kpi font-bold tabular-nums"
-                    :class="
-                      bugIndicator1.totalBugs === 0
-                        ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300'
-                        : 'border-cyan-400/35 bg-cyan-500/12 text-cyan-300'
-                    "
-                  >
-                    {{ bugIndicator1.totalBugs > 0 ? `${fmtNum(bugIndicator1.effectivenessPercent)}% efectividad` : '0 incidencias' }}
-                  </span>
-                </div>
-              </div>
-              <span class="text-[10.5px] font-kpi font-bold text-sky-400 group-hover/bqcard:text-sky-300">
-                Auditar ↗
-              </span>
-            </div>
-
-            <!-- Sub-bloque de Ratio por Corrección y Ciclos de Intervención -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-              <div class="rounded-lg border border-white/[0.06] bg-[#152036]/85 px-2.5 py-2">
-                <span class="block text-[9.5px] font-semibold uppercase tracking-wide text-slate-400">
-                  Ratio por ID Corrección
-                </span>
-                <strong
-                  v-if="bugIndicator1.hasFixData"
-                  class="mt-0.5 block text-xs font-kpi font-bold text-emerald-300 tabular-nums"
-                >
-                  {{ fmtNum(bugIndicator1.avgBugsResolvedPerFix) }} bugs / fix ({{ bugIndicator1.uniqueFixesCount }} fixes)
-                </strong>
-                <span
-                  v-else
-                  class="mt-1 inline-flex items-center rounded border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200 whitespace-nowrap"
-                >
-                  {{ bugIndicator1.fixRatioDisplay }}
-                </span>
-              </div>
-
-              <div class="rounded-lg border border-white/[0.06] bg-[#152036]/85 px-2.5 py-2">
-                <span class="block text-[9.5px] font-semibold uppercase tracking-wide text-slate-400">
-                  Ciclo de Intervención
-                </span>
-                <strong
-                  v-if="bugIndicator1.hasInterventionData"
-                  class="mt-0.5 block text-xs font-kpi font-bold text-cyan-300 tabular-nums"
-                >
-                  1ra: {{ fmtNum(bugIndicator1.interventionBreakdown.firstPercent) }}% · Retrabajo: {{ bugIndicator1.interventionBreakdown.reworkTotal }}
-                </strong>
-                <span
-                  v-else
-                  class="mt-1 inline-flex items-center rounded border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200 whitespace-nowrap"
-                >
-                  {{ bugIndicator1.interventionDisplay }}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Nota compacta de recomendación ClickUp -->
-          <div class="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-[10.5px]">
-            <span
-              v-if="bugIndicator1.recommendationNote"
-              class="text-amber-300/95 font-medium leading-snug"
-            >
-              {{ bugIndicator1.recommendationNote }}
-            </span>
-            <span v-else class="text-emerald-300 font-medium">
-              ✔ Campos homologados activos en ClickUp
-            </span>
-          </div>
-        </article>
-
-        <!-- CAJA 2: Tiempo de Resolución vs. Complejidad del Bug -->
-        <article
-          v-else-if="bugDeepId === 'bug_kpi_2'"
-          data-dnd-id="bug_kpi_2"
-          :draggable="armedDragId === 'bug_kpi_2'"
-          @dragstart="onDragStartCard('sec2DeepBugs', 'bug_kpi_2', $event)"
-          @dragover.prevent="onDragOverCard('sec2DeepBugs', 'bug_kpi_2', $event)"
-          @dragleave="onDragLeaveCard('bug_kpi_2', $event)"
-          @drop.prevent="onDropCard('sec2DeepBugs', 'bug_kpi_2', $event)"
-          @dragend="onDragEndCard"
-          class="epic-exec-card bento-quality-deep-card group/bqcard cursor-pointer relative flex flex-col justify-between gap-3"
-          :class="[
-            isAnyTipActive(['bug_kpi_2']) ? 'z-[85]' : 'z-10',
-            draggingPanelId === 'bug_kpi_2'
-              ? 'opacity-60 epic-dnd-placeholder'
-              : dragOverPanelId === 'bug_kpi_2'
-                ? 'ring-2 ring-sky-400/45 !border-sky-400/70'
-                : ''
-          ]"
-          @click="openBugQualityModal('bug_kpi_2')"
-        >
-          <div class="space-y-2">
-            <!-- Cabecera -->
-            <div
-              data-exec-tip-container
-              class="relative flex items-start justify-between gap-2 pb-2 border-b border-white/[0.07]"
-              @mouseleave="onTipMouseLeave('bug_kpi_2')"
-            >
-              <div class="flex items-center gap-2 min-w-0">
-                <span
-                  class="inline-flex items-center justify-center w-5 h-5 rounded border border-white/[0.08] bg-[#162137] text-xs leading-none select-none cursor-grab active:cursor-grabbing text-slate-400 hover:text-sky-300 transition-colors shrink-0"
-                  aria-hidden="true"
-                  title="Arrastra desde aquí para reordenar"
-                  @mouseenter="armHandleDrag('bug_kpi_2')"
-                  @mouseleave="disarmHandleDrag('bug_kpi_2')"
-                  @mousedown="armHandleDrag('bug_kpi_2')"
-                  @mouseup="disarmHandleDrag('bug_kpi_2')"
-                  @click.stop.prevent
-                >
-                  ⠿
-                </span>
-                <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-lime-400/35 bg-lime-500/12 text-lime-300">
-                  <Clock class="h-3.5 w-3.5" />
-                </span>
-                <div
-                  class="min-w-0"
-                  @mouseenter="onTipMouseEnter('bug_kpi_2')"
-                  @click.stop
-                >
-                  <button
-                    type="button"
-                    class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none"
-                    @click.stop="toggleTipPin('bug_kpi_2')"
-                  >
-                    <h3 class="text-[12.5px] font-bold leading-snug text-white group-hover/bqcard:text-lime-300 transition-colors">
-                      {{ bugIndicator2.title }}
-                    </h3>
-                    <span
-                      class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border shrink-0 transition-colors"
-                      :class="isTipPinned('bug_kpi_2') ? 'bg-sky-400 text-slate-950 border-sky-300' : 'bg-[#0d1424] text-slate-400 border-white/15'"
-                    >
-                      <Info class="w-2.5 h-2.5" />
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              <span
-                class="shrink-0 inline-flex items-center rounded-md border px-2 py-0.5 text-[9.5px] font-kpi font-bold uppercase tracking-wider"
-                :class="
-                  bugIndicator2.isFullyActive
-                    ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
-                    : 'border-amber-400/45 bg-amber-500/15 text-amber-300'
-                "
-              >
-                {{ bugIndicator2.status }}
-              </span>
-
-              <div
-                v-show="isTipOpen('bug_kpi_2')"
-                role="dialog"
-                class="absolute inset-x-0 top-full mt-1.5 rounded-xl bg-[#0B0F19]/98 border p-3 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[95] backdrop-blur-md pointer-events-auto"
-                :class="isTipPinned('bug_kpi_2') ? 'border-sky-400/75 ring-1 ring-sky-400/30' : 'border-sky-400/40'"
-                @mouseenter="onTipMouseEnter('bug_kpi_2')"
-                @click.stop
-              >
-                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                  <span class="text-[10.5px] font-bold font-kpi text-lime-300 uppercase">
-                    Calidad QA · Saneamiento y Dificultad
-                  </span>
-                  <button
-                    type="button"
-                    class="cursor-pointer rounded px-1.5 py-0.5 text-[9px] font-semibold border transition-colors"
-                    :class="isTipPinned('bug_kpi_2') ? 'border-sky-400/50 bg-sky-500/20 text-sky-200' : 'border-white/[0.08] bg-white/[0.05] text-slate-300 hover:text-white'"
-                    @click.stop="toggleTipPin('bug_kpi_2')"
-                  >
-                    {{ isTipPinned('bug_kpi_2') ? '📌 Fijo en pantalla' : '📌 Fijar' }}
-                  </button>
-                </div>
-                <div class="mt-2 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5 text-[11px] leading-relaxed">
-                  <p class="text-slate-200">
-                    <strong class="text-lime-300">Qué mide:</strong> {{ bugIndicator2.whatItMeasures }}
-                  </p>
-                  <p class="text-slate-300 pt-1 border-t border-white/[0.06]">
-                    <strong class="text-sky-300">Lectura Directiva:</strong> {{ bugIndicator2.directiveReading }}
-                  </p>
-                  <p class="text-[10px] text-slate-400 pt-1 border-t border-white/[0.06]">
-                    <strong class="text-amber-300">Campos ClickUp:</strong> «Complejidad» (Alta, Media, Baja), fechas Dev + «Fecha de inicio de QA» y «Fecha fin de cierre del bug de QA».
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <!-- Tiempo de Cierre Integral QA (sin falsos 0 días) + Ciclo Dev vivo -->
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              <div>
-                <span class="block text-[10px] font-kpi uppercase tracking-wider text-slate-400">
-                  Tiempo Cierre Integral QA (Dev + QA)
-                </span>
-                <div class="mt-0.5 flex flex-wrap items-center gap-2">
-                  <strong
-                    v-if="bugIndicator2.hasQaResolutionDates"
-                    class="text-xl font-extrabold font-kpi text-lime-300 tabular-nums"
-                  >
-                    {{ fmtNum(bugIndicator2.avgEndToEndDays) }} días
-                  </strong>
-                  <span
-                    v-else
-                    class="inline-flex items-center rounded-md border border-amber-400/35 bg-amber-500/12 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-200"
-                  >
-                    {{ bugIndicator2.primaryTimeDisplay }}
-                  </span>
-
-                  <span
-                    v-if="bugIndicator2.avgDevBuildDays !== null"
-                    class="rounded border border-cyan-400/30 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-kpi font-semibold text-cyan-200 tabular-nums"
-                    title="Promedio real de construcción Dev detectado en los Bugs del CSV"
-                  >
-                    Ciclo Dev leído: {{ fmtNum(bugIndicator2.avgDevBuildDays) }}d
-                  </span>
-                </div>
-              </div>
-              <span class="text-[10.5px] font-kpi font-bold text-sky-400 group-hover/bqcard:text-sky-300">
-                Auditar ↗
-              </span>
-            </div>
-
-            <!-- EVIDENCIA VIVA DE HOMOLOGACIÓN PILOTO: Distribución real de Complejidad detectada -->
-            <div class="space-y-1.5 pt-1">
-              <div class="flex items-center justify-between text-[10px] text-slate-300">
-                <span class="font-semibold">
-                  Distribución real de Complejidad detectada (Piloto Dev):
-                </span>
-                <span
-                  v-if="bugIndicator2UnestimatedBucket.count > 0"
-                  class="font-mono text-[9.5px] text-slate-400"
-                >
-                  Sin estimar: {{ bugIndicator2UnestimatedBucket.count }}
-                </span>
-              </div>
-
-              <div class="grid grid-cols-3 gap-2">
-                <div
-                  v-for="tier in bugIndicator2VisibleTiers"
-                  :key="tier.level"
-                  class="rounded-lg border px-2 py-1.5 text-left"
-                  :class="bugComplexityCardAccent(tier.level)"
-                >
-                  <div class="flex items-center justify-between gap-1">
-                    <span class="text-[10px] font-bold uppercase">{{ tier.level }}</span>
-                    <span class="text-[9.5px] font-kpi opacity-85 tabular-nums">{{ fmtNum(tier.percent) }}%</span>
-                  </div>
-                  <strong class="block text-sm font-extrabold font-kpi text-white tabular-nums leading-tight mt-0.5">
-                    {{ tier.count }} {{ tier.count === 1 ? 'bug' : 'bugs' }}
-                  </strong>
-                  <span class="block text-[9.5px] font-kpi opacity-90 tabular-nums truncate">
-                    <template v-if="tier.qaEndToEndAvgDays !== null">
-                      QA: {{ fmtNum(tier.qaEndToEndAvgDays) }}d
-                    </template>
-                    <template v-else-if="tier.devAvgDays !== null">
-                      Dev: {{ fmtNum(tier.devAvgDays) }}d
-                    </template>
-                    <template v-else>
-                      QA: {{ bugIndicator2.qaTierFallbackDisplay }}
-                    </template>
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Nota compacta de recomendación ClickUp -->
-          <div class="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-[10.5px]">
-            <span
-              v-if="bugIndicator2.recommendationNote"
-              class="text-amber-300/95 font-medium leading-snug"
-            >
-              {{ bugIndicator2.recommendationNote }}
-            </span>
-            <span v-else class="text-emerald-300 font-medium">
-              ✔ Fechas integrales QA y Complejidad activas
-            </span>
-          </div>
-        </article>
-
-        <!-- CAJA 3: Bugs Reiterativos y Bloqueos de Salida -->
-        <article
-          v-else-if="bugDeepId === 'bug_kpi_3'"
-          data-dnd-id="bug_kpi_3"
-          :draggable="armedDragId === 'bug_kpi_3'"
-          @dragstart="onDragStartCard('sec2DeepBugs', 'bug_kpi_3', $event)"
-          @dragover.prevent="onDragOverCard('sec2DeepBugs', 'bug_kpi_3', $event)"
-          @dragleave="onDragLeaveCard('bug_kpi_3', $event)"
-          @drop.prevent="onDropCard('sec2DeepBugs', 'bug_kpi_3', $event)"
-          @dragend="onDragEndCard"
-          class="epic-exec-card bento-quality-deep-card group/bqcard cursor-pointer relative flex flex-col justify-between gap-3"
-          :class="[
-            isAnyTipActive(['bug_kpi_3']) ? 'z-[85]' : 'z-10',
-            draggingPanelId === 'bug_kpi_3'
-              ? 'opacity-60 epic-dnd-placeholder'
-              : dragOverPanelId === 'bug_kpi_3'
-                ? 'ring-2 ring-sky-400/45 !border-sky-400/70'
-                : ''
-          ]"
-          @click="openBugQualityModal('bug_kpi_3')"
-        >
-          <div class="space-y-2">
-            <!-- Cabecera -->
-            <div
-              data-exec-tip-container
-              class="relative flex items-start justify-between gap-2 pb-2 border-b border-white/[0.07]"
-              @mouseleave="onTipMouseLeave('bug_kpi_3')"
-            >
-              <div class="flex items-center gap-2 min-w-0">
-                <span
-                  class="inline-flex items-center justify-center w-5 h-5 rounded border border-white/[0.08] bg-[#162137] text-xs leading-none select-none cursor-grab active:cursor-grabbing text-slate-400 hover:text-sky-300 transition-colors shrink-0"
-                  aria-hidden="true"
-                  title="Arrastra desde aquí para reordenar"
-                  @mouseenter="armHandleDrag('bug_kpi_3')"
-                  @mouseleave="disarmHandleDrag('bug_kpi_3')"
-                  @mousedown="armHandleDrag('bug_kpi_3')"
-                  @mouseup="disarmHandleDrag('bug_kpi_3')"
-                  @click.stop.prevent
-                >
-                  ⠿
-                </span>
-                <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-amber-400/35 bg-amber-500/12 text-amber-300">
-                  <AlertOctagon class="h-3.5 w-3.5" />
-                </span>
-                <div
-                  class="min-w-0"
-                  @mouseenter="onTipMouseEnter('bug_kpi_3')"
-                  @click.stop
-                >
-                  <button
-                    type="button"
-                    class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none"
-                    @click.stop="toggleTipPin('bug_kpi_3')"
-                  >
-                    <h3 class="text-[12.5px] font-bold leading-snug text-white group-hover/bqcard:text-amber-300 transition-colors">
-                      {{ bugIndicator3.title }}
-                    </h3>
-                    <span
-                      class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border shrink-0 transition-colors"
-                      :class="isTipPinned('bug_kpi_3') ? 'bg-sky-400 text-slate-950 border-sky-300' : 'bg-[#0d1424] text-slate-400 border-white/15'"
-                    >
-                      <Info class="w-2.5 h-2.5" />
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              <span
-                class="shrink-0 inline-flex items-center rounded-md border px-2 py-0.5 text-[9.5px] font-kpi font-bold uppercase tracking-wider"
-                :class="
-                  bugIndicator3.isFullyActive
-                    ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
-                    : 'border-amber-400/45 bg-amber-500/15 text-amber-300'
-                "
-              >
-                {{ bugIndicator3.status }}
-              </span>
-
-              <div
-                v-show="isTipOpen('bug_kpi_3')"
-                role="dialog"
-                class="absolute inset-x-0 top-full mt-1.5 rounded-xl bg-[#0B0F19]/98 border p-3 text-left shadow-[0_16px_44px_rgba(0,0,0,0.92)] z-[95] backdrop-blur-md pointer-events-auto"
-                :class="isTipPinned('bug_kpi_3') ? 'border-sky-400/75 ring-1 ring-sky-400/30' : 'border-sky-400/40'"
-                @mouseenter="onTipMouseEnter('bug_kpi_3')"
-                @click.stop
-              >
-                <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                  <span class="text-[10.5px] font-bold font-kpi text-amber-300 uppercase">
-                    Calidad QA · Reincidencia y Salida
-                  </span>
-                  <button
-                    type="button"
-                    class="cursor-pointer rounded px-1.5 py-0.5 text-[9px] font-semibold border transition-colors"
-                    :class="isTipPinned('bug_kpi_3') ? 'border-sky-400/50 bg-sky-500/20 text-sky-200' : 'border-white/[0.08] bg-white/[0.05] text-slate-300 hover:text-white'"
-                    @click.stop="toggleTipPin('bug_kpi_3')"
-                  >
-                    {{ isTipPinned('bug_kpi_3') ? '📌 Fijo en pantalla' : '📌 Fijar' }}
-                  </button>
-                </div>
-                <div class="mt-2 rounded-lg bg-[#111827]/90 border border-white/[0.06] p-2.5 space-y-1.5 text-[11px] leading-relaxed">
-                  <p class="text-slate-200">
-                    <strong class="text-amber-300">Qué mide:</strong> {{ bugIndicator3.whatItMeasures }}
-                  </p>
-                  <p class="text-slate-300 pt-1 border-t border-white/[0.06]">
-                    <strong class="text-sky-300">Lectura Directiva:</strong> {{ bugIndicator3.directiveReading }}
-                  </p>
-                  <p class="text-[10px] text-slate-400 pt-1 border-t border-white/[0.06]">
-                    <strong class="text-amber-300">Campos ClickUp:</strong> «¿Bug repetitivo?» (reiterativo / reincidencia) e «Impacto de bloqueo para salida» (Funcionalidad, Flujo, Regla de negocio).
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <!-- Valor Principal + Conteo Auditado Vivo -->
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              <div>
-                <span class="block text-[10px] font-kpi uppercase tracking-wider text-slate-400">
-                  Reincidencia y Bloqueo de Aprobación
-                </span>
-                <div class="mt-0.5 flex flex-wrap items-center gap-2">
-                  <strong
-                    v-if="bugIndicator3.hasRecurringData || bugIndicator3.hasBlockerData"
-                    class="text-lg font-extrabold font-kpi text-white tabular-nums"
-                  >
-                    <template v-if="bugIndicator3.hasRecurringData">
-                      {{ bugIndicator3.recurringBugsCount }} reiter. ({{ fmtNum(bugIndicator3.recurringPercent) }}%)
-                    </template>
-                    <template v-if="bugIndicator3.hasRecurringData && bugIndicator3.hasBlockerData"> · </template>
-                    <template v-if="bugIndicator3.hasBlockerData">
-                      {{ bugIndicator3.totalBlockersCount }} bloq.
-                    </template>
-                  </strong>
-                  <span
-                    v-else
-                    class="inline-flex items-center rounded-md border border-amber-400/35 bg-amber-500/12 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-200 whitespace-nowrap"
-                  >
-                    {{ bugIndicator3.primaryCombinedEmptyDisplay }}
-                  </span>
-
-                  <span class="rounded border border-white/[0.08] bg-[#152036] px-1.5 py-0.5 text-[10px] font-kpi font-semibold text-slate-200 tabular-nums">
-                    {{ bugIndicator3.totalAuditedBugs }} bugs auditados ({{ bugIndicator3.bugsLinkedToStoryCount }} con HU)
-                  </span>
-                </div>
-              </div>
-              <span class="text-[10.5px] font-kpi font-bold text-sky-400 group-hover/bqcard:text-sky-300">
-                Auditar ↗
-              </span>
-            </div>
-
-            <!-- Sub-bloque: Desglose de Impacto de Bloqueo para Salida -->
-            <div class="grid grid-cols-3 gap-2 pt-1">
-              <div class="rounded-lg border border-white/[0.06] bg-[#152036]/85 px-2 py-1.5">
-                <span class="block text-[9.5px] font-semibold text-slate-400 truncate" title="Funcionalidad bloqueante">
-                  Funcionalidad
-                </span>
-                <strong
-                  v-if="bugIndicator3.hasBlockerData"
-                  class="mt-0.5 block text-xs font-kpi font-bold text-white tabular-nums"
-                >
-                  {{ bugIndicator3.blockerBreakdown.funcionalidad }} bloq.
-                </strong>
-                <span
-                  v-else
-                  class="mt-0.5 block font-mono text-[9.5px] font-semibold text-amber-300/90 truncate"
-                  :title="bugIndicator3.blockerDisplay"
-                >
-                  {{ bugIndicator3.blockerDisplay }}
-                </span>
-              </div>
-
-              <div class="rounded-lg border border-white/[0.06] bg-[#152036]/85 px-2 py-1.5">
-                <span class="block text-[9.5px] font-semibold text-slate-400 truncate" title="Flujo bloqueante">
-                  Flujo
-                </span>
-                <strong
-                  v-if="bugIndicator3.hasBlockerData"
-                  class="mt-0.5 block text-xs font-kpi font-bold text-white tabular-nums"
-                >
-                  {{ bugIndicator3.blockerBreakdown.flujo }} bloq.
-                </strong>
-                <span
-                  v-else
-                  class="mt-0.5 block font-mono text-[9.5px] font-semibold text-amber-300/90 truncate"
-                  :title="bugIndicator3.blockerDisplay"
-                >
-                  {{ bugIndicator3.blockerDisplay }}
-                </span>
-              </div>
-
-              <div class="rounded-lg border border-white/[0.06] bg-[#152036]/85 px-2 py-1.5">
-                <span class="block text-[9.5px] font-semibold text-slate-400 truncate" title="Regla de negocio bloqueante">
-                  Regla Negocio
-                </span>
-                <strong
-                  v-if="bugIndicator3.hasBlockerData"
-                  class="mt-0.5 block text-xs font-kpi font-bold text-white tabular-nums"
-                >
-                  {{ bugIndicator3.blockerBreakdown.reglaNegocio }} bloq.
-                </strong>
-                <span
-                  v-else
-                  class="mt-0.5 block font-mono text-[9.5px] font-semibold text-amber-300/90 truncate"
-                  :title="bugIndicator3.blockerDisplay"
-                >
-                  {{ bugIndicator3.blockerDisplay }}
-                </span>
-              </div>
-            </div>
-          </div>
-
-            <!-- Nota compacta de recomendación ClickUp -->
-            <div class="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-[10.5px]">
-              <span
-                v-if="bugIndicator3.recommendationNote"
-                class="text-amber-300/95 font-medium leading-snug"
-              >
-                {{ bugIndicator3.recommendationNote }}
-              </span>
-              <span v-else class="text-emerald-300 font-medium">
-                ✔ Control de reincidencia y bloqueos activo
-              </span>
-            </div>
+          <!-- CAJA 3: Reincidencia e Impacto QA -->
+          <article
+            v-else-if="bugDeepId === 'bug_kpi_3'"
+            data-dnd-id="bug_kpi_3"
+            :draggable="armedDragId === 'bug_kpi_3'"
+            @dragstart="onDragStartCard('sec2DeepBugs', 'bug_kpi_3', $event)"
+            @dragover.prevent="onDragOverCard('sec2DeepBugs', 'bug_kpi_3', $event)"
+            @dragleave="onDragLeaveCard('bug_kpi_3', $event)"
+            @drop.prevent="onDropCard('sec2DeepBugs', 'bug_kpi_3', $event)"
+            @dragend="onDragEndCard"
+            class="epic-exec-card bento-quality-deep-card group/bqcard cursor-pointer relative flex flex-col justify-between gap-3"
+            :class="[
+              isAnyTipActive(['bug_kpi_3']) ? 'z-[85]' : 'z-10',
+              draggingPanelId === 'bug_kpi_3'
+                ? 'opacity-60 epic-dnd-placeholder'
+                : dragOverPanelId === 'bug_kpi_3'
+                  ? 'ring-2 ring-sky-400/45 !border-sky-400/70'
+                  : ''
+            ]"
+            @click="openBugQualityModal('bug_kpi_3')"
+          >
+            <SprintQaInteractiveCard
+              card-id="bug_kpi_3"
+              :indicator="bugIndicator3"
+              :audit-rows="deepBugQualityPack.bugAuditRows"
+              :tip-open="isTipOpen('bug_kpi_3')"
+              :tip-pinned="isTipPinned('bug_kpi_3')"
+              @audit="openBugQualityModal('bug_kpi_3')"
+              @tip-enter="onTipMouseEnter('bug_kpi_3')"
+              @tip-leave="onTipMouseLeave('bug_kpi_3')"
+              @tip-toggle="toggleTipPin('bug_kpi_3')"
+              @arm-drag="armHandleDrag('bug_kpi_3')"
+              @disarm-drag="disarmHandleDrag('bug_kpi_3')"
+            />
           </article>
         </template>
       </div>
@@ -12480,9 +11959,9 @@ const filteredBugQualityModalRows = computed(() => {
                       <th class="px-2.5 py-2.5">Responsable</th>
                       <th class="px-2.5 py-2.5 text-center">Estado</th>
                       <th class="px-2.5 py-2.5 text-center">Complejidad / Dev</th>
-                      <th class="px-2.5 py-2.5 text-center">ID Corrección / Intervención</th>
+                      <th class="px-2.5 py-2.5 text-center">Reincidencia QA / Versión</th>
                       <th class="px-2.5 py-2.5 text-center">Inicio QA → Fin QA (Total)</th>
-                      <th class="px-2.5 py-2.5 text-center">¿Repetitivo? / Bloqueo Salida</th>
+                      <th class="px-2.5 py-2.5 text-center">Impacto QA / Plataforma</th>
                       <th class="px-2.5 py-2.5 text-center">ClickUp</th>
                     </tr>
                   </thead>
@@ -12547,10 +12026,10 @@ const filteredBugQualityModalRows = computed(() => {
                       </td>
 
                       <td class="px-2.5 py-2.5 text-center whitespace-nowrap">
-                        <template v-if="bug.isFixOriginMissing && bug.isInterventionOriginMissing && !bug.fixId && !bug.interventionLabel">
+                        <template v-if="bug.isReincidenceOriginMissing && bug.isVersionOriginMissing && bug.reincidenceCount === null && !bug.releaseVersion">
                           <span
                             class="inline-flex items-center rounded border border-amber-400/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-200 whitespace-nowrap"
-                            title="Columnas «ID de Corrección» y «N° de Intervención» aún no creadas en ClickUp"
+                            title="Columnas «Reincidencia Bug QA» y «Version» no incluidas en el CSV"
                           >
                             Falta campo en origen
                           </span>
@@ -12558,28 +12037,32 @@ const filteredBugQualityModalRows = computed(() => {
                         <template v-else>
                           <div>
                             <span
-                              v-if="bug.fixId"
-                              class="rounded border border-cyan-400/35 bg-cyan-500/12 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-200"
+                              v-if="bug.reincidenceLabel"
+                              class="inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                              :class="
+                                bug.isReopened
+                                  ? 'border-rose-400/40 bg-rose-500/15 text-rose-200'
+                                  : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300'
+                              "
                             >
-                              {{ bug.fixId }}
+                              {{ bug.reincidenceLabel }}
                             </span>
                             <span
                               v-else
                               class="inline-flex items-center rounded border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[9.5px] text-amber-200 whitespace-nowrap"
                             >
-                              {{ bug.fixFallbackLabel }}
+                              {{ bug.reincidenceFallbackLabel }}
                             </span>
                           </div>
                           <div class="mt-0.5">
                             <span
-                              v-if="bug.interventionLabel"
-                              class="text-[10px] font-kpi font-semibold"
-                              :class="bug.isInterventionRework ? 'text-amber-300' : 'text-emerald-300'"
+                              v-if="bug.releaseVersion"
+                              class="font-mono text-[10px] font-semibold text-cyan-300"
                             >
-                              {{ bug.interventionLabel }}
+                              v: {{ bug.releaseVersion }}
                             </span>
                             <span v-else class="font-mono text-[9.5px] text-slate-400 whitespace-nowrap">
-                              Interv.: {{ bug.interventionFallbackLabel }}
+                              {{ bug.versionFallbackLabel }}
                             </span>
                           </div>
                         </template>
@@ -12599,8 +12082,8 @@ const filteredBugQualityModalRows = computed(() => {
                           class="inline-flex items-center rounded border border-amber-400/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-200 whitespace-nowrap"
                           :title="
                             bug.isQaDatesOriginMissing
-                              ? 'Columnas «Fecha de inicio de QA» y «Fecha fin de cierre del bug de QA» aún no creadas en ClickUp'
-                              : 'Columnas QA presentes en ClickUp sin fechas asignadas'
+                              ? 'Columnas «Fecha Inicio QA» y «Fecha Fin QA» no incluidas en el CSV'
+                              : 'Columnas QA activas en CSV sin fechas asignadas aún'
                           "
                         >
                           {{ bug.qaTotalFallbackLabel }}
@@ -12608,10 +12091,10 @@ const filteredBugQualityModalRows = computed(() => {
                       </td>
 
                       <td class="px-2.5 py-2.5 text-center whitespace-nowrap">
-                        <template v-if="bug.isRecurringOriginMissing && bug.isBlockerOriginMissing && !bug.isRecurringLabel && !bug.releaseBlockerLabel">
+                        <template v-if="bug.isImpactOriginMissing && bug.isPlatformOriginMissing && !bug.qaImpactLabel && !bug.platformLabel">
                           <span
                             class="inline-flex items-center rounded border border-amber-400/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-200 whitespace-nowrap"
-                            title="Columnas «¿Bug repetitivo?» e «Impacto de bloqueo para salida» aún no creadas en ClickUp"
+                            title="Columnas «Impacto QA» y «Plataforma» no incluidas en el CSV"
                           >
                             Falta campo en origen
                           </span>
@@ -12619,33 +12102,32 @@ const filteredBugQualityModalRows = computed(() => {
                         <template v-else>
                           <div>
                             <span
-                              v-if="bug.isRecurringLabel"
+                              v-if="bug.qaImpactLabel"
                               class="inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-bold"
                               :class="
-                                bug.isRecurring
+                                bug.isImpactBlocker
                                   ? 'border-rose-400/40 bg-rose-500/15 text-rose-200'
-                                  : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300'
+                                  : 'border-slate-500/35 bg-slate-500/10 text-slate-200'
                               "
                             >
-                              Repetitivo: {{ bug.isRecurringLabel }}
+                              {{ bug.qaImpactLabel }}
                             </span>
                             <span
                               v-else
-                              class="inline-flex items-center rounded border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[9.5px] text-amber-200 whitespace-nowrap"
+                              class="inline-flex items-center rounded border border-slate-600/40 bg-slate-800/70 px-1.5 py-0.5 font-mono text-[9.5px] text-slate-300 whitespace-nowrap"
                             >
-                              {{ bug.recurringFallbackLabel }}
+                              {{ bug.impactFallbackLabel }}
                             </span>
                           </div>
                           <div class="mt-0.5">
                             <span
-                              v-if="bug.releaseBlockerLabel"
-                              class="text-[10px] font-kpi font-semibold"
-                              :class="bug.isReleaseBlocker ? 'text-rose-300' : 'text-slate-300'"
+                              v-if="bug.platformLabel"
+                              class="text-[10px] font-kpi font-semibold text-cyan-200"
                             >
-                              {{ bug.releaseBlockerLabel }}
+                              {{ bug.platformLabel }}
                             </span>
                             <span v-else class="font-mono text-[9.5px] text-slate-400 whitespace-nowrap">
-                              Bloqueo: {{ bug.blockerFallbackLabel }}
+                              {{ bug.platformFallbackLabel }}
                             </span>
                           </div>
                         </template>

@@ -198,6 +198,39 @@ export const CLICKUP_BASE_COLUMNS = Object.freeze([
  */
 export const EXCLUDED_DOMAIN_COLUMNS = Object.freeze(['Due Date'])
 
+/**
+ * Hito #26.9-B: cabeceras reales de fecha límite exportadas por ClickUp. `'Due Date'` sigue
+ * fuera de los cómputos cronológicos (`EXCLUDED_DOMAIN_COLUMNS`); estas cabeceras solo alimentan
+ * el campo canónico `dueDate` usado exclusivamente para `overdueBlockedCount`.
+ */
+export const DUE_DATE_HEADER_ALIASES = Object.freeze([
+  'due date',
+  'due date text',
+  'fecha limite',
+  'fecha de vencimiento',
+  'fecha vencimiento',
+])
+
+const CLICKUP_HEADER_TYPE_SUFFIX_PATTERN =
+  /\s*\((?:drop\s*down|dropdown|short\s*text|long\s*text|text|number|date|checkbox|labels?|users?|url)\)\s*$/i
+
+/**
+ * Quita los sufijos automáticos de tipo que ClickUp agrega a las cabeceras exportadas
+ * (`(date)`, `(number)`, `(short text)`, `(drop down)`, `(users)`...), incluso encadenados.
+ *
+ * @param {unknown} rawHeader - Cabecera cruda o ya normalizada
+ * @returns {string} Cabecera sin sufijos de tipo
+ */
+export function stripClickUpHeaderTypeSuffix(rawHeader) {
+  let current = String(rawHeader ?? '').trim()
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = current.replace(CLICKUP_HEADER_TYPE_SUFFIX_PATTERN, '').trim()
+    if (next === current) break
+    current = next
+  }
+  return current
+}
+
 // ============================================================================
 // 2. ESCALA OFICIAL DE AVANCE Y NOMENCLATURA AGILE ESTÁNDAR
 // ============================================================================
@@ -1399,10 +1432,10 @@ export {
   hasNonEmptyQualityCellValue,
   resolveBugQualityHeaderMap,
   extractBugQualityRawCell,
-  parseFixIdValue,
-  parseInterventionCountValue,
   parseQaDateValue,
-  parseRecurringBugValue,
+  parseQaReincidenceCountValue,
+  parseQaImpactValue,
+  parseCleanQualityTextValue,
   parseReleaseBlockerValue,
   resolveEffectiveCsvHeaders,
   buildCsvExportProfile,

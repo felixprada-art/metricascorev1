@@ -20,22 +20,24 @@
  */
 
 import { round } from 'lodash-es'
-import { normalizePersonName, splitAssignees } from '../../domain/entities/User.js'
 import {
   resolveExplicitDevEndDate,
   resolveExplicitStartDate,
 } from '../../domain/schema/dateResolutionPolicy.js'
-import { normalizeTaskId } from '../../domain/schema/taskHierarchy.js'
 import { decompressFromFirestore } from '../../infrastructure/compression/PayloadCompressionService.js'
 import { reprocessStoredSprintRows } from '../../infrastructure/csv/CsvIngestionAdapter.js'
 import {
   calculateKpi03WaitTimesAndComplexity,
   extractIndividualActors,
+  isBugTaskRow,
   normalizeComplexityLevel,
   resolveCanonicalNineStatus,
   resolveDeliverableCountingUniverse,
+  summarizeDeliverableFlow,
 } from '../metrics/CoreAgileMetricsCalculatorPart1.js'
-import { calculateDeepBugQualityIndicators } from '../metrics/BugQualityDeepIndicatorsCalculator.js'
+import { calculateKpi07BugTraceabilityAndResolution } from '../metrics/CoreAgileMetricsCalculatorPart2.js'
+import { buildDeveloperWorkloadSummary } from '../metrics/developerWorkload.js'
+import { calculateVisibleQaIndicators } from '../metrics/BugQualityDeepIndicatorsCalculator.js'
 import {
   consolidateAppWebSprintHours,
   isAppWebContext,
@@ -60,7 +62,7 @@ export const PENDING_QA_FIELD_BADGE = 'Pendiente campo QA'
 export const MISSING_ORIGIN_FIELD_BADGE = PENDING_QA_FIELD_BADGE
 export const COMPARISON_INFORMATIVE_NOTE =
   'Comparativa informativa entre cortes (incluye alcance nuevo o arrastre en curso; no implica retraso).'
-export const EXECUTIVE_SUMMARY_VERSION = 3
+export const EXECUTIVE_SUMMARY_VERSION = 4
 export const SUMMARY_SCHEMA_VERSION = EXECUTIVE_SUMMARY_VERSION
 const MAX_SERIALIZED_ASSIGNEES = 18
 
@@ -74,81 +76,6 @@ export const OFFICIAL_8_STATUS_SPECS = Object.freeze([
   Object.freeze({ key: 'pausado', prop: 'pausedTasks', label: 'Pausado', shortLabel: 'Pausado', weight: 0 }),
   Object.freeze({ key: 'bloqueado', prop: 'blockedTasks', label: 'Bloqueado', shortLabel: 'Bloqueado', weight: 0 }),
 ])
-
-const STATUS_WEIGHT_BY_KEY = Object.freeze({
-  aprobado: 100,
-  'listo para qa': 90,
-  'pr aprobado': 70,
-  'en revision': 50,
-  'en progreso': 25,
-  'por hacer': 0,
-  pausado: 0,
-  bloqueado: 0,
-  rechazado: 0,
-})
-
-const OFFICIAL_STATUS_ALIAS_MAP = Object.freeze({
-  'por hacer': 'por hacer',
-  pendiente: 'por hacer',
-  pendientes: 'por hacer',
-  'to do': 'por hacer',
-  todo: 'por hacer',
-  abierto: 'por hacer',
-  open: 'por hacer',
-  backlog: 'por hacer',
-  pausado: 'pausado',
-  pausada: 'pausado',
-  pausados: 'pausado',
-  'en pausa': 'pausado',
-  paused: 'pausado',
-  'on hold': 'pausado',
-  bloqueado: 'bloqueado',
-  bloqueada: 'bloqueado',
-  bloqueados: 'bloqueado',
-  blocked: 'bloqueado',
-  impedido: 'bloqueado',
-  rechazado: 'rechazado',
-  rechazada: 'rechazado',
-  rechazados: 'rechazado',
-  rejected: 'rechazado',
-  cancelado: 'rechazado',
-  'en progreso': 'en progreso',
-  'en curso': 'en progreso',
-  'en desarrollo': 'en progreso',
-  'in progress': 'en progreso',
-  doing: 'en progreso',
-  'en revision': 'en revision',
-  revision: 'en revision',
-  'in review': 'en revision',
-  'code review': 'en revision',
-  'en code review': 'en revision',
-  'pr aprobado': 'pr aprobado',
-  'pr aprobada': 'pr aprobado',
-  'mr aprobado': 'pr aprobado',
-  'mr aprobada': 'pr aprobado',
-  'pr approved': 'pr aprobado',
-  'mr approved': 'pr aprobado',
-  'listo para qa': 'listo para qa',
-  'lista para qa': 'listo para qa',
-  'listo qa': 'listo para qa',
-  'en qa': 'listo para qa',
-  qa: 'listo para qa',
-  'in qa': 'listo para qa',
-  'ready for qa': 'listo para qa',
-  'en pruebas': 'listo para qa',
-  testing: 'listo para qa',
-  aprobado: 'aprobado',
-  aprobada: 'aprobado',
-  aprobados: 'aprobado',
-  '100% aprobado': 'aprobado',
-  approved: 'aprobado',
-  done: 'aprobado',
-  closed: 'aprobado',
-  complete: 'aprobado',
-  completed: 'aprobado',
-  cerrado: 'aprobado',
-  finalizado: 'aprobado',
-})
 
 const TASK_TYPE_READ_ALIASES = Object.freeze([
   'tipo de tarea',
@@ -208,6 +135,11 @@ const SYNTHETIC_HEADER_EXCLUSIONS = new Set([
   'webCommentCount',
   'rawSprintsCell',
   'sprintsList',
+  'qaStartDate',
+  'qaEndDate',
+  'qaReincidenceCount',
+  'qaImpact',
+  'releaseVersion',
 ])
 
 const MONTH_NAME_TO_NUM = Object.freeze({
@@ -243,6 +175,7 @@ export const BOARD_CORE_FIELDS_WHITELIST = Object.freeze([
     label: 'Complejidad',
     headerAliases: Object.freeze(['complejidad (drop down)', 'complejidad']),
     stageScope: 'all',
+    excludeBugs: true,
   }),
   Object.freeze({
     key: 'startDate',
@@ -270,67 +203,6 @@ export const BOARD_CORE_FIELDS_WHITELIST = Object.freeze([
   }),
 ])
 
-const QA_CUSTOM_HEADER_ALIASES = Object.freeze({
-  fixId: Object.freeze([
-    'id de correccion',
-    'id correccion',
-    'pr / fix',
-    'pr/fix',
-    'link pr',
-    'fix id',
-    'pr fix',
-    'mr fix',
-  ]),
-  interventionCount: Object.freeze([
-    'n° de intervencion',
-    'n de intervencion',
-    'nro de intervencion',
-    'devoluciones qa',
-    'devolucion qa',
-    'ciclos qa',
-    'ciclo de intervencion',
-    'intervenciones',
-    'retrabajo',
-  ]),
-  qaStartDate: Object.freeze([
-    'fecha de inicio de qa',
-    'fecha inicio qa',
-    'inicio qa',
-    'inicio de qa',
-    'qa start date',
-  ]),
-  qaCloseDate: Object.freeze([
-    'fecha fin de cierre del bug de qa',
-    'fecha de fin de cierre del bug de qa',
-    'fecha cierre bug qa',
-    'aprobado qa',
-    'cierre qa',
-    'cierre de qa',
-    'fin qa',
-    'fin de qa',
-    'fecha fin qa',
-    'qa close date',
-  ]),
-  isRecurringBug: Object.freeze([
-    'bug repetitivo',
-    'bug reiterativo',
-    'bug reabierto',
-    'reabierto',
-    'repetitivo',
-    'regresion',
-    'reincidencia',
-    'reincidencia qa',
-  ]),
-  releaseBlockerType: Object.freeze([
-    'impacto de bloqueo para salida',
-    'impacto bloqueo para salida',
-    'bloquea salida',
-    'bloqueo para salida',
-    'bloqueo de salida',
-    'bloqueante de salida',
-  ]),
-})
-
 const lazyComputedSummaryCache = new Map()
 const decompressedRowsMemoryCache = new Map()
 
@@ -340,7 +212,9 @@ export function isUpToDateExecutiveSummary(summary) {
     summary.summaryVersion === EXECUTIVE_SUMMARY_VERSION &&
     summary.hasHydratedRows === true &&
     Array.isArray(summary.assigneesSummary) &&
-    summary.qaIndicators?.indicator1?.missingOriginField === false
+    typeof summary.activeDeliverablesCount === 'number' &&
+    summary.qaIndicators?.indicator1?.missingOriginField === false &&
+    summary.qaIndicators?.indicator1?.isPendingHydration !== true
   )
 }
 
@@ -400,23 +274,6 @@ function normalizeHeaderToken(rawHeader) {
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase()
-}
-
-export function resolveExecutiveOfficialStatus(rowOrRawStatus) {
-  const raw =
-    rowOrRawStatus && typeof rowOrRawStatus === 'object'
-      ? rowOrRawStatus['Status'] ??
-        rowOrRawStatus['Estado'] ??
-        rowOrRawStatus.status ??
-        rowOrRawStatus.estado ??
-        ''
-      : rowOrRawStatus
-  const norm = normalizeHeaderToken(String(raw ?? '').replace(/[\[\]{}]/g, ''))
-  const mappedKey = OFFICIAL_STATUS_ALIAS_MAP[norm]
-  if (mappedKey) {
-    return { key: mappedKey, weight: STATUS_WEIGHT_BY_KEY[mappedKey] ?? 0 }
-  }
-  return resolveCanonicalNineStatus(raw)
 }
 
 function isCellPopulatedText(rawValue) {
@@ -641,12 +498,6 @@ function inferHeadersFromSprintAndRows(sprint, audit, rows) {
 // 3. DATOS PENDIENTES Y DESGLOSE POR RESPONSABLE (`assigneesSummary`)
 // ============================================================================
 
-function isChildDeliverableRow(row) {
-  if (!row || typeof row !== 'object') return false
-  const pid = normalizeTaskId(row['Parent ID'] ?? row.parentId ?? row.parentTaskId ?? '')
-  return Boolean(pid)
-}
-
 function isBoardCoreFieldPopulated(row, binding) {
   const rawVal = readRowValueByAliases(row, binding.matchedHeader, binding.headerAliases)
 
@@ -676,39 +527,39 @@ function isBoardCoreFieldPopulated(row, binding) {
   return isCellPopulatedText(rawVal)
 }
 
-function doesStageRequireBoardField(statusKey, stageScope) {
-  if (stageScope === 'all') return true
-  if (stageScope === 'started') return statusKey !== 'por hacer'
-  if (stageScope === 'post_dev') {
-    return (
-      statusKey === 'en revision' ||
-      statusKey === 'pr aprobado' ||
-      statusKey === 'listo para qa' ||
-      statusKey === 'aprobado'
-    )
-  }
-  if (stageScope === 'mr_approved') {
-    return (
-      statusKey === 'pr aprobado' ||
-      statusKey === 'listo para qa' ||
-      statusKey === 'aprobado'
-    )
+/**
+ * Detecta si una fila es un Bug/Error/Defecto ejecutable (columna `Tipo de tarea` / `Task Type`).
+ */
+export function isExecutableBugRow(row) {
+  if (!row || typeof row !== 'object' || row.isEpic === true) return false
+  if (isBugTaskRow(row)) return true
+  const explicitType =
+    row.rawTaskType ||
+    readRowValueByAliases(row, null, TASK_TYPE_READ_ALIASES) ||
+    row.agileTaskType ||
+    ''
+  const normType = normalizeHeaderToken(String(explicitType).replace(/[[\]{}]/g, ''))
+  if (!normType) return false
+  return /\b(?:bug|bugs|error|errores|defecto|defectos|defect)\b/.test(normType)
+}
+
+// Hito #26.9-A: higiene solo sobre tareas activas (sin Por Hacer / Pausado / Bloqueado / Épicas)
+const HYGIENE_EXCLUDED_STATUS_KEYS = new Set(['por hacer', 'pausado', 'bloqueado'])
+const POST_PR_STATUS_KEYS = new Set(['pr aprobado', 'listo para qa', 'aprobado'])
+
+function resolveRowStatusKey(row) {
+  return resolveCanonicalNineStatus(row['Status'] ?? row['Estado'] ?? row.status ?? row.estado).key
+}
+
+function doesTaskRequireBoardField(row, statusKey, binding) {
+  if (binding.excludeBugs && isExecutableBugRow(row)) return false
+  if (binding.stageScope === 'post_dev' || binding.stageScope === 'mr_approved') {
+    return POST_PR_STATUS_KEYS.has(statusKey)
   }
   return true
 }
 
-export function computeBoardIncompleteFieldsSummary(deliverableRows = [], detectedHeaders = []) {
-  if (!Array.isArray(deliverableRows) || deliverableRows.length === 0 || detectedHeaders.length === 0) {
-    return {
-      incompleteFieldsCount: 0,
-      incompleteTasksCount: 0,
-      incompleteTasks: [],
-      incompleteByField: [],
-      unusedBoardFields: [],
-    }
-  }
-
-  const principalRows = deliverableRows.filter((row) => !isChildDeliverableRow(row))
+function resolveActiveBoardBindings(deliverableRows, detectedHeaders) {
   const activeBindings = []
   const unusedBoardFields = []
 
@@ -716,8 +567,8 @@ export function computeBoardIncompleteFieldsSummary(deliverableRows = [], detect
     const matchedHeader = findMatchingActualHeader(detectedHeaders, spec.headerAliases)
     if (!matchedHeader) continue
 
-    const hasAdoptedUsage = deliverableRows.some((r) =>
-      isBoardCoreFieldPopulated(r, { ...spec, matchedHeader })
+    const hasAdoptedUsage = deliverableRows.some((row) =>
+      isBoardCoreFieldPopulated(row, { ...spec, matchedHeader })
     )
     if (!hasAdoptedUsage) {
       unusedBoardFields.push(spec.label)
@@ -726,44 +577,62 @@ export function computeBoardIncompleteFieldsSummary(deliverableRows = [], detect
     activeBindings.push({ ...spec, matchedHeader, emptyCount: 0 })
   }
 
-  const incompleteTasks = []
-  for (const row of principalRows) {
-    const statusDesc = resolveExecutiveOfficialStatus(row)
-    const missingForTask = []
-    for (const binding of activeBindings) {
-      if (!doesStageRequireBoardField(statusDesc.key, binding.stageScope)) {
-        continue
-      }
-      if (!isBoardCoreFieldPopulated(row, binding)) {
-        binding.emptyCount += 1
-        missingForTask.push(binding.label)
-      }
-    }
-    if (missingForTask.length > 0) {
-      incompleteTasks.push({
-        taskId: String(row['Task ID'] ?? row.taskId ?? '').trim() || '—',
-        taskName: String(row['Task Name'] ?? row.taskName ?? 'Entregable').trim().slice(0, 56),
-        missingFields: missingForTask,
-      })
-    }
+  return { activeBindings, unusedBoardFields }
+}
+
+function collectMissingBoardFields(row, statusKey, activeBindings) {
+  const missingForTask = []
+  for (const binding of activeBindings) {
+    if (!doesTaskRequireBoardField(row, statusKey, binding)) continue
+    if (isBoardCoreFieldPopulated(row, binding)) continue
+    binding.emptyCount += 1
+    missingForTask.push(binding.label)
+  }
+  return missingForTask
+}
+
+/**
+ * Higiene de datos: cuenta TAREAS activas con faltantes (no celdas). Excluye Épicas (universo),
+ * `Por Hacer`, `Pausado`, `Bloqueado`; no exige `Complejidad` a Bugs ni `Fecha Fin (DES)` /
+ * `Aprobador MR` antes de `PR Aprobado`.
+ */
+export function computeBoardIncompleteFieldsSummary(deliverableRows = [], detectedHeaders = []) {
+  const emptyResult = {
+    incompleteFieldsCount: 0,
+    incompleteTasksCount: 0,
+    incompleteTasks: [],
+    incompleteByField: [],
+    unusedBoardFields: [],
+  }
+  if (!Array.isArray(deliverableRows) || deliverableRows.length === 0 || detectedHeaders.length === 0) {
+    return emptyResult
   }
 
-  let incompleteFieldsCount = 0
-  const incompleteByField = []
-  for (const binding of activeBindings) {
-    if (binding.emptyCount > 0) {
-      incompleteFieldsCount += binding.emptyCount
-      incompleteByField.push({
-        key: binding.key,
-        label: binding.label,
-        count: binding.emptyCount,
-      })
-    }
+  const { activeBindings, unusedBoardFields } = resolveActiveBoardBindings(
+    deliverableRows,
+    detectedHeaders
+  )
+
+  const incompleteTasks = []
+  for (const row of deliverableRows) {
+    const statusKey = resolveRowStatusKey(row)
+    if (HYGIENE_EXCLUDED_STATUS_KEYS.has(statusKey)) continue
+    const missingFields = collectMissingBoardFields(row, statusKey, activeBindings)
+    if (missingFields.length === 0) continue
+    incompleteTasks.push({
+      taskId: String(row['Task ID'] ?? row.taskId ?? '').trim() || '—',
+      taskName: String(row['Task Name'] ?? row.taskName ?? 'Entregable').trim().slice(0, 56),
+      missingFields,
+    })
   }
-  incompleteByField.sort((a, b) => b.count - a.count)
+
+  const incompleteByField = activeBindings
+    .filter((binding) => binding.emptyCount > 0)
+    .map((binding) => ({ key: binding.key, label: binding.label, count: binding.emptyCount }))
+    .sort((a, b) => b.count - a.count)
 
   return {
-    incompleteFieldsCount,
+    incompleteFieldsCount: incompleteTasks.length,
     incompleteTasksCount: incompleteTasks.length,
     incompleteTasks: incompleteTasks.slice(0, 8),
     incompleteByField,
@@ -771,253 +640,197 @@ export function computeBoardIncompleteFieldsSummary(deliverableRows = [], detect
   }
 }
 
-function resolveRowAssigneeNames(row) {
-  if (!row || typeof row !== 'object') return []
-  const rawExplicit =
-    row['Assignee'] ??
-    row['Assignees'] ??
-    row['Personas asignadas'] ??
-    row.assignee ??
-    (row.assigneeInherited ? '' : row.allAssignees ?? row.primaryAssignee ?? '')
-
-  const split = splitAssignees(rawExplicit)
-  if (split.length === 1 && split[0] === 'Sin asignar') {
-    return []
-  }
-  return split
+/**
+ * Resumen por responsable: delega 100% en `buildDeveloperWorkloadSummary` (`developerWorkload.js`),
+ * única fuente de verdad compartida con el Tablero Principal (excluye Épicas y respeta la
+ * exclusión del `Aprobador MR` co-asignado).
+ */
+export function computeSprintAssigneesSummary(rows = [], options = {}) {
+  const workload = buildDeveloperWorkloadSummary(rows, options)
+  const assigneesSummary = workload.developers.slice(0, MAX_SERIALIZED_ASSIGNEES).map((dev) => ({
+    name: dev.name,
+    count: dev.count,
+    activeCount: dev.activeDeliverablesCount,
+    progressPct: dev.progressPct,
+    approvedCount: dev.approvedCount,
+    inCourseCount: dev.inCourseCount,
+    blockedCount: dev.blockedCount,
+    pausedCount: dev.pausedCount,
+    operationalBrakeCount: dev.operationalBrakeCount,
+    overdueBlockedCount: dev.overdueBlockedCount,
+  }))
+  return { assigneesSummary, unassignedCount: workload.unassignedCount }
 }
 
-export function computeSprintAssigneesSummary(deliverableRows = []) {
-  if (!Array.isArray(deliverableRows) || deliverableRows.length === 0) {
-    return { assigneesSummary: [], unassignedCount: 0 }
-  }
+// ============================================================================
+// 4. CALIDAD QA: BUGS RESUELTOS (KPI07) + TIEMPO RESOLUCIÓN QA + BUGS REABIERTOS
+// ============================================================================
 
-  const byPersonKey = new Map()
-  let unassignedCount = 0
-
-  for (const row of deliverableRows) {
-    const statusDesc = resolveExecutiveOfficialStatus(row)
-    const weight = STATUS_WEIGHT_BY_KEY[statusDesc.key] ?? 0
-    const names = resolveRowAssigneeNames(row)
-
-    if (names.length === 0) {
-      unassignedCount += 1
-      continue
-    }
-
-    const seenInRow = new Set()
-    for (const displayName of names) {
-      const personKey = normalizePersonName(displayName)
-      if (!personKey || seenInRow.has(personKey)) continue
-      seenInRow.add(personKey)
-
-      if (!byPersonKey.has(personKey)) {
-        byPersonKey.set(personKey, {
-          name: displayName,
-          count: 0,
-          weightedSum: 0,
-          approvedCount: 0,
-          inCourseCount: 0,
-          blockedCount: 0,
-        })
-      }
-
-      const acc = byPersonKey.get(personKey)
-      acc.count += 1
-      acc.weightedSum += weight
-      if (statusDesc.key === 'aprobado') acc.approvedCount += 1
-      else if (statusDesc.key === 'bloqueado') acc.blockedCount += 1
-      else if (weight > 0) acc.inCourseCount += 1
-    }
-  }
-
-  const assigneesSummary = Array.from(byPersonKey.values())
-    .map((entry) => ({
-      name: entry.name,
-      count: entry.count,
-      progressPct: entry.count > 0 ? round(entry.weightedSum / entry.count, 1) : 0,
-      approvedCount: entry.approvedCount,
-      inCourseCount: entry.inCourseCount,
-      blockedCount: entry.blockedCount,
-    }))
-    .sort((a, b) => {
-      if (b.count !== a.count) return b.count - a.count
-      if (b.progressPct !== a.progressPct) return b.progressPct - a.progressPct
-      return a.name.localeCompare(b.name)
-    })
-    .slice(0, MAX_SERIALIZED_ASSIGNEES)
-
+function buildPendingBugsIndicator() {
   return {
-    assigneesSummary,
-    unassignedCount,
+    id: 'qa_1',
+    label: 'Bugs Resueltos',
+    value: 0,
+    resolvedBugs: 0,
+    bugsApprovedCount: 0,
+    bugsInQaCount: 0,
+    totalBugs: 0,
+    resolvedPct: 0,
+    isZeroBugs: false,
+    isPendingHydration: true,
+    displayValue: '—',
+    badgeLabel: 'Cargando datos…',
+    missingOriginField: false,
+    executiveNote: 'Los datos de este sprint aún se están hidratando; se calcularán en vivo al cargar las filas.',
   }
 }
 
-// ============================================================================
-// 4. INDICADORES DE CALIDAD QA (BUGS RESUELTOS EN VIVO + PENDIENTE CAMPO QA)
-// ============================================================================
-
-export function isExecutableBugRow(row) {
-  if (!row || typeof row !== 'object' || row.isEpic === true) return false
-  const explicitType =
-    row.rawTaskType ||
-    readRowValueByAliases(row, null, TASK_TYPE_READ_ALIASES) ||
-    row.agileTaskType ||
-    ''
-  const normType = normalizeHeaderToken(String(explicitType).replace(/[\[\]{}]/g, ''))
-  if (!normType) return false
-  return /\b(?:bug|bugs|error|errores|defecto|defectos|defect)\b/.test(normType)
-}
-
-export function computeLiveBugsResolvedIndicator(deliverableRows = []) {
-  const safeRows = Array.isArray(deliverableRows) ? deliverableRows : []
-  const bugRows = safeRows.filter(isExecutableBugRow)
-  const totalBugs = bugRows.length
-
-  if (totalBugs === 0) {
-    return {
-      id: 'qa_1',
-      label: 'Bugs Resueltos',
-      value: 0,
-      resolvedBugs: 0,
-      totalBugs: 0,
-      resolvedPct: 0,
-      isZeroBugs: true,
-      displayValue: '0 / 0 · Sin bugs',
-      badgeLabel: '',
-      missingOriginField: false,
-      executiveNote:
-        'No se registran entregables de tipo Bug, Error o Defecto en este corte.',
-    }
-  }
-
-  const resolvedBugs = bugRows.filter(
-    (row) => resolveExecutiveOfficialStatus(row).key === 'aprobado'
-  ).length
-  const resolvedPct = round((resolvedBugs / totalBugs) * 100, 0)
+function buildBugsResolvedIndicator(kpi07) {
+  const totalBugs = Number(kpi07?.totalReportedBugs || 0)
+  const bugsApprovedCount = Number(kpi07?.bugsApprovedCount || 0)
+  const bugsInQaCount = Number(kpi07?.bugsInQaCount || 0)
+  const resolvedPct = totalBugs > 0 ? round((bugsApprovedCount / totalBugs) * 100, 0) : 0
 
   return {
     id: 'qa_1',
     label: 'Bugs Resueltos',
-    value: resolvedBugs,
-    resolvedBugs,
+    value: bugsApprovedCount,
+    resolvedBugs: bugsApprovedCount,
+    bugsApprovedCount,
+    bugsInQaCount,
     totalBugs,
     resolvedPct,
-    isZeroBugs: false,
-    displayValue: `${resolvedBugs} / ${totalBugs}`,
-    badgeLabel: `${resolvedPct}% Aprobado`,
+    isZeroBugs: totalBugs === 0,
+    isPendingHydration: false,
+    displayValue: totalBugs === 0 ? '0 / 0 · Sin bugs' : `${bugsApprovedCount} / ${totalBugs}`,
+    badgeLabel: totalBugs === 0 ? '' : `${resolvedPct}% Aprobado`,
     missingOriginField: false,
-    executiveNote: `${resolvedBugs} de ${totalBugs} bugs ejecutables ('Error', 'Bug' o 'Defecto') en estado 100% Aprobado (${resolvedPct}%).`,
+    executiveNote:
+      totalBugs === 0
+        ? 'No se registran entregables de tipo Bug, Error o Defecto en este corte.'
+        : `${bugsApprovedCount} de ${totalBugs} bugs en 100% Aprobado (${resolvedPct}%) · ${bugsInQaCount} en 90% Listo QA / En QA.`,
   }
 }
 
-function buildDefaultPendingQaSecondaryIndicators() {
+export function computeLiveBugsResolvedIndicator(deliverableRows = []) {
+  return buildBugsResolvedIndicator(
+    calculateKpi07BugTraceabilityAndResolution(Array.isArray(deliverableRows) ? deliverableRows : [])
+  )
+}
+
+function buildPendingQaTimingIndicator() {
   return {
-    indicator2: {
-      id: 'qa_2',
-      label: 'Tiempo Resolución QA',
-      value: 0,
-      displayValue: '0d',
-      missingOriginField: true,
-      badgeLabel: PENDING_QA_FIELD_BADGE,
-      executiveNote:
-        'Pendiente campo QA: se activará al registrar Inicio QA y Fin QA del bug en el tablero.',
-    },
-    indicator3: {
-      id: 'qa_3',
-      label: 'Bugs Reabiertos',
-      value: 0,
-      displayValue: '0',
-      missingOriginField: true,
-      badgeLabel: PENDING_QA_FIELD_BADGE,
-      executiveNote:
-        'Pendiente campo QA: se activará al registrar Reincidencia QA e impacto de bloqueo para salida.',
-    },
+    id: 'qa_2',
+    label: 'Tiempo Resolución QA',
+    value: 0,
+    displayValue: '0d',
+    missingOriginField: true,
+    badgeLabel: PENDING_QA_FIELD_BADGE,
+    executiveNote:
+      'Pendiente campo QA: se activará al registrar Inicio QA y Fin QA del bug en el tablero.',
+  }
+}
+
+function buildPendingQaReopenedIndicator() {
+  return {
+    id: 'qa_3',
+    label: 'Bugs Reabiertos',
+    value: 0,
+    displayValue: '0',
+    missingOriginField: true,
+    badgeLabel: PENDING_QA_FIELD_BADGE,
+    executiveNote:
+      'Pendiente campo QA: se activará al registrar Reincidencia QA (≥ 2 = reabierto) en el tablero.',
   }
 }
 
 function buildDefaultMissingQaIndicators() {
-  const secondary = buildDefaultPendingQaSecondaryIndicators()
   return {
-    indicator1: computeLiveBugsResolvedIndicator([]),
-    indicator2: secondary.indicator2,
-    indicator3: secondary.indicator3,
+    indicator1: buildPendingBugsIndicator(),
+    indicator2: buildPendingQaTimingIndicator(),
+    indicator3: buildPendingQaReopenedIndicator(),
   }
 }
 
+function buildQaTimingIndicator(timing) {
+  if (!timing?.hasSourceData) return buildPendingQaTimingIndicator()
+  return {
+    id: 'qa_2',
+    label: 'Tiempo Resolución QA',
+    value: timing.averageDays,
+    displayValue: `${timing.averageDays}d`,
+    missingOriginField: false,
+    badgeLabel: `${timing.evaluatedCount} evaluados`,
+    executiveNote: 'Promedio de días entre Inicio QA y Fin QA de los bugs del corte.',
+  }
+}
+
+function buildQaReopenedIndicator(reopened) {
+  if (!reopened?.hasSourceData) return buildPendingQaReopenedIndicator()
+  return {
+    id: 'qa_3',
+    label: 'Bugs Reabiertos',
+    value: reopened.reopenedCount,
+    displayValue: `${reopened.reopenedCount}`,
+    missingOriginField: false,
+    badgeLabel: `${reopened.evaluatedCount} evaluados`,
+    executiveNote: 'Bugs con Reincidencia QA igual o mayor a 2 (reabiertos o reincidentes).',
+  }
+}
+
+function extractBugRowsFromKpi07(kpi07) {
+  return (Array.isArray(kpi07?.tasks) ? kpi07.tasks : []).map((task) => task.rawRow).filter(Boolean)
+}
+
+function resolveVisibleQaPackage(primaryBugRows, companionRows) {
+  const primary = calculateVisibleQaIndicators(primaryBugRows)
+  const needsFallback = !primary.timing.hasSourceData || !primary.reopened.hasSourceData
+  if (!needsFallback || !Array.isArray(companionRows) || companionRows.length === 0) {
+    return primary
+  }
+  const companionBugRows = extractBugRowsFromKpi07(
+    calculateKpi07BugTraceabilityAndResolution(
+      resolveDeliverableCountingUniverse(companionRows).deliverableRows
+    )
+  )
+  const companion = calculateVisibleQaIndicators(companionBugRows)
+  return {
+    timing: primary.timing.hasSourceData ? primary.timing : companion.timing,
+    reopened: primary.reopened.hasSourceData ? primary.reopened : companion.reopened,
+  }
+}
+
+/**
+ * Indicadores QA unificados: `Bugs Resueltos` desde `KPI07` (`bugsApprovedCount` /
+ * `bugsInQaCount`), `Tiempo Resolución QA` (`Fin QA - Inicio QA`) y `Bugs Reabiertos`
+ * (`Reincidencia QA >= 2`) desde los encabezados visibles de `Vista Activa`.
+ */
 export function computeSprintQaIndicatorsSummary(
   rows = [],
-  detectedHeaders = [],
-  audit = null,
-  liveDeliverableRows = null
+  _detectedHeaders = [],
+  _audit = null,
+  liveDeliverableRows = null,
+  companionRows = null
 ) {
-  const bugUniverse = Array.isArray(liveDeliverableRows)
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return buildDefaultMissingQaIndicators()
+  }
+
+  const deliverables = Array.isArray(liveDeliverableRows)
     ? liveDeliverableRows
-    : Array.isArray(rows)
-      ? resolveDeliverableCountingUniverse(rows).deliverableRows
-      : []
-  const ind1 = computeLiveBugsResolvedIndicator(bugUniverse)
-  const secondaryDefaults = buildDefaultPendingQaSecondaryIndicators()
+    : resolveDeliverableCountingUniverse(rows).deliverableRows
+  const kpi07 = calculateKpi07BugTraceabilityAndResolution(deliverables)
+  const visible = resolveVisibleQaPackage(extractBugRowsFromKpi07(kpi07), companionRows)
 
-  if (!Array.isArray(rows) || rows.length === 0 || detectedHeaders.length === 0) {
-    return {
-      indicator1: ind1,
-      indicator2: secondaryDefaults.indicator2,
-      indicator3: secondaryDefaults.indicator3,
-    }
+  return {
+    indicator1: buildBugsResolvedIndicator(kpi07),
+    indicator2: buildQaTimingIndicator(visible.timing),
+    indicator3: buildQaReopenedIndicator(visible.reopened),
   }
-
-  const hasHeader = (key) =>
-    Boolean(findMatchingActualHeader(detectedHeaders, QA_CUSTOM_HEADER_ALIASES[key]))
-  const hasInd2Headers = hasHeader('qaStartDate') && hasHeader('qaCloseDate')
-  const hasInd3Headers = hasHeader('isRecurringBug')
-
-  if (!hasInd2Headers && !hasInd3Headers) {
-    return {
-      indicator1: ind1,
-      indicator2: secondaryDefaults.indicator2,
-      indicator3: secondaryDefaults.indicator3,
-    }
-  }
-
-  const deepPack = calculateDeepBugQualityIndicators(rows, {
-    allSprintRows: rows,
-    rawHeaders: detectedHeaders,
-    ingestionAudit: audit,
-  })
-
-  const ind2AvgDays = round(Number(deepPack.indicator2?.avgEndToEndDays || 0), 1)
-  const ind2 = hasInd2Headers && deepPack.indicator2?.isFullyActive
-    ? {
-      id: 'qa_2',
-      label: 'Tiempo Resolución QA',
-      value: ind2AvgDays,
-      displayValue: `${ind2AvgDays}d`,
-      missingOriginField: false,
-      badgeLabel: `${deepPack.indicator2.measuredQaEndToEndBugsCount || 0} evaluados`,
-      executiveNote: 'Promedio de días entre el inicio de validación QA y el cierre certificado del bug.',
-    }
-    : secondaryDefaults.indicator2
-
-  const ind3Recurring = Number(deepPack.indicator3?.recurringBugsCount || 0)
-  const ind3Blockers = Number(deepPack.indicator3?.totalBlockersCount || 0)
-  const ind3 = hasInd3Headers && deepPack.indicator3?.isFullyActive
-    ? {
-      id: 'qa_3',
-      label: 'Bugs Reabiertos',
-      value: ind3Recurring,
-      displayValue: `${ind3Recurring}`,
-      missingOriginField: false,
-      badgeLabel: `${ind3Blockers} bloq. salida`,
-      executiveNote: 'Cantidad de bugs reabiertos o reincidentes e impacto de bloqueo para salida a producción.',
-    }
-    : secondaryDefaults.indicator3
-
-  return { indicator1: ind1, indicator2: ind2, indicator3: ind3 }
 }
 
 // ============================================================================
-// 5. LOS 8 ESTADOS OFICIALES SEPARADOS Y RESUMEN LIGERO (< 4 KB)
+// 5. ESTADOS OFICIALES (FUENTE ÚNICA: `summarizeDeliverableFlow`) Y RESUMEN LIGERO
 // ============================================================================
 
 function isHighOrUrgentPriority(rawPriority) {
@@ -1033,48 +846,18 @@ function isHighOrUrgentPriority(rawPriority) {
   )
 }
 
-function evaluateOfficialEightStatuses(deliverableRows = []) {
-  const counts = {
-    approvedTasks: 0,
-    readyForQaTasks: 0,
-    prApprovedTasks: 0,
-    inReviewWithoutPrTasks: 0,
-    inProgressOnlyTasks: 0,
-    todoTasks: 0,
-    pausedTasks: 0,
-    blockedTasks: 0,
-    rejectedTasks: 0,
-    urgentBlockedTasks: 0,
-  }
+function evaluateOfficialStatuses(deliverableRows = []) {
+  const flow = summarizeDeliverableFlow(deliverableRows)
+  const counts = flow.countsByStatusKey
+  const urgentBlockedTasks = deliverableRows.filter(
+    (row) =>
+      resolveRowStatusKey(row) === 'bloqueado' &&
+      isHighOrUrgentPriority(row['Priority'] ?? row.Prioridad ?? row.priority ?? '')
+  ).length
+  const totalTasks = flow.totalDeliverablesCount
 
-  for (const row of deliverableRows) {
-    const desc = resolveExecutiveOfficialStatus(row)
-    const rawPriority = row['Priority'] ?? row.Prioridad ?? row.priority ?? ''
-
-    if (desc.key === 'aprobado') counts.approvedTasks += 1
-    else if (desc.key === 'listo para qa') counts.readyForQaTasks += 1
-    else if (desc.key === 'pr aprobado') counts.prApprovedTasks += 1
-    else if (desc.key === 'en revision') counts.inReviewWithoutPrTasks += 1
-    else if (desc.key === 'en progreso') counts.inProgressOnlyTasks += 1
-    else if (desc.key === 'pausado') counts.pausedTasks += 1
-    else if (desc.key === 'bloqueado') {
-      counts.blockedTasks += 1
-      if (isHighOrUrgentPriority(rawPriority)) counts.urgentBlockedTasks += 1
-    } else if (desc.key === 'rechazado') counts.rejectedTasks += 1
-    else counts.todoTasks += 1
-  }
-
-  const totalTasks = deliverableRows.length
-  const weightedSum =
-    counts.approvedTasks * 100 +
-    counts.readyForQaTasks * 90 +
-    counts.prApprovedTasks * 70 +
-    counts.inReviewWithoutPrTasks * 50 +
-    counts.inProgressOnlyTasks * 25
-
-  const progress = totalTasks > 0 ? round(weightedSum / totalTasks, 1) : 0
   const statusBreakdown = OFFICIAL_8_STATUS_SPECS.map((spec) => {
-    const count = counts[spec.prop] || 0
+    const count = counts[spec.key] || 0
     return {
       key: spec.key,
       label: spec.label,
@@ -1086,10 +869,83 @@ function evaluateOfficialEightStatuses(deliverableRows = []) {
   })
 
   return {
-    ...counts,
+    approvedTasks: counts.aprobado,
+    readyForQaTasks: counts['listo para qa'],
+    prApprovedTasks: counts['pr aprobado'],
+    inReviewWithoutPrTasks: counts['en revision'],
+    inProgressOnlyTasks: counts['en progreso'],
+    todoTasks: counts['por hacer'],
+    pausedTasks: flow.pausedCount,
+    blockedTasks: flow.blockedCount,
+    rejectedTasks: flow.rejectedCount,
+    urgentBlockedTasks,
     totalTasks,
-    progress,
+    activeDeliverablesCount: flow.activeDeliverablesCount,
+    totalDeliverablesCount: flow.totalDeliverablesCount,
+    operationalBrakeCount: flow.operationalBrakeCount,
+    overdueBlockedCount: flow.overdueBlockedCount,
+    progress: flow.netProgressPercent,
     statusBreakdown,
+  }
+}
+
+function buildFallbackExecutiveSummary(sprint, isCompleteCut) {
+  if (isUpToDateExecutiveSummary(sprint?.executiveWeeklySummary)) {
+    return sprint.executiveWeeklySummary
+  }
+
+  const fallbackTotal = Number(sprint?.metrics?.total || sprint?.rowCount || 0)
+  const fallbackDoneMatch = String(sprint?.metrics?.totalSubtitle || '').match(/(\d+)/)
+  const fallbackApproved = Math.min(
+    fallbackTotal,
+    fallbackDoneMatch ? Number.parseInt(fallbackDoneMatch[1], 10) : 0
+  )
+  const fallbackInProgress = Math.max(0, fallbackTotal - fallbackApproved)
+  const fallbackCountByKey = { aprobado: fallbackApproved, 'en progreso': fallbackInProgress }
+  const fallbackBreakdown = OFFICIAL_8_STATUS_SPECS.map((spec) => {
+    const cnt = fallbackCountByKey[spec.key] || 0
+    return {
+      key: spec.key,
+      label: spec.label,
+      shortLabel: spec.shortLabel,
+      weight: spec.weight,
+      count: cnt,
+      pct: fallbackTotal > 0 ? round((cnt / fallbackTotal) * 100, 1) : 0,
+    }
+  })
+
+  return {
+    summaryVersion: EXECUTIVE_SUMMARY_VERSION,
+    schemaVersion: EXECUTIVE_SUMMARY_VERSION,
+    isAllColumns: isCompleteCut,
+    hasHydratedRows: false,
+    progress: round(Number(sprint?.progress || 0), 1),
+    totalTasks: fallbackTotal,
+    totalDeliverablesCount: fallbackTotal,
+    activeDeliverablesCount: fallbackTotal,
+    operationalBrakeCount: 0,
+    overdueBlockedCount: 0,
+    approvedTasks: fallbackApproved,
+    readyForQaTasks: 0,
+    prApprovedTasks: 0,
+    inReviewWithoutPrTasks: 0,
+    inProgressOnlyTasks: fallbackInProgress,
+    todoTasks: 0,
+    pausedTasks: 0,
+    blockedTasks: 0,
+    rejectedTasks: 0,
+    urgentBlockedTasks: 0,
+    avgReviewWaitDays: null,
+    incompleteFieldsCount: 0,
+    developerNadCount: 0,
+    incompleteTasksCount: 0,
+    incompleteTasks: [],
+    incompleteByField: [],
+    unusedBoardFields: [],
+    assigneesSummary: [],
+    unassignedCount: 0,
+    statusBreakdown: fallbackBreakdown,
+    qaIndicators: buildDefaultMissingQaIndicators(),
   }
 }
 
@@ -1098,96 +954,33 @@ export function computeSprintExecutiveWeeklySummary({
   rows = null,
   audit = null,
   qaRows = null,
-  qaAudit = null,
 } = {}) {
   const badgeInfo = resolveSprintCsvBadgeData({ sprint, audit })
   const isCompleteCut = Boolean(badgeInfo?.isAllColumns)
   const hasRows = Array.isArray(rows) && rows.length > 0
 
   if (!hasRows) {
-    if (isUpToDateExecutiveSummary(sprint?.executiveWeeklySummary)) {
-      return sprint.executiveWeeklySummary
-    }
-
-    const fallbackTotal = Number(sprint?.metrics?.total || sprint?.rowCount || 0)
-    const fallbackDoneMatch = String(sprint?.metrics?.totalSubtitle || '').match(/(\d+)/)
-    const fallbackApproved = Math.min(
-      fallbackTotal,
-      fallbackDoneMatch ? Number.parseInt(fallbackDoneMatch[1], 10) : 0
-    )
-    const fallbackInProgress = Math.max(0, fallbackTotal - fallbackApproved)
-    const fallbackBreakdown = OFFICIAL_8_STATUS_SPECS.map((spec) => {
-      const cnt =
-        spec.key === 'aprobado'
-          ? fallbackApproved
-          : spec.key === 'en progreso'
-            ? fallbackInProgress
-            : 0
-      return {
-        key: spec.key,
-        label: spec.label,
-        shortLabel: spec.shortLabel,
-        weight: spec.weight,
-        count: cnt,
-        pct: fallbackTotal > 0 ? round((cnt / fallbackTotal) * 100, 1) : 0,
-      }
-    })
-
-    return {
-      summaryVersion: EXECUTIVE_SUMMARY_VERSION,
-      schemaVersion: EXECUTIVE_SUMMARY_VERSION,
-      isAllColumns: isCompleteCut,
-      hasHydratedRows: false,
-      progress: round(Number(sprint?.progress || 0), 1),
-      totalTasks: fallbackTotal,
-      approvedTasks: fallbackApproved,
-      readyForQaTasks: 0,
-      prApprovedTasks: 0,
-      inReviewWithoutPrTasks: 0,
-      inProgressOnlyTasks: fallbackInProgress,
-      todoTasks: 0,
-      pausedTasks: 0,
-      blockedTasks: 0,
-      rejectedTasks: 0,
-      urgentBlockedTasks: 0,
-      avgReviewWaitDays: null,
-      incompleteFieldsCount: 0,
-      developerNadCount: 0,
-      incompleteTasksCount: 0,
-      incompleteTasks: [],
-      incompleteByField: [],
-      unusedBoardFields: [],
-      assigneesSummary: [],
-      unassignedCount: 0,
-      statusBreakdown: fallbackBreakdown,
-      qaIndicators: buildDefaultMissingQaIndicators(),
-    }
+    return buildFallbackExecutiveSummary(sprint, isCompleteCut)
   }
 
-  const { deliverableRows } = resolveDeliverableCountingUniverse(rows)
-  const cleanDeliverables = deliverableRows.filter(
-    (r) => !(r?.isIncongruent === true && r?.isOfficialSprintTask === false)
-  )
-  const statusEval = evaluateOfficialEightStatuses(cleanDeliverables)
+  // Universo único: sin Épicas/Hitos, sin foráneas ni archivadas (ambos formatos CSV)
+  const universe = resolveDeliverableCountingUniverse(rows)
+  const deliverableRows = universe.deliverableRows
+  const statusEval = evaluateOfficialStatuses(deliverableRows)
   const kpi03 = calculateKpi03WaitTimesAndComplexity(
-    cleanDeliverables,
+    deliverableRows,
     {},
     sprint?.lastCsvUpdatedAt || null
   )
-  const detectedHeaders = inferHeadersFromSprintAndRows(sprint, audit, cleanDeliverables)
-  const incompleteEval = computeBoardIncompleteFieldsSummary(cleanDeliverables, detectedHeaders)
-  const assigneesEval = computeSprintAssigneesSummary(cleanDeliverables)
-
-  const effectiveQaRows = Array.isArray(qaRows) && qaRows.length > 0 ? qaRows : cleanDeliverables
-  const effectiveQaHeaders =
-    Array.isArray(qaRows) && qaRows.length > 0
-      ? inferHeadersFromSprintAndRows(sprint, qaAudit, qaRows)
-      : detectedHeaders
+  const detectedHeaders = inferHeadersFromSprintAndRows(sprint, audit, deliverableRows)
+  const incompleteEval = computeBoardIncompleteFieldsSummary(deliverableRows, detectedHeaders)
+  const assigneesEval = computeSprintAssigneesSummary(universe.allRows)
   const qaIndicators = computeSprintQaIndicatorsSummary(
-    effectiveQaRows,
-    effectiveQaHeaders,
-    qaAudit || audit,
-    cleanDeliverables
+    rows,
+    detectedHeaders,
+    audit,
+    deliverableRows,
+    qaRows
   )
 
   return {
@@ -1197,6 +990,10 @@ export function computeSprintExecutiveWeeklySummary({
     hasHydratedRows: true,
     progress: statusEval.progress,
     totalTasks: statusEval.totalTasks,
+    totalDeliverablesCount: statusEval.totalDeliverablesCount,
+    activeDeliverablesCount: statusEval.activeDeliverablesCount,
+    operationalBrakeCount: statusEval.operationalBrakeCount,
+    overdueBlockedCount: statusEval.overdueBlockedCount,
     approvedTasks: statusEval.approvedTasks,
     readyForQaTasks: statusEval.readyForQaTasks,
     prApprovedTasks: statusEval.prApprovedTasks,
@@ -1240,6 +1037,8 @@ export function buildCompactWeeklySnapshot(sprint, summaryOverride = null) {
     capturedAt,
     cutLabel: formatShortCutDateLabel(capturedAt),
     rowCount: Number(summary.totalTasks || sprint.rowCount || 0),
+    activeDeliverablesCount: Number(summary.activeDeliverablesCount ?? summary.totalTasks ?? 0),
+    overdueBlockedCount: Number(summary.overdueBlockedCount || 0),
     progress: round(Number(summary.progress || 0), 1),
     approvedTasks: Number(summary.approvedTasks || 0),
     readyForQaTasks: Number(summary.readyForQaTasks || 0),
@@ -1544,7 +1343,10 @@ function normalizeLegacyQaIndicators(qaIndicators) {
   const defaults = buildDefaultMissingQaIndicators()
   if (!qaIndicators || typeof qaIndicators !== 'object') return defaults
   const ind1 =
-    qaIndicators.indicator1 && qaIndicators.indicator1.missingOriginField === false
+    qaIndicators.indicator1 &&
+    qaIndicators.indicator1.missingOriginField === false &&
+    qaIndicators.indicator1.isPendingHydration !== true &&
+    typeof qaIndicators.indicator1.totalBugs === 'number'
       ? qaIndicators.indicator1
       : defaults.indicator1
   const ind2 = qaIndicators.indicator2
@@ -1605,6 +1407,22 @@ function resolveSprintSummaryLazy(sprint, resolveDataset) {
         ? sprint.executiveWeeklySummary.assigneesSummary
         : [],
       unassignedCount: Number(sprint.executiveWeeklySummary.unassignedCount || 0),
+      activeDeliverablesCount: Number(
+        sprint.executiveWeeklySummary.activeDeliverablesCount ??
+          sprint.executiveWeeklySummary.totalTasks ??
+          0
+      ),
+      totalDeliverablesCount: Number(
+        sprint.executiveWeeklySummary.totalDeliverablesCount ??
+          sprint.executiveWeeklySummary.totalTasks ??
+          0
+      ),
+      operationalBrakeCount: Number(
+        sprint.executiveWeeklySummary.operationalBrakeCount ??
+          Number(sprint.executiveWeeklySummary.pausedTasks || 0) +
+            Number(sprint.executiveWeeklySummary.blockedTasks || 0)
+      ),
+      overdueBlockedCount: Number(sprint.executiveWeeklySummary.overdueBlockedCount || 0),
       qaIndicators: normalizeLegacyQaIndicators(sprint.executiveWeeklySummary.qaIndicators),
     }
   }
@@ -1936,8 +1754,11 @@ function evaluateSquadHealthStatus(summary) {
   const total = Math.max(1, summary.totalTasks)
   const blockedRatio = summary.blockedTasks / total
   const reviewRatio = summary.inReviewWithoutPrTasks / total
+  const overdueBlocked = Number(summary.overdueBlockedCount || 0)
 
+  // Riesgo por flujo activo o bloqueos activos/vencidos; las tareas Pausadas jamás disparan riesgo
   if (
+    overdueBlocked >= 1 ||
     summary.urgentBlockedTasks >= 2 ||
     blockedRatio >= 0.2 ||
     summary.blockedTasks >= 3 ||
@@ -1947,7 +1768,7 @@ function evaluateSquadHealthStatus(summary) {
       code: 'EN_RIESGO',
       label: 'EN RIESGO',
       tone: 'risk',
-      reason: `Presenta ${summary.blockedTasks} tarea(s) bloqueada(s) (${summary.urgentBlockedTasks} de alta urgencia) o acumulación alta en revisión sin PR (${summary.inReviewWithoutPrTasks}).`,
+      reason: `Presenta ${summary.blockedTasks} tarea(s) bloqueada(s) (${summary.urgentBlockedTasks} de alta urgencia, ${overdueBlocked} con fecha límite vencida) o acumulación alta en revisión (${summary.inReviewWithoutPrTasks}).`,
     }
   }
 
@@ -2133,6 +1954,7 @@ function buildSingleSquadWeeklyCard({
     baselineSummary = {
       progress: Number(cut.progress || 0),
       totalTasks: Number(cut.rowCount || 0),
+      activeDeliverablesCount: Number(cut.activeDeliverablesCount ?? cut.rowCount ?? 0),
       approvedTasks: Number(cut.approvedTasks || 0),
       readyForQaTasks: Number(cut.readyForQaTasks || 0),
       prApprovedTasks: Number(cut.prApprovedTasks || 0),
@@ -2232,6 +2054,88 @@ function buildSingleSquadWeeklyCard({
   }
 }
 
+function aggregateGlobalQaSummary(squadCards) {
+  let resolvedBugs = 0
+  let bugsInQa = 0
+  let totalBugs = 0
+  let hydratedCards = 0
+  const timingSamples = []
+  let reopenedCards = 0
+  let reopenedTotal = 0
+
+  for (const card of squadCards) {
+    const qa = card.currentSummary?.qaIndicators
+    const ind1 = qa?.indicator1
+    if (ind1 && !ind1.isPendingHydration) {
+      hydratedCards += 1
+      resolvedBugs += Number(ind1.bugsApprovedCount ?? ind1.resolvedBugs ?? ind1.value ?? 0)
+      bugsInQa += Number(ind1.bugsInQaCount ?? 0)
+      totalBugs += Number(ind1.totalBugs ?? 0)
+    }
+    if (qa?.indicator2 && !qa.indicator2.missingOriginField) {
+      timingSamples.push(Number(qa.indicator2.value || 0))
+    }
+    if (qa?.indicator3 && !qa.indicator3.missingOriginField) {
+      reopenedCards += 1
+      reopenedTotal += Number(qa.indicator3.value || 0)
+    }
+  }
+
+  const isPending = hydratedCards === 0
+  const resolvedPct = totalBugs > 0 ? round((resolvedBugs / totalBugs) * 100, 0) : 0
+  const timingAvg =
+    timingSamples.length > 0
+      ? round(timingSamples.reduce((a, b) => a + b, 0) / timingSamples.length, 1)
+      : 0
+
+  let qa1Display = '0 / 0 · Sin bugs'
+  let qa1Pill = 'Calidad QA: 0 / 0 · Sin bugs'
+  let qa1Badge = 'Sin bugs'
+  if (isPending) {
+    qa1Display = '—'
+    qa1Pill = 'Calidad QA: cargando…'
+    qa1Badge = 'Cargando datos…'
+  } else if (totalBugs > 0) {
+    qa1Display = `${resolvedBugs} / ${totalBugs}`
+    qa1Pill = `Calidad QA: ${resolvedBugs} / ${totalBugs} (${resolvedPct}% Aprobado)`
+    qa1Badge = `${resolvedPct}% Aprobado`
+  }
+
+  return {
+    allQaMissing: false,
+    globalQaSummary: {
+      indicator1: {
+        value: resolvedBugs,
+        resolvedBugs,
+        bugsApprovedCount: resolvedBugs,
+        bugsInQaCount: bugsInQa,
+        totalBugs,
+        resolvedPct,
+        isZeroBugs: !isPending && totalBugs === 0,
+        isPendingHydration: isPending,
+        displayValue: qa1Display,
+        pillText: qa1Pill,
+        missingOriginField: false,
+        badgeLabel: qa1Badge,
+      },
+      indicator2: {
+        value: timingSamples.length > 0 ? timingAvg : 0,
+        displayValue: timingSamples.length > 0 ? `${timingAvg}d` : '0d',
+        missingOriginField: timingSamples.length === 0,
+        badgeLabel:
+          timingSamples.length > 0 ? `${timingSamples.length} equipo(s)` : PENDING_QA_FIELD_BADGE,
+      },
+      indicator3: {
+        value: reopenedCards > 0 ? reopenedTotal : 0,
+        displayValue: reopenedCards > 0 ? `${reopenedTotal}` : '0',
+        missingOriginField: reopenedCards === 0,
+        badgeLabel:
+          reopenedCards > 0 ? `${reopenedCards} equipo(s)` : PENDING_QA_FIELD_BADGE,
+      },
+    },
+  }
+}
+
 function aggregatePortfolioGlobalKpis(squadCards, comparisonMode) {
   let weightedProgressNum = 0
   let totalTasks = 0
@@ -2260,19 +2164,21 @@ function aggregatePortfolioGlobalKpis(squadCards, comparisonMode) {
   let symBaseIncomplete = 0
   let squadsWithBaselineCount = 0
 
-  let globalResolvedBugs = 0
-  let globalTotalBugs = 0
-  const qa2ActiveSamples = []
-  let qa3ActiveCount = 0
-  let qa3TotalRecurring = 0
+  let activeProgressDenominator = 0
+  let operationalBrakeCount = 0
+  let overdueBlockedCount = 0
 
   for (const card of squadCards) {
     const cur = card.currentSummary
     const tasks = Number(cur?.totalTasks || 0)
     const curInc = Number(cur?.incompleteFieldsCount ?? cur?.developerNadCount ?? 0)
 
+    const activeTasks = Number(cur?.activeDeliverablesCount ?? tasks)
     totalTasks += tasks
-    weightedProgressNum += Number(cur?.progress || 0) * tasks
+    activeProgressDenominator += activeTasks
+    weightedProgressNum += Number(cur?.progress || 0) * activeTasks
+    operationalBrakeCount += Number(cur?.operationalBrakeCount ?? 0)
+    overdueBlockedCount += Number(cur?.overdueBlockedCount ?? 0)
     approvedTasks += Number(cur?.approvedTasks || 0)
     readyForQaTasks += Number(cur?.readyForQaTasks || 0)
     prApprovedTasks += Number(cur?.prApprovedTasks || 0)
@@ -2286,27 +2192,14 @@ function aggregatePortfolioGlobalKpis(squadCards, comparisonMode) {
     incompleteFieldsCount += curInc
     incompleteTasksCount += Number(cur?.incompleteTasksCount ?? 0)
 
-    const qa = cur?.qaIndicators
-    if (qa?.indicator1) {
-      globalResolvedBugs += Number(qa.indicator1.resolvedBugs ?? qa.indicator1.value ?? 0)
-      globalTotalBugs += Number(qa.indicator1.totalBugs ?? 0)
-    }
-    if (qa?.indicator2 && !qa.indicator2.missingOriginField) {
-      qa2ActiveSamples.push(Number(qa.indicator2.value || 0))
-    }
-    if (qa?.indicator3 && !qa.indicator3.missingOriginField) {
-      qa3ActiveCount += 1
-      qa3TotalRecurring += Number(qa.indicator3.value || 0)
-    }
-
     if (card.hasBaseline && card.baselineSummary) {
       squadsWithBaselineCount += 1
       const b = card.baselineSummary
-      const bTasks = Number(b.totalTasks || 0)
+      const bTasks = Number(b.activeDeliverablesCount ?? b.totalTasks ?? 0)
       const bInc = Number(b.incompleteFieldsCount ?? b.developerNadCount ?? 0)
 
-      symCurTasks += tasks
-      symCurWeightedNum += Number(cur?.progress || 0) * tasks
+      symCurTasks += activeTasks
+      symCurWeightedNum += Number(cur?.progress || 0) * activeTasks
       symBaseTasks += bTasks
       symBaseWeightedNum += Number(b.progress || 0) * bTasks
 
@@ -2320,7 +2213,8 @@ function aggregatePortfolioGlobalKpis(squadCards, comparisonMode) {
   }
 
   const activeTeamsCount = squadCards.length
-  const globalProgress = totalTasks > 0 ? round(weightedProgressNum / totalTasks, 1) : 0
+  const globalProgress =
+    activeProgressDenominator > 0 ? round(weightedProgressNum / activeProgressDenominator, 1) : 0
   const hasSymBaseline = squadsWithBaselineCount > 0
   const symCurrentProgress =
     hasSymBaseline && symCurTasks > 0 ? round(symCurWeightedNum / symCurTasks, 1) : 0
@@ -2330,11 +2224,6 @@ function aggregatePortfolioGlobalKpis(squadCards, comparisonMode) {
       : hasSymBaseline
         ? 0
         : null
-
-  const qa2Avg =
-    qa2ActiveSamples.length > 0
-      ? round(qa2ActiveSamples.reduce((a, b) => a + b, 0) / qa2ActiveSamples.length, 1)
-      : 0
 
   const globalTotalsMap = {
     approvedTasks,
@@ -2358,19 +2247,7 @@ function aggregatePortfolioGlobalKpis(squadCards, comparisonMode) {
     }
   })
 
-  const globalResolvedPct =
-    globalTotalBugs > 0 ? round((globalResolvedBugs / globalTotalBugs) * 100, 0) : 0
-  const allQaMissing = false
-  const qa1DisplayValue =
-    globalTotalBugs > 0
-      ? `${globalResolvedBugs} / ${globalTotalBugs}`
-      : '0 / 0 · Sin bugs'
-  const qa1BadgeLabel =
-    globalTotalBugs > 0 ? `${globalResolvedPct}% Aprobado` : 'Sin bugs'
-  const qa1PillText =
-    globalTotalBugs > 0
-      ? `Calidad QA: ${globalResolvedBugs} / ${globalTotalBugs} (${globalResolvedPct}% Aprobado)`
-      : 'Calidad QA: 0 / 0 · Sin bugs'
+  const globalQa = aggregateGlobalQaSummary(squadCards)
 
   return {
     comparisonPrefixLabel:
@@ -2434,36 +2311,12 @@ function aggregatePortfolioGlobalKpis(squadCards, comparisonMode) {
       blockedTasks,
       rejectedTasks,
     }),
-    allQaMissing,
-    globalQaSummary: {
-      indicator1: {
-        value: globalResolvedBugs,
-        resolvedBugs: globalResolvedBugs,
-        totalBugs: globalTotalBugs,
-        resolvedPct: globalResolvedPct,
-        isZeroBugs: globalTotalBugs === 0,
-        displayValue: qa1DisplayValue,
-        pillText: qa1PillText,
-        missingOriginField: false,
-        badgeLabel: qa1BadgeLabel,
-      },
-      indicator2: {
-        value: qa2ActiveSamples.length > 0 ? qa2Avg : 0,
-        displayValue: qa2ActiveSamples.length > 0 ? `${qa2Avg}d` : '0d',
-        missingOriginField: qa2ActiveSamples.length === 0,
-        badgeLabel:
-          qa2ActiveSamples.length > 0
-            ? `${qa2ActiveSamples.length} equipo(s)`
-            : PENDING_QA_FIELD_BADGE,
-      },
-      indicator3: {
-        value: qa3ActiveCount > 0 ? qa3TotalRecurring : 0,
-        displayValue: qa3ActiveCount > 0 ? `${qa3TotalRecurring}` : '0',
-        missingOriginField: qa3ActiveCount === 0,
-        badgeLabel:
-          qa3ActiveCount > 0 ? `${qa3ActiveCount} equipo(s)` : PENDING_QA_FIELD_BADGE,
-      },
-    },
+    allQaMissing: globalQa.allQaMissing,
+    globalQaSummary: globalQa.globalQaSummary,
+    activeDeliverablesCount: activeProgressDenominator,
+    totalDeliverablesCount: totalTasks,
+    operationalBrakeCount,
+    overdueBlockedCount,
     squadsWithBaselineCount,
     squadsWithSprintCount: activeTeamsCount,
   }

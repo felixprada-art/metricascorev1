@@ -16,9 +16,22 @@ import {
   WEEKLY_COMPARISON_MODES,
   buildExecutiveComparisonInsight,
   buildPortfolioWeeklyExecutiveReport,
+  computeBoardIncompleteFieldsSummary,
   computeSprintExecutiveWeeklySummary,
   deduplicateAndSortSquadSprints,
 } from '../src/application/services/PortfolioWeeklyExecutiveService.js'
+import {
+  calculateAdv01LeadTimeByComplexity,
+  calculateKpi01GeneralProgress,
+  calculateKpi03WaitTimesAndComplexity,
+  resolveDeliverableCountingUniverse,
+} from '../src/application/metrics/CoreAgileMetricsCalculatorPart1.js'
+import {
+  calculateAdv07PostDevValidationGap,
+  calculateAdv08QueueTimeAndOriginMatrix,
+  calculateKpi07BugTraceabilityAndResolution,
+} from '../src/application/metrics/CoreAgileMetricsCalculatorPart2.js'
+import { buildDeveloperWorkloadSummary } from '../src/application/metrics/developerWorkload.js'
 import { syncSprintExecutiveSummaryUseCase } from '../src/application/useCases/metricUseCases.js'
 import { compressForFirestore } from '../src/infrastructure/compression/PayloadCompressionService.js'
 import {
@@ -629,8 +642,13 @@ test('Hito #26.8 · 6: Escala completa 0/25/50/70/90/100 en Vista Activa y conte
   assert.equal(beCard.previousSprint, null)
   assert.equal(beCard.hasBaseline, false)
 
-  // Ponderación oficial: (2*100 + 1*90 + 1*70 + 1*50 + 1*25 + 4*0) / 10 = 435 / 10 = 43.5%
-  assert.equal(beCard.currentSummary.progress, 43.5)
+  // Hito #26.9-A: avance neto sobre flujo activo (Pausado/Bloqueado fuera del denominador)
+  // (2*100 + 1*90 + 1*70 + 1*50 + 1*25 + 2*0) / 8 activos = 435 / 8 = 54.4%
+  assert.equal(beCard.currentSummary.progress, 54.4)
+  assert.equal(beCard.currentSummary.totalDeliverablesCount, 10)
+  assert.equal(beCard.currentSummary.activeDeliverablesCount, 8)
+  assert.equal(beCard.currentSummary.operationalBrakeCount, 2)
+  assert.equal(beCard.currentSummary.overdueBlockedCount, 0)
   assert.equal(beCard.currentSummary.readyForQaTasks, 1)
   assert.equal(beCard.currentSummary.prApprovedTasks, 1)
   assert.equal(beCard.currentSummary.inReviewWithoutPrTasks, 1)
@@ -663,4 +681,277 @@ test('Hito #26.8 · 6: Escala completa 0/25/50/70/90/100 en Vista Activa y conte
     report.globalKpis.globalQaSummary.indicator1.pillText,
     'Calidad QA: 2 / 4 (50% Aprobado)'
   )
+})
+
+test('Hito #26.9-A · 7: Universo único sin Épicas en ambos formatos CSV, avance neto activo y freno operativo (Pausado/Bloqueado/vencidos)', () => {
+  const visibleRows = [
+    sanitizeAndPruneClickUpRow({ 'Task ID': 'e1', Nombre: 'Épica E01 - Pagos', Estado: 'EN PROGRESO', 'Tipo de tarea': 'Milestone' }),
+    sanitizeAndPruneClickUpRow({ 'Task ID': 's1', Nombre: 'HU01 - Cobro', Estado: 'APROBADO', 'Tipo de tarea': 'Historia de usuario', 'Persona asignada': 'Ana' }),
+    sanitizeAndPruneClickUpRow({ 'Task ID': 's2', Nombre: 'HU02 - Reembolso', Estado: 'EN PROGRESO', 'Tipo de tarea': 'Historia de usuario', 'Persona asignada': 'Ana' }),
+    sanitizeAndPruneClickUpRow({ 'Task ID': 's3', Nombre: 'HU03 - Aduana', Estado: 'PAUSADO', 'Tipo de tarea': 'Historia de usuario', 'Persona asignada': 'Luis' }),
+    sanitizeAndPruneClickUpRow({ 'Task ID': 's4', Nombre: 'HU04 - Pasarela', Estado: 'BLOQUEADO', 'Tipo de tarea': 'Historia de usuario', 'Persona asignada': 'Luis', 'Fecha límite': '2020-01-01' }),
+    sanitizeAndPruneClickUpRow({ 'Task ID': 's5', Nombre: 'HU05 - Conciliación', Estado: 'BLOQUEADO', 'Tipo de tarea': 'Historia de usuario', 'Persona asignada': 'Luis' }),
+  ]
+
+  // "Todas las Columnas": mismas filas, pero con Parent ID y Date Created
+  const fullRows = visibleRows.map((row) =>
+    sanitizeAndPruneClickUpRow({
+      ...row,
+      'Parent ID': row['Task ID'] === 'e1' ? '' : 'e1',
+      'Date Created': '2026-11-01',
+    })
+  )
+
+  for (const rows of [visibleRows, fullRows]) {
+    const universe = resolveDeliverableCountingUniverse(rows)
+    assert.equal(universe.deliverableRows.length, 5, 'La Épica jamás entra al universo de entregables')
+    assert.equal(universe.deliverableRows.some((r) => r['Task ID'] === 'e1'), false)
+
+    const kpi01 = calculateKpi01GeneralProgress(rows)
+    assert.equal(kpi01.totalDeliverablesCount, 5)
+    assert.equal(kpi01.activeDeliverablesCount, 2)
+    assert.equal(kpi01.weightedProgressPercent, 62.5, '(100 + 25) / 2 activos')
+    assert.equal(kpi01.pausedCount, 1)
+    assert.equal(kpi01.blockedCount, 2)
+    assert.equal(kpi01.operationalBrakeCount, 3)
+    assert.equal(kpi01.overdueBlockedCount, 1)
+  }
+
+  // Sin entregables activos devuelve 0% (no NaN ni 100%)
+  const onlyBrake = calculateKpi01GeneralProgress([visibleRows[3], visibleRows[5]])
+  assert.equal(onlyBrake.activeDeliverablesCount, 0)
+  assert.equal(onlyBrake.weightedProgressPercent, 0)
+
+  // Resumen Ejecutivo y desarrolladores consumen el mismo motor
+  const summary = computeSprintExecutiveWeeklySummary({
+    sprint: { id: 'sp-9a', name: 'Sprint 9A', hasCsvDataset: true },
+    rows: visibleRows,
+  })
+  assert.equal(summary.totalDeliverablesCount, 5)
+  assert.equal(summary.activeDeliverablesCount, 2)
+  assert.equal(summary.progress, 62.5)
+  assert.equal(summary.pausedTasks, 1)
+  assert.equal(summary.blockedTasks, 2)
+  assert.equal(summary.operationalBrakeCount, 3)
+  assert.equal(summary.overdueBlockedCount, 1)
+
+  const workload = buildDeveloperWorkloadSummary(visibleRows)
+  const ana = workload.developers.find((d) => d.name === 'Ana')
+  const luis = workload.developers.find((d) => d.name === 'Luis')
+  assert.equal(ana.count, 2)
+  assert.equal(ana.progressPct, 62.5)
+  assert.equal(luis.activeDeliverablesCount, 0)
+  assert.equal(luis.progressPct, 0)
+  assert.equal(luis.pausedCount, 1)
+  assert.equal(luis.blockedCount, 2)
+  assert.equal(luis.operationalBrakeCount, 3)
+  assert.equal(luis.overdueBlockedCount, 1)
+  assert.deepEqual(
+    summary.assigneesSummary.map((a) => [a.name, a.count, a.progressPct]),
+    workload.developers.map((d) => [d.name, d.count, d.progressPct])
+  )
+})
+
+test('Hito #26.9-A · 8: Bugs fuera de "Sin estimar", criterio único KPI07, campos QA visibles y banderas missingSourceColumns', () => {
+  const baseDates = { 'Fecha de inicio': '2026-11-02', 'Fecha de Fin (DES)': '2026-11-06' }
+  const rows = [
+    sanitizeAndPruneClickUpRow({ 'Task ID': 'h1', Nombre: 'HU01', Estado: 'APROBADO', 'Tipo de tarea': 'Historia de usuario', Complejidad: 'Alta', ...baseDates }),
+    sanitizeAndPruneClickUpRow({ 'Task ID': 'h2', Nombre: 'HU02', Estado: 'EN PROGRESO', 'Tipo de tarea': 'Historia de usuario', ...baseDates }),
+    sanitizeAndPruneClickUpRow({
+      'Task ID': 'b1', Nombre: 'Error caja', Estado: 'APROBADO', 'Tipo de tarea': 'Error', ...baseDates,
+      'Inicio QA': '2026-11-10', 'Fin QA': '2026-11-14', 'Reincidencia QA': '2', 'Impacto QA': 'Alto', Versión: '1.4.2', Plataforma: 'Android',
+    }),
+    sanitizeAndPruneClickUpRow({
+      'Task ID': 'b2', Nombre: 'Error menú', Estado: 'EN QA', 'Tipo de tarea': 'Bug', ...baseDates,
+      'Inicio QA': '2026-11-10', 'Fin QA': '2026-11-12', 'Reincidencia QA': '1',
+    }),
+  ]
+
+  // Mapeo de los 6 campos QA visibles
+  const bugRow = rows.find((r) => r['Task ID'] === 'b1')
+  assert.equal(bugRow.qaStartDate, '2026-11-10')
+  assert.equal(bugRow.qaEndDate, '2026-11-14')
+  assert.equal(bugRow.qaReincidenceCount, 2)
+  assert.equal(bugRow.qaImpact, 'Alto')
+  assert.equal(bugRow.releaseVersion, '1.4.2')
+  assert.equal(bugRow.platform, 'Android')
+
+  // KPI03: los Bugs viven en su propia categoría y no inflan "Sin estimar"
+  const kpi03 = calculateKpi03WaitTimesAndComplexity(rows)
+  assert.equal(kpi03.byComplexity['Sin estimar'].count, 1, 'Solo la HU sin Complejidad')
+  assert.equal(kpi03.bugComplexityGroup.count, 2)
+  assert.equal(kpi03.unestimatedComplexityCount, 1)
+
+  // ADV01: los Bugs no entran a la partición por Complejidad
+  const adv01 = calculateAdv01LeadTimeByComplexity(rows)
+  assert.equal(adv01.evaluatedTasksCount, 2, 'Solo historias con fechas')
+  assert.equal(adv01.bugLeadTime.bugItemsCount, 2)
+  assert.equal(adv01.bugLeadTime.evaluatedCount, 2)
+
+  // Criterio único Bug: aprobados (100%) vs. en QA (90%) en KPI07 y Resumen Ejecutivo
+  const kpi07 = calculateKpi07BugTraceabilityAndResolution(rows)
+  assert.equal(kpi07.bugsApprovedCount, 1)
+  assert.equal(kpi07.bugsInQaCount, 1)
+
+  const summary = computeSprintExecutiveWeeklySummary({
+    sprint: { id: 'sp-9b', name: 'Sprint 9B', hasCsvDataset: true },
+    rows,
+  })
+  const qa = summary.qaIndicators
+  assert.equal(qa.indicator1.displayValue, '1 / 2')
+  assert.equal(qa.indicator1.bugsApprovedCount, kpi07.bugsApprovedCount)
+  assert.equal(qa.indicator1.bugsInQaCount, kpi07.bugsInQaCount)
+  assert.equal(qa.indicator2.missingOriginField, false)
+  assert.equal(qa.indicator2.displayValue, '3d', '(4d + 2d) / 2 bugs con Inicio y Fin QA')
+  assert.equal(qa.indicator3.missingOriginField, false)
+  assert.equal(qa.indicator3.value, 1, 'Solo Reincidencia QA >= 2')
+
+  // Carga diferida sin filas: jamás pinta un falso "0 / 0"
+  const deferred = computeSprintExecutiveWeeklySummary({ sprint: { id: 'sp-vacio', name: 'Sprint X' } })
+  assert.equal(deferred.qaIndicators.indicator1.isPendingHydration, true)
+  assert.notEqual(deferred.qaIndicators.indicator1.displayValue, '0 / 0 · Sin bugs')
+
+  // ADV07 / ADV08: bandera de columnas fuente ausentes en Vista Activa
+  assert.equal(calculateAdv08QueueTimeAndOriginMatrix(rows).missingSourceColumns, true)
+  assert.equal(
+    calculateAdv08QueueTimeAndOriginMatrix(
+      rows.map((r) => ({ ...r, 'Date Created': '2026-10-28' }))
+    ).missingSourceColumns,
+    false
+  )
+  assert.equal(
+    calculateAdv07PostDevValidationGap(
+      rows.map((r) => ({ ...r, qaEndDate: '', 'Fin QA': '' }))
+    ).missingSourceColumns,
+    true
+  )
+  assert.equal(calculateAdv07PostDevValidationGap(rows).missingSourceColumns, false, 'Fin QA habilita ADV07')
+})
+
+test('Hito #26.9-A · 9: Higiene cuenta tareas activas con faltantes y desarrolladores respetan Aprobador MR y Épicas', () => {
+  const headers = ['Task ID', 'Task Name', 'Status', 'Assignee', 'Priority', 'Complejidad (drop down)', 'Start Date', 'Fecha de Fin (DES)', 'Aprobador MR']
+  const full = {
+    Assignee: '[Ana]', Priority: 'High', 'Complejidad (drop down)': 'Alta', 'Start Date': '2026-11-02',
+    'Fecha de Fin (DES)': '2026-11-06', 'Aprobador MR': '[Carlos]',
+  }
+  const rows = [
+    { 'Task ID': 'a', 'Task Name': 'Activa sin complejidad', Status: 'en progreso', ...full, 'Complejidad (drop down)': '' },
+    { 'Task ID': 'b', 'Task Name': 'Bug sin complejidad', Status: 'en progreso', 'Task Type': 'Bug / Error', ...full, 'Complejidad (drop down)': '' },
+    { 'Task ID': 'c', 'Task Name': 'Por hacer vacía', Status: 'por hacer', Assignee: '', Priority: '' },
+    { 'Task ID': 'd', 'Task Name': 'Pausada vacía', Status: 'pausado', Assignee: '', Priority: '' },
+    { 'Task ID': 'e', 'Task Name': 'Revisión sin fin ni aprobador', Status: 'en revision', ...full, 'Fecha de Fin (DES)': '', 'Aprobador MR': '' },
+    { 'Task ID': 'f', 'Task Name': 'PR sin fecha fin ni aprobador', Status: 'pr aprobado', ...full, 'Fecha de Fin (DES)': '', 'Aprobador MR': '' },
+    { 'Task ID': 'g', 'Task Name': 'Completa', Status: 'aprobado', ...full },
+  ]
+  const hygiene = computeBoardIncompleteFieldsSummary(rows, headers)
+  assert.equal(hygiene.incompleteTasksCount, 2, 'Solo tareas activas con faltantes: a y f')
+  assert.equal(hygiene.incompleteFieldsCount, 2, 'Cuenta tareas, no celdas')
+  assert.deepEqual(hygiene.incompleteTasks.map((t) => t.taskId).sort(), ['a', 'f'])
+  assert.equal(hygiene.incompleteTasks.find((t) => t.taskId === 'f').missingFields.length, 2)
+
+  // Desarrolladores: sin Épicas, sin Aprobador MR co-asignado y con freno operativo por dev
+  const devRows = [
+    { 'Task ID': 't1', Status: 'Aprobado', Assignee: '[Ana]' },
+    { 'Task ID': 't2', Status: 'En Progreso', Assignee: '[Ana]' },
+    { 'Task ID': 't3', Status: 'Pausado', Assignee: '[Ana]' },
+    { 'Task ID': 'e1', Status: 'En Progreso', Assignee: '[Ana]', 'Task Type': 'Milestone' },
+    { 'Task ID': 't4', Status: 'En Revisión', Assignee: '[Luis, Carlos]', 'Aprobador MR': '[Carlos]' },
+    { 'Task ID': 't5', Status: 'Por Hacer', Assignee: '' },
+  ]
+  const summary = computeSprintExecutiveWeeklySummary({
+    sprint: { id: 'sp-9c', name: 'Sprint 9C', hasCsvDataset: true },
+    rows: devRows,
+  })
+  assert.equal(summary.totalDeliverablesCount, 5, 'La Épica no cuenta')
+  assert.equal(summary.activeDeliverablesCount, 4, 'Pausado fuera del denominador')
+  assert.equal(summary.progress, 43.8, '(100 + 25 + 50 + 0) / 4')
+  const ana = summary.assigneesSummary.find((a) => a.name === 'Ana')
+  assert.equal(ana.count, 3)
+  assert.equal(ana.activeCount, 2)
+  assert.equal(ana.progressPct, 62.5)
+  assert.equal(ana.pausedCount, 1)
+  assert.equal(summary.assigneesSummary.some((a) => a.name === 'Carlos'), false, 'El aprobador co-asignado no es ejecutor')
+  assert.equal(summary.unassignedCount, 1)
+})
+
+test('Hito #26.9-B · 10: Alias reales ClickUp QA con sufijos de tipo, Due Date -> dueDate, selectores sin auto-swap y presentación flujo/freno', () => {
+  const sanitizeWith = (header, value) => sanitizeAndPruneClickUpRow({ 'Task ID': 'x1', Nombre: 'Error X', [header]: value })
+
+  for (const header of ['Inicio QA', 'Fecha Inicio QA', 'Fecha de Inicio QA', 'Inicio QA (date)', 'Fecha de Inicio QA (date)']) {
+    assert.equal(sanitizeWith(header, '2026-11-10').qaStartDate, '2026-11-10', header)
+  }
+  for (const header of ['Fin QA', 'Fecha Fin QA', 'Fecha de Fin QA', 'Fin QA (date)', 'Fecha de Fin QA (date)']) {
+    assert.equal(sanitizeWith(header, '2026-11-14').qaEndDate, '2026-11-14', header)
+  }
+  for (const header of ['Reincidencia QA', 'Reincidencia Bug QA', 'Reincidencia Bugs QA', 'Reincidencia QA (number)', 'Reincidencia Bug QA (number)']) {
+    assert.equal(sanitizeWith(header, '3').qaReincidenceCount, 3, header)
+  }
+  assert.equal(sanitizeWith('Impacto QA (drop down)', 'Alto').qaImpact, 'Alto')
+  assert.equal(sanitizeWith('Versión (short text)', '2.1.0').releaseVersion, '2.1.0')
+  assert.equal(sanitizeWith('Version', '2.1.0').releaseVersion, '2.1.0')
+  assert.equal(sanitizeWith('Plataforma (drop down)', 'iOS').platform, 'iOS')
+
+  // Due Date / Fecha límite / Fecha de vencimiento alimentan dueDate (Due Date crudo sigue podado)
+  for (const header of ['Due Date', 'Due Date Text', 'Fecha límite', 'Fecha de vencimiento (date)']) {
+    assert.equal(sanitizeWith(header, '2020-01-01').dueDate, '2020-01-01', header)
+  }
+  assert.equal('Due Date' in sanitizeWith('Due Date', '2020-01-01'), false)
+
+  const englishBlocked = calculateKpi01GeneralProgress([
+    sanitizeAndPruneClickUpRow({ 'Task ID': 'q1', 'Task Name': 'HU', Status: 'En Progreso', 'Task Type': 'User Story' }),
+    sanitizeAndPruneClickUpRow({ 'Task ID': 'q2', 'Task Name': 'HU bloqueada', Status: 'Bloqueado', 'Task Type': 'User Story', 'Due Date': '2020-01-01' }),
+    sanitizeAndPruneClickUpRow({ 'Task ID': 'q3', 'Task Name': 'HU bloqueada sin fecha', Status: 'Bloqueado', 'Task Type': 'User Story' }),
+  ])
+  assert.equal(englishBlocked.overdueBlockedCount, 1, 'Due Date en inglés habilita bloqueos vencidos')
+
+  // Selección manual respetada por el motor: Sprint Actual antiguo con baseline posterior fijado por el usuario
+  const projects = [{ id: '002', name: 'Blockchain', active: true }]
+  const mkSprint = (id, num, start, end) => ({
+    id, productId: '002', name: `Sprint ${num} - Blockchain`, startDate: start, endDate: end, hasCsvDataset: true,
+  })
+  const sprints = [
+    mkSprint('s8', 8, '02/11/2026', '13/11/2026'),
+    mkSprint('s9', 9, '16/11/2026', '20/11/2026'),
+    mkSprint('s10', 10, '23/11/2026', '27/11/2026'),
+  ]
+  const resolveDataset = () => ({ prunedRows: [{ 'Task ID': 'z1', Status: 'Aprobado', Assignee: '[Ana]' }] })
+
+  const defaultCard = buildPortfolioWeeklyExecutiveReport({
+    projects, sprints, resolveDataset, referenceDate: new Date('2026-11-25T12:00:00'),
+  }).squadCards[0]
+  assert.equal(defaultCard.currentSprint.id, 's10', 'Default: Sprint más reciente (N)')
+  assert.equal(defaultCard.selectedBaselineKey, 'sprint:s9', 'Default: Sprint anterior (N-1)')
+
+  const manualCard = buildPortfolioWeeklyExecutiveReport({
+    projects, sprints, resolveDataset,
+    manualOverrides: { '002': { currentSprintId: 's8', baselineKey: 'sprint:s10' } },
+  }).squadCards[0]
+  assert.equal(manualCard.currentSprint.id, 's8')
+  assert.equal(manualCard.selectedBaselineKey, 'sprint:s10', 'El comparado elegido por el usuario no se reasigna')
+
+  const noCompareCard = buildPortfolioWeeklyExecutiveReport({
+    projects, sprints, resolveDataset,
+    manualOverrides: { '002': { currentSprintId: 's8', baselineKey: '' } },
+  }).squadCards[0]
+  assert.equal(noCompareCard.selectedBaselineKey, '')
+  assert.equal(noCompareCard.previousSprint, null)
+
+  const singleCard = buildPortfolioWeeklyExecutiveReport({
+    projects, sprints: [sprints[2]], resolveDataset,
+  }).squadCards[0]
+  assert.equal(singleCard.hasBaseline, false, '1 sprint: inicia en Sin comparar')
+
+  // Presentación: torta de flujo activo separada del freno operativo y etiquetas por responsable
+  const modalSource = fs.readFileSync(
+    new URL('../src/presentation/components/PortfolioWeeklySummaryModal.vue', import.meta.url),
+    'utf8'
+  )
+  const modalTemplate = modalSource.match(/<template>([\s\S]*)<\/template>/)[1]
+  assert.equal(modalTemplate.includes('<PortfolioFlowDonut'), true)
+  assert.equal(modalTemplate.includes('Freno operativo'), true)
+  assert.equal(modalTemplate.includes('pausadas'), true)
+  assert.equal(modalTemplate.includes('bloqueadas'), true)
+  assert.equal(modalTemplate.includes('En revisión sin PR'), false)
+  assert.equal(modalSource.includes('keptBaselineKey'), true, 'Sin auto-swap al cambiar Sprint Actual')
+  assert.equal(fs.existsSync(new URL('../src/presentation/components/PortfolioFlowDonut.vue', import.meta.url)), true)
 })
