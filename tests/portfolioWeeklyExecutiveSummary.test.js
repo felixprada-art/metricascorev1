@@ -10,8 +10,9 @@ import {
 } from '../src/domain/entities/Sprint.js'
 import { groupSprintsByParity } from '../src/application/utils/sprintTitleFormatter.js'
 import {
+  COMPARISON_INFORMATIVE_NOTE,
   EXECUTIVE_SUMMARY_VERSION,
-  MISSING_ORIGIN_FIELD_BADGE,
+  PENDING_QA_FIELD_BADGE,
   WEEKLY_COMPARISON_MODES,
   buildExecutiveComparisonInsight,
   buildPortfolioWeeklyExecutiveReport,
@@ -205,73 +206,53 @@ test('Hito #26.4 · 2: Libertad manual total en selectores (>= 2 sprints), compa
   assert.equal(cardAuto.currentSummary.progress, 15.6)
   assert.equal(cardAuto.baselineSummary.progress, 86.4)
 
-  // Hito #26.6 · Caso 1: Sprint 11 (16/11 – 27/11, 15.6%) sigue abierto al 25/11 frente a Sprint 10 cerrado (86.4%):
-  // JAMÁS devuelve estado rojo "Bajada -70.8%", sino estado "En curso" correlacionado con los 2 días restantes
-  assert.equal(cardAuto.comparisonInsight.isCurrentOpen, true)
-  assert.equal(cardAuto.comparisonInsight.isComparedClosed, true)
-  assert.equal(cardAuto.comparisonInsight.isFalseDropSuppressed, true)
-  assert.notEqual(cardAuto.comparisonInsight.tone, 'negative')
-  assert.equal(cardAuto.comparisonInsight.tone, 'amber')
-  assert.equal(cardAuto.comparisonInsight.daysRemaining, 2)
-  assert.equal(cardAuto.comparisonInsight.calendarElapsedPct, 82)
-  assert.equal(cardAuto.comparisonInsight.pillText, '⚡ En curso · 2d rest. ⓘ')
-  assert.equal(cardAuto.comparisonInsight.directionWord, 'Cierra 27/11')
-  assert.equal(cardAuto.comparisonInsight.whySummary.includes('quedan 2 días'), true)
-  assert.equal(cardAuto.comparisonInsight.whyBullets.length, 4)
+  // Hito #26.8: Conector neutro (→) y radiografía libre de variación +/- y de flechas verde/rojo
+  assert.equal(cardAuto.comparisonInsight.hasBaseline, true)
+  assert.equal(cardAuto.comparisonInsight.tone, 'neutral')
+  assert.equal(cardAuto.comparisonInsight.connectorSymbol, '→')
+  assert.equal(cardAuto.comparisonInsight.pillText, '→')
+  assert.equal(cardAuto.comparisonInsight.versusText, 'Sprint 10: 86.4% → Sprint 11: 15.6%')
+  assert.equal(
+    cardAuto.comparisonInsight.volumeComparisonText,
+    'Corte anterior: 11 entregables → Corte actual: 8 entregables'
+  )
+  assert.equal(cardAuto.comparisonInsight.informativeNote, COMPARISON_INFORMATIVE_NOTE)
+  assert.equal(/[▲▼]/.test(cardAuto.comparisonInsight.pillText), false)
+  assert.equal(/[+-]\d/.test(cardAuto.comparisonInsight.trendLabel), false)
+  assert.deepEqual(
+    cardAuto.comparisonInsight.radiographyBuckets.map((b) => [b.label, b.count]),
+    [
+      ['Aprobadas (100%)', 1],
+      ['En QA / PR Aprob. (70%-90%)', 0],
+      ['En Progreso / Revisión (25%-50%)', 1],
+      ['Por Hacer / Pausadas / Bloqueadas (0%)', 6],
+    ]
+  )
 
-  // Hito #26.6 · Caso 2: Sprint recién iniciado (24/11 – 05/12) devuelve "En arranque" en tono cian
-  const freshStartInsight = buildExecutiveComparisonInsight({
-    comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
-    currentSummary: { progress: 12.5, totalTasks: 8, approvedTasks: 1, todoTasks: 7 },
-    baselineSummary: { progress: 86.4, totalTasks: 11, approvedTasks: 9 },
-    currentSprint: { startDate: '24/11/2026', endDate: '05/12/2026', shortCodeLabel: 'Sprint 12' },
-    baselineSprint: { startDate: '16/11/2026', endDate: '20/11/2026', shortCodeLabel: 'Sprint 11' },
-    referenceDate,
-  })
-  assert.equal(freshStartInsight.isCurrentOpen, true)
-  assert.equal(freshStartInsight.tone, 'cyan')
-  assert.equal(freshStartInsight.pillText, '⏳ En arranque ⓘ')
-  assert.equal(freshStartInsight.directionWord, 'Día 2 de 12')
-
-  // Hito #26.6 · Caso 3: Dos sprints ya vencidos en fecha (Sprint 6: 09/11 – 20/11 con 34.6% vs. Sprint 4: 21/09 – 23/10 con 65.6%)
-  // sí devuelven "Bajada -31.0%" al cierre en tono negativo
+  // También entre dos sprints cerrados mantiene radiografía 100% neutra sin Subida/Bajada +/-
   const bothClosedInsight = buildExecutiveComparisonInsight({
     comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
-    currentSummary: { progress: 34.6, totalTasks: 13, approvedTasks: 4 },
-    baselineSummary: { progress: 65.6, totalTasks: 16, approvedTasks: 10 },
+    currentSummary: { progress: 34.6, totalTasks: 13, approvedTasks: 4, todoTasks: 9 },
+    baselineSummary: { progress: 65.6, totalTasks: 16, approvedTasks: 10, todoTasks: 6 },
     currentSprint: { startDate: '09/11/2026', endDate: '20/11/2026', shortCodeLabel: 'Sprint 6' },
     baselineSprint: { startDate: '21/09/2026', endDate: '23/10/2026', shortCodeLabel: 'Sprint 4' },
     referenceDate,
   })
-  assert.equal(bothClosedInsight.isCurrentOpen, false)
-  assert.equal(bothClosedInsight.tone, 'negative')
-  assert.equal(bothClosedInsight.pillText, '▼ -31.0% ⓘ')
-  assert.equal(bothClosedInsight.directionWord, 'Bajada al cierre')
-  assert.equal(bothClosedInsight.trendLabel, '▼ Bajada -31.0%')
+  assert.equal(bothClosedInsight.tone, 'neutral')
+  assert.equal(bothClosedInsight.pillText, '→')
+  assert.equal(
+    bothClosedInsight.volumeComparisonText,
+    'Corte anterior: 16 entregables → Corte actual: 13 entregables'
+  )
+  assert.equal(bothClosedInsight.informativeNote, COMPARISON_INFORMATIVE_NOTE)
 
-  // Si un corte sube respecto al otro, muestra Subida positiva
-  const surpassedInsight = buildExecutiveComparisonInsight({
-    comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
-    currentSummary: { progress: 86.4, totalTasks: 11, approvedTasks: 9 },
-    baselineSummary: { progress: 75.0, totalTasks: 4, approvedTasks: 3 },
-    currentLabel: 'Sprint 10',
-    baselineLabel: 'Sprint 9',
-    referenceDate,
-  })
-  assert.equal(surpassedInsight.tone, 'positive')
-  assert.equal(surpassedInsight.versusText, 'Sprint 9: 75.0% ➔ Sprint 10: 86.4%')
-  assert.equal(surpassedInsight.pillText, '▲ +11.4% ⓘ')
-  assert.equal(surpassedInsight.directionWord, 'Subida')
-  assert.equal(surpassedInsight.trendLabel, '▲ Subida +11.4%')
-
-  // 2) Libertad manual absoluta: si el usuario selecciona Sprint 9 (cerrado el 13/11) como Sprint en Pantalla,
-  //    ambos cortes están cerrados al 25/11 y muestra Bajada al cierre (-11.4%) frente a Sprint 10 (86.4%)
+  // 2) Libertad manual: si se elige otro sprint principal sin fijar baselineKey, auto-selecciona el más cercano
   const oldestSelectedReport = buildPortfolioWeeklyExecutiveReport({
     projects,
     sprints,
     comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
     manualOverrides: {
-      '002': { currentSprintId: 'bk-s9', baselineKey: '' },
+      '002': { currentSprintId: 'bk-s9' },
     },
     resolveDataset: resolveRows,
     referenceDate,
@@ -285,23 +266,29 @@ test('Hito #26.4 · 2: Libertad manual total en selectores (>= 2 sprints), compa
     ['bk-s10', 'bk-s11']
   )
   assert.equal(cardOldest.baselineOptions.every((opt) => opt.label.includes('(Posterior)')), true)
-  assert.equal(cardOldest.selectedBaselineKey, 'sprint:bk-s10', 'Reasigna al sprint más cercano disponible')
-  assert.equal(cardOldest.comparisonInsight.versusText, 'Sprint 10: 86.4% ➔ Sprint 9: 75.0%')
-  assert.equal(cardOldest.comparisonInsight.trendLabel, '▼ Bajada -11.4%')
+  assert.equal(cardOldest.selectedBaselineKey, 'sprint:bk-s10')
+  assert.equal(cardOldest.comparisonInsight.versusText, 'Sprint 10: 86.4% → Sprint 9: 75.0%')
+  assert.equal(cardOldest.comparisonInsight.tone, 'neutral')
 
-  // 3) Si el usuario elige "Sin comparar" (__none__), muestra "Sin corte de comparación"
-  const noCompareReport = buildPortfolioWeeklyExecutiveReport({
-    projects,
-    sprints,
-    comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
-    manualOverrides: {
-      '002': { currentSprintId: 'bk-s11', baselineKey: '__none__' },
-    },
-    resolveDataset: resolveRows,
-  })
-  const cardNoCompare = noCompareReport.squadCards[0]
-  assert.equal(cardNoCompare.hasBaseline, false)
-  assert.equal(cardNoCompare.comparisonInsight.versusText, 'Sin corte de comparación')
+  // 3) Modo "Sin comparar" ('' o '__NONE__' o '__none__') con múltiples sprints disponibles deja previousSprint en null
+  for (const noCompareValue of ['', '__NONE__', '__none__']) {
+    const noCompareReport = buildPortfolioWeeklyExecutiveReport({
+      projects,
+      sprints,
+      comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
+      manualOverrides: {
+        '002': { currentSprintId: 'bk-s11', baselineKey: noCompareValue },
+      },
+      resolveDataset: resolveRows,
+    })
+    const cardNoCompare = noCompareReport.squadCards[0]
+    assert.equal(cardNoCompare.previousSprint, null)
+    assert.equal(cardNoCompare.hasBaseline, false)
+    assert.equal(cardNoCompare.baselineSummary, null)
+    assert.equal(cardNoCompare.selectedBaselineKey, '')
+    assert.equal(cardNoCompare.comparisonInsight.versusText, 'Sin corte de comparación')
+    assert.equal(cardNoCompare.comparisonInsight.volumeComparisonText, '')
+  }
 })
 
 test('Hito #26.1 + #26.2 · 3: Exclusión de equipos con 0 sprints (SAE), assigneesSummary + Sin asignar (< 4 KB, summaryVersion: 2) y rehidratación automática', async () => {
@@ -442,7 +429,10 @@ test('Hito #26.1 + #26.2 · 4: Persistencia atómica de clickupUrl, GRUPO PARIDA
     rows: [{ 'Task ID': 'b1', 'Task Name': 'Wallet', Status: 'Aprobado', Assignee: '[Elena]' }],
     sprintRepository: mockRepo,
   })
-  assert.equal(synced.executiveWeeklySummary.qaIndicators.indicator1.badgeLabel, MISSING_ORIGIN_FIELD_BADGE)
+  assert.equal(synced.executiveWeeklySummary.qaIndicators.indicator1.missingOriginField, false)
+  assert.equal(synced.executiveWeeklySummary.qaIndicators.indicator1.displayValue, '0 / 0 · Sin bugs')
+  assert.equal(synced.executiveWeeklySummary.qaIndicators.indicator2.badgeLabel, PENDING_QA_FIELD_BADGE)
+  assert.equal(synced.executiveWeeklySummary.qaIndicators.indicator3.badgeLabel, PENDING_QA_FIELD_BADGE)
 
   const grouped = groupSprintsByParity([
     { id: 's10', productId: '002', name: 'Sprint 10 – Blockchain', sortIndex: 0, hasCsvDataset: true, csvExportType: 'SOLO_VISIBLES', csvColumnCount: 15 },
@@ -458,6 +448,8 @@ test('Hito #26.1 + #26.2 · 4: Persistencia atómica de clickupUrl, GRUPO PARIDA
   assert.equal(modalSource.includes('SprintModal'), false)
 
   const templateHtml = modalSource.match(/<template>([\s\S]*)<\/template>/)[1]
+  assert.equal(/\btitle\s*=/.test(templateHtml), false, 'Cero atributos nativos title="..." en PortfolioWeeklySummaryModal.vue')
+  assert.equal(templateHtml.includes('Falta campo en origen'), false)
   for (const forbidden of [
     'Firestore',
     'CSV',
@@ -556,4 +548,119 @@ test('Hito #26.7 · 5: Homologación bilingüe de CSV en español (Vista Activa)
   assert.equal(deliverables.length, 1, 'Solo la HU ejecutable entra a deliverableRows; la Épica queda excluida')
   assert.equal(deliverables[0]['Task ID'], '86a123')
   assert.equal(deliverables[0]['Status'], 'en progreso')
+})
+
+test('Hito #26.8 · 6: Escala completa 0/25/50/70/90/100 en Vista Activa y conteo real de Bugs Resueltos con Tipo de tarea = "Error" / "Bug" / "Defecto"', () => {
+  const vistaActivaRawRows = [
+    { 'Task ID': 't-todo', Nombre: 'HU01 - Pendiente inicio', Estado: 'PENDIENTE', 'Tipo de tarea': 'Historia de usuario', 'Persona asignada': 'Ana' },
+    { 'Task ID': 't-pause', Nombre: 'HU02 - En espera negocio', Estado: 'PAUSADO', 'Tipo de tarea': 'Historia de usuario', 'Persona asignada': 'Ana' },
+    { 'Task ID': 't-block', Nombre: 'HU03 - Credencial externa', Estado: 'BLOQUEADO', 'Tipo de tarea': 'Tarea', 'Persona asignada': 'Luis' },
+    { 'Task ID': 't-prog', Nombre: 'HU04 - Servicio pagos', Estado: 'EN PROGRESO', 'Tipo de tarea': 'Historia de usuario', 'Persona asignada': 'Luis' },
+    { 'Task ID': 't-rev', Nombre: 'HU05 - Ajuste validaciones', Estado: 'EN REVISIÓN', 'Tipo de tarea': 'Historia de usuario', 'Persona asignada': 'Ana' },
+    { 'Task ID': 't-pr', Nombre: 'HU06 - Endpoint tasas', Estado: 'PR APROBADO', 'Tipo de tarea': 'Historia de usuario', 'Persona asignada': 'Luis' },
+    { 'Task ID': 'b-qa', Nombre: 'Error redondeo decimal', Estado: 'EN QA', 'Tipo de tarea': 'Error', 'Persona asignada': 'Ana' },
+    { 'Task ID': 'b-ok-1', Nombre: 'Error sesión expirada', Estado: 'APROBADO', 'Tipo de tarea': 'Error', 'Persona asignada': 'Ana' },
+    { 'Task ID': 'b-ok-2', Nombre: 'Defecto alineación modal', Estado: 'APROBADO', 'Tipo de tarea': 'Defecto', 'Persona asignada': 'Luis' },
+    { 'Task ID': 'b-open', Nombre: 'Bug caché inicial', Estado: 'POR HACER', 'Tipo de tarea': 'Bug', 'Persona asignada': 'Luis' },
+  ].map((r) => sanitizeAndPruneClickUpRow(r))
+
+  assert.equal(vistaActivaRawRows.find((r) => r['Task ID'] === 'b-ok-1')['Task Type'], 'Bug / Error')
+  assert.equal(vistaActivaRawRows.find((r) => r['Task ID'] === 'b-ok-2')['Task Type'], 'Bug / Error')
+
+  const projects = [
+    { id: '001', name: 'Backend Core', active: true },
+    { id: '002', name: 'App Mobile', active: true },
+  ]
+  const sprints = [
+    {
+      id: 'be-s10',
+      productId: '001',
+      name: 'Sprint 10 - Backend Core',
+      startDate: '02/11/2026',
+      endDate: '13/11/2026',
+      hasCsvDataset: true,
+    },
+    {
+      id: 'be-s11',
+      productId: '001',
+      name: 'Sprint 11 - Backend Core',
+      startDate: '16/11/2026',
+      endDate: '27/11/2026',
+      hasCsvDataset: true,
+    },
+    {
+      id: 'mob-s5',
+      productId: '002',
+      name: 'Sprint 5 - App Mobile',
+      startDate: '16/11/2026',
+      endDate: '27/11/2026',
+      hasCsvDataset: true,
+    },
+  ]
+
+  const zeroBugRows = [
+    sanitizeAndPruneClickUpRow({
+      'Task ID': 'm-1',
+      Nombre: 'HU Mobile Biometría',
+      Estado: 'APROBADO',
+      'Tipo de tarea': 'Historia de usuario',
+      'Persona asignada': 'Elena',
+    }),
+  ]
+
+  const report = buildPortfolioWeeklyExecutiveReport({
+    projects,
+    sprints,
+    comparisonMode: WEEKLY_COMPARISON_MODES.VS_PREVIOUS_SPRINT,
+    manualOverrides: {
+      '001': { currentSprintId: 'be-s11', baselineKey: '' },
+    },
+    resolveDataset: (sp) => {
+      if (sp.id === 'be-s11') return { prunedRows: vistaActivaRawRows }
+      return { prunedRows: zeroBugRows }
+    },
+  })
+
+  const beCard = report.squadCards.find((c) => c.project.id === '001')
+  const mobCard = report.squadCards.find((c) => c.project.id === '002')
+
+  // Backend Core eligió "Sin comparar" pese a tener 2 sprints cargados
+  assert.equal(beCard.uniqueSprints.length, 2)
+  assert.equal(beCard.previousSprint, null)
+  assert.equal(beCard.hasBaseline, false)
+
+  // Ponderación oficial: (2*100 + 1*90 + 1*70 + 1*50 + 1*25 + 4*0) / 10 = 435 / 10 = 43.5%
+  assert.equal(beCard.currentSummary.progress, 43.5)
+  assert.equal(beCard.currentSummary.readyForQaTasks, 1)
+  assert.equal(beCard.currentSummary.prApprovedTasks, 1)
+  assert.equal(beCard.currentSummary.inReviewWithoutPrTasks, 1)
+  assert.equal(beCard.currentSummary.inProgressOnlyTasks, 1)
+  assert.equal(beCard.currentSummary.todoTasks, 2)
+  assert.equal(beCard.currentSummary.pausedTasks, 1)
+  assert.equal(beCard.currentSummary.blockedTasks, 1)
+  assert.equal(beCard.currentSummary.approvedTasks, 2)
+
+  // Bugs Resueltos encendido: 4 bugs ('Error' x2, 'Defecto' x1, 'Bug' x1), 2 en 100% APROBADO -> "2 / 4" (50% Aprobado)
+  const beQa = beCard.currentSummary.qaIndicators
+  assert.equal(beQa.indicator1.missingOriginField, false)
+  assert.equal(beQa.indicator1.resolvedBugs, 2)
+  assert.equal(beQa.indicator1.totalBugs, 4)
+  assert.equal(beQa.indicator1.displayValue, '2 / 4')
+  assert.equal(beQa.indicator1.badgeLabel, '50% Aprobado')
+  assert.equal(beQa.indicator2.missingOriginField, true)
+  assert.equal(beQa.indicator2.badgeLabel, PENDING_QA_FIELD_BADGE)
+  assert.equal(beQa.indicator3.missingOriginField, true)
+  assert.equal(beQa.indicator3.badgeLabel, PENDING_QA_FIELD_BADGE)
+
+  // App Mobile sin bugs muestra "0 / 0 · Sin bugs" limpio
+  assert.equal(mobCard.currentSummary.qaIndicators.indicator1.displayValue, '0 / 0 · Sin bugs')
+  assert.equal(mobCard.currentSummary.qaIndicators.indicator1.missingOriginField, false)
+
+  // Píldora superior Calidad QA consolida 2 / 4 sin "Falta campo en origen"
+  assert.equal(report.globalKpis.allQaMissing, false)
+  assert.equal(report.globalKpis.globalQaSummary.indicator1.displayValue, '2 / 4')
+  assert.equal(
+    report.globalKpis.globalQaSummary.indicator1.pillText,
+    'Calidad QA: 2 / 4 (50% Aprobado)'
+  )
 })

@@ -351,6 +351,30 @@ const TASK_TYPE_HEADER_ALIASES = new Set([
   'custom task type',
 ])
 
+const EXPLICIT_BUG_TYPE_ALIASES = new Set([
+  'error',
+  'errores',
+  'bug',
+  'bugs',
+  'defecto',
+  'defectos',
+  'defect',
+  'defects',
+])
+
+function normalizeExplicitBugTaskTypeAlias(rawType) {
+  const clean = String(rawType ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\[\]{}"']/g, '')
+    .trim()
+    .toLowerCase()
+  if (EXPLICIT_BUG_TYPE_ALIASES.has(clean)) {
+    return 'Bug'
+  }
+  return rawType
+}
+
 /**
  * Construye el enlace directo homologado hacia ClickUp: `https://app.clickup.com/t/${taskId}`.
  *
@@ -930,7 +954,10 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
   // Resolver Tipo de Tarea con Nomenclatura Agile Estándar (Task Type -> Type -> Heurística limpia)
   const taskName = sanitizedRow['Task Name'] || sanitizedRow['task_name'] || ''
   const rawTypeCandidate = explicitTaskTypeValue || rawRow.rawTaskType || sanitizedRow['Task Type'] || ''
-  const resolvedAgileType = resolveAgileTaskType(rawTypeCandidate, taskName)
+  const resolvedAgileType = resolveAgileTaskType(
+    normalizeExplicitBugTaskTypeAlias(rawTypeCandidate),
+    taskName
+  )
   sanitizedRow.rawTaskType = rawTypeCandidate
   sanitizedRow.agileTaskType = resolvedAgileType
   sanitizedRow['Task Type'] = resolvedAgileType

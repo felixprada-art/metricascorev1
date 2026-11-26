@@ -56,8 +56,11 @@ export const WEEKLY_CUT_SELECTION_MODES = Object.freeze({
 })
 
 export const MAX_WEEKLY_SNAPSHOTS_PER_SPRINT = 6
-export const MISSING_ORIGIN_FIELD_BADGE = 'Falta campo en origen'
-export const EXECUTIVE_SUMMARY_VERSION = 2
+export const PENDING_QA_FIELD_BADGE = 'Pendiente campo QA'
+export const MISSING_ORIGIN_FIELD_BADGE = PENDING_QA_FIELD_BADGE
+export const COMPARISON_INFORMATIVE_NOTE =
+  'Comparativa informativa entre cortes (incluye alcance nuevo o arrastre en curso; no implica retraso).'
+export const EXECUTIVE_SUMMARY_VERSION = 3
 export const SUMMARY_SCHEMA_VERSION = EXECUTIVE_SUMMARY_VERSION
 const MAX_SERIALIZED_ASSIGNEES = 18
 
@@ -83,6 +86,79 @@ const STATUS_WEIGHT_BY_KEY = Object.freeze({
   bloqueado: 0,
   rechazado: 0,
 })
+
+const OFFICIAL_STATUS_ALIAS_MAP = Object.freeze({
+  'por hacer': 'por hacer',
+  pendiente: 'por hacer',
+  pendientes: 'por hacer',
+  'to do': 'por hacer',
+  todo: 'por hacer',
+  abierto: 'por hacer',
+  open: 'por hacer',
+  backlog: 'por hacer',
+  pausado: 'pausado',
+  pausada: 'pausado',
+  pausados: 'pausado',
+  'en pausa': 'pausado',
+  paused: 'pausado',
+  'on hold': 'pausado',
+  bloqueado: 'bloqueado',
+  bloqueada: 'bloqueado',
+  bloqueados: 'bloqueado',
+  blocked: 'bloqueado',
+  impedido: 'bloqueado',
+  rechazado: 'rechazado',
+  rechazada: 'rechazado',
+  rechazados: 'rechazado',
+  rejected: 'rechazado',
+  cancelado: 'rechazado',
+  'en progreso': 'en progreso',
+  'en curso': 'en progreso',
+  'en desarrollo': 'en progreso',
+  'in progress': 'en progreso',
+  doing: 'en progreso',
+  'en revision': 'en revision',
+  revision: 'en revision',
+  'in review': 'en revision',
+  'code review': 'en revision',
+  'en code review': 'en revision',
+  'pr aprobado': 'pr aprobado',
+  'pr aprobada': 'pr aprobado',
+  'mr aprobado': 'pr aprobado',
+  'mr aprobada': 'pr aprobado',
+  'pr approved': 'pr aprobado',
+  'mr approved': 'pr aprobado',
+  'listo para qa': 'listo para qa',
+  'lista para qa': 'listo para qa',
+  'listo qa': 'listo para qa',
+  'en qa': 'listo para qa',
+  qa: 'listo para qa',
+  'in qa': 'listo para qa',
+  'ready for qa': 'listo para qa',
+  'en pruebas': 'listo para qa',
+  testing: 'listo para qa',
+  aprobado: 'aprobado',
+  aprobada: 'aprobado',
+  aprobados: 'aprobado',
+  '100% aprobado': 'aprobado',
+  approved: 'aprobado',
+  done: 'aprobado',
+  closed: 'aprobado',
+  complete: 'aprobado',
+  completed: 'aprobado',
+  cerrado: 'aprobado',
+  finalizado: 'aprobado',
+})
+
+const TASK_TYPE_READ_ALIASES = Object.freeze([
+  'tipo de tarea',
+  'task type',
+  'type',
+  'tipo',
+  'tipo tarea',
+  'tipo de entregable',
+  'custom task type',
+])
 
 const EMPTY_VALUE_TOKENS = new Set([
   '',
@@ -230,6 +306,9 @@ const QA_CUSTOM_HEADER_ALIASES = Object.freeze({
     'aprobado qa',
     'cierre qa',
     'cierre de qa',
+    'fin qa',
+    'fin de qa',
+    'fecha fin qa',
     'qa close date',
   ]),
   isRecurringBug: Object.freeze([
@@ -240,6 +319,7 @@ const QA_CUSTOM_HEADER_ALIASES = Object.freeze({
     'repetitivo',
     'regresion',
     'reincidencia',
+    'reincidencia qa',
   ]),
   releaseBlockerType: Object.freeze([
     'impacto de bloqueo para salida',
@@ -259,7 +339,8 @@ export function isUpToDateExecutiveSummary(summary) {
     summary &&
     summary.summaryVersion === EXECUTIVE_SUMMARY_VERSION &&
     summary.hasHydratedRows === true &&
-    Array.isArray(summary.assigneesSummary)
+    Array.isArray(summary.assigneesSummary) &&
+    summary.qaIndicators?.indicator1?.missingOriginField === false
   )
 }
 
@@ -319,6 +400,23 @@ function normalizeHeaderToken(rawHeader) {
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase()
+}
+
+export function resolveExecutiveOfficialStatus(rowOrRawStatus) {
+  const raw =
+    rowOrRawStatus && typeof rowOrRawStatus === 'object'
+      ? rowOrRawStatus['Status'] ??
+        rowOrRawStatus['Estado'] ??
+        rowOrRawStatus.status ??
+        rowOrRawStatus.estado ??
+        ''
+      : rowOrRawStatus
+  const norm = normalizeHeaderToken(String(raw ?? '').replace(/[\[\]{}]/g, ''))
+  const mappedKey = OFFICIAL_STATUS_ALIAS_MAP[norm]
+  if (mappedKey) {
+    return { key: mappedKey, weight: STATUS_WEIGHT_BY_KEY[mappedKey] ?? 0 }
+  }
+  return resolveCanonicalNineStatus(raw)
 }
 
 function isCellPopulatedText(rawValue) {
@@ -630,7 +728,7 @@ export function computeBoardIncompleteFieldsSummary(deliverableRows = [], detect
 
   const incompleteTasks = []
   for (const row of principalRows) {
-    const statusDesc = resolveCanonicalNineStatus(row['Status'] ?? row.status)
+    const statusDesc = resolveExecutiveOfficialStatus(row)
     const missingForTask = []
     for (const binding of activeBindings) {
       if (!doesStageRequireBoardField(statusDesc.key, binding.stageScope)) {
@@ -698,7 +796,7 @@ export function computeSprintAssigneesSummary(deliverableRows = []) {
   let unassignedCount = 0
 
   for (const row of deliverableRows) {
-    const statusDesc = resolveCanonicalNineStatus(row['Status'] ?? row.status)
+    const statusDesc = resolveExecutiveOfficialStatus(row)
     const weight = STATUS_WEIGHT_BY_KEY[statusDesc.key] ?? 0
     const names = resolveRowAssigneeNames(row)
 
@@ -756,30 +854,74 @@ export function computeSprintAssigneesSummary(deliverableRows = []) {
 }
 
 // ============================================================================
-// 4. LOS 3 INDICADORES NUEVOS DE CALIDAD QA EN `0` ("FALTA CAMPO EN ORIGEN")
+// 4. INDICADORES DE CALIDAD QA (BUGS RESUELTOS EN VIVO + PENDIENTE CAMPO QA)
 // ============================================================================
 
-function buildDefaultMissingQaIndicators() {
-  return {
-    indicator1: {
+export function isExecutableBugRow(row) {
+  if (!row || typeof row !== 'object' || row.isEpic === true) return false
+  const explicitType =
+    row.rawTaskType ||
+    readRowValueByAliases(row, null, TASK_TYPE_READ_ALIASES) ||
+    row.agileTaskType ||
+    ''
+  const normType = normalizeHeaderToken(String(explicitType).replace(/[\[\]{}]/g, ''))
+  if (!normType) return false
+  return /\b(?:bug|bugs|error|errores|defecto|defectos|defect)\b/.test(normType)
+}
+
+export function computeLiveBugsResolvedIndicator(deliverableRows = []) {
+  const safeRows = Array.isArray(deliverableRows) ? deliverableRows : []
+  const bugRows = safeRows.filter(isExecutableBugRow)
+  const totalBugs = bugRows.length
+
+  if (totalBugs === 0) {
+    return {
       id: 'qa_1',
       label: 'Bugs Resueltos',
       value: 0,
-      displayValue: '0',
-      missingOriginField: true,
-      badgeLabel: MISSING_ORIGIN_FIELD_BADGE,
+      resolvedBugs: 0,
+      totalBugs: 0,
+      resolvedPct: 0,
+      isZeroBugs: true,
+      displayValue: '0 / 0 · Sin bugs',
+      badgeLabel: '',
+      missingOriginField: false,
       executiveNote:
-        'Se activará al registrar en el tablero el identificador de corrección y el número de ciclos de revisión de QA.',
-    },
+        'No se registran entregables de tipo Bug, Error o Defecto en este corte.',
+    }
+  }
+
+  const resolvedBugs = bugRows.filter(
+    (row) => resolveExecutiveOfficialStatus(row).key === 'aprobado'
+  ).length
+  const resolvedPct = round((resolvedBugs / totalBugs) * 100, 0)
+
+  return {
+    id: 'qa_1',
+    label: 'Bugs Resueltos',
+    value: resolvedBugs,
+    resolvedBugs,
+    totalBugs,
+    resolvedPct,
+    isZeroBugs: false,
+    displayValue: `${resolvedBugs} / ${totalBugs}`,
+    badgeLabel: `${resolvedPct}% Aprobado`,
+    missingOriginField: false,
+    executiveNote: `${resolvedBugs} de ${totalBugs} bugs ejecutables ('Error', 'Bug' o 'Defecto') en estado 100% Aprobado (${resolvedPct}%).`,
+  }
+}
+
+function buildDefaultPendingQaSecondaryIndicators() {
+  return {
     indicator2: {
       id: 'qa_2',
       label: 'Tiempo Resolución QA',
       value: 0,
       displayValue: '0d',
       missingOriginField: true,
-      badgeLabel: MISSING_ORIGIN_FIELD_BADGE,
+      badgeLabel: PENDING_QA_FIELD_BADGE,
       executiveNote:
-        'Se activará al registrar la fecha de inicio de pruebas QA y la fecha de cierre certificado del bug.',
+        'Pendiente campo QA: se activará al registrar Inicio QA y Fin QA del bug en el tablero.',
     },
     indicator3: {
       id: 'qa_3',
@@ -787,25 +929,55 @@ function buildDefaultMissingQaIndicators() {
       value: 0,
       displayValue: '0',
       missingOriginField: true,
-      badgeLabel: MISSING_ORIGIN_FIELD_BADGE,
+      badgeLabel: PENDING_QA_FIELD_BADGE,
       executiveNote:
-        'Se activará al registrar la marca de reincidencia del bug y su impacto de bloqueo para salida.',
+        'Pendiente campo QA: se activará al registrar Reincidencia QA e impacto de bloqueo para salida.',
     },
   }
 }
 
-export function computeSprintQaIndicatorsSummary(rows = [], detectedHeaders = [], audit = null) {
+function buildDefaultMissingQaIndicators() {
+  const secondary = buildDefaultPendingQaSecondaryIndicators()
+  return {
+    indicator1: computeLiveBugsResolvedIndicator([]),
+    indicator2: secondary.indicator2,
+    indicator3: secondary.indicator3,
+  }
+}
+
+export function computeSprintQaIndicatorsSummary(
+  rows = [],
+  detectedHeaders = [],
+  audit = null,
+  liveDeliverableRows = null
+) {
+  const bugUniverse = Array.isArray(liveDeliverableRows)
+    ? liveDeliverableRows
+    : Array.isArray(rows)
+      ? resolveDeliverableCountingUniverse(rows).deliverableRows
+      : []
+  const ind1 = computeLiveBugsResolvedIndicator(bugUniverse)
+  const secondaryDefaults = buildDefaultPendingQaSecondaryIndicators()
+
   if (!Array.isArray(rows) || rows.length === 0 || detectedHeaders.length === 0) {
-    return buildDefaultMissingQaIndicators()
+    return {
+      indicator1: ind1,
+      indicator2: secondaryDefaults.indicator2,
+      indicator3: secondaryDefaults.indicator3,
+    }
   }
 
-  const hasHeader = (key) => Boolean(findMatchingActualHeader(detectedHeaders, QA_CUSTOM_HEADER_ALIASES[key]))
-  const hasInd1Headers = hasHeader('fixId') && hasHeader('interventionCount')
+  const hasHeader = (key) =>
+    Boolean(findMatchingActualHeader(detectedHeaders, QA_CUSTOM_HEADER_ALIASES[key]))
   const hasInd2Headers = hasHeader('qaStartDate') && hasHeader('qaCloseDate')
-  const hasInd3Headers = hasHeader('isRecurringBug') && hasHeader('releaseBlockerType')
+  const hasInd3Headers = hasHeader('isRecurringBug')
 
-  if (!hasInd1Headers && !hasInd2Headers && !hasInd3Headers) {
-    return buildDefaultMissingQaIndicators()
+  if (!hasInd2Headers && !hasInd3Headers) {
+    return {
+      indicator1: ind1,
+      indicator2: secondaryDefaults.indicator2,
+      indicator3: secondaryDefaults.indicator3,
+    }
   }
 
   const deepPack = calculateDeepBugQualityIndicators(rows, {
@@ -813,19 +985,6 @@ export function computeSprintQaIndicatorsSummary(rows = [], detectedHeaders = []
     rawHeaders: detectedHeaders,
     ingestionAudit: audit,
   })
-  const defaults = buildDefaultMissingQaIndicators()
-
-  const ind1 = hasInd1Headers && deepPack.indicator1?.isFullyActive
-    ? {
-      id: 'qa_1',
-      label: 'Bugs Resueltos',
-      value: Number(deepPack.indicator1.resolvedBugsCount || 0),
-      displayValue: `${deepPack.indicator1.resolvedBugsCount}/${deepPack.indicator1.totalBugs}`,
-      missingOriginField: false,
-      badgeLabel: `${round(Number(deepPack.indicator1.effectivenessPercent || 0), 0)}% efectividad`,
-      executiveNote: 'Bugs cerrados con trazabilidad de corrección y efectividad en el primer ciclo de QA.',
-    }
-    : defaults.indicator1
 
   const ind2AvgDays = round(Number(deepPack.indicator2?.avgEndToEndDays || 0), 1)
   const ind2 = hasInd2Headers && deepPack.indicator2?.isFullyActive
@@ -838,7 +997,7 @@ export function computeSprintQaIndicatorsSummary(rows = [], detectedHeaders = []
       badgeLabel: `${deepPack.indicator2.measuredQaEndToEndBugsCount || 0} evaluados`,
       executiveNote: 'Promedio de días entre el inicio de validación QA y el cierre certificado del bug.',
     }
-    : defaults.indicator2
+    : secondaryDefaults.indicator2
 
   const ind3Recurring = Number(deepPack.indicator3?.recurringBugsCount || 0)
   const ind3Blockers = Number(deepPack.indicator3?.totalBlockersCount || 0)
@@ -852,7 +1011,7 @@ export function computeSprintQaIndicatorsSummary(rows = [], detectedHeaders = []
       badgeLabel: `${ind3Blockers} bloq. salida`,
       executiveNote: 'Cantidad de bugs reabiertos o reincidentes e impacto de bloqueo para salida a producción.',
     }
-    : defaults.indicator3
+    : secondaryDefaults.indicator3
 
   return { indicator1: ind1, indicator2: ind2, indicator3: ind3 }
 }
@@ -889,7 +1048,7 @@ function evaluateOfficialEightStatuses(deliverableRows = []) {
   }
 
   for (const row of deliverableRows) {
-    const desc = resolveCanonicalNineStatus(row['Status'] ?? row.status)
+    const desc = resolveExecutiveOfficialStatus(row)
     const rawPriority = row['Priority'] ?? row.Prioridad ?? row.priority ?? ''
 
     if (desc.key === 'aprobado') counts.approvedTasks += 1
@@ -1027,7 +1186,8 @@ export function computeSprintExecutiveWeeklySummary({
   const qaIndicators = computeSprintQaIndicatorsSummary(
     effectiveQaRows,
     effectiveQaHeaders,
-    qaAudit || audit
+    qaAudit || audit,
+    cleanDeliverables
   )
 
   return {
@@ -1380,6 +1540,32 @@ export function deduplicateAndSortSquadSprints(projectSprints = [], options = {}
 // 7. LECTURA COMPARATIVA GERENCIAL SIN FALSAS CAÍDAS ROJAS
 // ============================================================================
 
+function normalizeLegacyQaIndicators(qaIndicators) {
+  const defaults = buildDefaultMissingQaIndicators()
+  if (!qaIndicators || typeof qaIndicators !== 'object') return defaults
+  const ind1 =
+    qaIndicators.indicator1 && qaIndicators.indicator1.missingOriginField === false
+      ? qaIndicators.indicator1
+      : defaults.indicator1
+  const ind2 = qaIndicators.indicator2
+    ? {
+      ...qaIndicators.indicator2,
+      badgeLabel: qaIndicators.indicator2.missingOriginField
+        ? PENDING_QA_FIELD_BADGE
+        : qaIndicators.indicator2.badgeLabel,
+    }
+    : defaults.indicator2
+  const ind3 = qaIndicators.indicator3
+    ? {
+      ...qaIndicators.indicator3,
+      badgeLabel: qaIndicators.indicator3.missingOriginField
+        ? PENDING_QA_FIELD_BADGE
+        : qaIndicators.indicator3.badgeLabel,
+    }
+    : defaults.indicator3
+  return { indicator1: ind1, indicator2: ind2, indicator3: ind3 }
+}
+
 function resolveSprintSummaryLazy(sprint, resolveDataset) {
   if (!sprint) return null
   const companionId = sprint.companionCompleteSprint?.id || ''
@@ -1419,6 +1605,7 @@ function resolveSprintSummaryLazy(sprint, resolveDataset) {
         ? sprint.executiveWeeklySummary.assigneesSummary
         : [],
       unassignedCount: Number(sprint.executiveWeeklySummary.unassignedCount || 0),
+      qaIndicators: normalizeLegacyQaIndicators(sprint.executiveWeeklySummary.qaIndicators),
     }
   }
 
@@ -1602,131 +1789,54 @@ export function evaluateSprintCalendarCycle(sprintOrSummary, referenceDate = new
   }
 }
 
-function classifyOpenSprintNegativeDelta(curPct, currentCycle) {
-  const elapsed = currentCycle.calendarElapsedPct
-  const rem = currentCycle.daysRemaining
-  const shortEnd = currentCycle.shortEnd
+export function buildRadiographyBuckets(summary) {
+  const total = Number(summary?.totalTasks || 0)
+  const approved = Number(summary?.approvedTasks || 0)
+  const qaAndPr =
+    Number(summary?.readyForQaTasks || 0) + Number(summary?.prApprovedTasks || 0)
+  const inProgressAndReview =
+    Number(summary?.inProgressOnlyTasks || 0) + Number(summary?.inReviewWithoutPrTasks || 0)
+  const zeroWeightGroup =
+    Number(summary?.todoTasks || 0) +
+    Number(summary?.pausedTasks || 0) +
+    Number(summary?.blockedTasks || 0) +
+    Number(summary?.rejectedTasks || 0)
 
-  if (elapsed <= 40) {
-    const subLabel =
-      currentCycle.totalDays > 0
-        ? `Día ${currentCycle.currentDayIndex} de ${currentCycle.totalDays}`
-        : shortEnd
-          ? `Cierra ${shortEnd}`
-          : 'En arranque'
-    return {
-      scenario: 'open_starting',
-      tone: 'cyan',
-      direction: 'in_progress',
-      isFalseDropSuppressed: true,
-      pillText: '⏳ En arranque ⓘ',
-      directionWord: subLabel,
-      trendLabel: `⏳ En arranque (${subLabel})`,
-    }
-  }
+  const toPct = (cnt) => (total > 0 ? round((cnt / total) * 100, 1) : 0)
 
-  if (elapsed - curPct < 35) {
-    const subLabel = rem === 0 ? 'Cierra hoy' : `${rem}d restantes`
-    return {
-      scenario: 'open_on_track',
-      tone: 'cyan',
-      direction: 'in_progress',
-      isFalseDropSuppressed: true,
-      pillText: '🔄 En curso ⓘ',
-      directionWord: subLabel,
-      trendLabel: `🔄 En curso · ${subLabel}`,
-    }
-  }
-
-  const subLabel = shortEnd ? `Cierra ${shortEnd}` : `${rem}d restantes`
-  return {
-    scenario: 'open_late_lag',
-    tone: 'amber',
-    direction: 'in_progress',
-    isFalseDropSuppressed: true,
-    pillText: `⚡ En curso · ${rem}d rest. ⓘ`,
-    directionWord: subLabel,
-    trendLabel: `⚡ En curso · ${rem}d rest.`,
-  }
-}
-
-function buildComparisonWhyExplanation({
-  scenario,
-  currentSummary,
-  baselineSummary,
-  currentLabel,
-  baselineLabel,
-  curPct,
-  basePct,
-  diff,
-  currentCycle,
-  baselineCycle,
-}) {
-  const curTotal = Number(currentSummary?.totalTasks || 0)
-  const baseTotal = Number(baselineSummary?.totalTasks || 0)
-  const curApproved = Number(currentSummary?.approvedTasks || 0)
-  const baseApproved = Number(baselineSummary?.approvedTasks || 0)
-
-  const curAdvanced =
-    Number(currentSummary?.readyForQaTasks || 0) +
-    Number(currentSummary?.prApprovedTasks || 0) +
-    Number(currentSummary?.inReviewWithoutPrTasks || 0)
-  const baseAdvanced =
-    Number(baselineSummary?.readyForQaTasks || 0) +
-    Number(baselineSummary?.prApprovedTasks || 0) +
-    Number(baselineSummary?.inReviewWithoutPrTasks || 0)
-
-  const curInProgress = Number(currentSummary?.inProgressOnlyTasks || 0)
-  const curTodo = Number(currentSummary?.todoTasks || 0)
-  const curUnassigned = Number(currentSummary?.unassignedCount || 0)
-  const curBlocked = Number(currentSummary?.blockedTasks || 0)
-  const baseBlocked = Number(baselineSummary?.blockedTasks || 0)
-
-  const absPts = Math.abs(diff).toFixed(1)
-  const baseClosedText =
-    baselineCycle.isClosed && baselineCycle.shortEnd
-      ? `ya cerró el ${baselineCycle.shortEnd} con ${basePct.toFixed(1)}%`
-      : `registró ${basePct.toFixed(1)}%`
-  const curOpenText = currentCycle.shortEnd
-    ? `sigue en ejecución hasta el ${currentCycle.shortEnd} (${currentCycle.calendarElapsedPct}% del calendario transcurrido, quedan ${currentCycle.daysRemaining} ${currentCycle.daysRemaining === 1 ? 'día' : 'días'})`
-    : `sigue en ejecución (${currentCycle.calendarElapsedPct}% del calendario transcurrido)`
-
-  let whyTitle = `Sin variación porcentual en ${currentLabel} vs. ${baselineLabel}`
-  let whySummary = `Ambos cortes registran exactamente el mismo avance ponderado (${curPct.toFixed(1)}%).`
-
-  if (scenario === 'open_starting' || scenario === 'open_on_track') {
-    whyTitle = `${currentLabel} en ejecución activa (${currentCycle.directionLabel || `${currentCycle.calendarElapsedPct}% del calendario`})`
-    whySummary = `${baselineLabel} ${baseClosedText}, mientras que ${currentLabel} ${curOpenText}. No se evalúa como caída porque compara un sprint abierto frente a un corte anterior.`
-  } else if (scenario === 'open_late_lag') {
-    whyTitle = `Atención preventiva: ${currentLabel} en recta final (${currentCycle.calendarElapsedPct}% del calendario)`
-    whySummary = `${baselineLabel} ${baseClosedText}, mientras que ${currentLabel} ${curOpenText}. Aunque sigue abierto y no se marca como caída cerrada, registra ${curTodo} entregable(s) por hacer y ${curUnassigned} sin asignar a pocos días del cierre.`
-  } else if (scenario === 'open_surpassed') {
-    whyTitle = `${currentLabel} supera en curso a ${baselineLabel} (+${absPts}%)`
-    whySummary = `Aún con el periodo abierto (${curOpenText}), ${currentLabel} (${curPct.toFixed(1)}%) ya iguala o supera el avance de ${baselineLabel} (${basePct.toFixed(1)}%).`
-  } else if (diff > 0) {
-    whyTitle = `¿Por qué sube +${absPts}% en ${currentLabel} frente a ${baselineLabel}?`
-    whySummary = `${currentLabel} alcanza ${curPct.toFixed(1)}% frente a ${basePct.toFixed(1)}% de ${baselineLabel} por mayor proporción de entregables aprobados (100%) o en etapas avanzadas (Listo QA 90% / PR Aprob. 70%).`
-  } else if (diff < 0) {
-    whyTitle = `¿Por qué cerró con bajada (-${absPts}%) en ${currentLabel} frente a ${baselineLabel}?`
-    whySummary = `Ambos periodos están concluidos${baselineCycle.shortEnd && currentCycle.shortEnd ? ` (${baselineLabel} cerró el ${baselineCycle.shortEnd} con ${basePct.toFixed(1)}% vs. ${currentLabel} cerrado el ${currentCycle.shortEnd} con ${curPct.toFixed(1)}%)` : ''}: ${currentLabel} finalizó con menor proporción de entregables aprobados al cierre.`
-  }
-
-  const whyBullets = [
-    `Estado temporal: ${baselineLabel} (${baselineCycle.isClosed ? `cerrado ${baselineCycle.shortEnd || ''}`.trim() : 'corte comparado'}) vs. ${currentLabel} (${currentCycle.isOpen ? `abierto · ${currentCycle.calendarElapsedPct}% calendario, ${currentCycle.daysRemaining}d rest.` : `cerrado ${currentCycle.shortEnd || ''}`.trim()}).`,
-    `Aprobados (100%): ${currentLabel} tiene ${curApproved} de ${curTotal} entregables vs. ${baselineLabel} con ${baseApproved} de ${baseTotal}.`,
-    `Etapas avanzadas (Listo QA / PR Aprob. / Revisión): ${currentLabel} suma ${curAdvanced} vs. ${baseAdvanced} en ${baselineLabel}.`,
-    `Carga pendiente y bloqueos: ${curTodo} por hacer, ${curInProgress} en progreso, ${curUnassigned} sin asignar · Bloqueadas: ${curBlocked} vs. ${baseBlocked}.`,
+  return [
+    {
+      key: 'approved_100',
+      label: 'Aprobadas (100%)',
+      count: approved,
+      pct: toPct(approved),
+    },
+    {
+      key: 'qa_pr_70_90',
+      label: 'En QA / PR Aprob. (70%-90%)',
+      count: qaAndPr,
+      pct: toPct(qaAndPr),
+    },
+    {
+      key: 'progress_review_25_50',
+      label: 'En Progreso / Revisión (25%-50%)',
+      count: inProgressAndReview,
+      pct: toPct(inProgressAndReview),
+    },
+    {
+      key: 'zero_weight_0',
+      label: 'Por Hacer / Pausadas / Bloqueadas (0%)',
+      count: zeroWeightGroup,
+      pct: toPct(zeroWeightGroup),
+    },
   ]
-
-  return { whyTitle, whySummary, whyBullets }
 }
 
 /**
- * Construye la comparativa correlacionada con las fechas reales de ambos sprints (`startDate`/`endDate` vs `referenceDate`),
- * evitando falsas bajadas rojas cuando el sprint en pantalla sigue abierto/en curso.
+ * Construye la radiografía neutra del corte (1 o 2 sprints), sin variaciones `+/-` ni flechas
+ * de subida/bajada, detallando entregables reales, volumen entre cortes y nota informativa.
  */
 export function buildExecutiveComparisonInsight({
-  comparisonMode,
   currentSummary,
   baselineSummary,
   currentSprint = null,
@@ -1735,20 +1845,23 @@ export function buildExecutiveComparisonInsight({
   baselineLabel = '',
   referenceDate = new Date(),
 } = {}) {
-  const safeCurrentLabel =
-    String(
-      currentLabel ||
+  const safeCurrentLabel = String(
+    currentLabel ||
       currentSprint?.shortCodeLabel ||
       currentSummary?.shortCodeLabel ||
       'Sprint actual'
-    ).trim()
-  const safeBaselineLabel =
-    String(
-      baselineLabel ||
+  ).trim()
+  const safeBaselineLabel = String(
+    baselineLabel ||
       baselineSprint?.shortCodeLabel ||
       baselineSummary?.shortCodeLabel ||
       'Sprint comparado'
-    ).trim()
+  ).trim()
+
+  const curPct = round(Number(currentSummary?.progress || 0), 1)
+  const curTotal = Number(currentSummary?.totalTasks || 0)
+  const radiographyBuckets = buildRadiographyBuckets(currentSummary)
+  const currentCycle = evaluateSprintCalendarCycle(currentSprint || currentSummary, referenceDate)
 
   if (!baselineSummary || typeof baselineSummary.progress !== 'number') {
     const noCutMessage = 'Sin corte de comparación'
@@ -1756,112 +1869,57 @@ export function buildExecutiveComparisonInsight({
       hasBaseline: false,
       tone: 'neutral',
       direction: 'none',
-      directionWord: 'Sin comparar',
-      pillText: '— ⓘ',
-      isFalseDropSuppressed: false,
-      isCurrentOpen: false,
-      calendarElapsedPct: 0,
-      daysRemaining: 0,
-      diffPoints: 0,
-      formattedDiff: '0.0%',
+      directionWord: '',
+      connectorSymbol: '',
+      pillText: 'ⓘ',
+      isCurrentOpen: currentCycle.isOpen,
+      isComparedClosed: false,
+      calendarElapsedPct: currentCycle.calendarElapsedPct,
+      daysRemaining: currentCycle.daysRemaining,
       versusText: noCutMessage,
       trendLabel: noCutMessage,
       badgeText: noCutMessage,
-      whyTitle: 'Sin corte de comparación seleccionado',
-      whySummary:
-        'Actualmente solo se evalúa el sprint principal. Selecciona otro sprint en el selector izquierdo (cuando el equipo tenga 2 o más sprints cargados) para ver la evolución porcentual y el motivo de la variación.',
-      whyBullets: [],
+      volumeComparisonText: '',
+      informativeNote: '',
+      radiographyBuckets,
+      baselineRadiographyBuckets: [],
+      whyTitle: `Radiografía del corte · ${safeCurrentLabel} (${curPct.toFixed(1)}%)`,
+      whySummary: `${curTotal} entregables evaluados en ${safeCurrentLabel}.`,
+      whyBullets: radiographyBuckets.map((b) => `${b.label}: ${b.count} (${b.pct}%)`),
     }
   }
 
-  const curPct = round(Number(currentSummary?.progress || 0), 1)
   const basePct = round(Number(baselineSummary.progress || 0), 1)
-  const diff = round(curPct - basePct, 1)
-  const absDiffText = Math.abs(diff).toFixed(1)
-  const versusText = `${safeBaselineLabel}: ${basePct.toFixed(1)}% ➔ ${safeCurrentLabel}: ${curPct.toFixed(1)}%`
-
-  const currentCycle = evaluateSprintCalendarCycle(currentSprint || currentSummary, referenceDate)
+  const baseTotal = Number(baselineSummary.totalTasks || 0)
   const baselineCycle = evaluateSprintCalendarCycle(baselineSprint || baselineSummary, referenceDate)
-  const isWeeklyCutMode = comparisonMode === WEEKLY_COMPARISON_MODES.VS_PREVIOUS_WEEK
-  const isCurrentOpen = !isWeeklyCutMode && currentCycle.isOpen
-
-  let scenario = 'closed_flat'
-  let tone = 'neutral'
-  let direction = 'flat'
-  let directionWord = 'Sin cambio'
-  let pillText = '= 0.0% ⓘ'
-  let trendLabel = '= Sin cambio 0.0%'
-  let formattedDiff = '0.0%'
-  let isFalseDropSuppressed = false
-
-  if (isCurrentOpen && diff < 0) {
-    const openEval = classifyOpenSprintNegativeDelta(curPct, currentCycle)
-    scenario = openEval.scenario
-    tone = openEval.tone
-    direction = openEval.direction
-    directionWord = openEval.directionWord
-    pillText = openEval.pillText
-    trendLabel = openEval.trendLabel
-    formattedDiff = `-${absDiffText}%`
-    isFalseDropSuppressed = true
-  } else if (isCurrentOpen && diff >= 0) {
-    scenario = 'open_surpassed'
-    tone = 'positive'
-    direction = 'up'
-    directionWord = 'Supera en curso'
-    formattedDiff = `+${absDiffText}%`
-    pillText = `▲ +${absDiffText}% ⓘ`
-    trendLabel = `▲ Supera en curso (+${absDiffText}%)`
-  } else if (diff > 0) {
-    scenario = 'closed_up'
-    tone = 'positive'
-    direction = 'up'
-    directionWord = 'Subida'
-    formattedDiff = `+${absDiffText}%`
-    pillText = `▲ +${absDiffText}% ⓘ`
-    trendLabel = `▲ Subida +${absDiffText}%`
-  } else if (diff < 0) {
-    scenario = 'closed_down'
-    tone = 'negative'
-    direction = 'down'
-    directionWord = currentCycle.hasDates ? 'Bajada al cierre' : 'Bajada'
-    formattedDiff = `-${absDiffText}%`
-    pillText = `▼ -${absDiffText}% ⓘ`
-    trendLabel = `▼ Bajada -${absDiffText}%`
-  }
-
-  const { whyTitle, whySummary, whyBullets } = buildComparisonWhyExplanation({
-    scenario,
-    currentSummary,
-    baselineSummary,
-    currentLabel: safeCurrentLabel,
-    baselineLabel: safeBaselineLabel,
-    curPct,
-    basePct,
-    diff,
-    currentCycle,
-    baselineCycle,
-  })
+  const baselineRadiographyBuckets = buildRadiographyBuckets(baselineSummary)
+  const versusText = `${safeBaselineLabel}: ${basePct.toFixed(1)}% → ${safeCurrentLabel}: ${curPct.toFixed(1)}%`
+  const volumeComparisonText = `Corte anterior: ${baseTotal} entregables → Corte actual: ${curTotal} entregables`
 
   return {
     hasBaseline: true,
-    tone,
-    direction,
-    directionWord,
-    pillText,
-    isFalseDropSuppressed,
+    tone: 'neutral',
+    direction: 'neutral',
+    directionWord: '',
+    connectorSymbol: '→',
+    pillText: '→',
     isCurrentOpen: currentCycle.isOpen,
     isComparedClosed: baselineCycle.isClosed,
     calendarElapsedPct: currentCycle.calendarElapsedPct,
     daysRemaining: currentCycle.daysRemaining,
-    diffPoints: diff,
-    formattedDiff,
     versusText,
-    trendLabel,
-    badgeText: `${versusText} · ${trendLabel}`,
-    whyTitle,
-    whySummary,
-    whyBullets,
+    trendLabel: 'Comparativa informativa',
+    badgeText: versusText,
+    volumeComparisonText,
+    informativeNote: COMPARISON_INFORMATIVE_NOTE,
+    radiographyBuckets,
+    baselineRadiographyBuckets,
+    whyTitle: `Radiografía del corte · ${safeBaselineLabel} → ${safeCurrentLabel}`,
+    whySummary: volumeComparisonText,
+    whyBullets: radiographyBuckets.map(
+      (b, idx) =>
+        `${b.label}: ${b.count} (${b.pct}%) · Corte anterior: ${baselineRadiographyBuckets[idx]?.count ?? 0}`
+    ),
   }
 }
 
@@ -1995,11 +2053,17 @@ export function buildPriorComparisonCandidates(
   return candidatesDesc.reverse()
 }
 
-function resolveSelectedPriorCandidate(manualBaselineKey, priorCandidates) {
+const EXPLICIT_NO_BASELINE_KEYS = new Set(['', '__none__', '__NONE__'])
+
+function resolveSelectedPriorCandidate(manualOverride, priorCandidates) {
   if (!Array.isArray(priorCandidates) || priorCandidates.length === 0) {
     return null
   }
-  if (manualBaselineKey === '__none__') {
+  const hasExplicitBaselineKey =
+    Boolean(manualOverride) && Object.prototype.hasOwnProperty.call(manualOverride, 'baselineKey')
+  const manualBaselineKey = hasExplicitBaselineKey ? manualOverride.baselineKey : undefined
+
+  if (hasExplicitBaselineKey && EXPLICIT_NO_BASELINE_KEYS.has(manualBaselineKey)) {
     return null
   }
   if (manualBaselineKey) {
@@ -2047,7 +2111,7 @@ function buildSingleSquadWeeklyCard({
   )
   const hasPriorCandidates = baselineOptions.length > 0
   const selectedBaselineOpt = resolveSelectedPriorCandidate(
-    manualOverride?.baselineKey || '',
+    manualOverride,
     baselineOptions
   )
 
@@ -2148,7 +2212,8 @@ function buildSingleSquadWeeklyCard({
     baselineOptions,
     hasPriorCandidates,
     noPriorRegisteredLabel,
-    selectedBaselineKey: selectedBaselineOpt?.key || '__none__',
+    selectedBaselineKey: selectedBaselineOpt?.key || '',
+    previousSprint: selectedBaselineOpt?.sprint || null,
     hasBaseline: Boolean(baselineSummary),
     baselineSummary,
     baselineBarSegments: baselineSummary ? buildSegmentedBarItems(baselineSummary) : [],
@@ -2195,8 +2260,8 @@ function aggregatePortfolioGlobalKpis(squadCards, comparisonMode) {
   let symBaseIncomplete = 0
   let squadsWithBaselineCount = 0
 
-  let qa1ActiveCount = 0
-  let qa1TotalResolved = 0
+  let globalResolvedBugs = 0
+  let globalTotalBugs = 0
   const qa2ActiveSamples = []
   let qa3ActiveCount = 0
   let qa3TotalRecurring = 0
@@ -2222,9 +2287,9 @@ function aggregatePortfolioGlobalKpis(squadCards, comparisonMode) {
     incompleteTasksCount += Number(cur?.incompleteTasksCount ?? 0)
 
     const qa = cur?.qaIndicators
-    if (qa?.indicator1 && !qa.indicator1.missingOriginField) {
-      qa1ActiveCount += 1
-      qa1TotalResolved += Number(qa.indicator1.value || 0)
+    if (qa?.indicator1) {
+      globalResolvedBugs += Number(qa.indicator1.resolvedBugs ?? qa.indicator1.value ?? 0)
+      globalTotalBugs += Number(qa.indicator1.totalBugs ?? 0)
     }
     if (qa?.indicator2 && !qa.indicator2.missingOriginField) {
       qa2ActiveSamples.push(Number(qa.indicator2.value || 0))
@@ -2293,8 +2358,19 @@ function aggregatePortfolioGlobalKpis(squadCards, comparisonMode) {
     }
   })
 
-  const allQaMissing =
-    qa1ActiveCount === 0 && qa2ActiveSamples.length === 0 && qa3ActiveCount === 0
+  const globalResolvedPct =
+    globalTotalBugs > 0 ? round((globalResolvedBugs / globalTotalBugs) * 100, 0) : 0
+  const allQaMissing = false
+  const qa1DisplayValue =
+    globalTotalBugs > 0
+      ? `${globalResolvedBugs} / ${globalTotalBugs}`
+      : '0 / 0 · Sin bugs'
+  const qa1BadgeLabel =
+    globalTotalBugs > 0 ? `${globalResolvedPct}% Aprobado` : 'Sin bugs'
+  const qa1PillText =
+    globalTotalBugs > 0
+      ? `Calidad QA: ${globalResolvedBugs} / ${globalTotalBugs} (${globalResolvedPct}% Aprobado)`
+      : 'Calidad QA: 0 / 0 · Sin bugs'
 
   return {
     comparisonPrefixLabel:
@@ -2361,10 +2437,15 @@ function aggregatePortfolioGlobalKpis(squadCards, comparisonMode) {
     allQaMissing,
     globalQaSummary: {
       indicator1: {
-        value: qa1ActiveCount > 0 ? qa1TotalResolved : 0,
-        displayValue: qa1ActiveCount > 0 ? `${qa1TotalResolved}` : '0',
-        missingOriginField: qa1ActiveCount === 0,
-        badgeLabel: qa1ActiveCount > 0 ? `${qa1ActiveCount} equipo(s)` : MISSING_ORIGIN_FIELD_BADGE,
+        value: globalResolvedBugs,
+        resolvedBugs: globalResolvedBugs,
+        totalBugs: globalTotalBugs,
+        resolvedPct: globalResolvedPct,
+        isZeroBugs: globalTotalBugs === 0,
+        displayValue: qa1DisplayValue,
+        pillText: qa1PillText,
+        missingOriginField: false,
+        badgeLabel: qa1BadgeLabel,
       },
       indicator2: {
         value: qa2ActiveSamples.length > 0 ? qa2Avg : 0,
@@ -2373,13 +2454,14 @@ function aggregatePortfolioGlobalKpis(squadCards, comparisonMode) {
         badgeLabel:
           qa2ActiveSamples.length > 0
             ? `${qa2ActiveSamples.length} equipo(s)`
-            : MISSING_ORIGIN_FIELD_BADGE,
+            : PENDING_QA_FIELD_BADGE,
       },
       indicator3: {
         value: qa3ActiveCount > 0 ? qa3TotalRecurring : 0,
         displayValue: qa3ActiveCount > 0 ? `${qa3TotalRecurring}` : '0',
         missingOriginField: qa3ActiveCount === 0,
-        badgeLabel: qa3ActiveCount > 0 ? `${qa3ActiveCount} equipo(s)` : MISSING_ORIGIN_FIELD_BADGE,
+        badgeLabel:
+          qa3ActiveCount > 0 ? `${qa3ActiveCount} equipo(s)` : PENDING_QA_FIELD_BADGE,
       },
     },
     squadsWithBaselineCount,
