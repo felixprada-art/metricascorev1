@@ -194,7 +194,6 @@ function readInitialSectionOrdersSync(productId, squadLabel) {
   const defaults = {
     top: [...CANONICAL_TOP_KPIS_ORDER],
     sec2: [...CANONICAL_SECTION2_KPIS_ORDER],
-    sec2DeepBugs: [...CANONICAL_SECTION2_DEEP_BUG_ORDER],
     sec3a: [...CANONICAL_SECTION3A_KPIS_ORDER],
     sec4: [...CANONICAL_SECTION4_KPIS_ORDER]
   }
@@ -225,9 +224,6 @@ function readInitialSectionOrdersSync(productId, squadLabel) {
     }
     if (isSameKeySetSync(parsed?.section2KpisOrder, CANONICAL_SECTION2_KPIS_ORDER)) {
       defaults.sec2 = [...parsed.section2KpisOrder]
-    }
-    if (isSameKeySetSync(parsed?.section2DeepBugsOrder, CANONICAL_SECTION2_DEEP_BUG_ORDER)) {
-      defaults.sec2DeepBugs = [...parsed.section2DeepBugsOrder]
     }
     if (isSameKeySetSync(parsed?.section3AKpisOrder, CANONICAL_SECTION3A_KPIS_ORDER)) {
       defaults.sec3a = [...parsed.section3AKpisOrder]
@@ -287,7 +283,6 @@ const hiddenAnexoASeriesKeys = ref([])
 // Inicialización 100% síncrona dentro de ref() (CERO mutación de orden en onMounted)
 const topKpisOrder = ref(initialOrdersSnapshot.top)
 const section2KpisOrder = ref(initialOrdersSnapshot.sec2)
-const section2DeepBugOrder = ref(initialOrdersSnapshot.sec2DeepBugs)
 const section3AKpisOrder = ref(initialOrdersSnapshot.sec3a)
 const section4KpisOrder = ref(initialOrdersSnapshot.sec4)
 const customDevOrderKeys = ref([])
@@ -348,6 +343,7 @@ const customBentoLegendHighlights = reactive({})
 
 // Estado reactivo para Alerta Ejecutiva de Campos de Origen QA y Modal Drill-down de los 3 Indicadores SECCIÓN 2
 const isOriginHygieneAlertExpanded = ref(true)
+const isQaTraceabilityExpanded = ref(false)
 const bugQualityModal = reactive({
   isOpen: false,
   indicatorId: 'bug_kpi_1',
@@ -638,12 +634,9 @@ const bentoStorageSuffix = computed(() =>
 const hasCustomKpiOrder = computed(() => {
   const topChanged = CANONICAL_TOP_KPIS_ORDER.some((k, idx) => topKpisOrder.value[idx] !== k)
   const s2Changed = CANONICAL_SECTION2_KPIS_ORDER.some((k, idx) => section2KpisOrder.value[idx] !== k)
-  const s2DeepChanged = CANONICAL_SECTION2_DEEP_BUG_ORDER.some(
-    (k, idx) => section2DeepBugOrder.value[idx] !== k
-  )
   const s3aChanged = CANONICAL_SECTION3A_KPIS_ORDER.some((k, idx) => section3AKpisOrder.value[idx] !== k)
   const s4Changed = CANONICAL_SECTION4_KPIS_ORDER.some((k, idx) => section4KpisOrder.value[idx] !== k)
-  return topChanged || s2Changed || s2DeepChanged || s3aChanged || s4Changed
+  return topChanged || s2Changed || s3aChanged || s4Changed
 })
 
 watch(
@@ -678,7 +671,6 @@ function loadPersistedBentoOrders() {
   const nextOrders = readInitialSectionOrdersSync(props.productId, props.squadLabel)
   topKpisOrder.value = nextOrders.top
   section2KpisOrder.value = nextOrders.sec2
-  section2DeepBugOrder.value = nextOrders.sec2DeepBugs
   section3AKpisOrder.value = nextOrders.sec3a
   section4KpisOrder.value = nextOrders.sec4
   customDevOrderKeys.value = []
@@ -692,7 +684,6 @@ function savePersistedBentoPanelsOrder() {
       JSON.stringify({
         topKpisOrder: enforceHoursLastInTopOrder(topKpisOrder.value),
         section2KpisOrder: section2KpisOrder.value,
-        section2DeepBugsOrder: section2DeepBugOrder.value,
         section3AKpisOrder: section3AKpisOrder.value,
         section4KpisOrder: section4KpisOrder.value
       })
@@ -703,7 +694,6 @@ function savePersistedBentoPanelsOrder() {
 function resetCanonicalKpiOrder() {
   topKpisOrder.value = [...CANONICAL_TOP_KPIS_ORDER]
   section2KpisOrder.value = [...CANONICAL_SECTION2_KPIS_ORDER]
-  section2DeepBugOrder.value = [...CANONICAL_SECTION2_DEEP_BUG_ORDER]
   section3AKpisOrder.value = [...CANONICAL_SECTION3A_KPIS_ORDER]
   section4KpisOrder.value = [...CANONICAL_SECTION4_KPIS_ORDER]
   if (typeof localStorage !== 'undefined') {
@@ -728,7 +718,6 @@ watch(
 const SECTION_ORDER_REFS = {
   sec1: topKpisOrder,
   sec2: section2KpisOrder,
-  sec2DeepBugs: section2DeepBugOrder,
   sec3a: section3AKpisOrder,
   sec4: section4KpisOrder
 }
@@ -7644,6 +7633,185 @@ const bugIndicator1 = computed(() => deepBugQualityPack.value.indicator1)
 const bugIndicator2 = computed(() => deepBugQualityPack.value.indicator2)
 const bugIndicator3 = computed(() => deepBugQualityPack.value.indicator3)
 
+const hasSprintQaColumns = computed(() => Boolean(deepBugQualityPack.value?.hasQaColumns))
+
+watch(
+  () => [props.productId, activeSprintId.value],
+  () => {
+    isQaTraceabilityExpanded.value = false
+  }
+)
+
+const QA_CLICKUP_TEMPLATE_ROWS = Object.freeze([
+  {
+    uid: 'tpl-1',
+    code: 'EX-01',
+    taskName: 'Login · Validación de sesión al refrescar token expirado',
+    fullTitle: 'EX-01 · Login · Validación de sesión al refrescar token expirado',
+    clickupUrl: null,
+    rawStatusLabel: 'Aprobado',
+    statusCategoryKey: 'clean',
+    statusCategoryLabel: 'Aprobado 1ª vez',
+    complexity: 'Media',
+    devDays: 1.2,
+    qaDays: 0.5,
+    reincidenceTier: 'clean',
+    reincidenceBadge: '1 (Limpio)',
+    impactKey: 'flujo',
+    impactLabel: 'Flujo'
+  },
+  {
+    uid: 'tpl-2',
+    code: 'EX-02',
+    taskName: 'Checkout · Recalcular retenciones al aplicar cupón promocional',
+    fullTitle: 'EX-02 · Checkout · Recalcular retenciones al aplicar cupón promocional',
+    clickupUrl: null,
+    rawStatusLabel: 'Aprobado',
+    statusCategoryKey: 'rework',
+    statusCategoryLabel: 'Con retrabajo',
+    complexity: 'Alta',
+    devDays: 2.8,
+    qaDays: 1.4,
+    reincidenceTier: 'reopened',
+    reincidenceBadge: '2 (Reabierto)',
+    impactKey: 'regla_negocio',
+    impactLabel: 'Regla de Negocio'
+  },
+  {
+    uid: 'tpl-3',
+    code: 'EX-03',
+    taskName: 'Perfil · Guardado de teléfono secundario en formulario',
+    fullTitle: 'EX-03 · Perfil · Guardado de teléfono secundario en formulario',
+    clickupUrl: null,
+    rawStatusLabel: 'Listo para QA',
+    statusCategoryKey: 'qa',
+    statusCategoryLabel: 'En QA',
+    complexity: 'Baja',
+    devDays: 0.8,
+    qaDays: null,
+    reincidenceTier: 'clean',
+    reincidenceBadge: '1 (Limpio)',
+    impactKey: 'funcionalidad',
+    impactLabel: 'Funcionalidad'
+  },
+  {
+    uid: 'tpl-4',
+    code: 'EX-04',
+    taskName: 'Pagos · Duplicidad de orden al reintentar cobro con red inestable',
+    fullTitle: 'EX-04 · Pagos · Duplicidad de orden al reintentar cobro con red inestable',
+    clickupUrl: null,
+    rawStatusLabel: 'En Progreso',
+    statusCategoryKey: 'pending',
+    statusCategoryLabel: 'Pendientes',
+    complexity: 'Alta',
+    devDays: null,
+    qaDays: null,
+    reincidenceTier: 'critical',
+    reincidenceBadge: '3 (Crítico)',
+    impactKey: 'regla_negocio',
+    impactLabel: 'Regla de Negocio'
+  },
+  {
+    uid: 'tpl-5',
+    code: 'EX-05',
+    taskName: 'Notificaciones · Enlace roto en correo de cambio de contraseña',
+    fullTitle: 'EX-05 · Notificaciones · Enlace roto en correo de cambio de contraseña',
+    clickupUrl: null,
+    rawStatusLabel: 'Rechazado',
+    statusCategoryKey: 'rejected',
+    statusCategoryLabel: 'Rechazados',
+    complexity: 'Sin estimar',
+    devDays: 1.5,
+    qaDays: 0.6,
+    reincidenceTier: 'reopened',
+    reincidenceBadge: '2 (Reabierto)',
+    impactKey: 'funcionalidad',
+    impactLabel: 'Funcionalidad'
+  }
+])
+
+const QA_TRACE_STATUS_PILL_CLASSES = Object.freeze({
+  clean: 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200',
+  rework: 'border-amber-400/45 bg-amber-500/15 text-amber-200',
+  qa: 'border-cyan-400/45 bg-cyan-500/15 text-cyan-200',
+  pending: 'border-slate-500/40 bg-slate-600/20 text-slate-300',
+  rejected: 'border-rose-400/45 bg-rose-500/15 text-rose-200'
+})
+
+const QA_TRACE_COMPLEXITY_PILL_CLASSES = Object.freeze({
+  Alta: 'border-rose-400/40 bg-rose-500/14 text-rose-200',
+  Media: 'border-sky-400/40 bg-sky-500/14 text-sky-200',
+  Baja: 'border-emerald-400/40 bg-emerald-500/14 text-emerald-200',
+  'Sin estimar': 'border-amber-400/35 bg-amber-500/10 text-amber-200'
+})
+
+const QA_TRACE_REINCIDENCE_PILL_CLASSES = Object.freeze({
+  clean: 'border-emerald-400/35 bg-emerald-500/12 text-emerald-200',
+  reopened: 'border-amber-400/45 bg-amber-500/15 text-amber-200',
+  critical: 'border-rose-400/45 bg-rose-500/16 text-rose-200',
+  none: 'border-slate-600/40 bg-slate-800/60 text-slate-400'
+})
+
+const QA_TRACE_IMPACT_PILL_CLASSES = Object.freeze({
+  funcionalidad: 'border-rose-400/40 bg-rose-500/14 text-rose-200',
+  flujo: 'border-amber-400/40 bg-amber-500/14 text-amber-200',
+  regla_negocio: 'border-cyan-400/40 bg-cyan-500/14 text-cyan-200',
+  unclassified: 'border-slate-500/35 bg-slate-700/35 text-slate-300',
+  missing: 'border-slate-600/40 bg-slate-800/60 text-slate-400'
+})
+
+const QA_TRACE_COLUMN_DEFS = Object.freeze([
+  {
+    key: 'status',
+    headerLabel: 'Status · Clasificación QA',
+    connectorLabel: 'Flujo de Estados ↓',
+    panelToneClass: 'qa-trace-col-card--cyan',
+    connectorToneClass: 'qa-trace-connector--cyan'
+  },
+  {
+    key: 'timing',
+    headerLabel: 'Complejidad · Dev / QA',
+    connectorLabel: 'Tiempos y Esfuerzo ↓',
+    panelToneClass: 'qa-trace-col-card--lime',
+    connectorToneClass: 'qa-trace-connector--lime'
+  },
+  {
+    key: 'reincidence',
+    headerLabel: 'Ciclos · Impacto QA',
+    connectorLabel: 'Reaperturas e Impacto ↓',
+    panelToneClass: 'qa-trace-col-card--amber',
+    connectorToneClass: 'qa-trace-connector--amber'
+  }
+])
+
+const qaTraceabilityRealRows = computed(() => deepBugQualityPack.value?.traceabilityRows || [])
+
+const qaTraceabilityDisplayRows = computed(() =>
+  hasSprintQaColumns.value ? qaTraceabilityRealRows.value : QA_CLICKUP_TEMPLATE_ROWS
+)
+
+const qaTraceabilityToggleLabel = computed(() => {
+  if (hasSprintQaColumns.value) {
+    const n = qaTraceabilityRealRows.value.length
+    const noun = n === 1 ? 'bug' : 'bugs'
+    return isQaTraceabilityExpanded.value
+      ? `Ocultar trazabilidad ClickUp → 3 KPIs (${n} ${noun}) ▴`
+      : `Ver trazabilidad ClickUp → 3 KPIs (${n} ${noun}) ▾`
+  }
+  return isQaTraceabilityExpanded.value
+    ? 'Ocultar trazabilidad ClickUp → 3 KPIs (Ejemplo QA) ▴'
+    : 'Ver trazabilidad ClickUp → 3 KPIs (Ejemplo QA) ▾'
+})
+
+function formatQaTraceDays(val) {
+  return val !== null && val !== undefined ? `${fmtNum(val)}d` : '—'
+}
+
+function formatShortBugCode(rawCode) {
+  const s = String(rawCode || '').trim()
+  return s.length > 9 ? `${s.slice(0, 8)}…` : s
+}
+
 const bugIndicator2VisibleTiers = computed(() =>
   (bugIndicator2.value?.complexityBreakdown || []).filter(
     (item) => item.level !== 'Sin estimar'
@@ -10011,90 +10179,187 @@ const filteredBugQualityModalRows = computed(() => {
       </div>
 
       <!-- ================================================================== -->
-      <!-- FILA EJECUTIVA DE 3 INDICADORES PROFUNDOS DE RESOLUCIÓN Y CALIDAD  -->
+      <!-- SUB-BLOQUE ENCAPSULADO: TRAZABILIDAD CLICKUP → 3 INDICADORES QA    -->
       <!-- ================================================================== -->
-      <div
-        class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch"
-        @dragover.prevent
-        @drop.prevent="onDropCard('sec2DeepBugs', dragOverPanelId, $event)"
-      >
-        <template v-for="bugDeepId in section2DeepBugOrder" :key="bugDeepId">
-          <article
-            v-if="qaDeepCardSpecMap[bugDeepId]"
-            :data-dnd-id="bugDeepId"
-            :draggable="armedDragId === bugDeepId"
-            @dragstart="onDragStartCard('sec2DeepBugs', bugDeepId, $event)"
-            @dragover.prevent="onDragOverCard('sec2DeepBugs', bugDeepId, $event)"
-            @dragleave="onDragLeaveCard(bugDeepId, $event)"
-            @drop.prevent="onDropCard('sec2DeepBugs', bugDeepId, $event)"
-            @dragend="onDragEndCard"
-            class="epic-exec-card bento-quality-deep-card group/bqcard cursor-pointer relative flex flex-col justify-between gap-2"
-            :class="[
-              isAnyTipActive([bugDeepId]) ? 'z-[85]' : 'z-10',
-              draggingPanelId === bugDeepId
-                ? 'opacity-60 epic-dnd-placeholder'
-                : dragOverPanelId === bugDeepId
-                  ? 'ring-2 ring-sky-400/45 !border-sky-400/70'
-                  : ''
-            ]"
-            @click="openBugQualityModal(bugDeepId)"
+      <div class="qa-deep-cluster">
+        <div class="qa-deep-cluster__header">
+          <div class="qa-deep-cluster__title-group">
+            <span class="qa-deep-cluster__dot" aria-hidden="true" />
+            <span class="qa-deep-cluster__title font-kpi">
+              INDICADORES PROFUNDOS QA · TRAZABILIDAD CLICKUP
+            </span>
+            <span
+              v-if="!hasSprintQaColumns && isQaTraceabilityExpanded"
+              class="qa-deep-cluster__example-badge font-kpi"
+            >
+              EJEMPLO DE CONFIGURACIÓN CLICKUP
+            </span>
+          </div>
+
+          <button
+            type="button"
+            class="qa-deep-cluster__toggle font-kpi"
+            :class="{ 'qa-deep-cluster__toggle--open': isQaTraceabilityExpanded }"
+            :aria-expanded="isQaTraceabilityExpanded ? 'true' : 'false'"
+            @click="isQaTraceabilityExpanded = !isQaTraceabilityExpanded"
           >
-            <div class="flex-1 flex flex-col gap-1.5 min-h-0">
+            {{ qaTraceabilityToggleLabel }}
+          </button>
+        </div>
+
+        <div
+          v-if="isQaTraceabilityExpanded"
+          class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch"
+          aria-label="Matriz de trazabilidad ClickUp alineada 1 a 1 con las 3 tarjetas QA"
+        >
+          <div
+            v-for="col in QA_TRACE_COLUMN_DEFS"
+            :key="col.key"
+            class="qa-trace-col-unit"
+          >
+            <div class="qa-trace-col-card" :class="col.panelToneClass">
+              <div class="qa-trace-col-card__head font-kpi">
+                <span>#ID · Bug</span>
+                <span>{{ col.headerLabel }}</span>
+              </div>
+
               <div
-                data-exec-tip-container
-                class="relative pb-1.5 border-b border-white/[0.07] shrink-0"
-                @mouseleave="onTipMouseLeave(bugDeepId)"
+                v-if="qaTraceabilityDisplayRows.length === 0"
+                class="qa-trace-col-empty"
               >
-                <div class="flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-1.5 min-w-0">
-                    <span
-                      class="inline-flex items-center justify-center w-5 h-5 rounded border border-white/[0.08] bg-[#162137] text-xs leading-none select-none cursor-grab active:cursor-grabbing text-slate-400 hover:text-sky-300 transition-colors shrink-0"
-                      aria-hidden="true"
-                      title="Arrastra desde aquí para reordenar"
-                      @mouseenter="armHandleDrag(bugDeepId)"
-                      @mouseleave="disarmHandleDrag(bugDeepId)"
-                      @mousedown="armHandleDrag(bugDeepId)"
-                      @mouseup="disarmHandleDrag(bugDeepId)"
-                      @click.stop.prevent
+                0 bugs reportados en este Sprint
+              </div>
+
+              <div
+                v-else
+                class="qa-trace-col-list custom-bento-scroll"
+              >
+                <div
+                  v-for="row in qaTraceabilityDisplayRows"
+                  :key="`${col.key}-${row.uid}`"
+                  class="qa-trace-row"
+                  :title="row.fullTitle"
+                >
+                  <div class="qa-trace-row__left">
+                    <a
+                      v-if="row.clickupUrl"
+                      :href="row.clickupUrl"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="qa-trace-code qa-trace-code--link font-mono"
+                      @click.stop
                     >
-                      ⠿
+                      {{ formatShortBugCode(row.code) }}
+                    </a>
+                    <span v-else class="qa-trace-code qa-trace-code--tpl font-mono">
+                      {{ formatShortBugCode(row.code) }}
                     </span>
-                    <span
-                      class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border"
-                      :class="qaDeepCardSpecMap[bugDeepId].iconBadgeClass"
-                    >
-                      <component :is="qaDeepCardSpecMap[bugDeepId].icon" class="h-3.5 w-3.5" />
-                    </span>
-                    <button
-                      type="button"
-                      class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none min-w-0"
-                      @mouseenter="onTipMouseEnter(bugDeepId)"
-                      @click.stop="toggleTipPin(bugDeepId)"
-                    >
-                      <h3
-                        class="text-[12.5px] font-bold leading-snug text-white truncate transition-colors"
-                        :class="qaDeepCardSpecMap[bugDeepId].titleHoverClass"
-                      >
-                        {{ qaDeepCardSpecMap[bugDeepId].title }}
-                      </h3>
-                      <span
-                        class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border shrink-0 transition-colors"
-                        :class="isTipPinned(bugDeepId) ? 'bg-sky-400 text-slate-950 border-sky-300' : 'bg-[#0d1424] text-slate-400 border-white/15'"
-                      >
-                        <Info class="w-2.5 h-2.5" />
-                      </span>
-                    </button>
+                    <span class="qa-trace-row__sep" aria-hidden="true">·</span>
+                    <span class="qa-trace-row__name">{{ row.taskName }}</span>
                   </div>
 
-                  <button
-                    type="button"
-                    class="cursor-pointer rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold shrink-0 transition-colors"
-                    :class="qaDeepCardSpecMap[bugDeepId].auditBtnClass"
-                    @click.stop="openBugQualityModal(bugDeepId)"
-                  >
-                    Auditar ↗
-                  </button>
+                  <div class="qa-trace-row__right">
+                    <span
+                      v-if="col.key === 'status'"
+                      class="qa-trace-pill"
+                      :class="QA_TRACE_STATUS_PILL_CLASSES[row.statusCategoryKey] || QA_TRACE_STATUS_PILL_CLASSES.pending"
+                      :title="`Estado ClickUp: ${row.rawStatusLabel}`"
+                    >
+                      {{ row.statusCategoryLabel }}
+                    </span>
+
+                    <template v-else-if="col.key === 'timing'">
+                      <span
+                        class="qa-trace-pill"
+                        :class="QA_TRACE_COMPLEXITY_PILL_CLASSES[row.complexity] || QA_TRACE_COMPLEXITY_PILL_CLASSES['Sin estimar']"
+                      >
+                        {{ row.complexity }}
+                      </span>
+                      <span class="qa-trace-days font-mono">
+                        <strong>{{ formatQaTraceDays(row.devDays) }}</strong>
+                        <span class="qa-trace-days__slash">/</span>
+                        <strong>{{ formatQaTraceDays(row.qaDays) }}</strong>
+                      </span>
+                    </template>
+
+                    <template v-else>
+                      <span
+                        class="qa-trace-pill font-mono"
+                        :class="QA_TRACE_REINCIDENCE_PILL_CLASSES[row.reincidenceTier] || QA_TRACE_REINCIDENCE_PILL_CLASSES.none"
+                      >
+                        {{ row.reincidenceBadge }}
+                      </span>
+                      <span
+                        class="qa-trace-pill"
+                        :class="QA_TRACE_IMPACT_PILL_CLASSES[row.impactKey] || QA_TRACE_IMPACT_PILL_CLASSES.unclassified"
+                      >
+                        {{ row.impactLabel }}
+                      </span>
+                    </template>
+                  </div>
                 </div>
+              </div>
+            </div>
+
+            <div class="qa-trace-connector" :class="col.connectorToneClass" aria-hidden="true">
+              <span class="qa-trace-connector__pill font-kpi">{{ col.connectorLabel }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
+          <template v-for="bugDeepId in CANONICAL_SECTION2_DEEP_BUG_ORDER" :key="bugDeepId">
+            <article
+              v-if="qaDeepCardSpecMap[bugDeepId]"
+              :data-dnd-id="bugDeepId"
+              class="epic-exec-card bento-quality-deep-card group/bqcard cursor-pointer relative flex flex-col justify-between gap-2"
+              :class="isAnyTipActive([bugDeepId]) ? 'z-[85]' : 'z-10'"
+              @click="openBugQualityModal(bugDeepId)"
+            >
+              <div class="flex-1 flex flex-col gap-1.5 min-h-0">
+                <div
+                  data-exec-tip-container
+                  class="relative pb-1.5 border-b border-white/[0.07] shrink-0"
+                  @mouseleave="onTipMouseLeave(bugDeepId)"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span
+                        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border"
+                        :class="qaDeepCardSpecMap[bugDeepId].iconBadgeClass"
+                      >
+                        <component :is="qaDeepCardSpecMap[bugDeepId].icon" class="h-3.5 w-3.5" />
+                      </span>
+                      <button
+                        type="button"
+                        class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none min-w-0"
+                        @mouseenter="onTipMouseEnter(bugDeepId)"
+                        @click.stop="toggleTipPin(bugDeepId)"
+                      >
+                        <h3
+                          class="text-[12.5px] font-bold leading-snug text-white truncate transition-colors"
+                          :class="qaDeepCardSpecMap[bugDeepId].titleHoverClass"
+                        >
+                          {{ qaDeepCardSpecMap[bugDeepId].title }}
+                        </h3>
+                        <span
+                          class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border shrink-0 transition-colors"
+                          :class="isTipPinned(bugDeepId) ? 'bg-sky-400 text-slate-950 border-sky-300' : 'bg-[#0d1424] text-slate-400 border-white/15'"
+                        >
+                          <Info class="w-2.5 h-2.5" />
+                        </span>
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      class="cursor-pointer rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold shrink-0 transition-colors"
+                      :class="qaDeepCardSpecMap[bugDeepId].auditBtnClass"
+                      @click.stop="openBugQualityModal(bugDeepId)"
+                    >
+                      Auditar ↗
+                    </button>
+                  </div>
 
                 <p
                   v-if="qaDeepCardSpecMap[bugDeepId].hasQaColumns"
@@ -10333,6 +10598,7 @@ const filteredBugQualityModalRows = computed(() => {
             </div>
           </article>
         </template>
+        </div>
       </div>
 
       <CustomSectionKpiCards
@@ -12986,6 +13252,324 @@ select option {
   padding: 13px 14px;
 }
 
+.qa-deep-cluster {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 16px;
+  border: 1px solid #1e293b;
+  background: rgba(11, 17, 32, 0.6);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.qa-deep-cluster__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 0 2px 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.qa-deep-cluster__title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.qa-deep-cluster__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #22d3ee;
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.6);
+  flex-shrink: 0;
+}
+
+.qa-deep-cluster__title {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #cbd5e1;
+}
+
+.qa-deep-cluster__example-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  background: rgba(245, 158, 11, 0.15);
+  color: #fde68a;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.qa-deep-cluster__toggle {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  background: rgba(15, 23, 42, 0.85);
+  color: #7dd3fc;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.qa-deep-cluster__toggle:hover,
+.qa-deep-cluster__toggle--open {
+  border-color: rgba(34, 211, 238, 0.55);
+  background: rgba(6, 182, 212, 0.16);
+  color: #e0f2fe;
+}
+
+.qa-trace-col-unit {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.qa-trace-col-card {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 12px;
+  border: 1px solid #1e293b;
+  background: #0b1120;
+  overflow: hidden;
+}
+
+.qa-trace-col-card--cyan {
+  border-color: rgba(34, 211, 238, 0.34);
+  border-top: 2px solid #22d3ee;
+}
+
+.qa-trace-col-card--lime {
+  border-color: rgba(163, 230, 53, 0.34);
+  border-top: 2px solid #a3e635;
+}
+
+.qa-trace-col-card--amber {
+  border-color: rgba(245, 158, 11, 0.36);
+  border-top: 2px solid #f59e0b;
+}
+
+.qa-trace-col-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #94a3b8;
+  background: rgba(15, 23, 42, 0.92);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.qa-trace-col-card--cyan .qa-trace-col-card__head span:last-child {
+  color: #67e8f9;
+}
+
+.qa-trace-col-card--lime .qa-trace-col-card__head span:last-child {
+  color: #bef264;
+}
+
+.qa-trace-col-card--amber .qa-trace-col-card__head span:last-child {
+  color: #fcd34d;
+}
+
+.qa-trace-col-empty {
+  padding: 18px 10px;
+  text-align: center;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.qa-trace-col-list {
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.qa-trace-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5.5px 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  min-width: 0;
+}
+
+.qa-trace-row:last-child {
+  border-bottom: 0;
+}
+
+.qa-trace-row:hover {
+  background: rgba(30, 41, 59, 0.48);
+}
+
+.qa-trace-row__left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.qa-trace-code {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.qa-trace-code--link {
+  color: #67e8f9;
+}
+
+.qa-trace-code--link:hover {
+  color: #ffffff;
+  text-decoration: underline;
+}
+
+.qa-trace-code--tpl {
+  color: #fde68a;
+}
+
+.qa-trace-row__sep {
+  flex-shrink: 0;
+  color: #475569;
+  font-size: 10px;
+}
+
+.qa-trace-row__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: #e2e8f0;
+}
+
+.qa-trace-row__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.qa-trace-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6.5px;
+  border-radius: 999px;
+  border-width: 1px;
+  border-style: solid;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.qa-trace-days {
+  font-size: 10px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.qa-trace-days strong {
+  color: #f8fafc;
+  font-weight: 700;
+}
+
+.qa-trace-days__slash {
+  margin: 0 2px;
+  color: #475569;
+}
+
+.qa-trace-connector {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.qa-trace-connector::before,
+.qa-trace-connector::after {
+  content: '';
+  display: block;
+  width: 2px;
+  height: 5px;
+}
+
+.qa-trace-connector__pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border-width: 1px;
+  border-style: solid;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.qa-trace-connector--cyan::before,
+.qa-trace-connector--cyan::after {
+  background: rgba(34, 211, 238, 0.55);
+}
+
+.qa-trace-connector--cyan .qa-trace-connector__pill {
+  border-color: rgba(34, 211, 238, 0.45);
+  background: rgba(6, 182, 212, 0.13);
+  color: #67e8f9;
+}
+
+.qa-trace-connector--lime::before,
+.qa-trace-connector--lime::after {
+  background: rgba(163, 230, 53, 0.55);
+}
+
+.qa-trace-connector--lime .qa-trace-connector__pill {
+  border-color: rgba(163, 230, 53, 0.45);
+  background: rgba(132, 204, 22, 0.13);
+  color: #bef264;
+}
+
+.qa-trace-connector--amber::before,
+.qa-trace-connector--amber::after {
+  background: rgba(245, 158, 11, 0.55);
+}
+
+.qa-trace-connector--amber .qa-trace-connector__pill {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.13);
+  color: #fcd34d;
+}
+
 .bento-qa-subtitle {
   margin-top: 4px;
   font-size: 10.5px;
@@ -13129,5 +13713,26 @@ select option {
   background-color: #fef3c7;
   border-color: #f59e0b;
   color: #78350f;
+}
+
+:global(.light) .qa-deep-cluster,
+:global([data-theme="light"]) .qa-deep-cluster {
+  background: rgba(248, 250, 252, 0.85);
+  border-color: #cbd5e1;
+}
+
+:global(.light) .qa-trace-col-card,
+:global([data-theme="light"]) .qa-trace-col-card {
+  background: #ffffff;
+  border-color: #cbd5e1;
+}
+
+:global(.light) .qa-deep-cluster__title,
+:global([data-theme="light"]) .qa-deep-cluster__title,
+:global(.light) .qa-trace-row__name,
+:global([data-theme="light"]) .qa-trace-row__name,
+:global(.light) .qa-trace-days strong,
+:global([data-theme="light"]) .qa-trace-days strong {
+  color: #0f172a;
 }
 </style>

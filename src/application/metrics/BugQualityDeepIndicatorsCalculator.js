@@ -177,6 +177,114 @@ function resolveStoryContext(bugRow, taskName, taskByIdMap) {
   return { rawParentId, hasParentStory, storyKey, storyDisplayName, storyUrl }
 }
 
+function resolveTraceabilityStatusMeta({
+  isStrictlyApproved,
+  isInQaStage,
+  isRejected,
+  isReopened,
+}) {
+  if (isStrictlyApproved) {
+    return isReopened
+      ? { statusCategoryKey: 'rework', statusCategoryLabel: 'Con retrabajo' }
+      : { statusCategoryKey: 'clean', statusCategoryLabel: 'Aprobado 1ª vez' }
+  }
+  if (isInQaStage) {
+    return { statusCategoryKey: 'qa', statusCategoryLabel: 'En QA' }
+  }
+  if (isRejected) {
+    return { statusCategoryKey: 'rejected', statusCategoryLabel: 'Rechazados' }
+  }
+  return { statusCategoryKey: 'pending', statusCategoryLabel: 'Pendientes' }
+}
+
+function resolveTraceabilityReincidenceMeta(parsedReincidence, isReincidenceColumnInCsv) {
+  if (!isReincidenceColumnInCsv || !parsedReincidence) {
+    return { reincidenceCycles: null, reincidenceTier: 'none', reincidenceBadge: '—' }
+  }
+  const count = parsedReincidence.count
+  if (count >= 3) {
+    return { reincidenceCycles: count, reincidenceTier: 'critical', reincidenceBadge: `${count} (Crítico)` }
+  }
+  if (count === 2) {
+    return { reincidenceCycles: 2, reincidenceTier: 'reopened', reincidenceBadge: '2 (Reabierto)' }
+  }
+  return { reincidenceCycles: 1, reincidenceTier: 'clean', reincidenceBadge: '1 (Limpio)' }
+}
+
+const TRACEABILITY_IMPACT_LABELS = Object.freeze({
+  funcionalidad: 'Funcionalidad',
+  flujo: 'Flujo',
+  regla_negocio: 'Regla de Negocio',
+})
+
+function resolveTraceabilityImpactMeta(parsedImpact, isImpactColumnInCsv) {
+  if (!isImpactColumnInCsv) {
+    return { impactKey: 'missing', impactLabel: '—' }
+  }
+  const catKey = parsedImpact?.categoryKey || ''
+  const mappedLabel = TRACEABILITY_IMPACT_LABELS[catKey]
+  if (mappedLabel) {
+    return { impactKey: catKey, impactLabel: mappedLabel }
+  }
+  return { impactKey: 'unclassified', impactLabel: 'Sin clasificar' }
+}
+
+function buildBugTraceabilityRow(params) {
+  const {
+    index,
+    rawId,
+    taskName,
+    clickupUrl,
+    rawStatusLabel,
+    isStrictlyApproved,
+    isInQaStage,
+    isRejected,
+    complexityTier,
+    devBuildDays,
+    qaCycleDays,
+    areBothQaDateColumnsInCsv,
+    parsedReincidence,
+    isReincidenceColumnInCsv,
+    parsedImpact,
+    isImpactColumnInCsv,
+  } = params
+
+  const isReopened = Boolean(parsedReincidence?.isReopened)
+  const statusMeta = resolveTraceabilityStatusMeta({
+    isStrictlyApproved,
+    isInQaStage,
+    isRejected,
+    isReopened,
+  })
+  const reincidenceMeta = resolveTraceabilityReincidenceMeta(
+    parsedReincidence,
+    isReincidenceColumnInCsv
+  )
+  const impactMeta = resolveTraceabilityImpactMeta(parsedImpact, isImpactColumnInCsv)
+  const code = rawId || `BUG-${String(index + 1).padStart(2, '0')}`
+
+  return {
+    uid: `${rawId || 'bug'}-${index}`,
+    code: rawId ? `#${rawId}` : code,
+    taskId: rawId || '—',
+    taskName,
+    fullTitle: rawId ? `#${rawId} · ${taskName}` : taskName,
+    clickupUrl,
+    rawStatusLabel,
+    statusCategoryKey: statusMeta.statusCategoryKey,
+    statusCategoryLabel: statusMeta.statusCategoryLabel,
+    complexity: complexityTier,
+    devDays: devBuildDays,
+    qaDays: areBothQaDateColumnsInCsv ? qaCycleDays : null,
+    reincidenceCount: parsedReincidence ? parsedReincidence.count : null,
+    reincidenceCycles: reincidenceMeta.reincidenceCycles,
+    reincidenceTier: reincidenceMeta.reincidenceTier,
+    reincidenceBadge: reincidenceMeta.reincidenceBadge,
+    impactKey: impactMeta.impactKey,
+    impactLabel: impactMeta.impactLabel,
+  }
+}
+
 function buildIndicator1Payload(ctx) {
   const {
     fieldsByKey,
@@ -671,6 +779,7 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
   }
 
   const bugAuditRows = []
+  const traceabilityRows = []
 
   for (const bugRow of bugRows) {
     const rawId = String(bugRow['Task ID'] ?? bugRow.taskId ?? bugRow.id ?? '')
@@ -880,6 +989,27 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
         ? ORIGIN_FIELD_MISSING_LABEL
         : 'Sin plataforma',
     })
+
+    traceabilityRows.push(
+      buildBugTraceabilityRow({
+        index: traceabilityRows.length,
+        rawId,
+        taskName,
+        clickupUrl: bugRow.clickupUrl || (rawId ? `https://app.clickup.com/t/${rawId}` : null),
+        rawStatusLabel: statusDesc.displayLabel,
+        isStrictlyApproved,
+        isInQaStage,
+        isRejected,
+        complexityTier,
+        devBuildDays,
+        qaCycleDays,
+        areBothQaDateColumnsInCsv,
+        parsedReincidence,
+        isReincidenceColumnInCsv,
+        parsedImpact,
+        isImpactColumnInCsv,
+      })
+    )
   }
 
   const indicator1 = buildIndicator1Payload({
@@ -956,6 +1086,7 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
     indicator3,
     indicatorsList: [indicator1, indicator2, indicator3],
     bugAuditRows,
+    traceabilityRows,
     byDeveloperQa: developerQaAttribution.byAssignee,
     byDeveloperQaMap: developerQaAttribution.byAssigneeMap,
   }
