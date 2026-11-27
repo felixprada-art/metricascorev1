@@ -114,16 +114,33 @@ function getActiveFlowSegments(summary) {
   })
 }
 
+function isPendingQaBadge(raw) {
+  return (
+    Boolean(raw?.missingOriginField) ||
+    /pendiente\s+(?:carga|campo)\s+qa/i.test(String(raw?.badgeLabel || ''))
+  )
+}
+
+function resolveQaBadgeToneClass(raw, isPending) {
+  if (isPending) return 'ew-qa-box__badge--neutral'
+  if (/retrab|riesgo|reabiert|crític|bloque/i.test(String(raw?.badgeLabel || ''))) {
+    return 'ew-qa-box__badge--amber'
+  }
+  return 'ew-qa-box__badge--active'
+}
+
 function getSquadHomologatedQaCards(summary) {
   const qaObj = summary?.qaIndicators || {}
   return QA_HOMOLOGATED_CARD_DEFS.map((spec) => {
     const raw = qaObj[spec.slotKey] || {}
+    const isPending = isPendingQaBadge(raw)
     return {
       id: raw.id || spec.id,
       title: spec.title,
       tooltipLead: spec.tooltipLead,
       displayValue: raw.displayValue ?? '—',
-      badgeLabel: raw.badgeLabel ?? '',
+      badgeLabel: isPending ? 'Sin datos QA' : raw.badgeLabel ?? '',
+      badgeToneClass: resolveQaBadgeToneClass(raw, isPending),
       missingOriginField: Boolean(raw.missingOriginField),
       isZeroBugs: Boolean(raw.isZeroBugs),
       executiveNote: raw.executiveNote || '',
@@ -504,38 +521,11 @@ function getHealthBadgeClasses(tone) {
   return 'border-slate-700 bg-slate-800/80 text-slate-400'
 }
 
-const STATUS_ACTIVE_CLASS_MAP = Object.freeze({
-  aprobado: 'ew-status-box--aprobado',
-  'listo para qa': 'ew-status-box--qa',
-  'pr aprobado': 'ew-status-box--pr',
-  'en revision': 'ew-status-box--revision',
-  'en progreso': 'ew-status-box--progreso',
-  'por hacer': 'ew-status-box--todo',
-  pausado: 'ew-status-box--pausado',
-  bloqueado: 'ew-status-box--bloqueado',
-})
-
-function getStatusBoxClass(statusKey, count) {
-  if (!count) return 'ew-status-box--zero'
-  return STATUS_ACTIVE_CLASS_MAP[statusKey] || 'ew-status-box--todo'
-}
-
 function getAssigneeDotClasses(assignee) {
   if (assignee.blockedCount > 0) return 'bg-rose-400 shadow-[0_0_6px_rgba(251,113,133,0.7)]'
   if (assignee.progressPct >= 80) return 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.65)]'
   if (assignee.progressPct >= 40) return 'bg-[#22d3ee] shadow-[0_0_6px_rgba(34,211,238,0.6)]'
   return 'bg-amber-400'
-}
-
-function getStatusScaleExplanation(statusKey) {
-  if (statusKey === 'aprobado') return 'Entregables certificados y finalizados al 100% de la escala oficial.'
-  if (statusKey === 'listo para qa') return 'Desarrollo y revisión técnica completados; en validación de calidad (90%).'
-  if (statusKey === 'pr aprobado') return 'Revisión de código aprobada, pendiente de pase formal a pruebas (70%).'
-  if (statusKey === 'en revision') return 'Atención operativa: entregables en revisión esperando aprobación técnica (50%).'
-  if (statusKey === 'en progreso') return 'Entregables con desarrollo activo en curso por el equipo (25%).'
-  if (statusKey === 'pausado') return 'Actividad detenida temporalmente por priorización (0%, separada de Bloqueado).'
-  if (statusKey === 'bloqueado') return 'Impedimento activo real que frena el avance del entregable (0%, sin mezclar Pausadas).'
-  return 'Entregables planificados pendientes por iniciar en el periodo (0%).'
 }
 
 function getIncompleteCount(summary) {
@@ -730,21 +720,25 @@ function getIncompleteCount(summary) {
               </div>
 
               <div class="ew-global-banner-grid">
-                <!-- Panel 1: Torta KPI Global de Flujo Activo (% | Cant., 7 estados activos) -->
+                <!-- Panel 1: Torta KPI Global de Flujo Activo en layout horizontal (controles + chips izq, dona der) -->
                 <div class="ew-global-left-cell">
                   <PortfolioFlowDonut
                     heading="Flujo Activo del Portafolio"
+                    layout="horizontal"
                     :progress-pct="globalKpis.globalProgress"
                     :active-count="getActiveDeliverablesCount(globalKpis)"
                     :segments="getActiveFlowSegments(globalKpis)"
                     :badge-label="`${globalKpis.activeTeamsCount} ${globalKpis.activeTeamsCount === 1 ? 'equipo activo' : 'equipos activos'}`"
                     :reference-label="globalKpis.referenceSummaryLabel"
-                    :size="216"
+                    :size="246"
                   />
                 </div>
 
                 <!-- Panel 2: Freno Operativo Global y Salud -->
-                <div class="ew-global-health-panel">
+                <div
+                  class="ew-global-health-panel"
+                  :class="{ 'ew-brake-panel--idle': !((globalKpis.pausedTasks || 0) + (globalKpis.blockedTasks || 0) > 0) }"
+                >
                   <div class="ew-global-health-header">
                     <div>
                       <span class="ew-global-alerts-eyebrow">
@@ -758,9 +752,7 @@ function getIncompleteCount(summary) {
 
                   <div class="ew-global-brake-grid">
                     <PortfolioFixedTooltip fill :width="300">
-                      <div
-                        class="ew-brake-stat ew-brake-stat--paused ew-brake-stat--lg"
-                      >
+                      <div class="ew-brake-stat ew-brake-stat--paused ew-brake-stat--lg">
                         <div class="flex items-center justify-between gap-2">
                           <span class="inline-flex items-center gap-1.5">
                             <PauseCircle class="h-3.5 w-3.5 shrink-0 text-slate-300" />
@@ -779,9 +771,7 @@ function getIncompleteCount(summary) {
                     </PortfolioFixedTooltip>
 
                     <PortfolioFixedTooltip fill :width="320">
-                      <div
-                        class="ew-brake-stat ew-brake-stat--blocked ew-brake-stat--lg"
-                      >
+                      <div class="ew-brake-stat ew-brake-stat--blocked ew-brake-stat--lg">
                         <div class="flex items-center justify-between gap-2">
                           <span class="inline-flex items-center gap-1.5">
                             <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-rose-300" />
@@ -789,7 +779,7 @@ function getIncompleteCount(summary) {
                           </span>
                           <span
                             v-if="globalKpis.overdueBlockedCount > 0"
-                            class="rounded bg-rose-500/25 px-1.5 py-0.5 text-[9.5px] font-extrabold text-rose-200"
+                            class="rounded bg-rose-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-rose-200"
                           >
                             {{ globalKpis.overdueBlockedCount }} vencida(s)
                           </span>
@@ -807,14 +797,19 @@ function getIncompleteCount(summary) {
                     </PortfolioFixedTooltip>
                   </div>
 
-                  <div class="ew-global-alerts-grid">
+                  <div class="ew-exec-rows">
                     <PortfolioFixedTooltip fill :width="310">
-                      <div
-                        class="ew-alert-chip"
-                        :class="globalKpis.prApprovedTasks > 0 ? 'ew-alert-chip--amber' : 'ew-alert-chip--muted'"
-                      >
-                        <GitPullRequest class="h-3.5 w-3.5 shrink-0" />
-                        <span>Listas en código pend. QA: {{ globalKpis.prApprovedTasks }}</span>
+                      <div class="ew-exec-row">
+                        <span class="ew-exec-row__label">
+                          <GitPullRequest class="h-3.5 w-3.5 shrink-0" :class="globalKpis.prApprovedTasks > 0 ? 'text-amber-300' : 'text-slate-400'" />
+                          <span>Listas en código pend. QA</span>
+                        </span>
+                        <span
+                          class="ew-exec-row__badge"
+                          :class="globalKpis.prApprovedTasks > 0 ? 'ew-exec-row__badge--amber' : 'ew-exec-row__badge--muted'"
+                        >
+                          {{ globalKpis.prApprovedTasks }}
+                        </span>
                       </div>
                       <template #content>
                         <p class="font-bold text-amber-300 mb-1">Listas en código pend. QA</p>
@@ -825,11 +820,17 @@ function getIncompleteCount(summary) {
                     </PortfolioFixedTooltip>
 
                     <PortfolioFixedTooltip fill :width="320">
-                      <div
-                        class="ew-alert-chip"
-                        :class="globalKpis.incompleteFieldsCount > 0 ? 'ew-alert-chip--amber' : 'ew-alert-chip--emerald'"
-                      >
-                        <span>Datos sin completar: {{ globalKpis.incompleteFieldsCount }}</span>
+                      <div class="ew-exec-row">
+                        <span class="ew-exec-row__label">
+                          <AlertTriangle class="h-3.5 w-3.5 shrink-0" :class="globalKpis.incompleteFieldsCount > 0 ? 'text-amber-300' : 'text-emerald-300'" />
+                          <span>Datos sin completar</span>
+                        </span>
+                        <span
+                          class="ew-exec-row__badge"
+                          :class="globalKpis.incompleteFieldsCount > 0 ? 'ew-exec-row__badge--amber' : 'ew-exec-row__badge--emerald'"
+                        >
+                          {{ globalKpis.incompleteFieldsCount }}
+                        </span>
                       </div>
                       <template #content>
                         <p class="font-bold text-amber-300 mb-1">Higiene de Datos en Tablero</p>
@@ -840,10 +841,13 @@ function getIncompleteCount(summary) {
                     </PortfolioFixedTooltip>
 
                     <PortfolioFixedTooltip fill :width="350">
-                      <div class="ew-alert-chip ew-alert-chip--cyan">
-                        <Bug class="h-3.5 w-3.5 text-[#22d3ee] shrink-0" />
-                        <span>
-                          {{ globalKpis.globalQaSummary.indicator1.pillText || `Calidad QA: ${globalKpis.globalQaSummary.indicator1.displayValue}` }}
+                      <div class="ew-exec-row">
+                        <span class="ew-exec-row__label">
+                          <Bug class="h-3.5 w-3.5 shrink-0 text-[#22d3ee]" />
+                          <span>Calidad QA</span>
+                        </span>
+                        <span class="ew-exec-row__badge ew-exec-row__badge--cyan">
+                          {{ globalKpis.globalQaSummary.indicator1.displayValue }}
                         </span>
                       </div>
                       <template #content>
@@ -1153,7 +1157,7 @@ function getIncompleteCount(summary) {
                     :progress-pct="card.currentSummary.progress"
                     :active-count="getActiveDeliverablesCount(card.currentSummary)"
                     :segments="getActiveFlowSegments(card.currentSummary)"
-                    :size="208"
+                    :size="236"
                   />
 
                   <div
@@ -1207,15 +1211,20 @@ function getIncompleteCount(summary) {
                       ⚠ {{ card.currentSummary.overdueBlockedCount }} bloqueada(s) con fecha límite vencida
                     </span>
 
-                    <!-- Píldoras operativas conservadas: Listas en código pend. QA + Datos sin completar (+ Horas App Web) -->
+                    <!-- Filas ejecutivas compactas: Listas en código pend. QA + Datos sin completar (+ Horas App Web) -->
                     <div class="ew-brake-panel__pills">
                       <PortfolioFixedTooltip fill :width="300">
-                        <div
-                          class="ew-friction-pill"
-                          :class="card.currentSummary.prApprovedTasks > 0 ? 'ew-alert-chip--amber' : 'ew-alert-chip--muted'"
-                        >
-                          <GitPullRequest class="h-3 w-3 shrink-0" />
-                          <span>{{ card.currentSummary.prApprovedTasks }} Listas en código pend. QA</span>
+                        <div class="ew-exec-row ew-exec-row--compact">
+                          <span class="ew-exec-row__label">
+                            <GitPullRequest class="h-3 w-3 shrink-0" :class="card.currentSummary.prApprovedTasks > 0 ? 'text-amber-300' : 'text-slate-400'" />
+                            <span>Listas en código pend. QA</span>
+                          </span>
+                          <span
+                            class="ew-exec-row__badge"
+                            :class="card.currentSummary.prApprovedTasks > 0 ? 'ew-exec-row__badge--amber' : 'ew-exec-row__badge--muted'"
+                          >
+                            {{ card.currentSummary.prApprovedTasks }}
+                          </span>
                         </div>
                         <template #content>
                           <p class="font-bold text-amber-300 mb-1">Listas en código pend. QA</p>
@@ -1229,11 +1238,17 @@ function getIncompleteCount(summary) {
                       </PortfolioFixedTooltip>
 
                       <PortfolioFixedTooltip fill :width="340">
-                        <div
-                          class="ew-friction-pill"
-                          :class="getIncompleteCount(card.currentSummary) > 0 ? 'ew-alert-chip--amber' : 'ew-alert-chip--emerald'"
-                        >
-                          <span>{{ getIncompleteCount(card.currentSummary) }} Datos sin completar</span>
+                        <div class="ew-exec-row ew-exec-row--compact">
+                          <span class="ew-exec-row__label">
+                            <AlertTriangle class="h-3 w-3 shrink-0" :class="getIncompleteCount(card.currentSummary) > 0 ? 'text-amber-300' : 'text-emerald-300'" />
+                            <span>Datos sin completar</span>
+                          </span>
+                          <span
+                            class="ew-exec-row__badge"
+                            :class="getIncompleteCount(card.currentSummary) > 0 ? 'ew-exec-row__badge--amber' : 'ew-exec-row__badge--emerald'"
+                          >
+                            {{ getIncompleteCount(card.currentSummary) }}
+                          </span>
                         </div>
                         <template #content>
                           <p class="font-bold text-amber-300 mb-1">Datos Pendientes en Tablero</p>
@@ -1268,9 +1283,14 @@ function getIncompleteCount(summary) {
                       </PortfolioFixedTooltip>
 
                       <PortfolioFixedTooltip v-if="card.appWebHours" fill :width="280">
-                        <div class="ew-friction-pill ew-alert-chip--cyan">
-                          <Clock class="h-3 w-3 text-[#22d3ee] shrink-0" />
-                          <span>Horas: {{ card.appWebHours.formattedNetHours }}</span>
+                        <div class="ew-exec-row ew-exec-row--compact">
+                          <span class="ew-exec-row__label">
+                            <Clock class="h-3 w-3 text-[#22d3ee] shrink-0" />
+                            <span>Horas registradas</span>
+                          </span>
+                          <span class="ew-exec-row__badge ew-exec-row__badge--cyan">
+                            {{ card.appWebHours.formattedNetHours }}
+                          </span>
                         </div>
                         <template #content>
                           <p class="font-bold text-[#22d3ee] mb-0.5">Tiempo Registrado · {{ card.project.name }}</p>
@@ -1303,14 +1323,14 @@ function getIncompleteCount(summary) {
                       :key="`${card.project.id}-dev-${person.name}`"
                       :width="270"
                     >
-                      <span class="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/85 bg-[#0f182a] px-2.5 py-1 text-xs font-semibold text-slate-100 transition hover:border-[#22d3ee]/50">
+                      <span class="ew-assignee-chip">
                         <span
                           class="h-2 w-2 shrink-0 rounded-full"
                           :class="getAssigneeDotClasses(person)"
                         />
                         <span>{{ person.name }} ({{ person.activeCount ?? person.count }} act.)</span>
                         <span class="text-slate-500">·</span>
-                        <strong class="font-mono text-[#bef264]">{{ person.progressPct }}%</strong>
+                        <strong class="font-mono text-[#a3e635]">{{ person.progressPct }}%</strong>
                         <span v-if="person.pausedCount > 0" class="ew-brake-tag ew-brake-tag--paused">
                           ⏸ {{ person.pausedCount }} pausadas
                         </span>
@@ -1343,8 +1363,8 @@ function getIncompleteCount(summary) {
                       v-if="card.currentSummary.unassignedCount > 0"
                       :width="270"
                     >
-                      <span class="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/55 bg-amber-500/15 px-2.5 py-1 text-xs font-bold text-amber-200">
-                        <span class="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
+                      <span class="ew-assignee-chip ew-assignee-chip--unassigned">
+                        <span class="h-2 w-2 shrink-0 rounded-full bg-amber-400/80" />
                         <span>Sin asignar ({{ card.currentSummary.unassignedCount }})</span>
                       </span>
 
@@ -1375,7 +1395,7 @@ function getIncompleteCount(summary) {
                     class="ew-qa-box"
                   >
                     <div class="ew-qa-box__top">
-                      <div class="inline-flex items-center gap-1.5 min-w-0">
+                      <div class="ew-qa-box__title-wrap">
                         <Bug v-if="qaItem.id === 'qa_1'" class="h-3.5 w-3.5 shrink-0 text-[#22d3ee]" />
                         <Clock v-else-if="qaItem.id === 'qa_2'" class="h-3.5 w-3.5 shrink-0 text-[#a3e635]" />
                         <AlertTriangle v-else class="h-3.5 w-3.5 shrink-0 text-amber-300" />
@@ -1417,7 +1437,7 @@ function getIncompleteCount(summary) {
                       <span
                         v-if="qaItem.badgeLabel"
                         class="ew-qa-box__badge"
-                        :class="qaItem.missingOriginField ? 'ew-qa-box__badge--missing' : 'ew-qa-box__badge--active'"
+                        :class="qaItem.badgeToneClass"
                       >
                         {{ qaItem.badgeLabel }}
                       </span>
@@ -1564,8 +1584,8 @@ function getIncompleteCount(summary) {
 
 .ew-global-banner-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
-  gap: 22px;
+  grid-template-columns: minmax(0, 1.62fr) minmax(300px, 0.92fr);
+  gap: 16px;
   align-items: stretch;
   width: 100%;
   overflow: visible;
@@ -1633,157 +1653,12 @@ function getIncompleteCount(summary) {
   display: flex;
 }
 
-.ew-global-progress-card {
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px;
-  border-radius: 14px;
-  border: 1px solid rgba(163, 230, 53, 0.35);
-  background: linear-gradient(145deg, #101e2b 0%, #0a1220 100%);
-  box-shadow: 0 0 24px rgba(163, 230, 53, 0.08);
-  overflow: hidden;
-}
-
-.ew-global-progress-card__top {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.ew-eyebrow-lime {
-  font-size: 10px;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: #a3e635;
-}
-
-.ew-global-kpi-row {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.ew-global-pct {
-  font-size: 38px;
-  line-height: 1;
-  font-weight: 900;
-  letter-spacing: -0.02em;
-  color: #a3e635;
-}
-
-.ew-global-submeta {
-  margin: 0;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.35;
-  color: #cbd5e1;
-}
-
-.ew-global-progress-card__bottom {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
-}
-
-.ew-global-ref-box {
-  width: 100%;
-  padding: 7px 10px;
-  border-radius: 9px;
-  border: 1px solid rgba(30, 41, 59, 0.9);
-  background: rgba(8, 14, 26, 0.92);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.ew-global-ref-text {
-  margin: 0;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.3;
-  color: #cbd5e1;
-}
-
-.ew-global-right-col {
-  width: 100%;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 13px;
-}
-
-.ew-global-statuses-wrap {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.ew-global-alerts-section {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ew-global-alerts-divider {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-}
-
 .ew-global-alerts-eyebrow {
-  font-size: 9.5px;
-  font-weight: 800;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-  color: #94a3b8;
-  white-space: nowrap;
-}
-
-.ew-global-alerts-rule {
-  flex: 1 1 auto;
-  height: 1px;
-  background: linear-gradient(90deg, rgba(51, 65, 85, 0.85) 0%, rgba(30, 41, 59, 0.25) 100%);
-}
-
-.ew-section-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-}
-
-.ew-section-title {
   font-size: 11px;
   font-weight: 800;
-  text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: #cbd5e1;
-}
-
-.ew-rejected-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 6px;
-  border: 1px solid rgba(251, 146, 60, 0.48);
-  background: rgba(249, 115, 22, 0.12);
-  color: #fed7aa;
-  font-size: 11px;
-  font-weight: 700;
-  white-space: nowrap;
+  text-transform: uppercase;
+  color: #fda4af;
 }
 
 .ew-global-health-panel {
@@ -1792,12 +1667,13 @@ function getIncompleteCount(summary) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 16px 18px;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
   border-radius: 14px;
-  border: 1px solid rgba(51, 65, 85, 0.85);
-  background: rgba(9, 15, 29, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-top: 2px solid rgba(251, 113, 133, 0.65);
+  background: rgba(15, 23, 42, 0.65);
 }
 
 .ew-global-health-header {
@@ -1806,7 +1682,7 @@ function getIncompleteCount(summary) {
   justify-content: space-between;
   gap: 10px;
   padding-bottom: 8px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
 }
 
 .ew-global-health-sub {
@@ -1817,12 +1693,21 @@ function getIncompleteCount(summary) {
 
 .ew-global-brake-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
   width: 100%;
+  min-width: 0;
+}
+
+.ew-global-brake-grid :deep(.pf-tooltip-trigger--fill) {
+  height: auto;
 }
 
 .ew-brake-stat--lg {
+  width: 100%;
+  min-width: 0;
+  min-height: 66px;
+  justify-content: space-between;
   padding: 10px 12px;
   gap: 6px;
 }
@@ -1831,191 +1716,100 @@ function getIncompleteCount(summary) {
   font-size: 22px;
 }
 
-.ew-global-alerts-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  width: 100%;
-}
-
-/* PISTAS MULTICOLOR DE AVANCE (100% ANCHO Y ALTURA EXPLÍCITA) */
-.ew-progress-track {
-  width: 100%;
-  height: 10px;
-  display: flex;
-  overflow: hidden;
-  border-radius: 999px;
-  background: rgba(148, 163, 184, 0.14);
-}
-
-.ew-progress-track--ref {
-  height: 7px;
-}
-
-.ew-progress-track--thin {
-  height: 5px;
-}
-
-.ew-progress-segment {
-  height: 100%;
-  display: block;
-  flex-shrink: 0;
-  transition: width 0.3s ease;
-}
-
-/* CAJAS DE ESTADO (SOLO 3 LÍNEAS CENTRADAS + CONTRASTE EN 0) */
-.ew-status-box {
-  width: 100%;
-  height: 100%;
-  min-height: 70px;
-  padding: 8px 6px;
-  border-radius: 12px;
+/* FILAS EJECUTIVAS COMPACTAS (GLOBAL Y FRENO OPERATIVO) */
+.ew-exec-rows {
   display: flex;
   flex-direction: column;
+  gap: 7px;
+  width: 100%;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.ew-exec-rows :deep(.pf-tooltip-trigger--fill),
+.ew-brake-panel__pills :deep(.pf-tooltip-trigger--fill) {
+  height: auto;
+}
+
+.ew-exec-row {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  gap: 3px;
-  text-align: center;
-  transition: border-color 0.2s ease, background-color 0.2s ease;
+  justify-content: space-between;
+  gap: 8px 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(30, 41, 59, 0.36);
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.ew-status-box--global {
-  min-height: 78px;
-  padding: 10px 6px;
-  gap: 4px;
+.ew-exec-row:hover {
+  border-color: rgba(148, 163, 184, 0.24);
+  background: rgba(30, 41, 59, 0.52);
 }
 
-.ew-status-box__label {
-  font-size: 10.5px;
-  font-weight: 700;
-  line-height: 1.15;
-  white-space: nowrap;
+.ew-exec-row--compact {
+  min-height: 29px;
+  padding: 5px 9px;
 }
 
-.ew-status-box__count {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 17px;
-  font-weight: 900;
-  line-height: 1.1;
-  color: #f8fafc;
-}
-
-.ew-status-box__pct {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10.5px;
+.ew-exec-row__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 11.5px;
   font-weight: 600;
-  line-height: 1.1;
-}
-
-.ew-status-box--zero {
-  background: #0f172a;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  color: #94a3b8;
-}
-
-.ew-status-box--zero .ew-status-box__count {
+  line-height: 1.25;
   color: #cbd5e1;
 }
 
-.ew-status-box--aprobado {
-  background: rgba(16, 185, 129, 0.11);
-  border: 1px solid rgba(52, 211, 153, 0.52);
-  color: #a7f3d0;
+.ew-exec-row--compact .ew-exec-row__label {
+  font-size: 11px;
 }
 
-.ew-status-box--qa {
-  background: rgba(34, 211, 238, 0.11);
-  border: 1px solid rgba(34, 211, 238, 0.52);
-  color: #67e8f9;
-}
-
-.ew-status-box--pr {
-  background: rgba(99, 102, 241, 0.12);
-  border: 1px solid rgba(129, 140, 248, 0.52);
-  color: #c7d2fe;
-}
-
-.ew-status-box--revision {
-  background: rgba(245, 158, 11, 0.12);
-  border: 1px solid rgba(251, 191, 36, 0.55);
-  color: #fde68a;
-}
-
-.ew-status-box--progreso {
-  background: rgba(14, 165, 233, 0.11);
-  border: 1px solid rgba(56, 189, 248, 0.5);
-  color: #bae6fd;
-}
-
-.ew-status-box--todo {
-  background: rgba(30, 41, 59, 0.65);
-  border: 1px solid rgba(148, 163, 184, 0.42);
-  color: #e2e8f0;
-}
-
-.ew-status-box--pausado {
-  background: rgba(51, 65, 85, 0.35);
-  border: 1px solid rgba(148, 163, 184, 0.48);
-  color: #e2e8f0;
-}
-
-.ew-status-box--bloqueado {
-  background: rgba(244, 63, 94, 0.14);
-  border: 1px solid rgba(244, 63, 94, 0.6);
-  color: #fecdd3;
-}
-
-/* PÍLDORAS Y ALERTAS GLOBALES / FRICCIÓN */
-.ew-alert-chip,
-.ew-friction-pill {
-  width: 100%;
-  height: 100%;
-  min-height: 36px;
-  padding: 7px 10px;
-  border-radius: 10px;
-  display: flex;
+.ew-exec-row__badge {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  font-size: 11.5px;
+  flex-shrink: 0;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
   font-weight: 700;
-  line-height: 1.2;
-  text-align: center;
+  line-height: 1;
+  white-space: nowrap;
 }
 
-.ew-alert-chip--muted {
-  background: #0b1324;
+.ew-exec-row__badge--muted {
   border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(51, 65, 85, 0.35);
   color: #94a3b8;
 }
 
-.ew-alert-chip--amber {
-  background: rgba(245, 158, 11, 0.13);
-  border: 1px solid rgba(251, 191, 36, 0.48);
-  color: #fde68a;
+.ew-exec-row__badge--amber {
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fcd34d;
 }
 
-.ew-alert-chip--rose {
-  background: rgba(244, 63, 94, 0.14);
-  border: 1px solid rgba(244, 63, 94, 0.55);
-  color: #fecdd3;
-}
-
-.ew-alert-chip--slate {
-  background: rgba(51, 65, 85, 0.45);
-  border: 1px solid rgba(148, 163, 184, 0.42);
-  color: #e2e8f0;
-}
-
-.ew-alert-chip--emerald {
+.ew-exec-row__badge--emerald {
+  border: 1px solid rgba(52, 211, 153, 0.26);
   background: rgba(16, 185, 129, 0.11);
-  border: 1px solid rgba(52, 211, 153, 0.38);
   color: #6ee7b7;
 }
 
-.ew-alert-chip--cyan {
+.ew-exec-row__badge--cyan {
+  border: 1px solid rgba(34, 211, 238, 0.28);
   background: rgba(34, 211, 238, 0.11);
-  border: 1px solid rgba(34, 211, 238, 0.42);
   color: #67e8f9;
 }
 
@@ -2031,20 +1825,20 @@ function getIncompleteCount(summary) {
 .ew-squad-card {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 22px;
+  gap: 14px;
+  padding: 18px;
   height: 100%;
   width: 100%;
   min-width: 0;
   border-radius: 16px;
-  border: 1px solid rgba(30, 41, 59, 0.95);
-  background: rgba(15, 23, 42, 0.96);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.72);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.36);
   transition: border-color 0.2s ease;
 }
 
 .ew-squad-card:hover {
-  border-color: rgba(34, 211, 238, 0.35);
+  border-color: rgba(148, 163, 184, 0.28);
 }
 
 /* Fila 1: Encabezado */
@@ -2052,15 +1846,17 @@ function getIncompleteCount(summary) {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   width: 100%;
+  min-width: 0;
 }
 
 .ew-card-identity {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -2071,22 +1867,21 @@ function getIncompleteCount(summary) {
 
 .team-kpi-scoreboard {
   display: grid;
-  grid-template-columns: minmax(105px, 1fr) auto minmax(122px, 1fr);
+  grid-template-columns: auto auto auto;
   align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
-  min-width: 340px;
+  flex: 0 0 auto;
+  gap: 10px;
+  padding: 8px 12px;
   border-radius: 12px;
-  background: rgba(15, 23, 42, 0.75);
-  border: 1px solid rgba(163, 230, 53, 0.28);
-  box-shadow: 0 0 20px rgba(163, 230, 53, 0.07);
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.16);
   box-sizing: border-box;
 }
 
 .team-kpi-scoreboard--single {
   grid-template-columns: minmax(0, 1fr);
-  min-width: 168px;
-  padding: 10px 16px;
+  min-width: 138px;
+  padding: 8px 12px;
 }
 
 .ew-kpi-col {
@@ -2104,9 +1899,9 @@ function getIncompleteCount(summary) {
 }
 
 .ew-kpi-col--connector {
-  border-left: 1px solid rgba(148, 163, 184, 0.16);
-  border-right: 1px solid rgba(148, 163, 184, 0.16);
-  padding: 2px 12px;
+  border-left: 1px solid rgba(148, 163, 184, 0.14);
+  border-right: 1px solid rgba(148, 163, 184, 0.14);
+  padding: 2px 10px;
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -2115,7 +1910,7 @@ function getIncompleteCount(summary) {
 }
 
 .ew-kpi-connector-arrow {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 800;
   line-height: 1;
   color: #94a3b8;
@@ -2140,13 +1935,14 @@ function getIncompleteCount(summary) {
   height: 22px;
   padding: 0;
   border-radius: 999px;
-  border: 1px solid rgba(34, 211, 238, 0.42);
+  border: 1px solid rgba(34, 211, 238, 0.36);
   background: rgba(15, 23, 42, 0.92);
   color: #67e8f9;
   font-size: 12px;
   font-weight: 800;
   line-height: 1;
   cursor: pointer;
+  flex-shrink: 0;
   transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -2157,10 +1953,10 @@ function getIncompleteCount(summary) {
 }
 
 .ew-info-pin-btn--pinned {
-  border-color: #a3e635;
-  background: rgba(163, 230, 53, 0.22);
-  color: #bef264;
-  box-shadow: 0 0 12px rgba(163, 230, 53, 0.35);
+  border-color: rgba(52, 211, 153, 0.65);
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.2);
 }
 
 .ew-info-pin-btn--sm {
@@ -2184,7 +1980,7 @@ function getIncompleteCount(summary) {
 }
 
 .ew-kpi-col__eyebrow--lime {
-  color: #a3e635;
+  color: #6ee7b7;
 }
 
 .ew-kpi-col__pct {
@@ -2195,18 +1991,13 @@ function getIncompleteCount(summary) {
 }
 
 .ew-kpi-col__pct--baseline {
-  font-size: 22px;
+  font-size: 20px;
   color: #f1f5f9;
 }
 
-.ew-kpi-col__pct--empty {
-  font-size: 20px;
-  color: #475569;
-}
-
 .ew-kpi-col__pct--actual {
-  font-size: 26px;
-  color: #a3e635;
+  font-size: 23px;
+  color: #6ee7b7;
 }
 
 .ew-kpi-col__tasks {
@@ -2223,41 +2014,6 @@ function getIncompleteCount(summary) {
   color: #cbd5e1;
 }
 
-.ew-kpi-col__evo-label {
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  color: #64748b;
-  white-space: nowrap;
-}
-
-.ew-kpi-col__pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2px 8px;
-  border-radius: 6px;
-  border-width: 1px;
-  border-style: solid;
-  font-size: 11px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  cursor: help;
-}
-
-.ew-kpi-col__dir-word {
-  font-size: 10px;
-  color: #94a3b8;
-  white-space: nowrap;
-}
-
-@media (max-width: 1450px) {
-  .ew-card-header {
-    flex-wrap: wrap;
-  }
-}
-
 /* Fila 2: Selectores 50% / 50% */
 .ew-selectors-grid {
   display: grid;
@@ -2266,8 +2022,8 @@ function getIncompleteCount(summary) {
   width: 100%;
   padding: 10px 12px;
   border-radius: 12px;
-  border: 1px solid rgba(30, 41, 59, 0.9);
-  background: #090f1d;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.55);
 }
 
 .ew-selector-field {
@@ -2297,90 +2053,60 @@ function getIncompleteCount(summary) {
   display: block;
   width: 100%;
   min-width: 0;
-  padding: 7px 10px;
+  height: 35px;
+  padding: 0 32px 0 11px;
   border-radius: 8px;
-  font-size: 12px;
-  line-height: 1.3;
+  font-size: 12.5px;
+  line-height: 1.25;
   outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 14px 14px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .ew-select--primary {
   cursor: pointer;
-  font-weight: 700;
-  color: #ffffff;
-  background: #0d1628;
-  border: 1px solid rgba(34, 211, 238, 0.45);
-  box-shadow: 0 0 12px rgba(34, 211, 238, 0.08);
+  font-weight: 600;
+  color: #f8fafc;
+  background-color: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(34, 211, 238, 0.34);
 }
 
 .ew-select--primary:focus {
-  border-color: #22d3ee;
+  border-color: rgba(34, 211, 238, 0.72);
 }
 
 .ew-select--secondary {
   cursor: pointer;
-  font-weight: 600;
-  color: #e2e8f0;
-  background: #0d1628;
-  border: 1px solid rgba(51, 65, 85, 0.9);
+  font-weight: 500;
+  color: #cbd5e1;
+  background-color: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.2);
 }
 
 .ew-select--secondary:focus {
-  border-color: #a3e635;
+  border-color: rgba(52, 211, 153, 0.65);
 }
 
 .ew-select--disabled {
   cursor: not-allowed;
-  font-weight: 600;
+  font-weight: 500;
   color: #64748b;
-  background: rgba(15, 23, 42, 0.7);
-  border: 1px solid rgba(30, 41, 59, 0.95);
-}
-
-/* Fila 3: Barras de Avance Actual y Anterior */
-.ew-bars-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
-}
-
-.ew-bar-card {
-  width: 100%;
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid rgba(30, 41, 59, 0.92);
-  background: #0a101d;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.ew-bar-card--ref {
-  padding: 8px 12px;
-  background: rgba(8, 13, 24, 0.92);
-  border-color: rgba(30, 41, 59, 0.8);
-}
-
-.ew-bar-card__meta {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  font-size: 12px;
-}
-
-.ew-bar-card__meta--ref {
-  font-size: 11px;
+  background-color: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  opacity: 0.72;
 }
 
 /* Flujo activo (torta) vs. Freno operativo */
 .ew-flow-panel {
   display: grid;
-  grid-template-columns: minmax(0, 1.72fr) minmax(208px, 0.88fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1.42fr) minmax(216px, 0.88fr);
+  gap: 12px;
   align-items: stretch;
   width: 100%;
   overflow: visible;
@@ -2395,14 +2121,16 @@ function getIncompleteCount(summary) {
 .ew-brake-panel {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 10px;
   width: 100%;
   height: 100%;
+  min-width: 0;
   padding: 14px;
   border-radius: 14px;
-  border: 1px solid rgba(244, 63, 94, 0.32);
-  background: rgba(244, 63, 94, 0.06);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-top: 2px solid rgba(251, 113, 133, 0.65);
+  background: rgba(15, 23, 42, 0.65);
 }
 
 .ew-brake-panel__pills {
@@ -2410,14 +2138,14 @@ function getIncompleteCount(summary) {
   flex-direction: column;
   gap: 7px;
   width: 100%;
-  margin-top: auto;
-  padding-top: 6px;
-  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
 }
 
 .ew-brake-panel--idle {
-  border-color: rgba(148, 163, 184, 0.18);
-  background: rgba(15, 23, 42, 0.7);
+  border-color: rgba(148, 163, 184, 0.14);
+  border-top-color: rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.65);
 }
 
 .ew-brake-panel__title {
@@ -2439,18 +2167,22 @@ function getIncompleteCount(summary) {
 
 .ew-brake-panel__stats {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
 }
 
 .ew-brake-stat {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 6px 8px;
-  border-radius: 9px;
+  padding: 7px 9px;
+  border-radius: 10px;
   font-size: 10.5px;
   font-weight: 700;
+  overflow-wrap: break-word;
 }
 
 .ew-brake-stat strong {
@@ -2460,14 +2192,14 @@ function getIncompleteCount(summary) {
 }
 
 .ew-brake-stat--paused {
-  background: rgba(51, 65, 85, 0.5);
-  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(30, 41, 59, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.18);
   color: #e2e8f0;
 }
 
 .ew-brake-stat--blocked {
-  background: rgba(244, 63, 94, 0.14);
-  border: 1px solid rgba(244, 63, 94, 0.55);
+  background: rgba(251, 113, 133, 0.08);
+  border: 1px solid rgba(251, 113, 133, 0.28);
   color: #fecdd3;
 }
 
@@ -2488,14 +2220,14 @@ function getIncompleteCount(summary) {
 }
 
 .ew-brake-tag--paused {
-  border: 1px solid rgba(148, 163, 184, 0.4);
-  background: rgba(51, 65, 85, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(51, 65, 85, 0.35);
   color: #cbd5e1;
 }
 
 .ew-brake-tag--blocked {
-  border: 1px solid rgba(244, 63, 94, 0.5);
-  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(251, 113, 133, 0.28);
+  background: rgba(251, 113, 133, 0.09);
   color: #fda4af;
 }
 
@@ -2505,36 +2237,14 @@ function getIncompleteCount(summary) {
   }
 }
 
-/* Fila 4: 8 Cajas de Estado Uniformes */
-.ew-status-section {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.ew-status-microhead {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  width: 100%;
-}
-
-.ew-team-status-grid {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 8px;
-  width: 100%;
-}
-
-/* Fila 5: Responsables Elástico */
+/* Fila 4: Responsables */
 .ew-assignees-box {
   width: 100%;
   flex: 1 1 auto;
-  padding: 12px;
+  padding: 12px 14px;
   border-radius: 12px;
-  border: 1px solid rgba(30, 41, 59, 0.92);
-  background: rgba(10, 16, 29, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.55);
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
@@ -2557,29 +2267,46 @@ function getIncompleteCount(summary) {
   width: 100%;
 }
 
-/* Fila 6: Fricción Operativa */
-.ew-friction-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
-  gap: 8px;
-  width: 100%;
+.ew-assignee-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(30, 41, 59, 0.45);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: #cbd5e1;
+}
+
+.ew-assignee-chip--unassigned {
+  border-color: rgba(251, 191, 36, 0.24);
+  background: rgba(245, 158, 11, 0.08);
+  color: #fcd34d;
 }
 
 /* Fila 5: 3 Cajas de Calidad QA Homologadas */
 .ew-qa-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
+  gap: 12px;
+  align-items: stretch;
   width: 100%;
 }
 
 .ew-qa-box {
   width: 100%;
   height: 100%;
+  min-width: 0;
   padding: 12px 14px;
   border-radius: 12px;
-  border: 1px solid rgba(30, 41, 59, 0.95);
-  background: #090f1d;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.55);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -2592,6 +2319,15 @@ function getIncompleteCount(summary) {
   justify-content: space-between;
   gap: 6px;
   width: 100%;
+  min-width: 0;
+}
+
+.ew-qa-box__title-wrap {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .ew-qa-box__title {
@@ -2599,13 +2335,15 @@ function getIncompleteCount(summary) {
   font-weight: 700;
   line-height: 1.25;
   color: #e2e8f0;
+  min-width: 0;
 }
 
 .ew-qa-box__bottom {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   width: 100%;
 }
 
@@ -2626,23 +2364,31 @@ function getIncompleteCount(summary) {
 .ew-qa-box__badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+  height: 22px;
+  padding: 0 8px;
   border-radius: 6px;
   font-size: 10px;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1;
+  white-space: nowrap;
 }
 
-.ew-qa-box__badge--missing {
-  border: 1px solid rgba(251, 191, 36, 0.36);
+.ew-qa-box__badge--neutral {
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(51, 65, 85, 0.42);
+  color: #94a3b8;
+}
+
+.ew-qa-box__badge--amber {
+  border: 1px solid rgba(251, 191, 36, 0.3);
   background: rgba(245, 158, 11, 0.11);
-  color: #fde68a;
+  color: #fcd34d;
 }
 
 .ew-qa-box__badge--active {
-  border: 1px solid rgba(163, 230, 53, 0.42);
-  background: rgba(163, 230, 53, 0.12);
-  color: #bef264;
+  border: 1px solid rgba(52, 211, 153, 0.32);
+  background: rgba(16, 185, 129, 0.12);
+  color: #6ee7b7;
 }
 
 /* RESPONSIVE BREAKPOINTS */
@@ -2656,20 +2402,11 @@ function getIncompleteCount(summary) {
   .ew-global-banner-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-
-  .ew-global-alerts-grid {
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  }
 }
 
 @media (max-width: 767px) {
   .ew-main-container {
     padding: 16px;
-  }
-
-  .ew-global-status-grid,
-  .ew-team-status-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .ew-selectors-grid,

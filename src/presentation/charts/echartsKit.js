@@ -424,3 +424,606 @@ export function buildEChartOption(spec) {
     series: cartesianSeries
   }
 }
+
+// ============================================================================
+// Helper Puro Unificado (pie / bars / hbars / area) para Calidad QA y Flujo
+// ============================================================================
+
+const horizontalGradient = (hex, from = 0.55, to = 1) =>
+  new graphic.LinearGradient(0, 0, 1, 0, [
+    { offset: 0, color: withAlpha(hex, from) },
+    { offset: 1, color: withAlpha(hex, to) }
+  ])
+
+function normalizeSliceUnitMode(unitSymbol) {
+  const raw = String(unitSymbol || '%').trim().toLowerCase()
+  if (raw === 'days' || raw === 'días' || raw === 'dias') return 'days'
+  if (raw === 'count' || raw === 'cant.' || raw === 'cant') return 'count'
+  return 'pct'
+}
+
+function normalizeSliceChartType(chartType) {
+  const raw = String(chartType || 'pie').trim().toLowerCase()
+  if (raw === 'bars' || raw === 'bar') return 'bars'
+  if (raw === 'hbars' || raw === 'hbar') return 'hbars'
+  if (raw === 'area' || raw === 'line') return 'area'
+  return 'pie'
+}
+
+function resolveSliceMetricVal(item, unitMode) {
+  return unitMode === 'days'
+    ? Math.max(0, Number(item?.days || 0))
+    : Math.max(0, Number(item?.count || 0))
+}
+
+export function formatSliceDecimal(val, sep = ',') {
+  const num = Number(val)
+  if (!Number.isFinite(num)) return '0'
+  const rounded = Math.round(num * 10) / 10
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace('.', sep)
+}
+
+function wrapPieLabelTitle(rawTitle, maxChars = 14) {
+  const clean = String(rawTitle || '').trim()
+  if (clean.length <= maxChars || !clean.includes(' ')) return clean
+  const words = clean.split(/\s+/)
+  const lines = []
+  let current = ''
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word
+    if (candidate.length <= maxChars || !current) {
+      current = candidate
+    } else {
+      lines.push(current)
+      current = word
+    }
+  }
+  if (current) lines.push(current)
+  return lines.join('\n')
+}
+
+function formatPieSecondLine(item, unitMode, sharePct, sep) {
+  const pctTxt = `${formatSliceDecimal(sharePct, sep)}%`
+  const cnt = Math.max(0, Number(item?.rawCount ?? item?.count ?? 0))
+  if (item?.hoursText && unitMode === 'hours') {
+    return `${item.hoursText} (${pctTxt} · ${cnt})`
+  }
+  if (unitMode === 'days') {
+    const daysTxt = item?.daysText || `${formatSliceDecimal(item?.days || 0, sep)}d`
+    return `${daysTxt} (${pctTxt} · ${cnt})`
+  }
+  if (unitMode === 'count') return `${cnt} (${pctTxt})`
+  return `${pctTxt} (${cnt})`
+}
+
+function buildNormalizedClassicPieData(safeList, labelLineCfg = {}) {
+  const lineLen = Number(labelLineCfg.length ?? 14)
+  const lineLen2 = Number(labelLineCfg.length2 ?? 12)
+  const lineSmooth = labelLineCfg.smooth ?? 0.12
+  const lineWidth = Number(labelLineCfg.lineStyle?.width ?? 1.4)
+  const totalPositiveValue = safeList.reduce(
+    (acc, item) => acc + (item?.itemKey === 'empty' ? 0 : Math.max(0, Number(item?.value || 0))),
+    0
+  )
+  if (totalPositiveValue <= 0) {
+    const emptyItem = safeList.find((it) => it?.itemKey === 'empty') || {}
+    return {
+      totalPositiveValue: 0,
+      normalizedData: [
+        {
+          id: 'empty',
+          itemKey: 'empty',
+          name: emptyItem.name || 'Sin tareas',
+          value: 1,
+          rawCount: Number(emptyItem.rawCount || 0),
+          customSecondLine: emptyItem.customSecondLine || '',
+          silent: Boolean(emptyItem.silent),
+          color: '#334155',
+          itemStyle: {
+            color: '#334155',
+            borderColor: 'transparent',
+            borderWidth: 0,
+            borderRadius: 5,
+            shadowBlur: 0,
+            shadowColor: 'transparent'
+          },
+          labelLine: {
+            show: true,
+            length: lineLen,
+            length2: lineLen2,
+            smooth: lineSmooth,
+            lineStyle: { color: '#64748B', width: lineWidth, opacity: 0.85 }
+          }
+        }
+      ]
+    }
+  }
+
+  const normalizedData = safeList
+    .filter((item) => item?.itemKey === 'empty' || Number(item?.value || 0) > 0)
+    .map((item) => {
+      const numVal = Math.max(0, Number(item?.value || 0))
+      const baseColor = item?.color || item?.itemStyle?.color || '#0ea5e9'
+      const dimmed = Boolean(item?.dimmed)
+      const alpha = dimmed ? DIM_ALPHA : 1
+      const isActive = Boolean(item?.isActive || item?.selected)
+      const sliceColor = withAlpha(baseColor, alpha)
+      return {
+        ...item,
+        value: numVal,
+        color: sliceColor,
+        label: { ...(item?.label || {}), show: true, opacity: dimmed ? 0.35 : 1 },
+        labelLine: {
+          show: true,
+          length: lineLen,
+          length2: lineLen2,
+          smooth: lineSmooth,
+          lineStyle: {
+            color: baseColor,
+            width: lineWidth,
+            opacity: dimmed ? 0.25 : 0.92
+          }
+        },
+        itemStyle: {
+          color: sliceColor,
+          borderColor: 'transparent',
+          borderWidth: 0,
+          borderRadius: 5,
+          shadowBlur: dimmed ? 3 : isActive ? 11 : 7,
+          shadowColor: withAlpha(baseColor, dimmed ? 0.1 : isActive ? 0.42 : 0.28)
+        },
+        emphasis: {
+          itemStyle: {
+            color: sliceColor,
+            borderColor: 'transparent',
+            borderWidth: 0,
+            shadowBlur: 12,
+            shadowColor: withAlpha(baseColor, 0.45)
+          }
+        }
+      }
+    })
+
+  return { totalPositiveValue, normalizedData }
+}
+
+/**
+ * Constructor único de serie Pie/Donut con resplandor contenido y líneas guía
+ * coloreadas por tajada (`borderWidth: 0`, `padAngle`, centro despejado y
+ * etiquetas externas sin invadir jamás el anillo).
+ */
+export function buildClassicSolidPieSeries({
+  id = 'solid-pie',
+  name = 'Distribución',
+  radius = ['38%', '56%'],
+  center = ['50%', '50%'],
+  data = [],
+  tooltip = undefined,
+  unitMode = 'pct',
+  isHours = false,
+  minAngle = 10,
+  minShowLabelAngle = 0,
+  padAngle = 2,
+  selectedOffset = 5,
+  decimalSeparator = ',',
+  labelLine = undefined,
+  labelLayout = { hideOverlap: false }
+} = {}) {
+  const safeList = Array.isArray(data) ? data : []
+  const resolvedRadius = Array.isArray(radius) ? radius : ['38%', String(radius || '56%')]
+  const mergedLabelLine = {
+    length: 14,
+    length2: 12,
+    smooth: 0.12,
+    lineStyle: { width: 1.4, opacity: 0.92 },
+    ...(labelLine || {})
+  }
+  const { totalPositiveValue, normalizedData } = buildNormalizedClassicPieData(safeList, mergedLabelLine)
+  const sliceColors = normalizedData.map((it) => it.color || '#0ea5e9')
+  const hasMultiple = normalizedData.length > 1
+
+  return {
+    id,
+    name,
+    type: 'pie',
+    colorBy: 'data',
+    color: sliceColors,
+    universalTransition: false,
+    radius: resolvedRadius,
+    center,
+    padAngle: hasMultiple ? padAngle : 0,
+    minAngle: hasMultiple ? minAngle : 0,
+    minShowLabelAngle: totalPositiveValue > 0 ? minShowLabelAngle : 0,
+    selectedMode: 'single',
+    selectedOffset,
+    avoidLabelOverlap: true,
+    animationType: 'scale',
+    animationDuration: 600,
+    animationEasing: 'cubicOut',
+    itemStyle: {
+      borderColor: 'transparent',
+      borderWidth: 0,
+      borderRadius: 5,
+      shadowBlur: totalPositiveValue > 0 ? 7 : 0,
+      shadowColor: totalPositiveValue > 0 ? withAlpha(sliceColors[0], 0.26) : 'transparent'
+    },
+    label: {
+      show: true,
+      valueAnimation: false,
+      position: 'outside',
+      alignTo: 'none',
+      bleedMargin: 6,
+      minMargin: 6,
+      distanceToLabelLine: 5,
+      color: isHours ? '#22D3EE' : '#CBD5E1',
+      fontSize: 10.5,
+      fontWeight: 700,
+      fontFamily: "'Space Grotesk', ui-monospace, monospace",
+      lineHeight: 14,
+      textBorderColor: 'transparent',
+      textBorderWidth: 0,
+      formatter: (p) => {
+        const d = p?.data || {}
+        const wrappedTitle = wrapPieLabelTitle(p?.name || '', 14)
+        if (d.itemKey === 'empty') {
+          return d.customSecondLine ? `{name|${wrappedTitle}}\n${d.customSecondLine}` : `{name|${wrappedTitle}}`
+        }
+        if (Number(p?.value || 0) <= 0) return ''
+        if (d.customSecondLine) {
+          return `{name|${wrappedTitle}}\n${d.customSecondLine}`
+        }
+        const effectiveMode = isHours ? 'hours' : unitMode
+        const secondLine = formatPieSecondLine(d, effectiveMode, Number(p?.percent || 0), decimalSeparator)
+        return `{name|${wrappedTitle}}\n${secondLine}`
+      },
+      rich: {
+        name: {
+          color: '#F8FAFC',
+          fontSize: 10.5,
+          fontWeight: 600,
+          fontFamily: "'Plus Jakarta Sans', Inter, sans-serif",
+          lineHeight: 14,
+          textBorderColor: 'transparent',
+          textBorderWidth: 0
+        }
+      }
+    },
+    labelLine: {
+      show: true,
+      ...mergedLabelLine
+    },
+    labelLayout,
+    emphasis: {
+      disabled: totalPositiveValue <= 0,
+      scale: true,
+      scaleSize: 5,
+      itemStyle: { borderColor: 'transparent', borderWidth: 0, shadowBlur: 12 }
+    },
+    ...(tooltip ? { tooltip } : {}),
+    data: normalizedData
+  }
+}
+
+function formatSliceCartesianLabel(item, unitMode, sharePct, sep) {
+  if (unitMode === 'days') return `${formatSliceDecimal(item?.days || 0, sep)}d`
+  if (unitMode === 'count') return String(Math.max(0, Number(item?.count || 0)))
+  return `${formatSliceDecimal(sharePct, sep)}%`
+}
+
+function buildSliceTooltipHtml(ctx) {
+  const { item, unitMode, sharePct, sep, nounSingular, nounPlural, marker } = ctx
+  const title = escapeHtml(item?.fullLabel || item?.label || '')
+  const cnt = Math.max(0, Number(item?.count || 0))
+  const noun = cnt === 1 ? nounSingular : nounPlural
+  const pctTxt = `${formatSliceDecimal(sharePct, sep)}%`
+  const metricTxt =
+    unitMode === 'days'
+      ? `${formatSliceDecimal(item?.days || 0, sep)}d prom. · ${pctTxt} (${cnt} ${noun})`
+      : `${pctTxt} · ${cnt} ${noun}`
+  return (
+    `<div style="font-weight:800;color:#FFFFFF;margin-bottom:4px">${title}</div>` +
+    `<div style="display:flex;align-items:center;gap:6px">${marker || ''}` +
+    `<span style="color:#E2E8F0;font-weight:600">${escapeHtml(metricTxt)}</span></div>`
+  )
+}
+
+function buildEmptySlicePieOption(ctx) {
+  const { animation, emptyTitle, emptySubtitle } = ctx
+  const message = emptySubtitle ? `${emptyTitle}\n${emptySubtitle}` : emptyTitle
+  return {
+    ...animation,
+    backgroundColor: 'transparent',
+    tooltip: { show: false },
+    graphic: [
+      {
+        type: 'text',
+        left: 'center',
+        top: 'middle',
+        style: {
+          text: message,
+          textAlign: 'center',
+          fill: '#94A3B8',
+          fontSize: 11.5,
+          fontWeight: 600,
+          lineHeight: 17,
+          fontFamily: 'inherit'
+        }
+      }
+    ],
+    series: []
+  }
+}
+
+function buildSlicePieOption(ctx) {
+  const { positives, activeKey, unitMode, sep, nounSingular, nounPlural, animation } = ctx
+  const hasActive = Boolean(activeKey && positives.some((it) => it.key === activeKey))
+  const data = positives.map((it) => ({
+    id: it.key,
+    itemKey: it.key,
+    name: it.label,
+    value: it.metricVal,
+    rawCount: it.count,
+    days: it.days,
+    color: it.color,
+    selected: activeKey === it.key,
+    isActive: activeKey === it.key,
+    dimmed: Boolean(hasActive && activeKey !== it.key),
+    _item: it
+  }))
+
+  return {
+    ...animation,
+    backgroundColor: 'transparent',
+    color: positives.map((it) => it.color),
+    tooltip: {
+      ...TOOLTIP_BASE,
+      trigger: 'item',
+      formatter: (p) =>
+        buildSliceTooltipHtml({
+          item: p.data?._item,
+          unitMode,
+          sharePct: Number(p.percent || 0),
+          sep,
+          nounSingular,
+          nounPlural,
+          marker: p.marker
+        })
+    },
+    series: [
+      buildClassicSolidPieSeries({
+        id: 'slice-pie',
+        name: 'Distribución',
+        radius: ['38%', '56%'],
+        center: ['50%', '50%'],
+        unitMode,
+        minAngle: 10,
+        minShowLabelAngle: 0,
+        padAngle: 2,
+        decimalSeparator: sep,
+        labelLine: { length: 14, length2: 12, smooth: 0.12 },
+        data
+      })
+    ]
+  }
+}
+
+function measureCartesianSlices(items, unitMode, sep) {
+  const visCountSum = items.reduce((acc, it) => acc + it.count, 0)
+  const visMetricSum = items.reduce((acc, it) => acc + it.metricVal, 0)
+  return items.map((it) => {
+    const rawShare = visCountSum > 0 ? (it.count / visCountSum) * 100 : Number(it.pct || 0)
+    const daysShare = visMetricSum > 0 ? (it.metricVal / visMetricSum) * 100 : 0
+    const sharePct = unitMode === 'days' ? daysShare : rawShare
+    const yVal = unitMode === 'pct' ? sharePct : it.metricVal
+    return { ...it, sharePct, yVal, topLabel: formatSliceCartesianLabel(it, unitMode, sharePct, sep) }
+  })
+}
+
+function buildCartesianPointStyle(color, alpha, isArea, isHorizontal) {
+  if (isArea) {
+    return { color: withAlpha(color, alpha), borderColor: '#FFFFFF', borderWidth: 2 }
+  }
+  const grad = isHorizontal
+    ? horizontalGradient(color, 0.5 * alpha, alpha)
+    : verticalGradient(color, alpha, 0.5 * alpha)
+  return {
+    color: grad,
+    borderRadius: isHorizontal ? [0, 6, 6, 0] : [6, 6, 0, 0],
+    shadowBlur: 10,
+    shadowColor: withAlpha(color, 0.28 * alpha)
+  }
+}
+
+function buildCartesianSeriesItem(ctx) {
+  const { measured, chartType, activeKey } = ctx
+  const hasActive = Boolean(activeKey && measured.some((it) => it.key === activeKey))
+  const isHorizontal = chartType === 'hbars'
+  const isArea = chartType === 'area'
+  const data = measured.map((m) => {
+    const alpha = hasActive && activeKey !== m.key ? DIM_ALPHA : 1
+    return {
+      id: m.key,
+      itemKey: m.key,
+      name: m.shortAxisLabel || m.label,
+      value: Math.round(m.yVal * 10) / 10,
+      symbolSize: activeKey === m.key ? 12 : 8,
+      itemStyle: buildCartesianPointStyle(m.color, alpha, isArea, isHorizontal),
+      _item: m
+    }
+  })
+  const primaryColor = measured[0]?.color || '#0ea5e9'
+  const base = {
+    id: `slice-${chartType}`,
+    name: 'Serie',
+    data,
+    label: {
+      show: true,
+      position: isHorizontal ? 'right' : 'top',
+      distance: 6,
+      color: '#F8FAFC',
+      textBorderColor: '#070A0F',
+      textBorderWidth: 3,
+      fontSize: 10.5,
+      fontWeight: 700,
+      fontFamily: "'Space Grotesk', ui-monospace, monospace",
+      formatter: (p) => (Number(p.value || 0) > 0 ? p.data?._item?.topLabel || '' : '')
+    }
+  }
+  if (!isArea) return { ...base, type: 'bar', barMaxWidth: 34, barCategoryGap: '36%' }
+  return {
+    ...base,
+    type: 'line',
+    smooth: 0.4,
+    symbol: 'circle',
+    showSymbol: true,
+    lineStyle: { width: 2.8, color: primaryColor, shadowBlur: 12, shadowColor: withAlpha(primaryColor, 0.5) },
+    areaStyle: {
+      color: new graphic.LinearGradient(0, 0, 0, 1, [
+        { offset: 0, color: withAlpha(primaryColor, 0.38) },
+        { offset: 1, color: withAlpha(primaryColor, 0.02) }
+      ])
+    }
+  }
+}
+
+function formatAxisTickByUnit(v, unitMode, sep) {
+  if (unitMode === 'days') return `${formatSliceDecimal(v, sep)}d`
+  if (unitMode === 'pct') return `${Math.round(v)}%`
+  return String(Math.round(v))
+}
+
+function buildSliceCartesianOption(ctx) {
+  const { items, chartType, activeKey, unitMode, sep, nounSingular, nounPlural, emptyTitle, animation, originMissing } = ctx
+  if (originMissing || items.length === 0) {
+    return {
+      ...animation,
+      backgroundColor: 'transparent',
+      graphic: [
+        {
+          type: 'text',
+          left: 'center',
+          top: 'middle',
+          style: { text: emptyTitle, fill: '#94a3b8', fontSize: 12, fontWeight: 600, fontFamily: 'inherit' }
+        }
+      ],
+      xAxis: { type: 'category', show: false, data: [] },
+      yAxis: { type: 'value', show: false },
+      series: [{ id: 'slice-cartesian-empty', type: chartType === 'area' ? 'line' : 'bar', data: [] }]
+    }
+  }
+
+  const measured = measureCartesianSlices(items, unitMode, sep)
+  const rawMax = Math.max(0, ...measured.map((m) => m.yVal))
+  const yMax = unitMode === 'pct'
+    ? Math.min(100, Math.max(25, Math.ceil((rawMax || 20) * 1.24)))
+    : Math.max(1, Math.ceil((rawMax || 4) * 1.24))
+  const isHorizontal = chartType === 'hbars'
+  const isArea = chartType === 'area'
+
+  const catAxis = {
+    type: 'category',
+    boundaryGap: !isArea,
+    inverse: isHorizontal,
+    data: measured.map((m) => m.shortAxisLabel || m.label),
+    axisLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.10)' } },
+    axisTick: { show: false },
+    axisLabel: { color: '#94A3B8', fontSize: 10.5, fontWeight: 600, interval: 0, hideOverlap: true }
+  }
+  const valAxis = {
+    type: 'value',
+    min: 0,
+    max: yMax,
+    splitNumber: 3,
+    axisLine: { show: false },
+    axisTick: { show: false },
+    splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)', type: 'dashed' } },
+    axisLabel: { color: '#64748B', fontSize: 10, formatter: (v) => formatAxisTickByUnit(v, unitMode, sep) }
+  }
+
+  return {
+    ...animation,
+    backgroundColor: 'transparent',
+    textStyle: { fontFamily: 'inherit' },
+    grid: { left: 8, right: isHorizontal ? 32 : 12, top: 26, bottom: 6, containLabel: true },
+    tooltip: {
+      ...TOOLTIP_BASE,
+      trigger: 'axis',
+      axisPointer: { type: isArea ? 'line' : 'shadow', shadowStyle: { color: 'rgba(255, 255, 255, 0.04)' } },
+      formatter: (params) => {
+        const first = Array.isArray(params) ? params[0] : params
+        const it = first?.data?._item
+        return it ? buildSliceTooltipHtml({ item: it, unitMode, sharePct: it.sharePct, sep, nounSingular, nounPlural, marker: first.marker }) : ''
+      }
+    },
+    xAxis: isHorizontal ? valAxis : catAxis,
+    yAxis: isHorizontal ? catAxis : valAxis,
+    series: [buildCartesianSeriesItem({ measured, chartType, activeKey })]
+  }
+}
+
+/**
+ * Constructor puro unificado (`pie` | `bars` | `hbars` | `area`) homologado con
+ * Sección 3 para tarjetas QA de Sección 2 y `PortfolioFlowDonut.vue`.
+ */
+export function buildSliceInteractiveChartOption(spec = {}) {
+  const unitMode = normalizeSliceUnitMode(spec.unitSymbol)
+  const chartType = normalizeSliceChartType(spec.chartType)
+  const sep = spec.decimalSeparator || ','
+  const nounSingular = spec.itemNounSingular || 'ítem'
+  const nounPlural = spec.itemNounPlural || 'ítems'
+  const emptyTitle = spec.emptyTitle || 'Sin datos en corte'
+  const emptySubtitle = spec.emptySubtitle || ''
+  const originMissing = Boolean(spec.originMissing)
+  const items = (Array.isArray(spec.slices) ? spec.slices : []).map((raw, idx) => ({
+    key: String(raw?.key ?? `item-${idx}`),
+    label: String(raw?.label ?? ''),
+    shortAxisLabel: String(raw?.shortAxisLabel || raw?.label || ''),
+    fullLabel: String(raw?.fullLabel || raw?.label || ''),
+    color: String(raw?.color || '#0ea5e9'),
+    count: Math.max(0, Number(raw?.count || 0)),
+    pct: raw?.pct !== undefined && raw?.pct !== null ? Number(raw.pct) : undefined,
+    days: raw?.days !== undefined && raw?.days !== null ? Number(raw.days) : 0,
+    isNad: Boolean(raw?.isNad),
+    metricVal: resolveSliceMetricVal(raw, unitMode)
+  }))
+  const animation = {
+    animation: true,
+    animationDuration: 600,
+    animationEasing: 'cubicOut',
+    animationDurationUpdate: 480,
+    animationEasingUpdate: 'cubicOut'
+  }
+
+  if (chartType === 'pie') {
+    const positives = originMissing ? [] : items.filter((it) => it.metricVal > 0)
+    if (positives.length === 0) {
+      return buildEmptySlicePieOption({
+        animation,
+        emptyTitle,
+        emptySubtitle
+      })
+    }
+    return buildSlicePieOption({
+      positives,
+      activeKey: spec.activeKey ?? null,
+      unitMode,
+      sep,
+      nounSingular,
+      nounPlural,
+      animation
+    })
+  }
+
+  return buildSliceCartesianOption({
+    items,
+    chartType,
+    activeKey: spec.activeKey ?? null,
+    unitMode,
+    sep,
+    nounSingular,
+    nounPlural,
+    emptyTitle,
+    animation,
+    originMissing
+  })
+}

@@ -48,7 +48,7 @@ export function stripCsvExportModeSuffix(rawTitle) {
     .replace(/^[\s—–\-_:|·•]+|[\s—–\-_:|·•]+$/g, '')
     .trim()
 }
-l
+
 export function stripDateRangeParentheses(rawTitle) {
   if (!rawTitle) return ''
   return String(rawTitle)

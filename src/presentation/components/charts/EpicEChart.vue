@@ -27,6 +27,7 @@ import {
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import { UniversalTransition, LabelLayout } from 'echarts/features'
+import { buildSliceInteractiveChartOption } from '../../charts/echartsKit.js'
 
 use([
   PieChart,
@@ -46,7 +47,51 @@ use([
 const props = defineProps({
   option: {
     type: Object,
-    required: true
+    default: null
+  },
+  slices: {
+    type: Array,
+    default: null
+  },
+  activeKey: {
+    type: [String, Number],
+    default: null
+  },
+  hoveredKey: {
+    type: [String, Number],
+    default: null
+  },
+  chartType: {
+    type: String,
+    default: 'pie'
+  },
+  unitSymbol: {
+    type: String,
+    default: '%'
+  },
+  decimalSeparator: {
+    type: String,
+    default: ','
+  },
+  itemNounSingular: {
+    type: String,
+    default: 'ítem'
+  },
+  itemNounPlural: {
+    type: String,
+    default: 'ítems'
+  },
+  emptyTitle: {
+    type: String,
+    default: 'Sin datos en corte'
+  },
+  emptySubtitle: {
+    type: String,
+    default: ''
+  },
+  originMissing: {
+    type: Boolean,
+    default: false
   },
   height: {
     type: [Number, String],
@@ -60,6 +105,7 @@ const props = defineProps({
 
 const emit = defineEmits([
   'select',
+  'select-key',
   'chart-click',
   'hover',
   'hover-out',
@@ -72,6 +118,24 @@ let chartInstance = null
 let resizeObserver = null
 let resizeRafId = 0
 let lastModalitySignature = ''
+
+const resolvedOption = computed(() => {
+  if (props.option && typeof props.option === 'object') {
+    return props.option
+  }
+  return buildSliceInteractiveChartOption({
+    slices: props.slices || [],
+    activeKey: props.activeKey,
+    chartType: props.chartType,
+    unitSymbol: props.unitSymbol,
+    decimalSeparator: props.decimalSeparator,
+    itemNounSingular: props.itemNounSingular,
+    itemNounPlural: props.itemNounPlural,
+    emptyTitle: props.emptyTitle,
+    emptySubtitle: props.emptySubtitle,
+    originMissing: props.originMissing
+  })
+})
 
 const containerStyle = computed(() => ({
   height: typeof props.height === 'number' ? `${props.height}px` : props.height,
@@ -215,6 +279,24 @@ function ensureResizeObserver(el) {
   }
 }
 
+function syncHoveredHighlight(nextKey) {
+  if (!chartInstance) return
+  try {
+    chartInstance.dispatchAction({ type: 'downplay', seriesIndex: 0 })
+    if (!nextKey) return
+    const series0 = resolvedOption.value?.series?.[0]
+    const dataList = Array.isArray(series0?.data) ? series0.data : []
+    const dataIndex = dataList.findIndex(
+      (d) => d?.itemKey === nextKey || d?.id === nextKey || d?.name === nextKey
+    )
+    if (dataIndex >= 0) {
+      chartInstance.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex })
+    }
+  } catch {
+    // Ignorar si la serie aún no está montada
+  }
+}
+
 function mountEChart() {
   const el = containerRef.value
   if (!el) return
@@ -224,11 +306,15 @@ function mountEChart() {
   if (el.clientWidth <= 0 || el.clientHeight <= 0) return
 
   chartInstance = init(el, null, { renderer: 'canvas' })
-  applyOptionToChart(props.option, props.replayKey > 0)
+  applyOptionToChart(resolvedOption.value, props.replayKey > 0)
 
   chartInstance.on('click', (params) => {
     emit('chart-click', params)
-    emit('select', buildNormalizedEventPayload(params))
+    const payload = buildNormalizedEventPayload(params)
+    emit('select', payload)
+    if (payload.itemKey) {
+      emit('select-key', payload.itemKey)
+    }
   })
 
   chartInstance.on('mouseover', (params) => {
@@ -249,7 +335,7 @@ function mountEChart() {
 }
 
 watch(
-  () => props.option,
+  resolvedOption,
   (nextOpt) => {
     if (!chartInstance) {
       nextTick(() => mountEChart())
@@ -264,7 +350,14 @@ watch(
   () => props.replayKey,
   () => {
     if (!chartInstance) return
-    applyOptionToChart(props.option, true)
+    applyOptionToChart(resolvedOption.value, true)
+  }
+)
+
+watch(
+  () => props.hoveredKey,
+  (nextKey) => {
+    syncHoveredHighlight(nextKey)
   }
 )
 
