@@ -88,10 +88,23 @@ export function splitNormalizedIds(raw) {
  */
 export function normalizeSprintIdentifier(raw) {
   if (!raw) return ''
-  const s = String(raw).trim().toLowerCase()
-  const m = s.match(/\bsprint[-_\s]*0*(\d+)\b/i)
-  if (m) return `sprint-${m[1]}`
-  return s.replace(/[\[\]{}"']/g, '').trim()
+  const s = String(raw).replace(/[\[\]{}"']/g, '').trim().toLowerCase()
+  const directMatch = s.match(/\bsprint[-_\s#]*0*(\d+)\b/i)
+  if (directMatch && !/^(?:19|20)\d{2}$/.test(directMatch[1])) {
+    return `sprint-${directMatch[1]}`
+  }
+
+  // Tolera alias de squad o conectores entre 'Sprint' y el número antes de paréntesis de fechas
+  // (ej. "Sprint Blockchain - 11 (16/11 - 27/11)" -> "sprint-11")
+  const headWithoutDates = s.replace(/\([^)]*\)/g, ' ').trim()
+  const flexibleMatch = headWithoutDates.match(
+    /\bsprint\b(?:[\s\-–—_#:]+|[a-záéíóúüñ]+){0,6}?\s+0*(\d{1,3})\b/i
+  )
+  if (flexibleMatch && !/^(?:19|20)\d{2}$/.test(flexibleMatch[1])) {
+    return `sprint-${flexibleMatch[1]}`
+  }
+
+  return s
 }
 
 /**
@@ -755,7 +768,7 @@ export function enrichRowsWithHierarchy(rows, options = {}) {
       clone.allAssignees = []
       delete clone.assigneeInherited
     }
-    if (clone.sprintInherited && clone.rawSprintsCell !== undefined) {
+    if (options.resetInheritedSprint === true && clone.sprintInherited && clone.rawSprintsCell !== undefined) {
       clone['Sprints'] = clone.rawSprintsCell
       delete clone.sprintInherited
     } else if (clone.rawSprintsCell === undefined && !clone.sprintInherited) {

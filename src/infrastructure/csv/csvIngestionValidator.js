@@ -555,7 +555,7 @@ export function inspectCsvHeaderMetadata(rawHeaders = [], savedHeaderMeta = null
   ) {
     const baseHeaders =
       Array.isArray(savedHeaderMeta.detectedHeaders) &&
-      savedHeaderMeta.detectedHeaders.length > 0
+        savedHeaderMeta.detectedHeaders.length > 0
         ? savedHeaderMeta.detectedHeaders
         : fallbackCleaned
     const diff = computeCanonicalHeaderDiff(baseHeaders)
@@ -586,7 +586,7 @@ export function inspectCsvHeaderMetadata(rawHeaders = [], savedHeaderMeta = null
       detectedHeaders: diff.detectedHeaders,
       missingCanonicalHeaders:
         Array.isArray(savedHeaderMeta.missingCanonicalHeaders) &&
-        savedHeaderMeta.detectedHeaders
+          savedHeaderMeta.detectedHeaders
           ? savedHeaderMeta.missingCanonicalHeaders
           : diff.missingCanonicalHeaders,
       presentKeys: mergedPresentKeys,
@@ -1181,9 +1181,9 @@ export function detectCsvOriginSquad({
 
   const hasMismatch = Boolean(
     detectedKey &&
-      currentSquadKey &&
-      detectedKey !== currentSquadKey &&
-      detectedSquadName
+    currentSquadKey &&
+    detectedKey !== currentSquadKey &&
+    detectedSquadName
   )
 
   return {
@@ -1413,17 +1413,7 @@ export function buildCanonicalHomologatedSprintName({
   const dateSegment =
     startLabel && endLabel ? ` (${startLabel} – ${endLabel})` : ''
 
-  // 3. Extraer número de Sprint `Sprint {N}` y limpiar cualquier alias parcial de equipo
-  const sprintNumMatch =
-    headWithoutDates.match(/\bsprint\s*#?0*(\d+)\b/i) ||
-    cleanedFile.match(/\bsprint[\s_-]*#?0*(\d+)\b/i)
-
-  if (sprintNumMatch) {
-    const sprintNumber = Number.parseInt(sprintNumMatch[1], 10)
-    return `Sprint ${sprintNumber} – ${cleanArea}${dateSegment}${modeSuffix}`
-  }
-
-  // Respaldo cuando el ciclo no contiene número explícito de Sprint: limpiar alias parciales del equipo
+  // 3. Limpiar cualquier alias parcial de equipo y extraer número de Sprint `Sprint {N}`
   let cleanBaseTitle = headWithoutDates
     .replace(
       /\b(?:backend(?:\s*core)?|back\s*end|app\s*web|web\s*app|frontend(?:\s*web)?|web|app\s*mobile|mobile\s*app|app\s*movil|mobile|movil|blockchain|dinacode|dina\s*code|sae|qa(?:\s*&\s*testing)?|devops|infraestructura|solo\s+columnas\s+visibles|todas\s+las\s+columnas|solo\s+visibles|visibles|todas)\b/gi,
@@ -1432,6 +1422,16 @@ export function buildCanonicalHomologatedSprintName({
     .replace(/^[\s—–\-_:|·•]+|[\s—–\-_:|·•]+$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim()
+
+  const sprintNumMatch =
+    headWithoutDates.match(/\bsprint[\s\-–—_#]*0*(\d+)\b/i) ||
+    cleanBaseTitle.match(/\bsprint[\s\-–—_#]*0*(\d+)\b/i) ||
+    cleanedFile.match(/\bsprint[\s\-–—_#]*0*(\d+)\b/i)
+
+  if (sprintNumMatch) {
+    const sprintNumber = Number.parseInt(sprintNumMatch[1], 10)
+    return `Sprint ${sprintNumber} – ${cleanArea}${dateSegment}${modeSuffix}`
+  }
 
   if (!cleanBaseTitle || /^sprint$/i.test(cleanBaseTitle)) {
     return `Sprint - ${cleanArea}${dateSegment}${modeSuffix}`
@@ -2163,11 +2163,11 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
         headerMeta.presentKeys.tags || !hasVersionOrPlatformColumns
           ? 'tags'
           : [
-              hasVersionColumnInCsv ? 'Version' : '',
-              hasPlatformColumnInCsv ? 'Plataforma' : '',
-            ]
-              .filter(Boolean)
-              .join(' + '),
+            hasVersionColumnInCsv ? 'Version' : '',
+            hasPlatformColumnInCsv ? 'Plataforma' : '',
+          ]
+            .filter(Boolean)
+            .join(' + '),
       isPresent: headerMeta.presentKeys.tags || hasVersionOrPlatformColumns,
       filledCount: hasVersionOrPlatformColumns
         ? Math.max(effectiveVersionOrTagsCount, validRowCount > 0 ? 1 : 0)
@@ -2482,7 +2482,7 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
       kpiImpact: 'Pipeline de estados en KPI 02, KPI 03, KPI 04 y tarjetas de desarrollador',
       bulletAlert:
         statusState === COLUMN_AUDIT_STATES.MISSING ||
-        statusState === COLUMN_AUDIT_STATES.EMPTY
+          statusState === COLUMN_AUDIT_STATES.EMPTY
           ? 'Columna Status ausente o vacía → No es posible proyectar estados del Sprint'
           : null,
     },
@@ -3092,24 +3092,24 @@ export function evaluateRowStructuralCorruption(
 ) {
   const rawTaskId = String(
     cleanRow?.['Task ID'] ??
-      rawRow?.['Task ID'] ??
-      rawRow?.['task_id'] ??
-      rawRow?.['Custom ID'] ??
-      ''
+    rawRow?.['Task ID'] ??
+    rawRow?.['task_id'] ??
+    rawRow?.['Custom ID'] ??
+    ''
   ).trim()
   const rawTaskName = String(
     cleanRow?.['Task Name'] ??
-      rawRow?.['Task Name'] ??
-      rawRow?.['task_name'] ??
-      rawRow?.['Name'] ??
-      ''
+    rawRow?.['Task Name'] ??
+    rawRow?.['task_name'] ??
+    rawRow?.['Name'] ??
+    ''
   ).trim()
   const rawStatus = String(
     cleanRow?.['Status'] ??
-      rawRow?.['Status'] ??
-      rawRow?.['status'] ??
-      rawRow?.['Estado'] ??
-      ''
+    rawRow?.['Status'] ??
+    rawRow?.['status'] ??
+    rawRow?.['Estado'] ??
+    ''
   ).trim()
 
   const preview = {

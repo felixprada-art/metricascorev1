@@ -142,7 +142,7 @@ async function processRawCsvFullPipeline(
     squadName: safeConfig.squadName,
     productId: safeConfig.productId,
     activeSprintHint: safeConfig.activeSprintHint || safeConfig.sprintName,
-    targetSprintName: safeConfig.sprintName,
+    targetSprintName: safeConfig.activeSprintHint || safeConfig.sprintName,
     previousRows: safeConfig.previousRows,
     fileName: safeConfig.fileName,
   })

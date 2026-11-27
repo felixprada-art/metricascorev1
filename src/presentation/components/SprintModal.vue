@@ -1498,6 +1498,10 @@ async function acceptPreIngestionAndSaveSprint() {
       : await schemaStore.ingestCsvForSprintCreation(csvTextForWorker, {
           sprintId: targetId,
           sprintName: cleanChosenName,
+          activeSprintHint:
+            preAudit?.detectedSprintName ||
+            staged.exactSprintsColumnString ||
+            cleanChosenName,
           squadId: props.productId || props.projectName,
           squadName: props.projectName,
           productId: props.productId,
@@ -1702,6 +1706,7 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
           : diagnosticModel?.missingOperationalFields || [],
         parsedMeta,
         nestedLevelAudit: isCorruptBlocked ? null : audit?.nestedLevelAudit || null,
+        exactSprintsColumnString,
         sprintName: uniqueBatchName,
         detectedRawSprintName: canonicalTitle,
         nameError: '',
@@ -1829,6 +1834,10 @@ async function acceptBatchPreIngestionAndSaveAll() {
         {
           sprintId: item.draftSprintId,
           sprintName: item.sprintName,
+          activeSprintHint:
+            item.audit?.detectedSprintName ||
+            item.exactSprintsColumnString ||
+            item.sprintName,
           squadId: props.productId || props.projectName,
           squadName: props.projectName,
           productId: props.productId,

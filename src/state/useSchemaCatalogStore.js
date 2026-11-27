@@ -419,7 +419,10 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
           const reprocessedRows = reprocessStoredSprintRows(
             decompressed.prunedRows,
             {
-              targetSprintName: decompressed.sprintName,
+              targetSprintName:
+                decompressed.ingestionAudit?.detectedSprintName ||
+                decompressed.detectedSprintName ||
+                decompressed.sprintName,
               previousAudit: decompressed.ingestionAudit || null,
               squadId: options?.squadId,
               squadName: options?.squadName,
@@ -535,7 +538,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
               `${LOCAL_CACHE_SPRINT_KEY_PREFIX}${targetSprintId}`
             )
           }
-        } catch {}
+        } catch { }
       }
 
       sprintsDatasetMap.value = preservedOtherSprints
@@ -700,7 +703,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
           squadId: options?.squadId,
           productId: options?.productId,
         })
-        .catch(() => {})
+        .catch(() => { })
     }
 
     return true
@@ -723,7 +726,11 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     const unpacked = decompressFromFirestore(firestoreBase64Payload)
     if (!unpacked || !Array.isArray(unpacked.prunedRows)) return null
 
-    const targetSprintName = config?.sprintName || unpacked.sprintName
+    const targetSprintName =
+      unpacked.ingestionAudit?.detectedSprintName ||
+      unpacked.detectedSprintName ||
+      config?.sprintName ||
+      unpacked.sprintName
     const reprocessedRows = reprocessStoredSprintRows(unpacked.prunedRows, {
       targetSprintName,
       previousAudit: unpacked.ingestionAudit || null,
@@ -791,7 +798,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
             `${LOCAL_CACHE_SPRINT_KEY_PREFIX}${sprintIdToRemove}`
           )
         }
-      } catch {}
+      } catch { }
 
       if (activeSprintId.value === sprintIdToRemove) {
         clearActiveShallowRefs()

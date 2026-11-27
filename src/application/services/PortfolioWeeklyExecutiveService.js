@@ -1344,9 +1344,9 @@ function normalizeLegacyQaIndicators(qaIndicators) {
   if (!qaIndicators || typeof qaIndicators !== 'object') return defaults
   const ind1 =
     qaIndicators.indicator1 &&
-    qaIndicators.indicator1.missingOriginField === false &&
-    qaIndicators.indicator1.isPendingHydration !== true &&
-    typeof qaIndicators.indicator1.totalBugs === 'number'
+      qaIndicators.indicator1.missingOriginField === false &&
+      qaIndicators.indicator1.isPendingHydration !== true &&
+      typeof qaIndicators.indicator1.totalBugs === 'number'
       ? qaIndicators.indicator1
       : defaults.indicator1
   const ind2 = qaIndicators.indicator2
@@ -1409,18 +1409,18 @@ function resolveSprintSummaryLazy(sprint, resolveDataset) {
       unassignedCount: Number(sprint.executiveWeeklySummary.unassignedCount || 0),
       activeDeliverablesCount: Number(
         sprint.executiveWeeklySummary.activeDeliverablesCount ??
-          sprint.executiveWeeklySummary.totalTasks ??
-          0
+        sprint.executiveWeeklySummary.totalTasks ??
+        0
       ),
       totalDeliverablesCount: Number(
         sprint.executiveWeeklySummary.totalDeliverablesCount ??
-          sprint.executiveWeeklySummary.totalTasks ??
-          0
+        sprint.executiveWeeklySummary.totalTasks ??
+        0
       ),
       operationalBrakeCount: Number(
         sprint.executiveWeeklySummary.operationalBrakeCount ??
-          Number(sprint.executiveWeeklySummary.pausedTasks || 0) +
-            Number(sprint.executiveWeeklySummary.blockedTasks || 0)
+        Number(sprint.executiveWeeklySummary.pausedTasks || 0) +
+        Number(sprint.executiveWeeklySummary.blockedTasks || 0)
       ),
       overdueBlockedCount: Number(sprint.executiveWeeklySummary.overdueBlockedCount || 0),
       qaIndicators: normalizeLegacyQaIndicators(sprint.executiveWeeklySummary.qaIndicators),
@@ -1665,15 +1665,15 @@ export function buildExecutiveComparisonInsight({
 } = {}) {
   const safeCurrentLabel = String(
     currentLabel ||
-      currentSprint?.shortCodeLabel ||
-      currentSummary?.shortCodeLabel ||
-      'Sprint actual'
+    currentSprint?.shortCodeLabel ||
+    currentSummary?.shortCodeLabel ||
+    'Sprint actual'
   ).trim()
   const safeBaselineLabel = String(
     baselineLabel ||
-      baselineSprint?.shortCodeLabel ||
-      baselineSummary?.shortCodeLabel ||
-      'Sprint comparado'
+    baselineSprint?.shortCodeLabel ||
+    baselineSummary?.shortCodeLabel ||
+    'Sprint comparado'
   ).trim()
 
   const curPct = round(Number(currentSummary?.progress || 0), 1)
