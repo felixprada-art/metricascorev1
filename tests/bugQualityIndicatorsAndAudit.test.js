@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 
 import {
   ORIGIN_FIELD_MISSING_LABEL,
+  calculateDeveloperQaAttribution,
 } from '../src/application/metrics/BugQualityDeepIndicatorsCalculator.js'
+import { calculateKpi06DeveloperRhythmAndLoad } from '../src/application/metrics/CoreAgileMetricsCalculatorPart2.js'
 import {
   CSV_EXPORT_PROFILE_MODES,
   QUALITY_ORIGIN_FIELD_STATUS,
@@ -522,4 +524,113 @@ test('Hito #26.9-C · 4: Validador Pre-Ingesta sustituye Tags con Version/Plataf
   assert.equal(activeProg.activePointsSum, 745)
   assert.equal(activeProg.activeProgressPct, 67.7)
   assert.equal(execWorkload.developers[0].progressPct, 67.7)
+  assert.equal(calculateDeveloperQaAttribution(parsed.prunedRows).hasQaColumns, false)
+})
+
+test('Hito QA + Devs · 5: Detección estricta de columnas QA (hasQaColumns), desglose de Pendientes/Rechazados/Reincidencia y atribución QA aditiva por desarrollador', () => {
+  const { allColumnsCsv } = buildBackendPilotCsvPairWithoutQaFields()
+  const parsedNoQa = parseAndPruneCsv(allColumnsCsv, {
+    squadId: 'squad-backend-core',
+    squadName: 'Backend Core',
+    fileName: 'backend_no_qa.csv',
+  })
+
+  const noQaPack = runAllSprintKpis(parsedNoQa.prunedRows, {}, {
+    squadId: 'squad-backend-core',
+    ingestionAudit: parsedNoQa.ingestionAudit,
+  })
+  assert.equal(noQaPack.coreKpis.bugQualityIndicators.hasQaColumns, false)
+  assert.equal(noQaPack.coreKpis.bugQualityIndicators.indicator1.hasQaColumns, false)
+  assert.equal(noQaPack.coreKpis.bugQualityIndicators.indicator2.hasQaColumns, false)
+  assert.equal(noQaPack.coreKpis.bugQualityIndicators.indicator3.hasQaColumns, false)
+  assert.equal(noQaPack.coreKpis.kpi06.hasQaColumns, false)
+
+  const saerCsv = [
+    [
+      'Task ID',
+      'Task Name',
+      'Assignee',
+      'Start Date',
+      'Fecha de Fin (DES) (date)',
+      'Complejidad (drop down)',
+      'Aprobador MR (users)',
+      'Sprints',
+      'Status',
+      'Task Type',
+      'Fecha Inicio QA (date)',
+      'Fecha Fin QA (date)',
+      'Reincidencia Bug QA (number)',
+      'Impacto QA (drop down)',
+    ]
+      .map((h) => `"${h}"`)
+      .join(','),
+    '"s-1","Bug 1 - Aprobado 1ra vez","[Carlos Ruiz, Ana Torres]","2026-11-01","2026-11-03","Alta","[Ana Torres]","[Sprint 20]","aprobado","Error","2026-11-03","2026-11-04","0","Funcionalidad"',
+    '"s-2","Bug 2 - Aprobado con retrabajo","[Carlos Ruiz]","2026-11-02","2026-11-06","Media","","[Sprint 20]","aprobado","Error","2026-11-06","2026-11-09","2","Flujo"',
+    '"s-3","Bug 3 - Rechazado crítico","[Luis Gómez]","2026-11-05","2026-11-06","Baja","","[Sprint 20]","rechazado","Error","2026-11-06","2026-11-08","3",""',
+    '"s-4","Bug 4 - Pendiente sin estimar","[Luis Gómez]","","","","","[Sprint 20]","en progreso","Error","","","","Regla de negocio"',
+    '"s-5","HU sin muestra de cierre Dev","[Marta Díaz]","2026-11-08","","Alta","","[Sprint 20]","en progreso","Historia de usua","","","",""',
+  ].join('\n')
+
+  const parsedSaer = parseAndPruneCsv(saerCsv, {
+    squadId: 'squad-saer',
+    squadName: 'SAER',
+    fileName: 'saer_sprint20.csv',
+  })
+  const kpi06 = calculateKpi06DeveloperRhythmAndLoad(parsedSaer.prunedRows, {
+    ingestionAudit: parsedSaer.ingestionAudit,
+  })
+  const saerPack = runAllSprintKpis(parsedSaer.prunedRows, {}, {
+    squadId: 'squad-saer',
+    ingestionAudit: parsedSaer.ingestionAudit,
+  })
+  const bq = saerPack.coreKpis.bugQualityIndicators
+
+  assert.equal(bq.hasQaColumns, true)
+  assert.equal(bq.indicator1.hasQaColumns, true)
+  assert.equal(bq.indicator2.hasQaColumns, true)
+  assert.equal(bq.indicator3.hasQaColumns, true)
+  assert.equal(kpi06.hasQaColumns, true)
+
+  assert.equal(bq.indicator1.approvedFirstTimeCount, 1)
+  assert.equal(bq.indicator1.approvedReworkCount, 1)
+  assert.equal(bq.indicator1.bugsInQaCount, 0)
+  assert.equal(bq.indicator1.pendingBugsCount, 1)
+  assert.equal(bq.indicator1.rejectedBugsCount, 1)
+  assert.equal(bq.indicator1.resolvedBugsCount, 2)
+  assert.equal(bq.indicator1.resolvedPercent, 50)
+  assert.equal(bq.indicator1.firstTimeEffectivenessPercent, 25)
+
+  const altaTier = bq.indicator2.complexityBreakdown.find((t) => t.level === 'Alta')
+  assert.equal(altaTier.devAvgDays, 2)
+  assert.equal(altaTier.qaCycleAvgDays, 1)
+  assert.equal(bq.indicator2.unestimatedBugsCount, 1)
+
+  assert.equal(bq.indicator3.cleanLe1BugsCount, 2)
+  assert.equal(bq.indicator3.reopened2BugsCount, 1)
+  assert.equal(bq.indicator3.critical3PlusBugsCount, 1)
+  assert.equal(bq.indicator3.unclassifiedImpactCount, 1)
+  assert.equal(bq.indicator3.rejectedBugsCount, 1)
+
+  const carlos = kpi06.developers.find((d) => d.key === 'carlos ruiz')
+  const luis = kpi06.developers.find((d) => d.key === 'luis gomez')
+  const marta = kpi06.developers.find((d) => d.key === 'marta diaz')
+
+  assert.equal(carlos.totalAssignedCount, 2)
+  assert.equal(carlos.progressPercent, 100)
+  assert.equal(carlos.reopenedCount, 1)
+  assert.equal(carlos.rejectedCount, 0)
+  assert.equal(carlos.avgDevCycleDays, 3)
+  assert.equal(carlos.avgQaCycleDays, 2)
+
+  assert.equal(luis.totalAssignedCount, 2)
+  assert.equal(luis.reopenedCount, 1)
+  assert.equal(luis.rejectedCount, 1)
+  assert.equal(luis.avgDevCycleDays, 1)
+  assert.equal(luis.avgQaCycleDays, 2)
+
+  assert.equal(marta.totalAssignedCount, 1)
+  assert.equal(marta.reopenedCount, 0)
+  assert.equal(marta.rejectedCount, 0)
+  assert.equal(marta.avgDevCycleDays, null)
+  assert.equal(marta.avgQaCycleDays, null)
 })

@@ -52,6 +52,7 @@ import {
 import { moveUnassignedLast } from '../../domain/schema/developerOrdering.js'
 import {
   calculateDeepBugQualityIndicators,
+  calculateDeveloperQaAttribution,
   BUG_COMPLEXITY_TIERS,
 } from './BugQualityDeepIndicatorsCalculator.js'
 import {
@@ -1066,6 +1067,8 @@ export function calculateKpi06DeveloperRhythmAndLoad(
     }
   }
 
+  const qaDevAttribution = calculateDeveloperQaAttribution(rows, options)
+
   const developers = Array.from(devAccumulators.values())
     .filter((bucket) => {
       if (!Array.isArray(bucket.assignedItems) || bucket.assignedItems.length === 0) return false
@@ -1075,18 +1078,25 @@ export function calculateKpi06DeveloperRhythmAndLoad(
       const hasOwnWebHours = webHoursAllowed && Number(bucket.totalMinutes || 0) > 0
       return hasNonContainerDeliverable || hasOwnWebHours
     })
-    .map((bucket) => ({
-      key: bucket.key,
-      developer: bucket.developer,
-      name: bucket.developer,
-      initials: bucket.initials,
-      isUnassigned: false,
-      ...summarizePersonItems(
-        bucket.assignedItems,
-        bucket.buildDaysSamples,
-        bucket.totalMinutes
-      ),
-    }))
+    .map((bucket) => {
+      const qaStats = qaDevAttribution.byAssigneeMap.get(bucket.key)
+      return {
+        key: bucket.key,
+        developer: bucket.developer,
+        name: bucket.developer,
+        initials: bucket.initials,
+        isUnassigned: false,
+        ...summarizePersonItems(
+          bucket.assignedItems,
+          bucket.buildDaysSamples,
+          bucket.totalMinutes
+        ),
+        reopenedCount: qaStats?.reopenedCount ?? 0,
+        rejectedCount: qaStats?.rejectedCount ?? 0,
+        avgDevCycleDays: qaStats?.avgDevCycleDays ?? null,
+        avgQaCycleDays: qaStats?.avgQaCycleDays ?? null,
+      }
+    })
     .sort(
       (a, b) =>
         b.deliverableAssignedCount - a.deliverableAssignedCount ||
@@ -1109,6 +1119,10 @@ export function calculateKpi06DeveloperRhythmAndLoad(
       unassignedBuildSamples,
       unassignedTotalMinutes
     ),
+    reopenedCount: qaDevAttribution.unassigned.reopenedCount,
+    rejectedCount: qaDevAttribution.unassigned.rejectedCount,
+    avgDevCycleDays: qaDevAttribution.unassigned.avgDevCycleDays,
+    avgQaCycleDays: qaDevAttribution.unassigned.avgQaCycleDays,
   }
 
   const averageTeamProgressPercent =
@@ -1123,6 +1137,7 @@ export function calculateKpi06DeveloperRhythmAndLoad(
 
   return {
     kpiId: 'kpi-06-developer-rhythm-and-load',
+    hasQaColumns: qaDevAttribution.hasQaColumns,
     isHoursEnabled: webHoursAllowed,
     totalSprintRowsCount: allRows.length,
     totalDeliverableSprintCount: deliverableRows.length,
@@ -2532,15 +2547,14 @@ export function buildSprintMultiChartDatasets(rows = [], options = {}) {
  * Fachada inmutable de la Parte 2 de calculadoras ágiles de aplicación (Core V1 + Avanzadas).
  */
 export const CoreAgileMetricsCalculatorPart2 = Object.freeze({
-  // Calculadoras Core V1 (KPIs 05 al 07 + 3 Indicadores Profundos de Calidad/Bugs)
   calculateKpi05WorkTypeDistribution,
   calculateKpi06DeveloperRhythmAndLoad,
   calculateKpi07BugTraceabilityAndResolution,
   calculateDeepBugQualityIndicators,
+  calculateDeveloperQaAttribution,
   BUG_COMPLEXITY_TIERS,
   extractModulePrefixFromTaskName,
   OFFICIAL_AGILE_WORK_TYPES,
-  // Calculadoras Avanzadas y series multigráficas preservadas
   calculateAdv05CrossSquadDependencies,
   calculateAdv06ReworkIndexByComplexity,
   calculateAdv07PostDevValidationGap,
@@ -2551,7 +2565,11 @@ export const CoreAgileMetricsCalculatorPart2 = Object.freeze({
   EPIC_CHART_PALETTE,
 })
 
-export { calculateDeepBugQualityIndicators, BUG_COMPLEXITY_TIERS }
+export {
+  calculateDeepBugQualityIndicators,
+  calculateDeveloperQaAttribution,
+  BUG_COMPLEXITY_TIERS,
+}
 export default CoreAgileMetricsCalculatorPart2
 
 // ============================================================================

@@ -490,7 +490,7 @@ function formatPieSecondLine(item, unitMode, sharePct, sep) {
   }
   if (unitMode === 'days') {
     const daysTxt = item?.daysText || `${formatSliceDecimal(item?.days || 0, sep)}d`
-    return `${daysTxt} (${pctTxt} · ${cnt})`
+    return `${daysTxt} (${cnt})`
   }
   if (unitMode === 'count') return `${cnt} (${pctTxt})`
   return `${pctTxt} (${cnt})`
@@ -705,9 +705,10 @@ export function buildClassicSolidPieSeries({
 }
 
 function formatSliceCartesianLabel(item, unitMode, sharePct, sep) {
-  if (unitMode === 'days') return `${formatSliceDecimal(item?.days || 0, sep)}d`
-  if (unitMode === 'count') return String(Math.max(0, Number(item?.count || 0)))
-  return `${formatSliceDecimal(sharePct, sep)}%`
+  const cnt = Math.max(0, Number(item?.count || 0))
+  if (unitMode === 'days') return `${formatSliceDecimal(item?.days || 0, sep)}d (${cnt})`
+  if (unitMode === 'count') return `${cnt} (${formatSliceDecimal(sharePct, sep)}%)`
+  return `${formatSliceDecimal(sharePct, sep)}% (${cnt})`
 }
 
 function buildSliceTooltipHtml(ctx) {
@@ -716,14 +717,20 @@ function buildSliceTooltipHtml(ctx) {
   const cnt = Math.max(0, Number(item?.count || 0))
   const noun = cnt === 1 ? nounSingular : nounPlural
   const pctTxt = `${formatSliceDecimal(sharePct, sep)}%`
-  const metricTxt =
-    unitMode === 'days'
-      ? `${formatSliceDecimal(item?.days || 0, sep)}d prom. · ${pctTxt} (${cnt} ${noun})`
-      : `${pctTxt} · ${cnt} ${noun}`
+  let metricTxt = `${pctTxt} (${cnt} ${noun})`
+  if (unitMode === 'days') {
+    metricTxt = `Ciclo Dev: ${formatSliceDecimal(item?.days || 0, sep)}d prom. (${cnt} ${noun})`
+  } else if (unitMode === 'count') {
+    metricTxt = `${cnt} ${noun} (${pctTxt})`
+  }
+  const extraLine = item?.tooltipExtra
+    ? `<div style="color:#A3E635;font-size:11px;font-weight:600;margin-top:3px">${escapeHtml(item.tooltipExtra)}</div>`
+    : ''
   return (
     `<div style="font-weight:800;color:#FFFFFF;margin-bottom:4px">${title}</div>` +
     `<div style="display:flex;align-items:center;gap:6px">${marker || ''}` +
-    `<span style="color:#E2E8F0;font-weight:600">${escapeHtml(metricTxt)}</span></div>`
+    `<span style="color:#E2E8F0;font-weight:600">${escapeHtml(metricTxt)}</span></div>` +
+    extraLine
   )
 }
 
@@ -867,7 +874,8 @@ function buildCartesianSeriesItem(ctx) {
       fontWeight: 700,
       fontFamily: "'Space Grotesk', ui-monospace, monospace",
       formatter: (p) => (Number(p.value || 0) > 0 ? p.data?._item?.topLabel || '' : '')
-    }
+    },
+    labelLayout: { hideOverlap: true, moveOverlap: 'shiftY' }
   }
   if (!isArea) return { ...base, type: 'bar', barMaxWidth: 34, barCategoryGap: '36%' }
   return {
@@ -983,6 +991,7 @@ export function buildSliceInteractiveChartOption(spec = {}) {
     count: Math.max(0, Number(raw?.count || 0)),
     pct: raw?.pct !== undefined && raw?.pct !== null ? Number(raw.pct) : undefined,
     days: raw?.days !== undefined && raw?.days !== null ? Number(raw.days) : 0,
+    tooltipExtra: String(raw?.tooltipExtra || ''),
     isNad: Boolean(raw?.isNad),
     metricVal: resolveSliceMetricVal(raw, unitMode)
   }))

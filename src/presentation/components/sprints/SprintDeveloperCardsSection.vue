@@ -81,6 +81,7 @@ import {
   isAppWebContext,
   consolidateAppWebSprintHours
 } from '../../../application/metrics/appWebHoursConsolidator.js'
+import { calculateDeveloperQaAttribution } from '../../../application/metrics/BugQualityDeepIndicatorsCalculator.js'
 import {
   computeUserInitials,
   normalizePersonName,
@@ -781,6 +782,39 @@ function formatDate(d) {
   return `${dd}/${mm}/${yyyy}`
 }
 
+const activeSprintOriginAudit = computed(() => {
+  const resolvedId = props.sprintId || schemaStore.activeSprintId || ''
+  if (
+    schemaStore.ingestionAudit &&
+    (!resolvedId || schemaStore.activeSprintId === resolvedId)
+  ) {
+    return schemaStore.ingestionAudit
+  }
+  const sprintRec = resolvedId ? sprintsStore.getSprintById(props.productId, resolvedId) : null
+  return sprintRec?.ingestionAuditSummary || null
+})
+
+const sprintDeveloperQaAttribution = computed(() => {
+  const rawActiveRows = Array.isArray(props.rows) ? props.rows : []
+  const rawUniverseRows =
+    Array.isArray(props.allRows) && props.allRows.length > 0 ? props.allRows : rawActiveRows
+  const auditRef = activeSprintOriginAudit.value
+  const rawHeaders = Array.isArray(auditRef?.detectedHeaders) ? auditRef.detectedHeaders : []
+  return calculateDeveloperQaAttribution(rawActiveRows, {
+    allSprintRows: rawUniverseRows,
+    ingestionAudit: auditRef,
+    rawHeaders
+  })
+})
+
+const hasSprintQaColumns = computed(() => Boolean(sprintDeveloperQaAttribution.value.hasQaColumns))
+
+function fmtDevQaCycle(val) {
+  if (val === null || val === undefined || !Number.isFinite(Number(val))) return 'Sin cierre'
+  const rounded = Math.round(Number(val) * 10) / 10
+  return `${Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace('.', ',')}d`
+}
+
 const processedData = computed(() => {
   const rawActiveRows = Array.isArray(props.rows) ? props.rows : []
   const rawUniverseRows =
@@ -1224,6 +1258,13 @@ const processedData = computed(() => {
       ? netDevEntry?.netMinutes ?? 0
       : devTotalMinutes
 
+    const qaAttributionMap = sprintDeveloperQaAttribution.value.byAssigneeMap
+    const devQaStats = isUnassigned
+      ? sprintDeveloperQaAttribution.value.unassigned
+      : qaAttributionMap.get(normalizePersonName(rawBucketName)) ||
+        qaAttributionMap.get(normalizePersonName(displayName)) ||
+        null
+
     return {
       id: rawBucketName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
       rawBucketName,
@@ -1250,6 +1291,10 @@ const processedData = computed(() => {
       taskCount,
       epicCount: enrichedEpics.length,
       avgDays,
+      reopenedCount: devQaStats?.reopenedCount ?? 0,
+      rejectedCount: devQaStats?.rejectedCount ?? 0,
+      avgDevCycleDays: devQaStats?.avgDevCycleDays ?? null,
+      avgQaCycleDays: devQaStats?.avgQaCycleDays ?? null,
       totalMinutes: reconciledDevMinutes,
       totalHoursFormatted: isTimeLoggedMode.value
         ? netDevEntry?.formattedHours || '0h 0m'
@@ -2546,8 +2591,40 @@ const modalFilteredDeliverables = computed(() => {
         </div>
 
         <div
-          class="mt-auto pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-xs font-medium text-slate-400"
-          style="margin-top: auto;"
+          v-if="hasSprintQaColumns"
+          class="dev-qa-summary-row"
+        >
+          <div class="dev-qa-summary-row__badges">
+            <span
+              class="dev-qa-badge"
+              :class="
+                (dev?.reopenedCount || 0) >= 2
+                  ? 'dev-qa-badge--danger'
+                  : (dev?.reopenedCount || 0) === 1
+                    ? 'dev-qa-badge--warn'
+                    : 'dev-qa-badge--clean'
+              "
+            >
+              Reabiertos QA: <strong>{{ dev?.reopenedCount || 0 }}</strong>
+            </span>
+            <span
+              class="dev-qa-badge"
+              :class="(dev?.rejectedCount || 0) >= 1 ? 'dev-qa-badge--danger' : 'dev-qa-badge--neutral'"
+            >
+              Rechazados: <strong>{{ dev?.rejectedCount || 0 }}</strong>
+            </span>
+          </div>
+          <div class="dev-qa-cycle-pill">
+            <span>Ciclo Dev: <strong class="dev-qa-cycle-pill__dev">{{ fmtDevQaCycle(dev?.avgDevCycleDays) }}</strong></span>
+            <span class="dev-qa-cycle-pill__sep">·</span>
+            <span class="dev-qa-cycle-pill__qa">QA: <strong>{{ fmtDevQaCycle(dev?.avgQaCycleDays) }}</strong></span>
+          </div>
+        </div>
+
+        <div
+          class="pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-xs font-medium text-slate-400"
+          :class="hasSprintQaColumns ? 'mt-2.5' : 'mt-auto'"
+          :style="hasSprintQaColumns ? undefined : 'margin-top: auto;'"
         >
           <span>Auditar <strong class="font-kpi text-slate-200">{{ dev?.totalDeliverables || 0 }}</strong> tareas</span>
           <span class="text-cyan-300 group-hover:translate-x-0.5 transition-transform">↗</span>
@@ -3258,6 +3335,93 @@ select option {
   flex-direction: column;
   justify-content: center;
   gap: 3px;
+}
+
+.dev-qa-summary-row {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.dev-qa-summary-row__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dev-qa-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dev-qa-badge--clean {
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.25);
+  color: #6ee7b7;
+}
+
+.dev-qa-badge--neutral {
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
+.dev-qa-badge--warn {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.34);
+  color: #fcd34d;
+}
+
+.dev-qa-badge--danger {
+  background: rgba(244, 63, 94, 0.13);
+  border: 1px solid rgba(251, 113, 133, 0.36);
+  color: #fda4af;
+}
+
+.dev-qa-cycle-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  width: 100%;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: rgba(21, 32, 54, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.dev-qa-cycle-pill__dev {
+  color: #f8fafc;
+  font-weight: 700;
+}
+
+.dev-qa-cycle-pill__sep {
+  color: #64748b;
+}
+
+.dev-qa-cycle-pill__qa {
+  color: #94a3b8;
+}
+
+.dev-qa-cycle-pill__qa strong {
+  color: #cbd5e1;
+  font-weight: 600;
 }
 
 .epic-dnd-move {

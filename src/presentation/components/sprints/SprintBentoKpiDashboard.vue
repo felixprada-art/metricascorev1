@@ -7677,39 +7677,54 @@ const QA_CHART_VIEW_OPTIONS = Object.freeze([
 ])
 
 const QA_STANDARD_UNIT_OPTIONS = Object.freeze([
-  { key: 'pct', label: '%' },
-  { key: 'count', label: 'Cant.' }
+  { key: 'count', label: 'Cant.' },
+  { key: 'pct', label: '%' }
 ])
 
 const QA_COMPLEXITY_UNIT_OPTIONS = Object.freeze([
-  { key: 'pct', label: '%' },
   { key: 'days', label: 'Días' },
-  { key: 'count', label: 'Cant.' }
+  { key: 'count', label: 'Cant.' },
+  { key: 'pct', label: '%' }
+])
+
+const QA_CARD3_DIMENSION_OPTIONS = Object.freeze([
+  { key: 'reincidence', label: 'Reincidencia' },
+  { key: 'impact', label: 'Impacto QA' }
 ])
 
 const QA_CHART_HEIGHT = 255
 
 const qaDeepChartState = reactive({
-  bug_kpi_1: { view: 'pie', unit: 'pct', hiddenKeys: [], focusedKey: null, hoveredKey: null, replayKey: 0 },
-  bug_kpi_2: { view: 'pie', unit: 'pct', hiddenKeys: [], focusedKey: null, hoveredKey: null, replayKey: 0 },
-  bug_kpi_3: { view: 'pie', unit: 'pct', hiddenKeys: [], focusedKey: null, hoveredKey: null, replayKey: 0 }
+  bug_kpi_1: { view: 'pie', unit: 'count', hiddenKeys: [], focusedKey: null, hoveredKey: null, replayKey: 0 },
+  bug_kpi_2: { view: 'bars', unit: 'days', hiddenKeys: [], focusedKey: null, hoveredKey: null, replayKey: 0 },
+  bug_kpi_3: { view: 'pie', unit: 'count', dimension: 'reincidence', hiddenKeys: [], focusedKey: null, hoveredKey: null, replayKey: 0 }
 })
 
-function formatQaChipSuffix(item, unit, totalCount) {
+function resolveQaCardDefaults(cardId) {
+  if (cardId === 'bug_kpi_2') {
+    return { view: 'bars', unit: hasQaCard2TimeDays.value ? 'days' : 'count', dimension: null }
+  }
+  if (cardId === 'bug_kpi_3') {
+    const k3 = bugIndicator3.value || {}
+    const defaultDim = !k3.hasRecurringData && k3.hasBlockerData ? 'impact' : 'reincidence'
+    return { view: 'pie', unit: 'count', dimension: defaultDim }
+  }
+  return { view: 'pie', unit: 'count', dimension: null }
+}
+
+function formatQaChipSuffix(item, unit, denomCount) {
   if (unit === 'days') return `${fmtNum(item.days || 0)}d (${item.count})`
-  if (unit === 'count') return String(item.count)
-  const pct =
-    item.pct !== undefined
-      ? Number(item.pct)
-      : totalCount > 0
-        ? (item.count / totalCount) * 100
-        : 0
+  const pct = denomCount > 0 ? Math.round((item.count / denomCount) * 1000) / 10 : 0
+  if (unit === 'count') return `${item.count} (${fmtNum(pct)}%)`
   return `${fmtNum(pct)}% (${item.count})`
 }
 
 function setQaCardView(cardId, nextView) {
   const st = qaDeepChartState[cardId]
   if (!st || st.view === nextView) return
+  if (cardId === 'bug_kpi_2' && nextView === 'pie' && st.unit === 'days') {
+    st.unit = 'count'
+  }
   st.view = nextView
   st.replayKey += 1
 }
@@ -7717,10 +7732,24 @@ function setQaCardView(cardId, nextView) {
 function setQaCardUnit(cardId, nextUnit) {
   const st = qaDeepChartState[cardId]
   if (!st || st.unit === nextUnit) return
-  if (cardId === 'bug_kpi_2' && nextUnit === 'days' && !hasQaCard2TimeDays.value) {
-    return
+  if (cardId === 'bug_kpi_2' && nextUnit === 'days') {
+    if (!hasQaCard2TimeDays.value) return
+    if (st.view === 'pie') {
+      st.view = 'bars'
+      st.replayKey += 1
+    }
   }
   st.unit = nextUnit
+}
+
+function setQaCardDimension(cardId, nextDim) {
+  const st = qaDeepChartState[cardId]
+  if (!st || st.dimension === nextDim) return
+  st.dimension = nextDim
+  st.hiddenKeys = []
+  st.focusedKey = null
+  st.hoveredKey = null
+  st.replayKey += 1
 }
 
 function toggleQaCardChip(cardId, key) {
@@ -7746,51 +7775,80 @@ function setQaCardHover(cardId, key) {
 function resetQaCardChart(cardId) {
   const st = qaDeepChartState[cardId]
   if (!st) return
-  st.view = 'pie'
-  st.unit = 'pct'
+  const defs = resolveQaCardDefaults(cardId)
+  st.view = defs.view
+  st.unit = defs.unit
+  if (defs.dimension) st.dimension = defs.dimension
   st.hiddenKeys = []
   st.focusedKey = null
   st.hoveredKey = null
   st.replayKey += 1
 }
 
-function buildQaCardChartUiModel(cardId, items, originMissing, baseEmptyTitle, baseEmptySubtitle, hasRecNote = false) {
+function resolveEffectiveQaUnit(cardId, st) {
+  if (cardId === 'bug_kpi_2' && st.unit === 'days' && !hasQaCard2TimeDays.value) {
+    return 'count'
+  }
+  return st.unit
+}
+
+function resolveEffectiveQaView(cardId, st, effectiveUnit) {
+  if (cardId === 'bug_kpi_2' && effectiveUnit === 'days' && st.view === 'pie') {
+    return 'bars'
+  }
+  return st.view
+}
+
+function buildQaCardChartUiModel(cardId, items, hasQaColumns, baseEmptyTitle, baseEmptySubtitle) {
   const st = qaDeepChartState[cardId]
-  const effectiveUnit =
-    cardId === 'bug_kpi_2' && st.unit === 'days' && !hasQaCard2TimeDays.value ? 'pct' : st.unit
+  const defs = resolveQaCardDefaults(cardId)
+  const effectiveUnit = resolveEffectiveQaUnit(cardId, st)
+  const effectiveView = resolveEffectiveQaView(cardId, st, effectiveUnit)
+  const originMissing = !hasQaColumns
   const totalCount = items.reduce((acc, it) => acc + Math.max(0, Number(it.count || 0)), 0)
+  const visibleSlices = items.filter((it) => !st.hiddenKeys.includes(it.key))
+  const visibleCountSum = visibleSlices.reduce((acc, it) => acc + Math.max(0, Number(it.count || 0)), 0)
   const sourcePositiveCount = originMissing
     ? 0
     : items.filter(
         (it) => (effectiveUnit === 'days' ? Number(it.days || 0) : Number(it.count || 0)) > 0
       ).length
   const hasSourceData = sourcePositiveCount > 0
-  const visibleSlices = items.filter((it) => !st.hiddenKeys.includes(it.key))
   const positiveCount = originMissing
     ? 0
     : visibleSlices.filter(
         (it) => (effectiveUnit === 'days' ? Number(it.days || 0) : Number(it.count || 0)) > 0
       ).length
   const hasChartData = positiveCount > 0
-  const chips = items.map((it) => ({
-    ...it,
-    active: !st.hiddenKeys.includes(it.key),
-    chipText: `${it.label} · ${formatQaChipSuffix(it, effectiveUnit, totalCount)}`
-  }))
+  const chips = items.map((it) => {
+    const active = !st.hiddenKeys.includes(it.key)
+    const denom = active ? visibleCountSum : totalCount
+    return {
+      ...it,
+      active,
+      chipText: `${it.label} · ${formatQaChipSuffix(it, effectiveUnit, denom)}`
+    }
+  })
+  const dimChanged = defs.dimension ? st.dimension !== defs.dimension : false
   const isModified =
-    st.view !== 'pie' || effectiveUnit !== 'pct' || st.hiddenKeys.length > 0 || st.focusedKey !== null
+    effectiveView !== defs.view ||
+    effectiveUnit !== defs.unit ||
+    dimChanged ||
+    st.hiddenKeys.length > 0 ||
+    st.focusedKey !== null
   const unitSymbol = effectiveUnit === 'days' ? 'Días' : effectiveUnit === 'count' ? 'Cant.' : '%'
   let emptyTitle = baseEmptyTitle
-  let emptySubtitle = hasRecNote ? '' : baseEmptySubtitle
-  if (hasSourceData && !hasChartData) {
-    emptyTitle = 'Sin datos en filtro'
-    emptySubtitle = 'Activa un chip superior o pulsa ↻ Reset.'
-  } else if (originMissing || (!hasSourceData && hasRecNote)) {
+  let emptySubtitle = baseEmptySubtitle
+  if (originMissing) {
     emptyTitle = 'Sin columnas QA en este CSV'
     emptySubtitle = ''
+  } else if (hasSourceData && !hasChartData) {
+    emptyTitle = 'Sin datos en filtro'
+    emptySubtitle = 'Activa un chip superior o pulsa ↻ Reset.'
   }
   return {
     state: st,
+    view: effectiveView,
     unit: effectiveUnit,
     chips,
     visibleSlices,
@@ -7803,48 +7861,15 @@ function buildQaCardChartUiModel(cardId, items, originMissing, baseEmptyTitle, b
   }
 }
 
-function countStrictApprovedByRework(rows, fallbackApproved = 0) {
-  const safeRows = Array.isArray(rows) ? rows : []
-  if (safeRows.length === 0) {
-    return { cleanApproved: Math.max(0, Number(fallbackApproved || 0)), reworkApproved: 0 }
-  }
-  let cleanApproved = 0
-  let reworkApproved = 0
-  for (const row of safeRows) {
-    if (!row?.isStrictlyApproved) continue
-    if (row.isReopened) reworkApproved += 1
-    else cleanApproved += 1
-  }
-  return { cleanApproved, reworkApproved }
-}
-
-function countRejectedAuditBugs(rows) {
-  const safeRows = Array.isArray(rows) ? rows : []
-  let count = 0
-  for (const row of safeRows) {
-    const sk = String(row?.statusKey || '').toLowerCase()
-    const sl = String(row?.statusLabel || '').toLowerCase()
-    if (sk.includes('reject') || sl.includes('rechazad') || sl.includes('devuelt')) {
-      count += 1
-    }
-  }
-  return count
-}
-
 const qaCard1ChartItems = computed(() => {
   const ind = bugIndicator1.value || {}
   const total = Math.max(0, Number(ind.totalBugs || 0))
-  const { cleanApproved, reworkApproved } = countStrictApprovedByRework(
-    deepBugQualityPack.value.bugAuditRows,
-    ind.bugsApprovedCount
-  )
-  const inQa = Math.max(0, Number(ind.bugsInQaCount || 0))
-  const pendingOrRejected = Math.max(0, total - cleanApproved - reworkApproved - inQa)
   const defs = [
-    { key: 'clean', label: 'Aprobados 1ª vez', shortAxisLabel: '1ª vez', color: '#10b981', count: cleanApproved },
-    { key: 'rework', label: 'Con retrabajo', shortAxisLabel: 'Retrabajo', color: '#f59e0b', count: reworkApproved },
-    { key: 'qa', label: 'En QA', shortAxisLabel: 'En QA', color: '#22d3ee', count: inQa },
-    { key: 'open', label: 'Pendientes / Rechazados', shortAxisLabel: 'Pend./Rech.', color: '#f43f5e', count: pendingOrRejected }
+    { key: 'clean', label: 'Aprobados 1ª vez', shortAxisLabel: '1ª vez', color: '#10b981', count: Math.max(0, Number(ind.approvedFirstTimeCount || 0)) },
+    { key: 'rework', label: 'Con retrabajo', shortAxisLabel: 'Retrabajo', color: '#f59e0b', count: Math.max(0, Number(ind.approvedReworkCount || 0)) },
+    { key: 'qa', label: 'En QA', shortAxisLabel: 'En QA', color: '#22d3ee', count: Math.max(0, Number(ind.bugsInQaCount || 0)) },
+    { key: 'pending', label: 'Pendientes', shortAxisLabel: 'Pendientes', color: '#64748b', count: Math.max(0, Number(ind.pendingBugsCount || 0)) },
+    { key: 'rejected', label: 'Rechazados', shortAxisLabel: 'Rechazados', color: '#f43f5e', count: Math.max(0, Number(ind.rejectedBugsCount || 0)) }
   ]
   return defs.map((d) => ({
     ...d,
@@ -7856,18 +7881,20 @@ const QA_COMPLEXITY_ITEM_SPEC = Object.freeze([
   { level: 'Alta', label: 'Alta', shortAxisLabel: 'Alta', fullLabel: 'Difícil (Alta)', color: '#f43f5e', isNad: false },
   { level: 'Media', label: 'Media', shortAxisLabel: 'Media', fullLabel: 'Media', color: '#0ea5e9', isNad: false },
   { level: 'Baja', label: 'Baja', shortAxisLabel: 'Baja', fullLabel: 'Fácil (Baja)', color: '#10b981', isNad: false },
-  { level: 'Sin estimar', label: 'Sin estimar', shortAxisLabel: 'NAD', fullLabel: 'Sin estimar (NAD)', color: '#f59e0b', isNad: true }
+  { level: 'Sin estimar', label: 'Sin estimar', shortAxisLabel: 'Sin est.', fullLabel: 'Sin estimar', color: '#f59e0b', isNad: true }
 ])
 
-const qaCard2ChartItems = computed(() => {
+const qaCard2AllComplexityItems = computed(() => {
   const list = bugIndicator2.value?.complexityBreakdown || []
   const byLevel = new Map(list.map((item) => [item.level, item]))
   return QA_COMPLEXITY_ITEM_SPEC.map((spec) => {
     const tier = byLevel.get(spec.level) || {}
-    const avgDays =
-      tier.devAvgDays !== null && tier.devAvgDays !== undefined
-        ? Number(tier.devAvgDays)
-        : Number(tier.qaEndToEndAvgDays || 0)
+    const devAvg = tier.devAvgDays !== null && tier.devAvgDays !== undefined ? Number(tier.devAvgDays) : 0
+    const qaAvg = tier.qaCycleAvgDays
+    const qaExtra =
+      qaAvg !== null && qaAvg !== undefined
+        ? `Ciclo QA: ${fmtNum(qaAvg)}d prom.`
+        : 'Ciclo QA: Sin cierre QA'
     return {
       key: spec.level,
       label: spec.label,
@@ -7877,7 +7904,8 @@ const qaCard2ChartItems = computed(() => {
       isNad: spec.isNad,
       count: Math.max(0, Number(tier.count || 0)),
       pct: Number(tier.percent || 0),
-      days: avgDays
+      days: devAvg,
+      tooltipExtra: qaExtra
     }
   })
 })
@@ -7885,53 +7913,90 @@ const qaCard2ChartItems = computed(() => {
 const qaCard2FooterCycles = computed(() => {
   const ind = bugIndicator2.value || {}
   const devVal = ind.avgDevBuildDays
-  const qaVal =
-    ind.avgQaCycleDays !== null && ind.avgQaCycleDays !== undefined
-      ? ind.avgQaCycleDays
-      : ind.hasQaResolutionDates
-        ? ind.avgEndToEndDays
-        : null
+  const qaVal = ind.avgQaCycleDays
   return {
-    dev: devVal !== null && devVal !== undefined ? `${fmtNum(devVal)}d` : '—',
-    qa: qaVal !== null && qaVal !== undefined ? `${fmtNum(qaVal)}d` : '—'
+    dev: devVal !== null && devVal !== undefined ? `${fmtNum(devVal)}d` : 'Sin cierre',
+    qa: qaVal !== null && qaVal !== undefined ? `${fmtNum(qaVal)}d` : 'Sin cierre'
   }
 })
 
-const hasQaCard2TimeDays = computed(
-  () =>
-    (qaCard2FooterCycles.value.dev !== '—' || qaCard2FooterCycles.value.qa !== '—') &&
-    qaCard2ChartItems.value.some((it) => Number(it.days || 0) > 0)
+const hasQaCard2TimeDays = computed(() =>
+  qaCard2AllComplexityItems.value.some((it) => !it.isNad && Number(it.days || 0) > 0)
 )
+
+const qaCard2ChartItems = computed(() => {
+  const effectiveUnit = resolveEffectiveQaUnit('bug_kpi_2', qaDeepChartState.bug_kpi_2)
+  if (effectiveUnit === 'days') {
+    return qaCard2AllComplexityItems.value.filter((it) => !it.isNad)
+  }
+  return qaCard2AllComplexityItems.value
+})
 
 watch(
   hasQaCard2TimeDays,
   (hasDays) => {
     if (!hasDays && qaDeepChartState.bug_kpi_2.unit === 'days') {
-      qaDeepChartState.bug_kpi_2.unit = 'pct'
+      qaDeepChartState.bug_kpi_2.unit = 'count'
+    } else if (hasDays && !qaDeepChartState.bug_kpi_2.hiddenKeys.length && qaDeepChartState.bug_kpi_2.view === 'bars') {
+      qaDeepChartState.bug_kpi_2.unit = 'days'
     }
   },
   { immediate: true }
 )
 
+const qaCard3EffectiveDimension = computed(() => {
+  const ind = bugIndicator3.value || {}
+  const requested = qaDeepChartState.bug_kpi_3.dimension || 'reincidence'
+  if (requested === 'reincidence' && !ind.hasRecurringData && ind.hasBlockerData) return 'impact'
+  if (requested === 'impact' && !ind.hasBlockerData && ind.hasRecurringData) return 'reincidence'
+  return requested
+})
+
 const qaCard3ChartItems = computed(() => {
   const ind = bugIndicator3.value || {}
+  const total = Math.max(0, Number(ind.totalAuditedBugs || 0))
+  if (qaCard3EffectiveDimension.value === 'reincidence') {
+    const hasRec = Boolean(ind.hasRecurringData)
+    const defs = [
+      { key: 'clean_le1', label: 'Limpios (<=1)', shortAxisLabel: 'Limpios', color: '#10b981', count: hasRec ? Number(ind.cleanLe1BugsCount || 0) : 0 },
+      { key: 'reopened_2', label: 'Reabiertos (2)', shortAxisLabel: 'Reab. (2)', color: '#f59e0b', count: hasRec ? Number(ind.reopened2BugsCount || 0) : 0 },
+      { key: 'critical_3plus', label: 'Críticos (3+)', shortAxisLabel: 'Críticos (3+)', color: '#f43f5e', count: hasRec ? Number(ind.critical3PlusBugsCount || 0) : 0 }
+    ]
+    return defs.map((d) => ({
+      ...d,
+      pct: total > 0 ? Math.round((d.count / total) * 1000) / 10 : 0
+    }))
+  }
   const bd = ind.blockerBreakdown || {}
-  const hasData = Boolean(ind.hasBlockerData)
+  const hasImp = Boolean(ind.hasBlockerData)
   const defs = [
-    { key: 'func', label: 'Funcionalidad', shortAxisLabel: 'Funcionalidad', color: '#f43f5e', count: hasData ? Number(bd.funcionalidad || 0) : 0 },
-    { key: 'flujo', label: 'Flujo', shortAxisLabel: 'Flujo', color: '#f59e0b', count: hasData ? Number(bd.flujo || 0) : 0 },
-    { key: 'regla', label: 'Regla de Negocio', shortAxisLabel: 'Regla Neg.', color: '#22d3ee', count: hasData ? Number(bd.reglaNegocio || 0) : 0 }
+    { key: 'func', label: 'Funcionalidad', shortAxisLabel: 'Funcionalidad', color: '#f43f5e', count: hasImp ? Number(bd.funcionalidad || 0) : 0 },
+    { key: 'flujo', label: 'Flujo', shortAxisLabel: 'Flujo', color: '#f59e0b', count: hasImp ? Number(bd.flujo || 0) : 0 },
+    { key: 'regla', label: 'Regla de Negocio', shortAxisLabel: 'Regla Neg.', color: '#22d3ee', count: hasImp ? Number(bd.reglaNegocio || 0) : 0 }
   ]
-  const sumImpacts = defs.reduce((acc, d) => acc + d.count, 0)
-  const denom = Math.max(sumImpacts, Number(ind.totalAuditedBugs || 0))
+  const unclassified = hasImp ? Number(ind.unclassifiedImpactCount || 0) : 0
+  if (unclassified > 0) {
+    defs.push({
+      key: 'unclassified',
+      label: 'Sin clasificar',
+      shortAxisLabel: 'Sin clasif.',
+      color: '#64748b',
+      count: unclassified
+    })
+  }
   return defs.map((d) => ({
     ...d,
-    pct: denom > 0 ? Math.round((d.count / denom) * 1000) / 10 : 0
+    pct: total > 0 ? Math.round((d.count / total) * 1000) / 10 : 0
   }))
 })
 
-const qaCard3RejectedCount = computed(() =>
-  countRejectedAuditBugs(deepBugQualityPack.value.bugAuditRows)
+watch(
+  () => [props.productId, activeSprintId.value],
+  () => {
+    resetQaCardChart('bug_kpi_1')
+    resetQaCardChart('bug_kpi_2')
+    resetQaCardChart('bug_kpi_3')
+  }
 )
 
 const anyQaCardHasRecommendation = computed(() =>
@@ -7946,51 +8011,64 @@ const qaDeepCardSpecMap = computed(() => {
   const k1 = bugIndicator1.value || {}
   const k2 = bugIndicator2.value || {}
   const k3 = bugIndicator3.value || {}
+  const hasQa1 = Boolean(k1.hasQaColumns)
+  const hasQa2 = Boolean(k2.hasQaColumns)
+  const hasQa3 = Boolean(k3.hasQaColumns)
+
   const c1 = buildQaCardChartUiModel(
     'bug_kpi_1',
     qaCard1ChartItems.value,
-    false,
-    k1.totalBugs === 0 ? 'Sin bugs en este corte' : 'Sin columnas QA en este CSV',
-    k1.totalBugs === 0
-      ? '0 bugs reportados en el sprint.'
-      : 'Exporta los campos sugeridos en ClickUp para activar el detalle QA.',
-    Boolean(k1.recommendationNote)
+    hasQa1,
+    'Sin bugs en este corte',
+    '0 bugs reportados en el sprint.'
   )
   const c2 = buildQaCardChartUiModel(
     'bug_kpi_2',
     qaCard2ChartItems.value,
-    false,
-    k2.totalBugs === 0 ? 'Sin bugs en este corte' : 'Sin columnas QA en este CSV',
-    k2.totalBugs === 0
-      ? '0 bugs reportados en el sprint.'
-      : 'Exporta Complejidad y fechas Dev / QA en ClickUp para activar esta vista.',
-    Boolean(k2.recommendationNote)
+    hasQa2,
+    'Sin bugs en este corte',
+    '0 bugs reportados en el sprint.'
   )
   const c3 = buildQaCardChartUiModel(
     'bug_kpi_3',
     qaCard3ChartItems.value,
-    !k3.hasBlockerData,
-    k3.hasBlockerData ? 'Sin impactos QA' : 'Sin columnas QA en este CSV',
-    k3.hasBlockerData
-      ? '0 impactos bloqueantes registrados en este corte.'
-      : 'Exporta Impacto QA y Reincidencia Bug QA en ClickUp para activar esta vista.',
-    Boolean(k3.recommendationNote)
+    hasQa3,
+    'Sin bugs en este corte',
+    '0 bugs reportados en el sprint.'
   )
+
   const bug2UnitOptions = QA_COMPLEXITY_UNIT_OPTIONS.map((opt) =>
     opt.key === 'days' && !hasQaCard2TimeDays.value
       ? {
           ...opt,
           disabled: true,
-          disabledTitle: 'Requiere fechas de desarrollo / QA en el CSV'
+          disabledTitle: 'Sin cierres Dev medibles en los bugs de este sprint'
         }
       : opt
   )
 
+  const bug3DimensionOptions = QA_CARD3_DIMENSION_OPTIONS.map((opt) => {
+    const disabled =
+      (opt.key === 'reincidence' && !k3.hasRecurringData) ||
+      (opt.key === 'impact' && !k3.hasBlockerData)
+    return disabled
+      ? {
+          ...opt,
+          disabled: true,
+          disabledTitle:
+            opt.key === 'reincidence'
+              ? 'Requiere columna «Reincidencia Bug QA» en el CSV'
+              : 'Requiere columna «Impacto QA» en el CSV'
+        }
+      : opt
+  })
+
   return {
     bug_kpi_1: {
       id: 'bug_kpi_1',
-      title: 'Bugs Resueltos',
-      ariaLabel: 'Gráfica de Bugs Resueltos',
+      title: 'Estado y Resolución de Bugs',
+      subtitle: `Distribución actual de los ${k1.totalBugs || 0} bugs del Sprint`,
+      ariaLabel: 'Gráfica de Estado y Resolución de Bugs',
       icon: Bug,
       iconBadgeClass: 'border-cyan-400/35 bg-cyan-500/12 text-cyan-300',
       titleHoverClass: 'group-hover/bqcard:text-cyan-300',
@@ -7998,17 +8076,24 @@ const qaDeepCardSpecMap = computed(() => {
       activeBtnClass: 'bg-cyan-400 text-slate-950 font-bold',
       resetActiveClass: 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 shadow-[0_0_10px_rgba(34,211,238,0.18)]',
       tipHeaderClass: 'text-cyan-300',
-      tipTitle: 'Calidad QA · Bugs Resueltos',
-      tipBody: 'Mide cuántos bugs reportados han sido resueltos y aprobados en primera intervención frente a los que requirieron retrabajo.',
+      tipTitle: 'Calidad QA · Estado y Resolución de Bugs',
+      tipBody: 'Desglosa los bugs del Sprint entre Aprobados 1ª vez, Con retrabajo, En QA, Pendientes y Rechazados.',
       tipFields: '«Reincidencia Bug QA» (vacío = 0, ≤ 1 limpio, ≥ 2 retrabajo), «Version» y «Status».',
+      dimensionOptions: null,
+      activeDimension: null,
       unitOptions: QA_STANDARD_UNIT_OPTIONS,
-      originMissing: false,
+      hasQaColumns: hasQa1,
+      originMissing: !hasQa1,
       recommendationNote: k1.recommendationNote || '',
       chart: c1
     },
     bug_kpi_2: {
       id: 'bug_kpi_2',
       title: 'Tiempo de Resolución y Complejidad',
+      subtitle:
+        c2.unit === 'days'
+          ? `Ciclo Dev promedio en ${k2.bugsWithExplicitComplexityCount || 0} de ${k2.totalBugs || 0} bugs estimados`
+          : `Distribución por complejidad de los ${k2.totalBugs || 0} bugs del Sprint`,
       ariaLabel: 'Gráfica de Tiempo de Resolución y Complejidad',
       icon: Clock,
       iconBadgeClass: 'border-lime-400/35 bg-lime-500/12 text-lime-300',
@@ -8018,16 +8103,23 @@ const qaDeepCardSpecMap = computed(() => {
       resetActiveClass: 'border-lime-400/50 bg-lime-500/15 text-lime-200 hover:bg-lime-500/25 shadow-[0_0_10px_rgba(163,230,53,0.18)]',
       tipHeaderClass: 'text-lime-300',
       tipTitle: 'Calidad QA · Tiempo y Complejidad',
-      tipBody: 'Mide el tiempo promedio de resolución del desarrollador (Inicio a Fin Desarrollo en el bug) junto con la validación QA, desglosado por complejidad Alta, Media y Baja.',
+      tipBody: 'Mide el Ciclo Dev promedio de resolución por complejidad Alta, Media y Baja (con Ciclo QA en el tooltip y vista Torta en Cant. o %).',
       tipFields: '«Complejidad» (Alta, Media, Baja), fechas Dev + «Fecha Inicio QA» y «Fecha Fin QA».',
+      dimensionOptions: null,
+      activeDimension: null,
       unitOptions: bug2UnitOptions,
-      originMissing: false,
+      hasQaColumns: hasQa2,
+      originMissing: !hasQa2,
       recommendationNote: k2.recommendationNote || '',
       chart: c2
     },
     bug_kpi_3: {
       id: 'bug_kpi_3',
       title: 'Reincidencia e Impacto QA',
+      subtitle:
+        qaCard3EffectiveDimension.value === 'reincidence'
+          ? `Ciclos de reapertura QA sobre los ${k3.totalAuditedBugs || 0} bugs del Sprint`
+          : `Clasificación de impacto QA sobre los ${k3.totalAuditedBugs || 0} bugs del Sprint`,
       ariaLabel: 'Gráfica de Reincidencia e Impacto QA',
       icon: AlertOctagon,
       iconBadgeClass: 'border-amber-400/35 bg-amber-500/12 text-amber-300',
@@ -8037,10 +8129,13 @@ const qaDeepCardSpecMap = computed(() => {
       resetActiveClass: 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 shadow-[0_0_10px_rgba(245,158,11,0.18)]',
       tipHeaderClass: 'text-amber-300',
       tipTitle: 'Calidad QA · Reincidencia e Impacto',
-      tipBody: 'Identifica los bugs reportados reiterativamente y clasifica si comprometen una Funcionalidad, un Flujo o una Regla de Negocio bloqueante para la operación y aprobación de salida del producto.',
+      tipBody: 'Alterna entre los ciclos de reapertura QA (Limpios ≤1, Reabiertos 2, Críticos 3+) y la severidad en Funcionalidad, Flujo o Regla de Negocio.',
       tipFields: '«Reincidencia Bug QA» (≥ 2 reabierto), «Impacto QA» (Funcionalidad, Flujo, Regla de Negocio) y «Plataforma».',
+      dimensionOptions: bug3DimensionOptions,
+      activeDimension: qaCard3EffectiveDimension.value,
       unitOptions: QA_STANDARD_UNIT_OPTIONS,
-      originMissing: !k3.hasBlockerData,
+      hasQaColumns: hasQa3,
+      originMissing: !hasQa3,
       recommendationNote: k3.recommendationNote || '',
       chart: c3
     }
@@ -9945,60 +10040,69 @@ const filteredBugQualityModalRows = computed(() => {
             @click="openBugQualityModal(bugDeepId)"
           >
             <div class="flex-1 flex flex-col gap-1.5 min-h-0">
-              <!-- Fila 1: Grip + Icono + Título + (i) a la izquierda y Auditar ↗ a la derecha -->
               <div
                 data-exec-tip-container
-                class="relative flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.07] shrink-0"
+                class="relative pb-1.5 border-b border-white/[0.07] shrink-0"
                 @mouseleave="onTipMouseLeave(bugDeepId)"
               >
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <span
-                    class="inline-flex items-center justify-center w-5 h-5 rounded border border-white/[0.08] bg-[#162137] text-xs leading-none select-none cursor-grab active:cursor-grabbing text-slate-400 hover:text-sky-300 transition-colors shrink-0"
-                    aria-hidden="true"
-                    title="Arrastra desde aquí para reordenar"
-                    @mouseenter="armHandleDrag(bugDeepId)"
-                    @mouseleave="disarmHandleDrag(bugDeepId)"
-                    @mousedown="armHandleDrag(bugDeepId)"
-                    @mouseup="disarmHandleDrag(bugDeepId)"
-                    @click.stop.prevent
-                  >
-                    ⠿
-                  </span>
-                  <span
-                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border"
-                    :class="qaDeepCardSpecMap[bugDeepId].iconBadgeClass"
-                  >
-                    <component :is="qaDeepCardSpecMap[bugDeepId].icon" class="h-3.5 w-3.5" />
-                  </span>
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span
+                      class="inline-flex items-center justify-center w-5 h-5 rounded border border-white/[0.08] bg-[#162137] text-xs leading-none select-none cursor-grab active:cursor-grabbing text-slate-400 hover:text-sky-300 transition-colors shrink-0"
+                      aria-hidden="true"
+                      title="Arrastra desde aquí para reordenar"
+                      @mouseenter="armHandleDrag(bugDeepId)"
+                      @mouseleave="disarmHandleDrag(bugDeepId)"
+                      @mousedown="armHandleDrag(bugDeepId)"
+                      @mouseup="disarmHandleDrag(bugDeepId)"
+                      @click.stop.prevent
+                    >
+                      ⠿
+                    </span>
+                    <span
+                      class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border"
+                      :class="qaDeepCardSpecMap[bugDeepId].iconBadgeClass"
+                    >
+                      <component :is="qaDeepCardSpecMap[bugDeepId].icon" class="h-3.5 w-3.5" />
+                    </span>
+                    <button
+                      type="button"
+                      class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none min-w-0"
+                      @mouseenter="onTipMouseEnter(bugDeepId)"
+                      @click.stop="toggleTipPin(bugDeepId)"
+                    >
+                      <h3
+                        class="text-[12.5px] font-bold leading-snug text-white truncate transition-colors"
+                        :class="qaDeepCardSpecMap[bugDeepId].titleHoverClass"
+                      >
+                        {{ qaDeepCardSpecMap[bugDeepId].title }}
+                      </h3>
+                      <span
+                        class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border shrink-0 transition-colors"
+                        :class="isTipPinned(bugDeepId) ? 'bg-sky-400 text-slate-950 border-sky-300' : 'bg-[#0d1424] text-slate-400 border-white/15'"
+                      >
+                        <Info class="w-2.5 h-2.5" />
+                      </span>
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    class="cursor-pointer inline-flex items-center gap-1.5 text-left focus:outline-none min-w-0"
-                    @mouseenter="onTipMouseEnter(bugDeepId)"
-                    @click.stop="toggleTipPin(bugDeepId)"
+                    class="cursor-pointer rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold shrink-0 transition-colors"
+                    :class="qaDeepCardSpecMap[bugDeepId].auditBtnClass"
+                    @click.stop="openBugQualityModal(bugDeepId)"
                   >
-                    <h3
-                      class="text-[12.5px] font-bold leading-snug text-white truncate transition-colors"
-                      :class="qaDeepCardSpecMap[bugDeepId].titleHoverClass"
-                    >
-                      {{ qaDeepCardSpecMap[bugDeepId].title }}
-                    </h3>
-                    <span
-                      class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border shrink-0 transition-colors"
-                      :class="isTipPinned(bugDeepId) ? 'bg-sky-400 text-slate-950 border-sky-300' : 'bg-[#0d1424] text-slate-400 border-white/15'"
-                    >
-                      <Info class="w-2.5 h-2.5" />
-                    </span>
+                    Auditar ↗
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  class="cursor-pointer rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold shrink-0 transition-colors"
-                  :class="qaDeepCardSpecMap[bugDeepId].auditBtnClass"
-                  @click.stop="openBugQualityModal(bugDeepId)"
+                <p
+                  v-if="qaDeepCardSpecMap[bugDeepId].hasQaColumns"
+                  class="bento-qa-subtitle"
+                  :title="qaDeepCardSpecMap[bugDeepId].subtitle"
                 >
-                  Auditar ↗
-                </button>
+                  {{ qaDeepCardSpecMap[bugDeepId].subtitle }}
+                </p>
 
                 <div
                   v-show="isTipOpen(bugDeepId)"
@@ -10032,71 +10136,98 @@ const filteredBugQualityModalRows = computed(() => {
                 </div>
               </div>
 
-              <!-- Fila 2 + Motor Gráfico Único EpicEChart / Empty State -->
               <div class="flex-1 flex flex-col gap-1.5 w-full min-w-0" @click.stop>
                 <div
-                  v-if="qaDeepCardSpecMap[bugDeepId].chart.hasSourceData"
+                  v-if="qaDeepCardSpecMap[bugDeepId].hasQaColumns && qaDeepCardSpecMap[bugDeepId].chart.hasSourceData"
                   class="flex flex-wrap items-center gap-1.5"
                 >
                   <div
+                    v-if="qaDeepCardSpecMap[bugDeepId].dimensionOptions"
                     class="inline-flex items-center rounded bg-[#162137] border border-white/[0.06] p-0.5 text-[10px] font-semibold"
                     role="group"
-                    aria-label="Tipo de gráfica"
+                    aria-label="Dimensión QA"
                   >
                     <button
-                      v-for="vOpt in QA_CHART_VIEW_OPTIONS"
-                      :key="`${bugDeepId}-v-${vOpt.key}`"
+                      v-for="dOpt in qaDeepCardSpecMap[bugDeepId].dimensionOptions"
+                      :key="`${bugDeepId}-dim-${dOpt.key}`"
                       type="button"
-                      class="cursor-pointer rounded px-1.5 py-0.5 transition-colors"
-                      :class="qaDeepCardSpecMap[bugDeepId].chart.state.view === vOpt.key ? qaDeepCardSpecMap[bugDeepId].activeBtnClass : 'text-slate-300 hover:text-white'"
-                      @click.stop="setQaCardView(bugDeepId, vOpt.key)"
-                    >
-                      {{ vOpt.label }}
-                    </button>
-                  </div>
-
-                  <div
-                    class="inline-flex items-center rounded bg-[#162137] border border-white/[0.06] p-0.5 text-[10px] font-semibold"
-                    role="group"
-                    aria-label="Unidad de visualización"
-                  >
-                    <button
-                      v-for="uOpt in qaDeepCardSpecMap[bugDeepId].unitOptions"
-                      :key="`${bugDeepId}-u-${uOpt.key}`"
-                      type="button"
-                      :disabled="Boolean(uOpt.disabled)"
-                      :title="uOpt.disabledTitle || undefined"
+                      :disabled="Boolean(dOpt.disabled)"
+                      :title="dOpt.disabledTitle || undefined"
                       class="rounded px-1.5 py-0.5 transition-colors"
                       :class="
-                        uOpt.disabled
+                        dOpt.disabled
                           ? 'cursor-not-allowed text-slate-600 opacity-50'
-                          : qaDeepCardSpecMap[bugDeepId].chart.unit === uOpt.key
+                          : qaDeepCardSpecMap[bugDeepId].activeDimension === dOpt.key
                             ? `cursor-pointer ${qaDeepCardSpecMap[bugDeepId].activeBtnClass}`
                             : 'cursor-pointer text-slate-300 hover:text-white'
                       "
-                      @click.stop="!uOpt.disabled && setQaCardUnit(bugDeepId, uOpt.key)"
+                      @click.stop="!dOpt.disabled && setQaCardDimension(bugDeepId, dOpt.key)"
                     >
-                      {{ uOpt.label }}
+                      {{ dOpt.label }}
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    class="cursor-pointer inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold transition-colors"
-                    :class="
-                      qaDeepCardSpecMap[bugDeepId].chart.isModified
-                        ? qaDeepCardSpecMap[bugDeepId].resetActiveClass
-                        : 'border-white/[0.07] bg-[#162137]/80 text-slate-400 hover:text-slate-200 hover:border-white/15'
-                    "
-                    title="Restablecer gráfica a su vista y unidad por defecto"
-                    @click.stop="resetQaCardChart(bugDeepId)"
-                  >
-                    <span>↻ Reset</span>
-                  </button>
+                  <template v-if="qaDeepCardSpecMap[bugDeepId].chart.hasSourceData">
+                    <div
+                      class="inline-flex items-center rounded bg-[#162137] border border-white/[0.06] p-0.5 text-[10px] font-semibold"
+                      role="group"
+                      aria-label="Tipo de gráfica"
+                    >
+                      <button
+                        v-for="vOpt in QA_CHART_VIEW_OPTIONS"
+                        :key="`${bugDeepId}-v-${vOpt.key}`"
+                        type="button"
+                        class="cursor-pointer rounded px-1.5 py-0.5 transition-colors"
+                        :class="qaDeepCardSpecMap[bugDeepId].chart.view === vOpt.key ? qaDeepCardSpecMap[bugDeepId].activeBtnClass : 'text-slate-300 hover:text-white'"
+                        @click.stop="setQaCardView(bugDeepId, vOpt.key)"
+                      >
+                        {{ vOpt.label }}
+                      </button>
+                    </div>
+
+                    <div
+                      class="inline-flex items-center rounded bg-[#162137] border border-white/[0.06] p-0.5 text-[10px] font-semibold"
+                      role="group"
+                      aria-label="Unidad de visualización"
+                    >
+                      <button
+                        v-for="uOpt in qaDeepCardSpecMap[bugDeepId].unitOptions"
+                        :key="`${bugDeepId}-u-${uOpt.key}`"
+                        type="button"
+                        :disabled="Boolean(uOpt.disabled)"
+                        :title="uOpt.disabledTitle || undefined"
+                        class="rounded px-1.5 py-0.5 transition-colors"
+                        :class="
+                          uOpt.disabled
+                            ? 'cursor-not-allowed text-slate-600 opacity-50'
+                            : qaDeepCardSpecMap[bugDeepId].chart.unit === uOpt.key
+                              ? `cursor-pointer ${qaDeepCardSpecMap[bugDeepId].activeBtnClass}`
+                              : 'cursor-pointer text-slate-300 hover:text-white'
+                        "
+                        @click.stop="!uOpt.disabled && setQaCardUnit(bugDeepId, uOpt.key)"
+                      >
+                        {{ uOpt.label }}
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      class="cursor-pointer inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-kpi font-semibold transition-colors"
+                      :class="
+                        qaDeepCardSpecMap[bugDeepId].chart.isModified
+                          ? qaDeepCardSpecMap[bugDeepId].resetActiveClass
+                          : 'border-white/[0.07] bg-[#162137]/80 text-slate-400 hover:text-slate-200 hover:border-white/15'
+                      "
+                      title="Restablecer gráfica a su vista y unidad por defecto"
+                      @click.stop="resetQaCardChart(bugDeepId)"
+                    >
+                      <span>↻ Reset</span>
+                    </button>
+                  </template>
                 </div>
 
                 <div
-                  v-if="qaDeepCardSpecMap[bugDeepId].chart.hasSourceData"
+                  v-if="qaDeepCardSpecMap[bugDeepId].hasQaColumns && qaDeepCardSpecMap[bugDeepId].chart.hasSourceData"
                   class="qa-chips-row flex flex-wrap items-center gap-1.5 min-h-[22px] w-full"
                 >
                   <button
@@ -10145,7 +10276,7 @@ const filteredBugQualityModalRows = computed(() => {
                     :slices="qaDeepCardSpecMap[bugDeepId].chart.visibleSlices"
                     :active-key="qaDeepCardSpecMap[bugDeepId].chart.state.focusedKey"
                     :hovered-key="qaDeepCardSpecMap[bugDeepId].chart.state.hoveredKey"
-                    :chart-type="qaDeepCardSpecMap[bugDeepId].chart.state.view"
+                    :chart-type="qaDeepCardSpecMap[bugDeepId].chart.view"
                     :unit-symbol="qaDeepCardSpecMap[bugDeepId].chart.unitSymbol"
                     item-noun-singular="bug"
                     item-noun-plural="bugs"
@@ -10162,27 +10293,33 @@ const filteredBugQualityModalRows = computed(() => {
               </div>
             </div>
 
-            <!-- Pie inferior homologado + pastilla compacta de recomendación ClickUp -->
             <div
+              v-if="qaDeepCardSpecMap[bugDeepId].hasQaColumns || qaDeepCardSpecMap[bugDeepId].recommendationNote"
               class="bento-qa-footer pt-1.5 border-t border-white/[0.07] space-y-1.5 text-[10.5px] tabular-nums shrink-0"
-              :class="{ 'bento-qa-footer--with-rec': anyQaCardHasRecommendation }"
+              :class="{ 'bento-qa-footer--with-rec': anyQaCardHasRecommendation && qaDeepCardSpecMap[bugDeepId].hasQaColumns }"
             >
-              <div v-if="bugDeepId === 'bug_kpi_1'" class="flex items-center justify-between gap-2 text-slate-300">
+              <div
+                v-if="bugDeepId === 'bug_kpi_1' && qaDeepCardSpecMap[bugDeepId].hasQaColumns"
+                class="flex flex-wrap items-center justify-between gap-2 text-slate-300"
+              >
                 <span>
-                  Aprobados: <strong class="font-kpi text-white">{{ bugIndicator1.bugsApprovedCount }}/{{ bugIndicator1.totalBugs }} ({{ fmtNum(bugIndicator1.effectivenessPercent) }}%)</strong>
+                  Resueltos: <strong class="font-kpi text-white">{{ bugIndicator1.resolvedBugsCount }}/{{ bugIndicator1.totalBugs }} ({{ fmtNum(bugIndicator1.resolvedPercent) }}%)</strong> · Efectividad 1ª vez: <strong class="font-kpi text-emerald-300">{{ fmtNum(bugIndicator1.firstTimeEffectivenessPercent) }}%</strong>
                 </span>
               </div>
-              <div v-else-if="bugDeepId === 'bug_kpi_2'" class="flex flex-wrap items-center justify-between gap-2 text-slate-300">
+              <div
+                v-else-if="bugDeepId === 'bug_kpi_2' && qaDeepCardSpecMap[bugDeepId].hasQaColumns"
+                class="flex flex-wrap items-center justify-between gap-2 text-slate-300"
+              >
                 <span>
-                  Ciclo Dev: <strong class="font-kpi text-white">{{ qaCard2FooterCycles.dev }}</strong> · Ciclo QA: <strong class="font-kpi text-lime-200">{{ qaCard2FooterCycles.qa }}</strong>
+                  Ciclo Dev: <strong class="font-kpi text-white">{{ qaCard2FooterCycles.dev }}</strong> · Ciclo QA: <strong class="font-kpi text-lime-200">{{ qaCard2FooterCycles.qa }}</strong> · Sin estimar: <strong class="font-kpi text-amber-200">{{ bugIndicator2UnestimatedBucket.count }}</strong>
                 </span>
               </div>
-              <div v-else class="flex flex-wrap items-center justify-between gap-2 text-slate-300">
+              <div
+                v-else-if="bugDeepId === 'bug_kpi_3' && qaDeepCardSpecMap[bugDeepId].hasQaColumns"
+                class="flex flex-wrap items-center justify-between gap-2 text-slate-300"
+              >
                 <span>
-                  Reabiertos (&gt;=2): <strong class="font-kpi text-white">{{ bugIndicator3.hasRecurringData ? bugIndicator3.recurringBugsCount : 0 }}</strong>
-                </span>
-                <span>
-                  Rechazados: <strong class="font-kpi text-rose-200">{{ qaCard3RejectedCount }}</strong>
+                  Reabiertos (&gt;=2): <strong class="font-kpi text-white">{{ bugIndicator3.recurringBugsCount ?? 0 }}</strong> · Prom.: <strong class="font-kpi text-amber-200">{{ fmtNum(bugIndicator3.avgReincidenceCount ?? 0) }}</strong> (máx. <strong class="font-kpi text-slate-200">{{ bugIndicator3.maxReincidenceCount ?? 0 }}</strong>) · Rechazados: <strong class="font-kpi text-rose-200">{{ bugIndicator3.rejectedBugsCount ?? 0 }}</strong>
                 </span>
               </div>
               <div
@@ -12845,9 +12982,18 @@ select option {
   background: var(--bento-primary, #0ea5e9);
 }
 
-/* Compactación y simetría vertical de las 3 tarjetas QA en escritorio */
 .bento-quality-deep-card {
   padding: 13px 14px;
+}
+
+.bento-qa-subtitle {
+  margin-top: 4px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bento-qa-chart-slot {
@@ -12953,7 +13099,9 @@ select option {
 }
 
 :global(.light) .bento-qa-empty-state__sub,
-:global([data-theme="light"]) .bento-qa-empty-state__sub {
+:global([data-theme="light"]) .bento-qa-empty-state__sub,
+:global(.light) .bento-qa-subtitle,
+:global([data-theme="light"]) .bento-qa-subtitle {
   color: #475569;
 }
 

@@ -32,7 +32,11 @@ import {
   resolveEffectiveCsvHeaders,
 } from '../../domain/schema/bugQualityFieldsDictionary.js'
 import { resolveOfficialStatusProgress } from '../../domain/schema/clickupSchemaConstants.js'
-import { resolveClickUpStatusDescriptor } from '../../domain/schema/clickupStatusVocabulary.js'
+import {
+  isEpicMilestoneTask,
+  isRejectedStatus,
+  resolveClickUpStatusDescriptor,
+} from '../../domain/schema/clickupStatusVocabulary.js'
 import {
   calculateConstructionDays,
   parseClickUpDate,
@@ -178,9 +182,13 @@ function buildIndicator1Payload(ctx) {
     fieldsByKey,
     totalBugs,
     bugsApprovedCount,
+    approvedFirstTimeCount,
+    approvedReworkCount,
     bugsInQaCount,
     resolvedBugsCount,
     openBugsCount,
+    pendingBugsCount,
+    rejectedBugsCount,
     isReincidenceColumnInCsv,
     isVersionColumnInCsv,
     reincidenceSamples,
@@ -195,9 +203,16 @@ function buildIndicator1Payload(ctx) {
     .filter((f) => f.status !== QUALITY_ORIGIN_FIELD_STATUS.READY)
     .map((f) => f.recommendedClickUpName)
   const isInd1Active = ind1MissingFields.length === 0
+  const hasQaColumns = Boolean(isReincidenceColumnInCsv)
 
   const effectivenessPercent =
     totalBugs > 0 ? round((bugsApprovedCount / totalBugs) * 100, 1) : 0
+  const resolvedPercent =
+    totalBugs > 0 ? round((resolvedBugsCount / totalBugs) * 100, 1) : 0
+  const firstTimeEffectivenessPercent =
+    hasQaColumns && totalBugs > 0
+      ? round((approvedFirstTimeCount / totalBugs) * 100, 1)
+      : 0
 
   const hasReincidenceData = isReincidenceColumnInCsv
   const firstPassPercent =
@@ -238,13 +253,20 @@ function buildIndicator1Payload(ctx) {
       'Efectividad = (Bugs Aprobados 100% / Total Bugs) × 100 (+ En QA aparte) · Limpios 1ra = Reincidencia ≤ 1 (vacío = 0) · Reabiertos = Reincidencia ≥ 2',
     status: isInd1Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
     isFullyActive: isInd1Active,
+    hasQaColumns,
     totalBugs,
     bugsApprovedCount,
     strictlyApprovedBugsCount: bugsApprovedCount,
+    approvedFirstTimeCount,
+    approvedReworkCount,
     bugsInQaCount,
     resolvedBugsCount,
+    resolvedPercent,
     openBugsCount,
+    pendingBugsCount,
+    rejectedBugsCount,
     effectivenessPercent,
+    firstTimeEffectivenessPercent,
     liveResolutionSummary: `${bugsApprovedCount} / ${totalBugs}`,
     inQaBadgeText: bugsInQaCount > 0 ? `+ ${bugsInQaCount} en QA` : '',
     hasReincidenceData,
@@ -304,6 +326,7 @@ function buildIndicator2Payload(ctx) {
     .filter((f) => f.status !== QUALITY_ORIGIN_FIELD_STATUS.READY)
     .map((f) => f.recommendedClickUpName)
   const isInd2Active = ind2MissingFields.length === 0
+  const hasQaColumns = Boolean(areBothQaDateColumnsInCsv)
 
   const hasQaResolutionDates =
     areBothQaDateColumnsInCsv && allEndToEndDaysSamples.length > 0
@@ -332,6 +355,10 @@ function buildIndicator2Payload(ctx) {
       percent: totalBugs > 0 ? round((count / totalBugs) * 100, 1) : 0,
       devAvgDays:
         bucket.devDaysSamples.length > 0 ? round(meanBy(bucket.devDaysSamples), 2) : null,
+      qaCycleAvgDays:
+        areBothQaDateColumnsInCsv && bucket.qaCycleDaysSamples.length > 0
+          ? round(meanBy(bucket.qaCycleDaysSamples), 2)
+          : null,
       qaEndToEndAvgDays:
         hasQaResolutionDates && bucket.endToEndDaysSamples.length > 0
           ? round(meanBy(bucket.endToEndDaysSamples), 2)
@@ -342,6 +369,7 @@ function buildIndicator2Payload(ctx) {
   const bugsWithExplicitComplexityCount = complexityBreakdown
     .filter((item) => item.level !== 'Sin estimar')
     .reduce((acc, item) => acc + item.count, 0)
+  const unestimatedBugsCount = complexityStatsMap.get('Sin estimar')?.count ?? 0
 
   const primaryTimeDisplay = hasQaResolutionDates
     ? `${avgEndToEndDays} días`
@@ -364,10 +392,12 @@ function buildIndicator2Payload(ctx) {
       'Ciclo Integral = Fecha Fin QA − mín(Start Date Dev, Fecha Inicio QA) [días], segmentado por nivel de Complejidad homologada',
     status: isInd2Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
     isFullyActive: isInd2Active,
+    hasQaColumns,
     totalBugs,
     hasPilotComplexityData: bugsWithExplicitComplexityCount > 0,
     hasComplexityColumnInCsv,
     bugsWithExplicitComplexityCount,
+    unestimatedBugsCount,
     hasPilotDevDatesData: allDevBuildDaysSamples.length > 0,
     hasDevDatesColumnsInCsv,
     measuredDevBugsCount: allDevBuildDaysSamples.length,
@@ -409,6 +439,10 @@ function buildIndicator3Payload(ctx) {
     isPlatformColumnInCsv,
     firstPassBugsCount,
     reopenedBugsCount,
+    reopenedExactTwoCount,
+    criticalThreePlusCount,
+    reincidenceSamples,
+    rejectedBugsCount,
     impactCategoryCounts,
     storyRecurringMap,
   } = ctx
@@ -422,6 +456,7 @@ function buildIndicator3Payload(ctx) {
     .filter((f) => f.status !== QUALITY_ORIGIN_FIELD_STATUS.READY)
     .map((f) => f.recommendedClickUpName)
   const isInd3Active = ind3MissingFields.length === 0
+  const hasQaColumns = Boolean(isReincidenceColumnInCsv || isImpactColumnInCsv)
 
   const hasRecurringData = isReincidenceColumnInCsv
   const hasBlockerData = isImpactColumnInCsv
@@ -433,10 +468,26 @@ function buildIndicator3Payload(ctx) {
         ? 0
         : null
 
+  const avgReincidenceCount =
+    hasRecurringData && reincidenceSamples.length > 0
+      ? round(meanBy(reincidenceSamples), 2)
+      : hasRecurringData
+        ? 0
+        : null
+  const maxReincidenceCount =
+    hasRecurringData && reincidenceSamples.length > 0
+      ? Math.max(...reincidenceSamples)
+      : hasRecurringData
+        ? 0
+        : null
+
   const totalBlockersCount = hasBlockerData
     ? impactCategoryCounts.funcionalidad +
       impactCategoryCounts.flujo +
       impactCategoryCounts.regla_negocio
+    : null
+  const unclassifiedImpactCount = hasBlockerData
+    ? Math.max(0, totalBugs - totalBlockersCount)
     : null
   const blockersPercent =
     hasBlockerData && totalBugs > 0
@@ -465,6 +516,7 @@ function buildIndicator3Payload(ctx) {
       'Reabiertos = Bugs con Reincidencia Bug QA ≥ 2 · Impacto QA = Desglose directo en Funcionalidad + Flujo + Regla de Negocio',
     status: isInd3Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
     isFullyActive: isInd3Active,
+    hasQaColumns,
     totalAuditedBugs: totalBugs,
     bugsLinkedToStoryCount,
     distinctStoriesWithBugsCount: distinctStoriesCount,
@@ -472,6 +524,12 @@ function buildIndicator3Payload(ctx) {
     isRecurringColumnInCsv: isReincidenceColumnInCsv,
     recurringBugsCount: hasRecurringData ? reopenedBugsCount : null,
     nonRecurringBugsCount: hasRecurringData ? firstPassBugsCount : null,
+    cleanLe1BugsCount: hasRecurringData ? firstPassBugsCount : null,
+    reopened2BugsCount: hasRecurringData ? reopenedExactTwoCount : null,
+    critical3PlusBugsCount: hasRecurringData ? criticalThreePlusCount : null,
+    avgReincidenceCount,
+    maxReincidenceCount,
+    rejectedBugsCount,
     recurringPercent,
     recurringDisplay: hasRecurringData
       ? `${reopenedBugsCount} reabiertos (${recurringPercent}%)`
@@ -482,6 +540,7 @@ function buildIndicator3Payload(ctx) {
     isImpactColumnInCsv,
     isPlatformColumnInCsv,
     totalBlockersCount,
+    unclassifiedImpactCount,
     blockersPercent,
     blockerDisplay: hasBlockerData
       ? `${totalBlockersCount} con impacto (${blockersPercent}%)`
@@ -554,6 +613,9 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
     fieldsByKey.releaseVersion.status === QUALITY_ORIGIN_FIELD_STATUS.READY
   const isPlatformColumnInCsv =
     fieldsByKey.platform.status === QUALITY_ORIGIN_FIELD_STATUS.READY
+  const hasQaColumns = Boolean(
+    isReincidenceColumnInCsv || areBothQaDateColumnsInCsv || isImpactColumnInCsv
+  )
 
   const taskByIdMap = new Map()
   for (const r of lookupUniverse) {
@@ -565,14 +627,20 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
   const totalBugs = bugRows.length
 
   let bugsApprovedCount = 0
+  let approvedFirstTimeCount = 0
+  let approvedReworkCount = 0
   let bugsInQaCount = 0
   let resolvedBugsCount = 0
   let openBugsCount = 0
+  let pendingBugsCount = 0
+  let rejectedBugsCount = 0
 
   const reincidenceSamples = []
   let zeroReincidenceBugsCount = 0
   let firstPassBugsCount = 0
   let reopenedBugsCount = 0
+  let reopenedExactTwoCount = 0
+  let criticalThreePlusCount = 0
   let bugsWithVersionCount = 0
 
   const complexityStatsMap = new Map(
@@ -618,12 +686,17 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
     const isStrictlyApproved = Boolean(statusDesc.isDeliveredToProduction)
     const isInQaStage = Boolean(statusDesc.isQaStage && !statusDesc.isDeliveredToProduction)
     const isResolved = isStrictlyApproved || isInQaStage
+    const isRejected = Boolean(!isResolved && isRejectedStatus(rawStatus))
     const hasExitedDev = Boolean(statusDesc.hasExitedDevelopment || isResolved)
 
     if (isStrictlyApproved) bugsApprovedCount += 1
     if (isInQaStage) bugsInQaCount += 1
     if (isResolved) resolvedBugsCount += 1
-    else openBugsCount += 1
+    else {
+      openBugsCount += 1
+      if (isRejected) rejectedBugsCount += 1
+      else pendingBugsCount += 1
+    }
 
     const primaryAssignee =
       String(bugRow.primaryAssignee || bugRow['Assignee'] || '').trim() ||
@@ -677,8 +750,18 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
     if (parsedReincidence) {
       reincidenceSamples.push(parsedReincidence.count)
       if (parsedReincidence.count === 0) zeroReincidenceBugsCount += 1
-      if (parsedReincidence.isReopened) reopenedBugsCount += 1
-      else firstPassBugsCount += 1
+      if (parsedReincidence.isReopened) {
+        reopenedBugsCount += 1
+        if (parsedReincidence.count === 2) reopenedExactTwoCount += 1
+        else if (parsedReincidence.count >= 3) criticalThreePlusCount += 1
+      } else {
+        firstPassBugsCount += 1
+      }
+    }
+
+    if (isStrictlyApproved) {
+      if (parsedReincidence?.isReopened) approvedReworkCount += 1
+      else approvedFirstTimeCount += 1
     }
 
     const qaCycleDays = measureDiffDays(parsedQaStart, parsedQaEnd)
@@ -731,6 +814,7 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
       isResolved,
       isStrictlyApproved,
       isInQaStage,
+      isRejected,
       hasExitedDev,
       primaryAssignee,
       complexity: complexityTier,
@@ -802,9 +886,13 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
     fieldsByKey,
     totalBugs,
     bugsApprovedCount,
+    approvedFirstTimeCount,
+    approvedReworkCount,
     bugsInQaCount,
     resolvedBugsCount,
     openBugsCount,
+    pendingBugsCount,
+    rejectedBugsCount,
     isReincidenceColumnInCsv,
     isVersionColumnInCsv,
     reincidenceSamples,
@@ -838,17 +926,29 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
     isPlatformColumnInCsv,
     firstPassBugsCount,
     reopenedBugsCount,
+    reopenedExactTwoCount,
+    criticalThreePlusCount,
+    reincidenceSamples,
+    rejectedBugsCount,
     impactCategoryCounts,
     storyRecurringMap,
   })
 
+  const developerQaAttribution = calculateDeveloperQaAttribution(rows, {
+    ...options,
+    rawHeaders: effectiveHeaders,
+  })
+
   return {
     kpiGroupId: 'section-2-deep-bug-quality-indicators',
+    hasQaColumns,
     totalSprintBugs: totalBugs,
     approvedSprintBugs: bugsApprovedCount,
     inQaSprintBugs: bugsInQaCount,
     resolvedSprintBugs: resolvedBugsCount,
     openSprintBugs: openBugsCount,
+    rejectedSprintBugs: rejectedBugsCount,
+    pendingSprintBugs: pendingBugsCount,
     csvExportProfile,
     qualityKpiFieldsAudit,
     indicator1,
@@ -856,14 +956,234 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
     indicator3,
     indicatorsList: [indicator1, indicator2, indicator3],
     bugAuditRows,
+    byDeveloperQa: developerQaAttribution.byAssignee,
+    byDeveloperQaMap: developerQaAttribution.byAssigneeMap,
   }
 }
 
 export default calculateDeepBugQualityIndicators
 
-// ============================================================================
-// INDICADORES QA SOBRE CAMPOS VISIBLES (`Inicio QA`, `Fin QA`, `Reincidencia QA`)
-// ============================================================================
+const UNASSIGNED_TOKENS = new Set([
+  '',
+  'unassigned',
+  'sin asignar',
+  'sin responsable',
+  'nad',
+  'none',
+  'null',
+  'n/a',
+  '-',
+  '—',
+])
+
+function normalizeQaAssigneeKey(rawName) {
+  const cleaned = String(rawName ?? '')
+    .replace(/[\[\]{}"']/g, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+  return UNASSIGNED_TOKENS.has(cleaned) ? '' : cleaned
+}
+
+function splitQaNamesList(rawCell) {
+  if (rawCell === null || rawCell === undefined || rawCell === '') return []
+  const tokens = Array.isArray(rawCell)
+    ? rawCell
+    : String(rawCell).replace(/[\[\]{}]/g, '').split(',')
+  const seen = new Set()
+  const out = []
+  for (const token of tokens) {
+    const cleanName = String(token ?? '').replace(/[\[\]{}"']/g, '').replace(/\s+/g, ' ').trim()
+    const normKey = normalizeQaAssigneeKey(cleanName)
+    if (!normKey || seen.has(normKey)) continue
+    seen.add(normKey)
+    out.push({ key: normKey, name: cleanName })
+  }
+  return out
+}
+
+function collectQaApproverContext(deliverableRows) {
+  const globalApproverKeys = new Set()
+  const soloAssignedKeys = new Set()
+  for (const row of deliverableRows) {
+    const rawApprover =
+      row['Aprobador MR (users)'] ?? row['Aprobador MR'] ?? row['Aprobador'] ?? row.approver ?? ''
+    for (const ap of splitQaNamesList(rawApprover)) {
+      globalApproverKeys.add(ap.key)
+    }
+    const assignees = splitQaNamesList(row['Assignee'] ?? row['Assignees'] ?? row.assignee)
+    if (assignees.length === 1) soloAssignedKeys.add(assignees[0].key)
+  }
+  return { globalApproverKeys, soloAssignedKeys }
+}
+
+function resolveQaRowExecutors(row, approverCtx) {
+  const assignees = splitQaNamesList(row['Assignee'] ?? row['Assignees'] ?? row.assignee)
+  if (assignees.length === 0) {
+    return [{ key: '__unassigned__', name: 'Sin asignar', isUnassigned: true }]
+  }
+  if (assignees.length === 1) {
+    return [{ ...assignees[0], isUnassigned: false }]
+  }
+  const rawApprover =
+    row['Aprobador MR (users)'] ?? row['Aprobador MR'] ?? row['Aprobador'] ?? row.approver ?? ''
+  const rowApprovers = new Set(splitQaNamesList(rawApprover).map((a) => a.key))
+  const filtered = assignees.filter((a) =>
+    rowApprovers.size > 0
+      ? !rowApprovers.has(a.key)
+      : !(approverCtx.globalApproverKeys.has(a.key) && !approverCtx.soloAssignedKeys.has(a.key))
+  )
+  const effective = filtered.length > 0 ? filtered : assignees
+  return effective.map((a) => ({ ...a, isUnassigned: false }))
+}
+
+function buildDateReadyQaRow(row) {
+  if (row['Start Date'] && (row['Fecha de Fin (DES) (date)'] || row['Fecha de Fin (DES)'])) {
+    return row
+  }
+  return {
+    ...row,
+    'Start Date': row['Start Date'] ?? row['Fecha de inicio'] ?? row['Fecha inicio'] ?? row.startDate ?? '',
+    'Fecha de Fin (DES)':
+      row['Fecha de Fin (DES) (date)'] ??
+      row['Fecha de Fin (DES)'] ??
+      row['Fecha de fin (DES)'] ??
+      row['Fecha Fin (DES)'] ??
+      '',
+  }
+}
+
+function ensureAssigneeQaBucket(map, exec) {
+  if (!map.has(exec.key)) {
+    map.set(exec.key, {
+      assigneeKey: exec.key,
+      assignee: exec.name,
+      isUnassigned: Boolean(exec.isUnassigned),
+      reopenedCount: 0,
+      rejectedCount: 0,
+      devCycleSamples: [],
+      qaCycleSamples: [],
+    })
+  }
+  return map.get(exec.key)
+}
+
+function finalizeAssigneeQaEntry(bucket) {
+  return {
+    assigneeKey: bucket.assigneeKey,
+    assignee: bucket.assignee,
+    isUnassigned: bucket.isUnassigned,
+    reopenedCount: bucket.reopenedCount,
+    rejectedCount: bucket.rejectedCount,
+    avgDevCycleDays:
+      bucket.devCycleSamples.length > 0 ? round(meanBy(bucket.devCycleSamples), 2) : null,
+    avgQaCycleDays:
+      bucket.qaCycleSamples.length > 0 ? round(meanBy(bucket.qaCycleSamples), 2) : null,
+  }
+}
+
+export function calculateDeveloperQaAttribution(rows = [], options = {}) {
+  const safeRows = (Array.isArray(rows) ? rows : []).filter((r) => r && typeof r === 'object')
+  const lookupUniverse =
+    Array.isArray(options?.allSprintRows) && options.allSprintRows.length > 0
+      ? options.allSprintRows.filter((r) => r && typeof r === 'object')
+      : safeRows
+
+  const explicitHeaders = resolveExplicitHeadersList(rows, options)
+  const effectiveHeaders = resolveEffectiveCsvHeaders(explicitHeaders, lookupUniverse)
+  const headerMap = resolveBugQualityHeaderMap(effectiveHeaders, lookupUniverse)
+  const qualityAudit = buildQualityKpiFieldsAudit(safeRows, effectiveHeaders)
+  const fieldsByKey = qualityAudit.fieldsByKey
+
+  const isQaStartColumnInCsv = fieldsByKey.qaStartDate.status === QUALITY_ORIGIN_FIELD_STATUS.READY
+  const isQaEndColumnInCsv = fieldsByKey.qaEndDate.status === QUALITY_ORIGIN_FIELD_STATUS.READY
+  const areBothQaDateColumnsInCsv = isQaStartColumnInCsv && isQaEndColumnInCsv
+  const isReincidenceColumnInCsv =
+    fieldsByKey.qaReincidenceCount.status === QUALITY_ORIGIN_FIELD_STATUS.READY
+  const isImpactColumnInCsv = fieldsByKey.qaImpact.status === QUALITY_ORIGIN_FIELD_STATUS.READY
+  const hasQaColumns = Boolean(
+    isReincidenceColumnInCsv || areBothQaDateColumnsInCsv || isImpactColumnInCsv
+  )
+
+  const hasOfficialRows = safeRows.some(
+    (r) => r.isOfficialSprintTask !== false && r.incongruenceType !== 'TAREA_ARCHIVADA'
+  )
+  const deliverableRows = safeRows.filter(
+    (r) =>
+      !isEpicMilestoneTask(r) &&
+      r.incongruenceType !== 'TAREA_ARCHIVADA' &&
+      (!hasOfficialRows || r.isOfficialSprintTask !== false)
+  )
+
+  const approverCtx = collectQaApproverContext(deliverableRows)
+  const bucketMap = new Map()
+
+  for (const row of deliverableRows) {
+    const rawStatus = row['Status'] ?? row['Estado'] ?? row.status ?? row.estado
+    const rejected = isRejectedStatus(rawStatus)
+    const parsedReinc = parseQaReincidenceCountValue(
+      extractBugQualityRawCell(row, 'qaReincidenceCount', headerMap),
+      isReincidenceColumnInCsv
+    )
+    const isReopened = Boolean(parsedReinc?.isReopened)
+    const rawDevDays = calculateConstructionDays(buildDateReadyQaRow(row))
+    const devDays =
+      typeof rawDevDays === 'number' && Number.isFinite(rawDevDays) && rawDevDays >= 0
+        ? round(rawDevDays, 2)
+        : null
+    const qaStart = parseQaDateValue(extractBugQualityRawCell(row, 'qaStartDate', headerMap))
+    const qaEnd = parseQaDateValue(extractBugQualityRawCell(row, 'qaEndDate', headerMap))
+    const qaDays = measureDiffDays(qaStart, qaEnd)
+
+    for (const exec of resolveQaRowExecutors(row, approverCtx)) {
+      const bucket = ensureAssigneeQaBucket(bucketMap, exec)
+      if (isReopened) bucket.reopenedCount += 1
+      if (rejected) bucket.rejectedCount += 1
+      if (devDays !== null) bucket.devCycleSamples.push(devDays)
+      if (qaDays !== null) bucket.qaCycleSamples.push(qaDays)
+    }
+  }
+
+  const emptyUnassigned = {
+    assigneeKey: '__unassigned__',
+    assignee: 'Sin asignar',
+    isUnassigned: true,
+    reopenedCount: 0,
+    rejectedCount: 0,
+    avgDevCycleDays: null,
+    avgQaCycleDays: null,
+  }
+
+  const byAssignee = []
+  const byAssigneeMap = new Map()
+  let unassigned = emptyUnassigned
+
+  for (const bucket of bucketMap.values()) {
+    const entry = finalizeAssigneeQaEntry(bucket)
+    if (entry.isUnassigned) {
+      unassigned = entry
+    } else {
+      byAssignee.push(entry)
+      byAssigneeMap.set(entry.assigneeKey, entry)
+    }
+  }
+
+  byAssigneeMap.set('__unassigned__', unassigned)
+  byAssigneeMap.set('sin asignar', unassigned)
+  byAssigneeMap.set('sin-responsable', unassigned)
+
+  return {
+    hasQaColumns,
+    isReincidenceColumnInCsv,
+    areBothQaDateColumnsInCsv,
+    isImpactColumnInCsv,
+    byAssignee,
+    byAssigneeMap,
+    unassigned,
+  }
+}
 
 const VISIBLE_QA_START_KEYS = Object.freeze([
   'qaStartDate',

@@ -329,6 +329,7 @@ const executiveReport = computed(() => {
         activeTeamsCount: 0,
         globalProgress: 0,
         symmetricBaseProgress: null,
+        activeDeliverablesCount: 0,
         totalTasks: 0,
         approvedTasks: 0,
         readyForQaTasks: 0,
@@ -380,6 +381,48 @@ const executiveReport = computed(() => {
 
 const globalKpis = computed(() => executiveReport.value.globalKpis)
 const squadCards = computed(() => executiveReport.value.squadCards)
+
+function resolveHeroDeltaMeta(progressPct, basePct) {
+  if (basePct === null) {
+    return { deltaText: '', deltaToneClass: 'ew-hero-delta--flat' }
+  }
+  const diff = Math.round((progressPct - basePct) * 10) / 10
+  if (diff > 0) {
+    return { deltaText: `+${diff}%`, deltaToneClass: 'ew-hero-delta--up' }
+  }
+  if (diff < 0) {
+    return { deltaText: `${diff}%`, deltaToneClass: 'ew-hero-delta--down' }
+  }
+  return { deltaText: '0%', deltaToneClass: 'ew-hero-delta--flat' }
+}
+
+const globalHeroDisplay = computed(() => {
+  const kpis = globalKpis.value || {}
+  const progressPct = Number(kpis.globalProgress || 0)
+  const activeCount = getActiveDeliverablesCount(kpis)
+  const totalCount = Math.max(activeCount, Number(kpis.totalTasks || 0))
+  const teamsCount = Number(kpis.activeTeamsCount || 0)
+  const basePct =
+    typeof kpis.symmetricBaseProgress === 'number' && Number.isFinite(kpis.symmetricBaseProgress)
+      ? kpis.symmetricBaseProgress
+      : null
+  const hasHistory = Boolean(kpis.hasReferenceHistory) && basePct !== null
+  const { deltaText, deltaToneClass } = resolveHeroDeltaMeta(progressPct, basePct)
+
+  return {
+    progressPct,
+    barWidthPct: Math.min(100, Math.max(0, progressPct)),
+    activeCount,
+    totalCount,
+    teamsCount,
+    teamsLabel: teamsCount === 1 ? 'escuadra' : 'escuadras',
+    hasHistory,
+    basePct,
+    deltaText,
+    deltaToneClass,
+    referenceTooltip: String(kpis.referenceSummaryLabel || '').trim(),
+  }
+})
 
 watch(
   () => (props.open ? squadCards.value : []),
@@ -719,6 +762,99 @@ function getIncompleteCount(summary) {
                 </PortfolioFixedTooltip>
               </div>
 
+              <!-- Hero KPI Global Ponderado de Todos los Sprints -->
+              <div
+                class="ew-hero-kpi-strip"
+                aria-label="Avance Global Ponderado de todos los sprints"
+              >
+                <div class="ew-hero-kpi__left">
+                  <span class="ew-hero-kpi__eyebrow">
+                    Avance Global Ponderado · Todos los Sprints
+                  </span>
+
+                  <div class="ew-hero-kpi__primary-row">
+                    <strong class="ew-hero-kpi__pct">{{ globalHeroDisplay.progressPct }}%</strong>
+                    <div
+                      class="ew-hero-kpi__bar-track"
+                      role="progressbar"
+                      :aria-valuenow="globalHeroDisplay.progressPct"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                      aria-label="Porcentaje de avance global ponderado"
+                    >
+                      <span
+                        class="ew-hero-kpi__bar-fill"
+                        :style="{ width: `${globalHeroDisplay.barWidthPct}%` }"
+                      />
+                    </div>
+                  </div>
+
+                  <div class="ew-hero-kpi__meta-row">
+                    <span class="ew-hero-pill ew-hero-pill--universe">
+                      <strong>{{ globalHeroDisplay.activeCount }} entregables activos</strong>
+                      <span class="ew-hero-pill__muted">
+                        ({{ globalHeroDisplay.totalCount }} entregables totales incl. freno)
+                      </span>
+                      <span class="ew-hero-pill__sep" aria-hidden="true">·</span>
+                      <strong>{{ globalHeroDisplay.teamsCount }} {{ globalHeroDisplay.teamsLabel }}</strong>
+                    </span>
+
+                    <PortfolioFixedTooltip
+                      v-if="globalHeroDisplay.hasHistory"
+                      :pinnable="false"
+                      :width="320"
+                    >
+                      <span class="ew-hero-pill ew-hero-pill--compare">
+                        <span>vs. <strong>{{ globalHeroDisplay.basePct }}%</strong> anterior</span>
+                        <span class="ew-hero-delta" :class="globalHeroDisplay.deltaToneClass">
+                          {{ globalHeroDisplay.deltaText }}
+                        </span>
+                      </span>
+                      <template #content>
+                        <p class="font-semibold text-[#67e8f9] text-[11px]">
+                          {{ globalHeroDisplay.referenceTooltip || `Referencia cortes anteriores: ${globalHeroDisplay.basePct}%` }}
+                        </p>
+                      </template>
+                    </PortfolioFixedTooltip>
+                  </div>
+                </div>
+
+                <div class="ew-hero-kpi__right" aria-label="Escala oficial ponderada">
+                  <span class="ew-hero-scale__lead">Escala oficial:</span>
+                  <span class="ew-hero-scale__items">
+                    <span class="ew-hero-scale__item">
+                      <i class="ew-hero-scale__dot bg-[#34d399]" aria-hidden="true" />
+                      Aprobado <strong>100%</strong>
+                    </span>
+                    <span class="ew-hero-scale__sep" aria-hidden="true">·</span>
+                    <span class="ew-hero-scale__item">
+                      <i class="ew-hero-scale__dot bg-[#22d3ee]" aria-hidden="true" />
+                      Listo QA <strong>90%</strong>
+                    </span>
+                    <span class="ew-hero-scale__sep" aria-hidden="true">·</span>
+                    <span class="ew-hero-scale__item">
+                      <i class="ew-hero-scale__dot bg-[#818cf8]" aria-hidden="true" />
+                      PR Aprob. <strong>70%</strong>
+                    </span>
+                    <span class="ew-hero-scale__sep" aria-hidden="true">·</span>
+                    <span class="ew-hero-scale__item">
+                      <i class="ew-hero-scale__dot bg-[#fbbf24]" aria-hidden="true" />
+                      En Revisión <strong>50%</strong>
+                    </span>
+                    <span class="ew-hero-scale__sep" aria-hidden="true">·</span>
+                    <span class="ew-hero-scale__item">
+                      <i class="ew-hero-scale__dot bg-[#0ea5e9]" aria-hidden="true" />
+                      En Progreso <strong>25%</strong>
+                    </span>
+                    <span class="ew-hero-scale__sep" aria-hidden="true">·</span>
+                    <span class="ew-hero-scale__item">
+                      <i class="ew-hero-scale__dot bg-[#64748b]" aria-hidden="true" />
+                      Por Hacer / Freno <strong>0%</strong>
+                    </span>
+                  </span>
+                </div>
+              </div>
+
               <div class="ew-global-banner-grid">
                 <!-- Panel 1: Torta KPI Global de Flujo Activo en layout horizontal (controles + chips izq, dona der) -->
                 <div class="ew-global-left-cell">
@@ -729,7 +865,6 @@ function getIncompleteCount(summary) {
                     :active-count="getActiveDeliverablesCount(globalKpis)"
                     :segments="getActiveFlowSegments(globalKpis)"
                     :badge-label="`${globalKpis.activeTeamsCount} ${globalKpis.activeTeamsCount === 1 ? 'equipo activo' : 'equipos activos'}`"
-                    :reference-label="globalKpis.referenceSummaryLabel"
                     :size="246"
                   />
                 </div>
@@ -1582,6 +1717,214 @@ function getIncompleteCount(summary) {
   border-bottom: 1px solid rgba(34, 211, 238, 0.18);
 }
 
+.ew-hero-kpi-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(320px, 1fr);
+  align-items: center;
+  gap: 14px 20px;
+  width: 100%;
+  padding: 13px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(52, 211, 153, 0.24);
+  border-left: 3px solid #a3e635;
+  background: linear-gradient(135deg, rgba(8, 15, 29, 0.94) 0%, rgba(15, 23, 42, 0.82) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.ew-hero-kpi__left {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ew-hero-kpi__eyebrow {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  line-height: 1.2;
+  color: #6ee7b7;
+}
+
+.ew-hero-kpi__primary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ew-hero-kpi__pct {
+  font-size: 2.1rem;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: #a3e635;
+  text-shadow: 0 0 18px rgba(163, 230, 53, 0.22);
+  white-space: nowrap;
+}
+
+.ew-hero-kpi__bar-track {
+  flex: 1 1 180px;
+  max-width: 340px;
+  min-width: 120px;
+  height: 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(9, 14, 26, 0.95);
+  overflow: hidden;
+}
+
+.ew-hero-kpi__bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #10b981 0%, #34d399 55%, #a3e635 100%);
+  box-shadow: 0 0 12px rgba(52, 211, 153, 0.35);
+  transition: width 0.35s ease;
+}
+
+.ew-hero-kpi__meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 9px;
+  min-width: 0;
+}
+
+.ew-hero-pill {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.ew-hero-pill--universe {
+  border: 1px solid rgba(52, 211, 153, 0.26);
+  background: rgba(16, 185, 129, 0.1);
+  color: #e2e8f0;
+}
+
+.ew-hero-pill--universe strong {
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.ew-hero-pill__muted {
+  color: #94a3b8;
+  font-weight: 500;
+}
+
+.ew-hero-pill__sep {
+  color: #64748b;
+}
+
+.ew-hero-pill--compare {
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(30, 41, 59, 0.55);
+  color: #cbd5e1;
+}
+
+.ew-hero-pill--compare strong {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+
+.ew-hero-delta {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ew-hero-delta--up {
+  border: 1px solid rgba(163, 230, 53, 0.4);
+  background: rgba(163, 230, 53, 0.14);
+  color: #bef264;
+}
+
+.ew-hero-delta--down {
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  background: rgba(245, 158, 11, 0.13);
+  color: #fcd34d;
+}
+
+.ew-hero-delta--flat {
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(51, 65, 85, 0.45);
+  color: #cbd5e1;
+}
+
+.ew-hero-kpi__right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  min-width: 0;
+  padding-left: 18px;
+  border-left: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 11px;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+
+.ew-hero-scale__lead {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.ew-hero-scale__items {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  min-width: 0;
+}
+
+.ew-hero-scale__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  color: #cbd5e1;
+}
+
+.ew-hero-scale__item strong {
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+
+.ew-hero-scale__dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.ew-hero-scale__sep {
+  color: #475569;
+}
+
 .ew-global-banner-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.62fr) minmax(300px, 0.92fr);
@@ -2395,6 +2738,20 @@ function getIncompleteCount(summary) {
 @media (max-width: 1279px) {
   .ew-squads-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1120px) {
+  .ew-hero-kpi-strip {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .ew-hero-kpi__right {
+    padding-left: 0;
+    padding-top: 10px;
+    border-left: 0;
+    border-top: 1px solid rgba(148, 163, 184, 0.14);
   }
 }
 
