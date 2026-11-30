@@ -42,7 +42,7 @@ import {
   initFirebaseAuthStateReconciliation,
   loginWithForm,
   logoutFirebaseSession,
-   reconcileCorporateUserRegistryProfile,
+  reconcileCorporateUserRegistryProfile,
   recoverPassword,
   registerWithForm,
   resendVerificationEmail,
@@ -143,6 +143,7 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
   const authErrorMessage = shallowRef(null)
   const authSuccessMessage = shallowRef(null)
   const lastAuthCode = shallowRef(null)
+  let hasVerifiedBootSession = false
 
   // ==========================================================================
   // PROPIEDADES COMPUTADAS
@@ -189,9 +190,10 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
    *
    * @param {string} email - Correo ingresado
    * @param {string} password - Contraseña ingresada
+   * @param {Function|null} [customLoginFn=null] - Adaptador opcional para pruebas deterministas
    * @returns {Promise<Object>} Resultado estructurado de autenticación
    */
-  async function loginCorporateUser(email, password) {
+  async function loginCorporateUser(email, password, customLoginFn = null) {
     clearAuthMessages()
     isAuthSubmitting.value = true
 
@@ -237,6 +239,7 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
 
         currentUser.value = adminSessionUser
         isSuperAdmin.value = true
+        hasVerifiedBootSession = true
         persistSessionSnapshot(adminSessionUser, true)
         authSuccessMessage.value = 'Sesión administrativa iniciada.'
         lastAuthCode.value = 'SUPER_ADMIN_SUCCESS'
@@ -254,11 +257,15 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
       }
     }
 
+    const executeLogin =
+      typeof customLoginFn === 'function' ? customLoginFn : loginWithForm
+
     try {
-      const result = await loginWithForm(email, password)
+      const result = await executeLogin(email, password)
       lastAuthCode.value = result.code
 
       if (!result.success) {
+        hasVerifiedBootSession = false
         currentUser.value = null
         isSuperAdmin.value = false
         persistSessionSnapshot(null, false)
@@ -266,12 +273,16 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
         return result
       }
 
+      // La sesión acaba de validarse contra Firebase Auth y `epic_users_registry`,
+      // evitando una segunda lectura bloqueante en `router.beforeEach` al redirigir a `/dashboard`
+      hasVerifiedBootSession = true
       currentUser.value = result.user
       isSuperAdmin.value = Boolean(result.isSuperAdmin)
       persistSessionSnapshot(result.user, result.isSuperAdmin)
       authSuccessMessage.value = result.message
       return result
     } catch (error) {
+      hasVerifiedBootSession = false
       const fallbackMsg =
         error?.message || 'Error inesperado al intentar iniciar sesión.'
       authErrorMessage.value = fallbackMsg
@@ -396,6 +407,7 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
    * @param {boolean} [keepUiPreferences=true] - Conservar estado visual del sidebar
    */
   function resetAllClientStoresAndStorage(keepUiPreferences = true) {
+    hasVerifiedBootSession = false
     currentUser.value = null
     isSuperAdmin.value = false
     registeredUsers.value = []
@@ -472,8 +484,6 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     authErrorMessage.value = reasonMessage
     lastAuthCode.value = reasonCode
   }
-
-  let hasVerifiedBootSession = false
 
   /**
    * Valida contra Firestore que cualquier sesión heredada en la pestaña actual
@@ -678,7 +688,7 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
   // Inicializar listener defensivo `onAuthStateChanged` para auto-reconciliar fichas faltantes en Firestore
   initFirebaseAuthStateReconciliation((outcome) => {
     if (outcome?.reconciled && outcome?.record && isRegistryPinUnlocked.value) {
-      loadRegisteredCorporateUsers().catch(() => {})
+      loadRegisteredCorporateUsers().catch(() => { })
     }
   })
 

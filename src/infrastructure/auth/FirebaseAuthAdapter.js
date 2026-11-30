@@ -25,13 +25,11 @@
  */
 
 import {
-  browserLocalPersistence,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
-  setPersistence,
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth'
@@ -49,6 +47,7 @@ import {
 import { getFunctions, httpsCallable } from 'firebase/functions'
 import {
   auth,
+  authPersistenceReady,
   db,
   firebaseApp,
   isFirebaseConfigured,
@@ -173,6 +172,7 @@ export const CORPORATE_USER_ROLES = Object.freeze({
 const explicitlyDeletedUidsInSession = new Set()
 const explicitlyDeletedEmailsInSession = new Set()
 let unsubscribeAuthReconcileListener = null
+let interactiveAuthOpsCount = 0
 
 /**
  * Auto-reconciliación defensiva de identidad:
@@ -326,6 +326,7 @@ export function initFirebaseAuthStateReconciliation(onReconciled = null) {
 
   try {
     unsubscribeAuthReconcileListener = onAuthStateChanged(auth, async (fbUser) => {
+      if (interactiveAuthOpsCount > 0) return
       if (!fbUser?.uid || !fbUser?.email) return
       try {
         const outcome = await reconcileCorporateUserRegistryProfile(fbUser)
@@ -451,9 +452,10 @@ async function findRegistryUserByEmail(cleanEmail) {
  *
  * @param {string} email - Correo ingresado en el formulario
  * @param {string} password - Contraseña ingresada
+ * @param {Object} [customDeps={}] - Dependencias opcionales para pruebas unitarias deterministas
  * @returns {Promise<Readonly<Object>>} Resultado estructurado de autenticación
  */
-export async function loginWithForm(email, password) {
+export async function loginWithForm(email, password, customDeps = {}) {
   const trimmedEmail = String(email ?? '').trim()
   const rawPassword = String(password ?? '')
 
@@ -521,51 +523,65 @@ export async function loginWithForm(email, password) {
     })
   }
 
+  const ensureReady =
+    typeof customDeps.ensureReady === 'function' ? customDeps.ensureReady : assertFirebaseReady
+  const awaitPersistence =
+    typeof customDeps.awaitPersistence === 'function'
+      ? customDeps.awaitPersistence
+      : () => authPersistenceReady
+  const signIn =
+    typeof customDeps.signIn === 'function'
+      ? customDeps.signIn
+      : (targetEmail, targetPassword) =>
+          signInWithEmailAndPassword(auth, targetEmail, targetPassword)
+  const reloadUser =
+    typeof customDeps.reloadUser === 'function'
+      ? customDeps.reloadUser
+      : (fbUser) => reload(fbUser)
+  const getRegistryDoc =
+    typeof customDeps.getRegistryDoc === 'function'
+      ? customDeps.getRegistryDoc
+      : async (uid) => {
+          const userDocRef = doc(db, EPIC_USERS_REGISTRY_COLLECTION, uid)
+          const userDocSnap = await getDoc(userDocRef)
+          return {
+            exists: userDocSnap.exists(),
+            data: userDocSnap.exists() ? userDocSnap.data() : null,
+          }
+        }
+  const reconcileProfile =
+    typeof customDeps.reconcileProfile === 'function'
+      ? customDeps.reconcileProfile
+      : (fbUser) => reconcileCorporateUserRegistryProfile(fbUser)
+  const persistLastLogin =
+    typeof customDeps.persistLastLogin === 'function'
+      ? customDeps.persistLastLogin
+      : (uid, payload) =>
+          setDoc(doc(db, EPIC_USERS_REGISTRY_COLLECTION, uid), payload, { merge: true })
+  const signOutSession =
+    typeof customDeps.signOutSession === 'function'
+      ? customDeps.signOutSession
+      : () => signOut(auth)
+
+  interactiveAuthOpsCount += 1
   try {
-    assertFirebaseReady()
-    await setPersistence(auth, browserLocalPersistence)
+    ensureReady()
+    await awaitPersistence()
 
-    // Pre-chequeo opcional (tolerante a reglas `request.auth != null` de Firestore antes del login)
-    let preRegistryRecord = null
-    try {
-      preRegistryRecord = await findRegistryUserByEmail(cleanEmail)
-    } catch {
-      preRegistryRecord = null
-    }
-
-    if (
-      preRegistryRecord &&
-      preRegistryRecord.status === CORPORATE_USER_STATUS.BLOCKED
-    ) {
-      return buildAuthResult({
-        success: false,
-        code: 'USER_BLOCKED',
-        message: AUTH_MESSAGES.USER_BLOCKED,
-      })
-    }
-
-    // Autenticar credenciales contra Firebase Authentication
-    const credential = await signInWithEmailAndPassword(
-      auth,
-      cleanEmail,
-      rawPassword
-    )
+    // Autenticar credenciales directamente contra Firebase Authentication
+    // (evita lecturas previas sin sesión que Firestore rechaza por `request.auth != null`)
+    const credential = await signIn(cleanEmail, rawPassword)
     const firebaseUser = credential.user
 
-    // Refrescar estado real de verificación de correo desde los servidores de Firebase
-    await reload(firebaseUser)
-
     // Verificar documento oficial en `epic_users_registry/{uid}`
-    const userDocRef = doc(db, EPIC_USERS_REGISTRY_COLLECTION, firebaseUser.uid)
-    const userDocSnap = await getDoc(userDocRef)
-
-    let registryData = userDocSnap.exists() ? userDocSnap.data() : null
+    const userDocSnap = await getRegistryDoc(firebaseUser.uid)
+    let registryData = userDocSnap.exists ? userDocSnap.data : null
 
     // Auto-reconciliación defensiva si la cuenta existe en Firebase Auth pero su ficha en Firestore fue borrada
     if (!registryData) {
-      const reconciliation = await reconcileCorporateUserRegistryProfile(firebaseUser)
+      const reconciliation = await reconcileProfile(firebaseUser)
       if (!reconciliation.record) {
-        await signOut(auth)
+        await signOutSession()
         return buildAuthResult({
           success: false,
           code: 'USER_NOT_FOUND_OR_DELETED',
@@ -575,7 +591,7 @@ export async function loginWithForm(email, password) {
 
       registryData = reconciliation.record
       if (!reconciliation.activeImmediately) {
-        await signOut(auth)
+        await signOutSession()
         return buildAuthResult({
           success: false,
           code: 'RECONCILED_PENDING_APPROVAL',
@@ -586,7 +602,7 @@ export async function loginWithForm(email, password) {
 
     // Verificar si el usuario se encuentra bloqueado administrativamente
     if (registryData.status === CORPORATE_USER_STATUS.BLOCKED) {
-      await signOut(auth)
+      await signOutSession()
       return buildAuthResult({
         success: false,
         code: 'USER_BLOCKED',
@@ -597,8 +613,12 @@ export async function loginWithForm(email, password) {
     const isEmailVerifiedLocally = Boolean(
       registryData.emailVerified || registryData.manuallyVerifiedByAdmin
     )
+    // Refrescar desde Firebase Auth únicamente si ni la credencial recién emitida ni Firestore marcan verificado
     if (!firebaseUser.emailVerified && !isEmailVerifiedLocally) {
-      await signOut(auth)
+      await reloadUser(firebaseUser)
+    }
+    if (!firebaseUser.emailVerified && !isEmailVerifiedLocally) {
+      await signOutSession()
       return buildAuthResult({
         success: false,
         code: 'UNVERIFIED_EMAIL',
@@ -606,16 +626,18 @@ export async function loginWithForm(email, password) {
       })
     }
 
-    // Actualizar trazabilidad de último acceso y sincronizar `emailVerified: true`
+    // Actualizar trazabilidad de último acceso en segundo plano sin retener la navegación al Dashboard
     const nowIso = new Date().toISOString()
-    await setDoc(
-      userDocRef,
-      {
-        emailVerified: true,
-        lastLogin: nowIso,
-      },
-      { merge: true }
-    )
+    Promise.resolve()
+      .then(() =>
+        persistLastLogin(firebaseUser.uid, {
+          emailVerified: true,
+          lastLogin: nowIso,
+        })
+      )
+      .catch((err) => {
+        console.warn('[Firebase Auth] No se pudo actualizar lastLogin en segundo plano:', err)
+      })
 
     const resolvedRole = registryData.role || CORPORATE_USER_ROLES.USER
     const isAdminFlag =
@@ -651,29 +673,35 @@ export async function loginWithForm(email, password) {
     }
 
     // Con Email Enumeration Protection en Firebase v11, `auth/invalid-credential` ocurre
-    // tanto si el correo no existe como si la clave es errónea -> discriminamos con `epic_users_registry`
+    // tanto si el correo no existe como si la clave es errónea -> discriminamos si hay sesión activa
     if (
       errorCode === 'auth/invalid-credential' ||
       errorCode === 'auth/wrong-password'
     ) {
-      try {
-        const existingRecord = await findRegistryUserByEmail(cleanEmail)
-        if (!existingRecord) {
-          return buildAuthResult({
-            success: false,
-            code: 'USER_NOT_FOUND_OR_DELETED',
-            message: AUTH_MESSAGES.USER_NOT_FOUND_OR_DELETED,
-          })
+      if (auth?.currentUser || typeof customDeps.findByEmailOnError === 'function') {
+        try {
+          const findByEmail =
+            typeof customDeps.findByEmailOnError === 'function'
+              ? customDeps.findByEmailOnError
+              : (targetEmail) => findRegistryUserByEmail(targetEmail)
+          const existingRecord = await findByEmail(cleanEmail)
+          if (!existingRecord) {
+            return buildAuthResult({
+              success: false,
+              code: 'USER_NOT_FOUND_OR_DELETED',
+              message: AUTH_MESSAGES.USER_NOT_FOUND_OR_DELETED,
+            })
+          }
+          if (existingRecord.status === CORPORATE_USER_STATUS.BLOCKED) {
+            return buildAuthResult({
+              success: false,
+              code: 'USER_BLOCKED',
+              message: AUTH_MESSAGES.USER_BLOCKED,
+            })
+          }
+        } catch {
+          // Si falla la lectura auxiliar, caemos al mensaje estándar de credenciales
         }
-        if (existingRecord.status === CORPORATE_USER_STATUS.BLOCKED) {
-          return buildAuthResult({
-            success: false,
-            code: 'USER_BLOCKED',
-            message: AUTH_MESSAGES.USER_BLOCKED,
-          })
-        }
-      } catch {
-        // Si falla la lectura auxiliar, caemos al mensaje estándar de credenciales
       }
 
       return buildAuthResult({
@@ -724,6 +752,8 @@ export async function loginWithForm(email, password) {
       message:
         error?.message || 'No fue posible iniciar sesión en este momento.',
     })
+  } finally {
+    interactiveAuthOpsCount = Math.max(0, interactiveAuthOpsCount - 1)
   }
 }
 
@@ -775,6 +805,7 @@ export async function registerWithForm(email, password) {
     })
   }
 
+  interactiveAuthOpsCount += 1
   try {
     assertFirebaseReady()
 
@@ -894,6 +925,8 @@ export async function registerWithForm(email, password) {
       message:
         error?.message || 'No se pudo completar el registro en este momento.',
     })
+  } finally {
+    interactiveAuthOpsCount = Math.max(0, interactiveAuthOpsCount - 1)
   }
 }
 
@@ -1007,6 +1040,7 @@ export async function resendVerificationEmail(email, password) {
     })
   }
 
+  interactiveAuthOpsCount += 1
   try {
     assertFirebaseReady()
     const credential = await signInWithEmailAndPassword(auth, cleanEmail, rawPassword)
@@ -1038,6 +1072,8 @@ export async function resendVerificationEmail(email, password) {
       message:
         error?.message || 'No se pudo reenviar el enlace de verificación.',
     })
+  } finally {
+    interactiveAuthOpsCount = Math.max(0, interactiveAuthOpsCount - 1)
   }
 }
 

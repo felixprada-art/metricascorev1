@@ -17,7 +17,10 @@ import {
   shouldRemoveOperationalCacheKey,
 } from '../src/presentation/utils/systemFlush.js'
 import { ACTIVE_CORPORATE_SESSION_KEY } from '../src/infrastructure/storage/clientSessionHygiene.js'
-import { reconcileCorporateUserRegistryProfile } from '../src/infrastructure/auth/FirebaseAuthAdapter.js'
+import {
+  loginWithForm,
+  reconcileCorporateUserRegistryProfile,
+} from '../src/infrastructure/auth/FirebaseAuthAdapter.js'
 
 function createMemoryStorage() {
   const store = new Map()
@@ -343,4 +346,156 @@ test('Auto-reconciliación defensiva recrea en Firestore la ficha de un usuario 
   assert.equal(verifiedResult.activeImmediately, true)
   assert.equal(persistedRegistry.get('uid-purged-verified').emailVerified, true)
   assert.equal(persistedRegistry.get('uid-purged-verified').approved, true)
+})
+
+test('loginWithForm evita pre-chequeo anónimo, omite reload redundante en usuarios verificados y no bloquea por escritura de lastLogin', async () => {
+  const callSequence = []
+  let resolveSlowLastLogin = null
+  const slowLastLoginPromise = new Promise((resolve) => {
+    resolveSlowLastLogin = resolve
+  })
+
+  const result = await loginWithForm('felix.prada@epicapp.io', 'ClaveSegura123', {
+    ensureReady: () => {
+      callSequence.push('ensureReady')
+    },
+    awaitPersistence: async () => {
+      callSequence.push('awaitPersistence')
+    },
+    signIn: async (email) => {
+      callSequence.push(`signIn:${email}`)
+      return {
+        user: {
+          uid: 'uid-fast-1',
+          email,
+          emailVerified: true,
+        },
+      }
+    },
+    reloadUser: async () => {
+      callSequence.push('reloadUser')
+    },
+    getRegistryDoc: async (uid) => {
+      callSequence.push(`getRegistryDoc:${uid}`)
+      return {
+        exists: true,
+        data: {
+          uid,
+          email: 'felix.prada@epicapp.io',
+          role: 'USER',
+          status: 'ACTIVE',
+          emailVerified: true,
+          createdAt: '2026-10-01T00:00:00.000Z',
+        },
+      }
+    },
+    persistLastLogin: async (uid) => {
+      callSequence.push(`persistLastLoginStart:${uid}`)
+      await slowLastLoginPromise
+      callSequence.push(`persistLastLoginEnd:${uid}`)
+    },
+    signOutSession: async () => {
+      callSequence.push('signOutSession')
+    },
+  })
+
+  // El login se resuelve inmediatamente sin esperar a que termine `persistLastLogin` ni invocar `reloadUser`
+  assert.equal(result.success, true)
+  assert.equal(result.code, 'SUCCESS')
+  assert.deepEqual(callSequence, [
+    'ensureReady',
+    'awaitPersistence',
+    'signIn:felix.prada@epicapp.io',
+    'getRegistryDoc:uid-fast-1',
+    'persistLastLoginStart:uid-fast-1',
+  ])
+  assert.equal(callSequence.includes('persistLastLoginEnd:uid-fast-1'), false)
+
+  // Resolver la escritura en segundo plano y verificar que concluye limpiamente
+  resolveSlowLastLogin()
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(callSequence.includes('persistLastLoginEnd:uid-fast-1'), true)
+})
+
+test('loginWithForm mantiene bloqueo estricto (BLOCKED / UNVERIFIED_EMAIL) y loginCorporateUser evita segunda lectura en verifyPersistedCorporateSession', async () => {
+  let reloadCalls = 0
+  let signOutCalls = 0
+
+  const blockedRes = await loginWithForm('bloqueado@epicapp.io', 'ClaveSegura123', {
+    ensureReady: () => {},
+    awaitPersistence: async () => {},
+    signIn: async (email) => ({ user: { uid: 'uid-blocked', email, emailVerified: true } }),
+    reloadUser: async () => {
+      reloadCalls += 1
+    },
+    getRegistryDoc: async () => ({
+      exists: true,
+      data: { uid: 'uid-blocked', email: 'bloqueado@epicapp.io', status: 'BLOCKED', emailVerified: true },
+    }),
+    persistLastLogin: async () => {},
+    signOutSession: async () => {
+      signOutCalls += 1
+    },
+  })
+
+  assert.equal(blockedRes.success, false)
+  assert.equal(blockedRes.code, 'USER_BLOCKED')
+  assert.equal(reloadCalls, 0)
+  assert.equal(signOutCalls, 1)
+
+  // Si emailVerified es false tanto en token como en Firestore, sí ejecuta `reloadUser` de respaldo antes de rechazar
+  const unverifiedRes = await loginWithForm('pendiente@epicapp.io', 'ClaveSegura123', {
+    ensureReady: () => {},
+    awaitPersistence: async () => {},
+    signIn: async (email) => ({ user: { uid: 'uid-unverified', email, emailVerified: false } }),
+    reloadUser: async () => {
+      reloadCalls += 1
+    },
+    getRegistryDoc: async () => ({
+      exists: true,
+      data: { uid: 'uid-unverified', email: 'pendiente@epicapp.io', status: 'ACTIVE', emailVerified: false },
+    }),
+    persistLastLogin: async () => {},
+    signOutSession: async () => {
+      signOutCalls += 1
+    },
+  })
+
+  assert.equal(unverifiedRes.success, false)
+  assert.equal(unverifiedRes.code, 'UNVERIFIED_EMAIL')
+  assert.equal(reloadCalls, 1)
+  assert.equal(signOutCalls, 2)
+
+  // Verificar en useAuthStore que tras loginCorporateUser exitoso, verifyPersistedCorporateSession resuelve true al instante
+  const mockLocal = createMemoryStorage()
+  const mockSession = createMemoryStorage()
+  globalThis.localStorage = mockLocal
+  globalThis.sessionStorage = mockSession
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const authStore = useAuthStore()
+
+  const loginRes = await authStore.loginCorporateUser(
+    'felix.prada@epicapp.io',
+    'ClaveSegura123',
+    async () => ({
+      success: true,
+      ok: true,
+      code: 'SUCCESS',
+      message: 'Sesión iniciada correctamente.',
+      isSuperAdmin: false,
+      user: {
+        uid: 'uid-fast-1',
+        email: 'felix.prada@epicapp.io',
+        role: 'USER',
+        status: 'ACTIVE',
+        emailVerified: true,
+      },
+    })
+  )
+
+  assert.equal(loginRes.success, true)
+  assert.equal(authStore.isAuthenticated, true)
+  assert.equal(await authStore.verifyPersistedCorporateSession(), true)
 })

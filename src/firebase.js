@@ -124,11 +124,12 @@ if (
 }
 
 const auth = app ? getAuth(app) : null
-if (auth && typeof window !== 'undefined') {
-  setPersistence(auth, browserLocalPersistence).catch((err) => {
-    console.warn('[Firebase Auth] No se pudo fijar browserLocalPersistence:', err)
-  })
-}
+const authPersistenceReady =
+  auth && typeof window !== 'undefined'
+    ? setPersistence(auth, browserLocalPersistence).catch((err) => {
+        console.warn('[Firebase Auth] No se pudo fijar browserLocalPersistence:', err)
+      })
+    : Promise.resolve()
 
 let db = null
 if (app) {
@@ -142,5 +143,5 @@ if (app) {
   }
 }
 
-export { app, analytics, auth, db }
+export { app, analytics, auth, authPersistenceReady, db }
 export default app

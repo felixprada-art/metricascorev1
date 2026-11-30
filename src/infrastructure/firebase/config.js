@@ -14,6 +14,7 @@ import {
   app,
   analytics,
   auth as firebaseAuth,
+  authPersistenceReady,
   db as firestoreDb,
   firebaseConfig as canonicalConfig,
   appEnv,
@@ -25,6 +26,7 @@ export const firebaseConfig = canonicalConfig
 export const firebaseApp = app
 export const db = firestoreDb
 export const auth = firebaseAuth
+export { authPersistenceReady }
 
 /**
  * Resuelve de forma segura la instancia activa de `FirebaseFirestore` o devuelve `null`
