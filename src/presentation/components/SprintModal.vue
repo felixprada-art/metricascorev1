@@ -164,6 +164,14 @@ const squadMismatchInfo = computed(
   () => pendingPreIngestionReview.value?.audit?.squadDetection || null
 )
 
+const preIngestionOrphanEpicsAlert = computed(
+  () => pendingPreIngestionReview.value?.audit?.orphanEpicsAlert || null
+)
+
+const hydratedOrphanEpicsAlert = computed(
+  () => hydratedCsvBundle.value?.ingestionAudit?.orphanEpicsAlert || null
+)
+
 const isSingleCsvCorruptBlocked = computed(() =>
   Boolean(pendingPreIngestionReview.value?.audit?.isCorruptBlocked)
 )
@@ -172,6 +180,8 @@ const isCrossSquadBlocked = computed(() =>
   Boolean(
     !isSingleCsvCorruptBlocked.value &&
       squadMismatchInfo.value?.hasMismatch &&
+      !squadMismatchInfo.value?.isCustomPortfolioTarget &&
+      squadMismatchInfo.value?.detectedSource === 'LOCATION_COLUMNS' &&
       !confirmCrossSquadOverride.value
   )
 )
@@ -1081,6 +1091,7 @@ function buildPreIngestionDiagnosticModel(audit) {
     corruptionReport,
     corruptRowsPurged,
     duplicateTaskIdsConsolidated,
+    orphanEpicsAlert: isCorruptBlocked ? null : audit.orphanEpicsAlert || null,
     isAllColumns,
     formatBadgeLabel: isCorruptBlocked
       ? corruptionReport?.pillLabel || '🔴 Archivo Corrupto'
@@ -1279,9 +1290,12 @@ async function stageCsvFileForPreIngestion(file) {
         ? 'TODAS LAS COLUMNAS'
         : 'SOLO COLUMNAS VISIBLES'
 
-    // Si el CSV pertenece a otro Squad detectado, usar ese Squad en la nomenclatura sugerida
+    // Si el CSV pertenece explícitamente por ruta a otra escuadra fija oficial, usar ese Squad; en proyectos personalizados conservar siempre props.projectName
     const effectiveAreaForNaming =
-      audit.squadDetection?.hasMismatch && audit.squadDetection?.detectedSquadName
+      audit.squadDetection?.hasMismatch &&
+      !audit.squadDetection?.isCustomPortfolioTarget &&
+      audit.squadDetection?.detectedSource === 'LOCATION_COLUMNS' &&
+      audit.squadDetection?.detectedSquadName
         ? audit.squadDetection.detectedSquadName
         : props.projectName
 
@@ -1637,7 +1651,12 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
         ? 'TODAS LAS COLUMNAS'
         : 'SOLO COLUMNAS VISIBLES'
 
-      const hasSquadMismatch = Boolean(!isCorruptBlocked && audit.squadDetection?.hasMismatch)
+      const hasSquadMismatch = Boolean(
+        !isCorruptBlocked &&
+          audit.squadDetection?.hasMismatch &&
+          !audit.squadDetection?.isCustomPortfolioTarget &&
+          audit.squadDetection?.detectedSource === 'LOCATION_COLUMNS'
+      )
       const effectiveAreaForNaming =
         hasSquadMismatch && audit.squadDetection?.detectedSquadName
           ? audit.squadDetection.detectedSquadName
@@ -1706,6 +1725,7 @@ async function stageMultipleCsvFilesForBatch(rawFiles = []) {
           : diagnosticModel?.missingOperationalFields || [],
         parsedMeta,
         nestedLevelAudit: isCorruptBlocked ? null : audit?.nestedLevelAudit || null,
+        orphanEpicsAlert: isCorruptBlocked ? null : audit?.orphanEpicsAlert || null,
         exactSprintsColumnString,
         sprintName: uniqueBatchName,
         detectedRawSprintName: canonicalTitle,
@@ -2674,6 +2694,18 @@ function handleDelete() {
                   Usar respaldo
                 </button>
               </div>
+
+              <!-- Alerta Amarilla Preventiva (No Bloqueante): Épicas solas sin HU ni tareas hijas -->
+              <div
+                v-if="hydratedOrphanEpicsAlert?.hasOrphanEpics"
+                class="rounded-xl border border-amber-400/60 bg-amber-500/12 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-100"
+                role="status"
+              >
+                <AlertTriangle class="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+                <span class="leading-relaxed font-medium">
+                  {{ hydratedOrphanEpicsAlert.message }}
+                </span>
+              </div>
             </div>
 
             <!-- Estado 3: Dropzone Interactivo Vacío (Drag & Drop o Clic) -->
@@ -3242,6 +3274,27 @@ function handleDelete() {
         </div>
 
         <!-- ================================================================ -->
+        <!-- 1.D ALERTA PREVENTIVA (NO BLOQUEANTE): ÉPICA SOLA SIN HIJAS      -->
+        <!-- ================================================================ -->
+        <div
+          v-if="!preIngestionWidescreenModel.isCorruptBlocked && preIngestionOrphanEpicsAlert?.hasOrphanEpics"
+          class="shrink-0 rounded-xl border border-amber-400/70 bg-amber-500/12 px-4 py-3 shadow-[0_0_22px_rgba(245,158,11,0.16)] flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+          role="status"
+        >
+          <div class="flex items-start sm:items-center gap-3 min-w-0">
+            <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-400/60 bg-amber-500/20 text-amber-300">
+              <AlertTriangle class="h-4 w-4 stroke-[2.2]" />
+            </div>
+            <p class="text-xs sm:text-sm font-semibold text-amber-100 leading-snug">
+              {{ preIngestionOrphanEpicsAlert.message }}
+            </p>
+          </div>
+          <span class="inline-flex items-center rounded-lg border border-amber-400/45 bg-slate-950/80 px-2.5 py-1 text-[11px] font-mono font-semibold text-amber-200 shrink-0">
+            Aviso preventivo · No bloquea guardado
+          </span>
+        </div>
+
+        <!-- ================================================================ -->
         <!-- 2. LAS 4 COLUMNAS DE CATEGORÍA (`grid-cols-4 gap-5 flex-1`)      -->
         <!-- ================================================================ -->
         <div class="grid grid-cols-4 gap-5 flex-1 min-h-0">
@@ -3777,6 +3830,15 @@ function handleDelete() {
                   class="inline-flex items-center gap-1 rounded-md border border-rose-500/60 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-300 shrink-0"
                 >
                   Squad detectado: {{ item.detectedSquadName }}
+                </span>
+
+                <!-- Alerta preventiva de Épica sin HU/tareas hijas en lote -->
+                <span
+                  v-if="!item.isCorruptBlocked && item.orphanEpicsAlert?.hasOrphanEpics"
+                  class="inline-flex items-center gap-1 rounded-md border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200"
+                  :title="item.orphanEpicsAlert.message"
+                >
+                  ⚠ {{ item.orphanEpicsAlert.message }}
                 </span>
               </div>
 

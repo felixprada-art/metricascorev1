@@ -45,8 +45,13 @@ import {
 } from 'lodash-es'
 import {
   DEFAULT_COMPLEXITY_WEIGHTS,
+  extractBugQualityRawCell,
   isAppWebSquad,
+  isRequirementEndDateHeader,
+  isRequirementStartDateHeader,
   resolveAgileTaskType,
+  resolveBugQualityHeaderMap,
+  resolveEffectiveCsvHeaders,
   resolveOfficialStatusProgress,
 } from '../../domain/schema/clickupSchemaConstants.js'
 import { moveUnassignedLast } from '../../domain/schema/developerOrdering.js'
@@ -426,7 +431,7 @@ function formatMinutesToHoursLabel(minutes) {
  * @param {Map<string, Array<Object>>} childrenByParentId - Subtareas presentes por `Parent ID`
  * @returns {Map<Object, number>} Mapa inmutable `row -> effectiveMinutes`
  */
-function computeEffectiveMinutesMapForWeb(allRows, childrenByParentId) {
+export function computeEffectiveMinutesMapForWeb(allRows, childrenByParentId) {
   const directByRow = new Map()
   const childrenDirectSumByParent = new Map()
 
@@ -469,6 +474,9 @@ function computeEffectiveMinutesMapForWeb(allRows, childrenByParentId) {
       const childrenSum = childrenDirectSumByParent.get(taskId) || 0
       if (childrenSum === 0) {
         effective = directMin > 0 ? directMin : rolledUpMin
+      } else if (directMin === 0) {
+        effective =
+          rolledUpMin > childrenSum + 2 ? Math.max(0, rolledUpMin - childrenSum) : 0
       } else if (
         rolledUpMin > directMin &&
         Math.abs(rolledUpMin - (directMin + childrenSum)) <= 2
@@ -2609,4 +2617,291 @@ function hasPopulatedSourceColumn(rows, candidateKeys) {
       return value !== undefined && value !== null && String(value).trim() !== ''
     })
   )
+}
+
+const MS_PER_CALENDAR_DAY = 24 * 60 * 60 * 1000
+
+function extractRequirementDateFromRow(row, kind) {
+  if (!row || typeof row !== 'object') return ''
+  const canonicalKey = kind === 'start' ? 'requirementStartDate' : 'requirementEndDate'
+  if (row[canonicalKey] !== undefined && row[canonicalKey] !== null) {
+    const clean = String(row[canonicalKey]).trim()
+    if (clean) return clean
+  }
+  const matcher =
+    kind === 'start' ? isRequirementStartDateHeader : isRequirementEndDateHeader
+  for (const [k, v] of Object.entries(row)) {
+    if (!matcher(k)) continue
+    const clean = String(v ?? '').trim()
+    if (clean) return clean
+  }
+  return ''
+}
+
+function extractExplicitDevStartFromRow(row) {
+  if (!row || typeof row !== 'object') return ''
+  const raw =
+    row['Start Date'] ??
+    row['Start Date Text'] ??
+    row['Date Started'] ??
+    row['Date Started Text'] ??
+    ''
+  return String(raw ?? '').trim()
+}
+
+function extractExplicitDevEndFromRow(row) {
+  if (!row || typeof row !== 'object') return ''
+  if (row['Fecha de Fin (DES) (date)'] || row['Fecha de Fin (DES)']) {
+    return String(row['Fecha de Fin (DES) (date)'] ?? row['Fecha de Fin (DES)'] ?? '').trim()
+  }
+  for (const [k, v] of Object.entries(row)) {
+    const norm = String(k ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim()
+    if (norm.startsWith('fecha de fin (des)') || norm === 'fin des') {
+      const clean = String(v ?? '').trim()
+      if (clean) return clean
+    }
+  }
+  return ''
+}
+
+function formatPaddedClickUpHours(totalMinutes) {
+  const safeMin =
+    typeof totalMinutes === 'number' && Number.isFinite(totalMinutes) && totalMinutes > 0
+      ? Math.round(totalMinutes)
+      : 0
+  const hours = Math.floor(safeMin / 60)
+  const mins = safeMin % 60
+  return `${hours}h ${String(mins).padStart(2, '0')}m`
+}
+
+/**
+ * Calcula las 3 tarjetas ejecutivas iniciales del CSV estándar de 25 columnas
+ * sobre el universo oficial de entregables (excluyendo `Milestone` / Épicas):
+ *   1. `Días en Definición` (`requirementStartDate` -> `requirementEndDate`)
+ *   2. `Horas Anotadas en Desarrollo` (`Time Logged` / `Time Logged Rolled Up` neto padre-hijo)
+ *   3. `Días por Etapa del Trabajo` (`Definición` · `Desarrollo` · `Pruebas QA` independientes)
+ *
+ * @param {Array<Object>} [rows=[]]
+ * @param {Object} [options={}]
+ * @returns {Object}
+ */
+export function calculateStandard25FieldCards(rows = [], options = {}) {
+  const { allRows, deliverableRows } = resolveDeliverableCountingUniverse(rows)
+  const lookupRows =
+    Array.isArray(options?.allSprintRows) && options.allSprintRows.length > 0
+      ? options.allSprintRows.filter((r) => r && typeof r === 'object')
+      : allRows
+
+  const effectiveHeaders = resolveEffectiveCsvHeaders(
+    options?.rawHeaders || rows?.__csvRawHeaders || [],
+    lookupRows
+  )
+  const qaHeaderMap = resolveBugQualityHeaderMap(effectiveHeaders, lookupRows)
+
+  const reqClosedSamples = []
+  let reqOpenCount = 0
+  const devClosedSamples = []
+  const qaClosedSamples = []
+
+  // Índice padre-hijo sobre el universo válido para evitar doble conteo de Time Logged Rolled Up
+  const rowById = new Map()
+  const childrenByParentId = new Map()
+  for (const r of allRows) {
+    if (!r || typeof r !== 'object') continue
+    const tid = normalizeTaskIdKey(r['Task ID'] ?? r.taskId ?? r.id)
+    if (tid) rowById.set(tid, r)
+  }
+  for (const r of allRows) {
+    if (!r || typeof r !== 'object') continue
+    const tid = normalizeTaskIdKey(r['Task ID'] ?? r.taskId ?? r.id)
+    const pid = normalizeTaskIdKey(r['Parent ID'] ?? r.parentId ?? r.parentTaskId)
+    if (pid && pid !== tid && rowById.has(pid)) {
+      if (!childrenByParentId.has(pid)) {
+        childrenByParentId.set(pid, [])
+      }
+      childrenByParentId.get(pid).push(r)
+    }
+  }
+
+  const directMinByRow = new Map()
+  const rolledMinByRow = new Map()
+  const childrenDirectSumByParent = new Map()
+
+  for (const r of allRows) {
+    if (!r || typeof r !== 'object') continue
+    const parsedDirect = parseClickUpDurationToMinutes(
+      r['Time Logged'] ?? r['Time Logged Text'] ?? r['Time Spent']
+    )
+    const directMin =
+      parsedDirect > 0
+        ? parsedDirect
+        : typeof r.timeLoggedMinutes === 'number' && r.timeLoggedMinutes > 0
+          ? r.timeLoggedMinutes
+          : 0
+    const parsedRolled = parseClickUpDurationToMinutes(
+      r['Time Logged Rolled Up'] ?? r['Time Logged Rolled Up Text']
+    )
+    const rolledMin =
+      parsedRolled > 0
+        ? parsedRolled
+        : typeof r.timeLoggedRolledUpMinutes === 'number' && r.timeLoggedRolledUpMinutes > 0
+          ? r.timeLoggedRolledUpMinutes
+          : 0
+    directMinByRow.set(r, directMin)
+    rolledMinByRow.set(r, rolledMin)
+
+    const tid = normalizeTaskIdKey(r['Task ID'] ?? r.taskId ?? r.id)
+    const pid = normalizeTaskIdKey(r['Parent ID'] ?? r.parentId ?? r.parentTaskId)
+    if (pid && pid !== tid && rowById.has(pid)) {
+      childrenDirectSumByParent.set(
+        pid,
+        (childrenDirectSumByParent.get(pid) || 0) + directMin
+      )
+    }
+  }
+
+  let totalNetMinutes = 0
+  let tasksWithLoggedHoursCount = 0
+
+  for (const row of deliverableRows) {
+    // 1. Etapa de Definición / Requerimiento
+    const reqStart = parseClickUpDate(extractRequirementDateFromRow(row, 'start'))
+    const reqEnd = parseClickUpDate(extractRequirementDateFromRow(row, 'end'))
+    if (reqStart && reqEnd) {
+      const rawReqDays = (reqEnd.getTime() - reqStart.getTime()) / MS_PER_CALENDAR_DAY
+      reqClosedSamples.push(rawReqDays < 0 ? 0 : round(rawReqDays, 2))
+    } else if (reqStart && !reqEnd) {
+      reqOpenCount += 1
+    }
+
+    // 2. Etapa de Desarrollo (Start Date -> Fecha de Fin DES, saneando negativos a 0)
+    const devStart = parseClickUpDate(extractExplicitDevStartFromRow(row))
+    const devEnd = parseClickUpDate(extractExplicitDevEndFromRow(row))
+    if (devStart && devEnd) {
+      const rawDevDays = (devEnd.getTime() - devStart.getTime()) / MS_PER_CALENDAR_DAY
+      devClosedSamples.push(rawDevDays < 0 ? 0 : round(rawDevDays, 2))
+    }
+
+    // 3. Etapa de Pruebas QA (Fecha Inicio QA -> Fecha Fin QA, saneando negativos a 0)
+    const qaStartRaw =
+      row.qaStartDate ?? extractBugQualityRawCell(row, 'qaStartDate', qaHeaderMap)
+    const qaEndRaw =
+      row.qaEndDate ?? extractBugQualityRawCell(row, 'qaEndDate', qaHeaderMap)
+    const qaStart = parseClickUpDate(qaStartRaw)
+    const qaEnd = parseClickUpDate(qaEndRaw)
+    if (qaStart && qaEnd) {
+      const rawQaDays = (qaEnd.getTime() - qaStart.getTime()) / MS_PER_CALENDAR_DAY
+      qaClosedSamples.push(rawQaDays < 0 ? 0 : round(rawQaDays, 2))
+    }
+
+    // 4. Horas netas en Desarrollo sin doble conteo padre-hijo
+    const tid = normalizeTaskIdKey(row['Task ID'] ?? row.taskId ?? row.id)
+    const hasChildren = Boolean(tid && (childrenByParentId.get(tid)?.length || 0) > 0)
+    const directMin = directMinByRow.get(row) || 0
+    const rolledMin = rolledMinByRow.get(row) || 0
+    let netMin = 0
+
+    if (!hasChildren) {
+      netMin = directMin > 0 ? directMin : rolledMin
+    } else {
+      const childrenSum = childrenDirectSumByParent.get(tid) || 0
+      if (childrenSum === 0) {
+        netMin = directMin > 0 ? directMin : rolledMin
+      } else if (directMin === 0) {
+        netMin = rolledMin > childrenSum + 2 ? Math.max(0, rolledMin - childrenSum) : 0
+      } else if (
+        rolledMin > directMin &&
+        Math.abs(rolledMin - (directMin + childrenSum)) <= 2
+      ) {
+        netMin = directMin
+      } else if (directMin >= childrenSum) {
+        netMin = Math.max(0, directMin - childrenSum)
+      } else {
+        netMin = directMin
+      }
+    }
+
+    if (netMin > 0) {
+      totalNetMinutes += netMin
+      tasksWithLoggedHoursCount += 1
+    }
+  }
+
+  const totalDeliverablesCount = deliverableRows.length
+  const hasDefinitionData = reqClosedSamples.length > 0
+  const avgDefinitionDays = hasDefinitionData ? round(meanBy(reqClosedSamples), 1) : null
+  const avgDevStageDays =
+    devClosedSamples.length > 0 ? round(meanBy(devClosedSamples), 1) : null
+  const avgQaStageDays =
+    qaClosedSamples.length > 0 ? round(meanBy(qaClosedSamples), 1) : null
+
+  const hasLoggedHoursData = totalNetMinutes > 0
+  const hasAnyStageData =
+    hasDefinitionData || devClosedSamples.length > 0 || qaClosedSamples.length > 0
+
+  return {
+    totalDeliverablesCount,
+    definitionCard: {
+      id: 'std25_definition_days',
+      title: 'Días en Definición',
+      subtitle: 'Cuántos días tarda en quedar listo el requerimiento antes de programar.',
+      originPill:
+        'Campos ClickUp: Fecha inicio Requerimineto + Fecha Fin Requerimiento',
+      hasData: hasDefinitionData,
+      averageDays: avgDefinitionDays,
+      closedCount: reqClosedSamples.length,
+      openCount: reqOpenCount,
+      emptyMessage: 'Sin fechas de requerimiento en este CSV',
+    },
+    loggedHoursCard: {
+      id: 'std25_dev_logged_hours',
+      title: 'Horas Anotadas en Desarrollo',
+      subtitle: 'Tiempo real de trabajo registrado por los desarrolladores en ClickUp.',
+      originPill: 'Campos ClickUp: Time Logged / Time Logged Rolled Up',
+      hasData: hasLoggedHoursData,
+      totalMinutes: round(totalNetMinutes, 2),
+      formattedHours: formatPaddedClickUpHours(totalNetMinutes),
+      tasksWithHoursCount: tasksWithLoggedHoursCount,
+      totalDeliverablesCount,
+      emptyMessage: 'Sin horas registradas en este CSV',
+    },
+    stageComparisonCard: {
+      id: 'std25_stage_days',
+      title: 'Días por Etapa del Trabajo',
+      subtitle: 'Comparación simple de días promedio en cada fase del sprint.',
+      originPill: 'Campos ClickUp: Fechas Requerimiento · Desarrollo · QA',
+      hasData: hasAnyStageData,
+      stages: [
+        {
+          key: 'definition',
+          label: 'Definición',
+          routeHint: 'Inicio Req → Fin Req',
+          hasData: hasDefinitionData,
+          averageDays: avgDefinitionDays,
+          closedCount: reqClosedSamples.length,
+        },
+        {
+          key: 'development',
+          label: 'Desarrollo',
+          routeHint: 'Start Date → Fecha de Fin (DES)',
+          hasData: devClosedSamples.length > 0,
+          averageDays: avgDevStageDays,
+          closedCount: devClosedSamples.length,
+        },
+        {
+          key: 'qa',
+          label: 'Pruebas QA',
+          routeHint: 'Fecha Inicio QA → Fecha Fin QA',
+          hasData: qaClosedSamples.length > 0,
+          averageDays: avgQaStageDays,
+          closedCount: qaClosedSamples.length,
+        },
+      ],
+      emptyMessage: 'Sin pares de fechas cerrados en este CSV',
+    },
+  }
 }

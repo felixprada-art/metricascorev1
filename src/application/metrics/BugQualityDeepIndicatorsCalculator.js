@@ -215,6 +215,7 @@ const TRACEABILITY_IMPACT_LABELS = Object.freeze({
   funcionalidad: 'Funcionalidad',
   flujo: 'Flujo',
   regla_negocio: 'Regla de Negocio',
+  visual_ui: 'Visual / UI',
 })
 
 function resolveTraceabilityImpactMeta(parsedImpact, isImpactColumnInCsv) {
@@ -242,6 +243,7 @@ function buildBugTraceabilityRow(params) {
     complexityTier,
     devBuildDays,
     qaCycleDays,
+    hasInvertedQaDates,
     areBothQaDateColumnsInCsv,
     parsedReincidence,
     isReincidenceColumnInCsv,
@@ -276,6 +278,7 @@ function buildBugTraceabilityRow(params) {
     complexity: complexityTier,
     devDays: devBuildDays,
     qaDays: areBothQaDateColumnsInCsv ? qaCycleDays : null,
+    hasInvertedQaDates: Boolean(hasInvertedQaDates),
     reincidenceCount: parsedReincidence ? parsedReincidence.count : null,
     reincidenceCycles: reincidenceMeta.reincidenceCycles,
     reincidenceTier: reincidenceMeta.reincidenceTier,
@@ -427,6 +430,7 @@ function buildIndicator2Payload(ctx) {
     allDevBuildDaysSamples,
     allEndToEndDaysSamples,
     allQaCycleDaysSamples,
+    invertedQaDatesCount = 0,
   } = ctx
 
   const ind2Fields = [fieldsByKey.qaStartDate, fieldsByKey.qaEndDate]
@@ -522,6 +526,8 @@ function buildIndicator2Payload(ctx) {
     avgEndToEndDays,
     medianEndToEndDays,
     avgQaCycleDays,
+    invertedQaDatesCount,
+    hasInvertedQaDates: invertedQaDatesCount > 0,
     qaTierFallbackDisplay: !areBothQaDateColumnsInCsv
       ? ORIGIN_FIELD_MISSING_LABEL
       : 'Sin cierre QA',
@@ -592,7 +598,8 @@ function buildIndicator3Payload(ctx) {
   const totalBlockersCount = hasBlockerData
     ? impactCategoryCounts.funcionalidad +
       impactCategoryCounts.flujo +
-      impactCategoryCounts.regla_negocio
+      impactCategoryCounts.regla_negocio +
+      impactCategoryCounts.visual_ui
     : null
   const unclassifiedImpactCount = hasBlockerData
     ? Math.max(0, totalBugs - totalBlockersCount)
@@ -615,13 +622,13 @@ function buildIndicator3Payload(ctx) {
     id: 'bug_kpi_3',
     title: 'Reincidencia e Impacto para Salida',
     whatItMeasures:
-      'El volumen de defectos reabiertos en QA (Reincidencia Bug QA ≥ 2) y su distribución de criticidad según Impacto QA sobre Funcionalidad, Flujo o Regla de Negocio.',
+      'El volumen de defectos reabiertos en QA (Reincidencia Bug QA ≥ 2) y su distribución de criticidad según Impacto QA sobre Funcionalidad, Flujo, Regla de Negocio o Visual / UI.',
     directiveReading:
       'Actúa como semáforo preventivo de pase a producción: visibiliza reaperturas recurrentes y desglosa el impacto operativo real reportado por QA.',
     businessQuestion:
-      'Identifica incidencias reabiertas (≥ 2 ciclos QA) y cuantifica su impacto directo en Funcionalidad, Flujo y Regla de Negocio.',
+      'Identifica incidencias reabiertas (≥ 2 ciclos QA) y cuantifica su impacto directo en Funcionalidad, Flujo, Regla de Negocio y Visual / UI.',
     formulaText:
-      'Reabiertos = Bugs con Reincidencia Bug QA ≥ 2 · Impacto QA = Desglose directo en Funcionalidad + Flujo + Regla de Negocio',
+      'Reabiertos = Bugs con Reincidencia Bug QA ≥ 2 · Impacto QA = Desglose directo en Funcionalidad + Flujo + Regla de Negocio + Visual / UI',
     status: isInd3Active ? 'ACTIVO' : 'PENDIENTE DATO ORIGEN',
     isFullyActive: isInd3Active,
     hasQaColumns,
@@ -658,6 +665,7 @@ function buildIndicator3Payload(ctx) {
       funcionalidad: hasBlockerData ? impactCategoryCounts.funcionalidad : null,
       flujo: hasBlockerData ? impactCategoryCounts.flujo : null,
       reglaNegocio: hasBlockerData ? impactCategoryCounts.regla_negocio : null,
+      visualUi: hasBlockerData ? impactCategoryCounts.visual_ui : null,
       noBloqueante: hasBlockerData ? impactCategoryCounts.no_bloqueante : null,
     },
     byUserStory,
@@ -770,11 +778,13 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
 
   const storyRecurringMap = new Map()
   let bugsLinkedToStoryCount = 0
+  let invertedQaDatesCount = 0
   const distinctStoryKeys = new Set()
   const impactCategoryCounts = {
     funcionalidad: 0,
     flujo: 0,
     regla_negocio: 0,
+    visual_ui: 0,
     no_bloqueante: 0,
   }
 
@@ -873,14 +883,27 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
       else approvedFirstTimeCount += 1
     }
 
-    const qaCycleDays = measureDiffDays(parsedQaStart, parsedQaEnd)
+    const hasInvertedQaDates = Boolean(
+      parsedQaStart && parsedQaEnd && parsedQaEnd.getTime() < parsedQaStart.getTime()
+    )
+    if (hasInvertedQaDates) {
+      invertedQaDatesCount += 1
+    }
+    const qaCycleDays = hasInvertedQaDates
+      ? 0
+      : measureDiffDays(parsedQaStart, parsedQaEnd)
     if (qaCycleDays !== null) {
       allQaCycleDaysSamples.push(qaCycleDays)
       complexityBucket.qaCycleDaysSamples.push(qaCycleDays)
     }
 
     const earliestStart = resolveEarliestStartDate(devStartDate, parsedQaStart)
-    const endToEndDays = measureDiffDays(earliestStart, parsedQaEnd)
+    const hasInvertedEndToEnd = Boolean(
+      earliestStart && parsedQaEnd && parsedQaEnd.getTime() < earliestStart.getTime()
+    )
+    const endToEndDays = hasInvertedEndToEnd
+      ? 0
+      : measureDiffDays(earliestStart, parsedQaEnd)
     if (endToEndDays !== null) {
       allEndToEndDaysSamples.push(endToEndDays)
       complexityBucket.endToEndDaysSamples.push(endToEndDays)
@@ -917,7 +940,7 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
       taskName,
       clickupUrl:
         bugRow.clickupUrl || (rawId ? `https://app.clickup.com/t/${rawId}` : null),
-      statusKey: statusDesc.stageKey,
+      statusKey: statusDesc.key,
       statusLabel: statusDesc.displayLabel,
       progressPct,
       isResolved,
@@ -960,6 +983,7 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
       qaCloseDateFormatted: formatAuditShortDate(parsedQaEnd),
       qaCycleDays,
       endToEndDays,
+      hasInvertedQaDates,
       isQaDatesOriginMissing: !areBothQaDateColumnsInCsv,
       qaStartFallbackLabel: !isQaStartColumnInCsv
         ? ORIGIN_FIELD_MISSING_LABEL
@@ -1003,6 +1027,7 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
         complexityTier,
         devBuildDays,
         qaCycleDays,
+        hasInvertedQaDates,
         areBothQaDateColumnsInCsv,
         parsedReincidence,
         isReincidenceColumnInCsv,
@@ -1044,6 +1069,7 @@ export function calculateDeepBugQualityIndicators(rows = [], options = {}) {
     allDevBuildDaysSamples,
     allEndToEndDaysSamples,
     allQaCycleDaysSamples,
+    invertedQaDatesCount,
   })
 
   const indicator3 = buildIndicator3Payload({
@@ -1266,7 +1292,10 @@ export function calculateDeveloperQaAttribution(rows = [], options = {}) {
         : null
     const qaStart = parseQaDateValue(extractBugQualityRawCell(row, 'qaStartDate', headerMap))
     const qaEnd = parseQaDateValue(extractBugQualityRawCell(row, 'qaEndDate', headerMap))
-    const qaDays = measureDiffDays(qaStart, qaEnd)
+    const qaDays =
+      qaStart && qaEnd && qaEnd.getTime() < qaStart.getTime()
+        ? 0
+        : measureDiffDays(qaStart, qaEnd)
 
     for (const exec of resolveQaRowExecutors(row, approverCtx)) {
       const bucket = ensureAssigneeQaBucket(bucketMap, exec)
@@ -1353,7 +1382,8 @@ function readFirstPopulatedKey(row, candidateKeys) {
 function measureQaTimingDays(bugRow) {
   const startDate = parseClickUpDate(readFirstPopulatedKey(bugRow, VISIBLE_QA_START_KEYS))
   const endDate = parseClickUpDate(readFirstPopulatedKey(bugRow, VISIBLE_QA_END_KEYS))
-  if (!startDate || !endDate || endDate.getTime() < startDate.getTime()) return null
+  if (!startDate || !endDate) return null
+  if (endDate.getTime() < startDate.getTime()) return 0
   return round((endDate.getTime() - startDate.getTime()) / MS_PER_DAY, 1)
 }
 

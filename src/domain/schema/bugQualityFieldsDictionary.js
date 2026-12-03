@@ -94,6 +94,10 @@ const SYNTHETIC_ROW_KEYS_SET = new Set([
   'qaImpact',
   'releaseVersion',
   'dueDate',
+  'requirementStartDate',
+  'requirementEndDate',
+  'requirementDurationDays',
+  'hasInvertedQaDates',
   'isOfficialSprintTask',
   'isForeignSquadTask',
   'foreignSquadFamily',
@@ -426,6 +430,7 @@ export function parseQaImpactValue(rawValue) {
   if (!hasNonEmptyQualityCellValue(rawValue)) return null
   const rawText = String(Array.isArray(rawValue) ? rawValue[0] ?? '' : rawValue)
     .replace(/^[\[\]"]+|[\[\]"]+$/g, '')
+    .replace(/\s+/g, ' ')
     .trim()
   if (!rawText) return null
 
@@ -433,6 +438,7 @@ export function parseQaImpactValue(rawValue) {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/\s+/g, ' ')
     .trim()
 
   if (!norm || EMPTY_CELL_PLACEHOLDERS.has(norm)) return null
@@ -472,6 +478,22 @@ export function parseQaImpactValue(rawValue) {
   }
 
   if (
+    norm === 'ui' ||
+    /\b(?:ui|ux|interfaz)\b/.test(norm) ||
+    norm.includes('visual') ||
+    norm.includes('erro visual') ||
+    norm.includes('error visual') ||
+    norm.includes('estetic') ||
+    norm.includes('maquet')
+  ) {
+    return {
+      isBlocker: true,
+      categoryKey: 'visual_ui',
+      label: 'Visual / UI',
+    }
+  }
+
+  if (
     norm.includes('funcionalidad') ||
     norm.includes('funcion') ||
     norm.includes('modulo') ||
@@ -500,9 +522,13 @@ export function parseQaImpactValue(rawValue) {
 export function parseCleanQualityTextValue(rawValue) {
   if (!hasNonEmptyQualityCellValue(rawValue)) return null
   const text = Array.isArray(rawValue)
-    ? rawValue.map((x) => String(x ?? '').trim()).filter(Boolean).join(', ')
+    ? rawValue
+        .map((x) => String(x ?? '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .join(', ')
     : String(rawValue)
         .replace(/^[\[\]"]+|[\[\]"]+$/g, '')
+        .replace(/\s+/g, ' ')
         .trim()
   if (!text || EMPTY_CELL_PLACEHOLDERS.has(text.toLowerCase())) return null
   return text
@@ -741,6 +767,13 @@ export function buildQualityKpiFieldsAudit(rows = [], rawHeaders = []) {
       enablesIndicatorTitle: f.enablesIndicatorTitle,
     }))
 
+  const hasQaColumns = Boolean(
+    fieldsByKey.qaReincidenceCount?.status === QUALITY_ORIGIN_FIELD_STATUS.READY ||
+      (fieldsByKey.qaStartDate?.status === QUALITY_ORIGIN_FIELD_STATUS.READY &&
+        fieldsByKey.qaEndDate?.status === QUALITY_ORIGIN_FIELD_STATUS.READY) ||
+      fieldsByKey.qaImpact?.status === QUALITY_ORIGIN_FIELD_STATUS.READY
+  )
+
   return {
     totalFields: BUG_QUALITY_CLICKUP_FIELDS.length,
     totalBugCount,
@@ -749,6 +782,7 @@ export function buildQualityKpiFieldsAudit(rows = [], rawHeaders = []) {
     missingCount,
     pendingCount,
     isAllReady: pendingCount === 0,
+    hasQaColumns,
     headerMap,
     fields,
     fieldsByKey,

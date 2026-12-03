@@ -63,6 +63,7 @@ import {
   calculateKpi06DeveloperRhythmAndLoad,
   calculateKpi07BugTraceabilityAndResolution,
   calculateDeepBugQualityIndicators,
+  calculateStandard25FieldCards,
 } from './CoreAgileMetricsCalculatorPart2.js'
 
 /**
@@ -463,6 +464,39 @@ export function resolveColumnAvailabilityMetadata(rows = [], schemaCatalogInput 
       }
     }
   }
+
+  const hasRequirementDates = safeRows.some(
+    (r) =>
+      r &&
+      typeof r === 'object' &&
+      (hasOperationalValue('requirementStartDate', r.requirementStartDate) ||
+        hasOperationalValue('requirementEndDate', r.requirementEndDate))
+  )
+  const hasTimeLoggedData = safeRows.some(
+    (r) =>
+      r &&
+      typeof r === 'object' &&
+      ((typeof r.effectiveTimeLoggedMinutes === 'number' && r.effectiveTimeLoggedMinutes > 0) ||
+        hasOperationalValue('Time Logged', r['Time Logged']) ||
+        hasOperationalValue('Time Logged Rolled Up', r['Time Logged Rolled Up']))
+  )
+  const hasQaColumns = Boolean(
+    safeRows.hasQaColumns ||
+      safeRows.ingestionAudit?.hasQaColumns ||
+      safeRows.some(
+        (r) =>
+          r &&
+          typeof r === 'object' &&
+          (Object.prototype.hasOwnProperty.call(r, 'qaReincidenceCount') ||
+            Object.prototype.hasOwnProperty.call(r, 'qaImpact') ||
+            (Object.prototype.hasOwnProperty.call(r, 'qaStartDate') &&
+              Object.prototype.hasOwnProperty.call(r, 'qaEndDate')))
+      )
+  )
+
+  availability.hasRequirementDates = hasRequirementDates
+  availability.hasTimeLoggedData = hasTimeLoggedData
+  availability.hasQaColumns = hasQaColumns
 
   return availability
 }
@@ -930,6 +964,10 @@ export function runAllSprintKpis(
     ingestionAudit: safeConfig.ingestionAudit || null,
     exportFormat: safeConfig.exportFormat || '',
   })
+  const standard25Cards = calculateStandard25FieldCards(effectiveRowsForKpis, {
+    allSprintRows: safeRows,
+    rawHeaders: safeConfig.rawHeaders || safeConfig.ingestionAudit?.detectedHeaders,
+  })
 
   const coreKpis = {
     kpi01,
@@ -940,6 +978,7 @@ export function runAllSprintKpis(
     kpi06,
     kpi07,
     bugQualityIndicators,
+    standard25Cards,
   }
 
   const coreSummary = buildScalarCoreKpisSummary(coreKpis)

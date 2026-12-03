@@ -231,6 +231,70 @@ export function stripClickUpHeaderTypeSuffix(rawHeader) {
   return current
 }
 
+/**
+ * Normaliza una cabecera para comparación semántica de fechas de Requerimiento / Definición
+ * (sin BOM, sin tildes, sin sufijos `(date)` y con espacios simples).
+ *
+ * @param {unknown} rawHeader
+ * @returns {string}
+ */
+function normalizeRequirementHeaderToken(rawHeader) {
+  return stripClickUpHeaderTypeSuffix(
+    String(rawHeader ?? '')
+      .replace(/^[\uFEFF\u200B-\u200D"']+|["'\uFEFF\u200B-\u200D]+$/g, '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim()
+  )
+}
+
+/**
+ * Detecta cabeceras de inicio de etapa de Definición / Requerimiento:
+ * acepta tanto el typo actual de ClickUp (`Requerimineto`) como `Requerimiento` corregido,
+ * NUNCA coincidiendo con `Start Date` ni `Fecha inicio` de desarrollo.
+ *
+ * @param {unknown} rawHeader
+ * @returns {boolean}
+ */
+export function isRequirementStartDateHeader(rawHeader) {
+  const norm = normalizeRequirementHeaderToken(rawHeader)
+  if (!norm) return false
+  return (
+    /^(?:fecha\s+(?:de\s+)?)?inicio\s+(?:de\s+)?requerim(?:ineto|iento)s?$/.test(norm) ||
+    norm === 'requirement start date' ||
+    norm === 'requirementstartdate'
+  )
+}
+
+/**
+ * Detecta cabeceras de fin de etapa de Definición / Requerimiento:
+ * acepta tanto `Requerimiento` como `Requerimineto`, NUNCA coincidiendo con `Fecha de Fin (DES)`.
+ *
+ * @param {unknown} rawHeader
+ * @returns {boolean}
+ */
+export function isRequirementEndDateHeader(rawHeader) {
+  const norm = normalizeRequirementHeaderToken(rawHeader)
+  if (!norm) return false
+  return (
+    /^(?:fecha\s+(?:de\s+)?)?fin\s+(?:de\s+)?requerim(?:ineto|iento)s?$/.test(norm) ||
+    norm === 'requirement end date' ||
+    norm === 'requirementenddate'
+  )
+}
+
+/**
+ * Indica si una cabecera pertenece a las fechas propias de Requerimiento / Definición.
+ *
+ * @param {unknown} rawHeader
+ * @returns {boolean}
+ */
+export function isRequirementDateColumnHeader(rawHeader) {
+  return isRequirementStartDateHeader(rawHeader) || isRequirementEndDateHeader(rawHeader)
+}
+
 // ============================================================================
 // 2. ESCALA OFICIAL DE AVANCE Y NOMENCLATURA AGILE ESTÁNDAR
 // ============================================================================

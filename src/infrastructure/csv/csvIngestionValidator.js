@@ -39,8 +39,11 @@ import {
   resolveClickUpStatusDescriptor,
   classifyClickUpTaskType,
   isContainerEpicTask,
+  isRequirementEndDateHeader,
+  isRequirementStartDateHeader,
   summarizeRowsByTaskType,
 } from '../../domain/schema/clickupSchemaConstants.js'
+import { parseClickUpDurationToMinutes } from '../../domain/schema/dateResolutionPolicy.js'
 import {
   enrichRowsWithHierarchy,
   extractRowTaskId,
@@ -497,6 +500,14 @@ function computePresentKeysFromHeaders(cleanedHeaders = []) {
       normalizedSet.has('date closed text') ||
       normalizedSet.has('date done') ||
       normalizedSet.has('date done text'),
+    requirementStartDate: cleanedHeaders.some((h) => isRequirementStartDateHeader(h)),
+    requirementEndDate: cleanedHeaders.some((h) => isRequirementEndDateHeader(h)),
+    timeLogged:
+      normalizedSet.has('time logged') ||
+      normalizedSet.has('time logged text') ||
+      normalizedSet.has('time logged rolled up') ||
+      normalizedSet.has('time logged rolled up text') ||
+      normalizedSet.has('time spent'),
   }
 }
 
@@ -750,6 +761,15 @@ const CANONICAL_SQUAD_SPECS = Object.freeze([
     defaultId: 'area-infra-devops',
     patterns: [/\bdevops\b/i, /\binfraestructura\b/i],
   },
+])
+
+const OFFICIAL_FIXED_PRODUCT_SQUAD_KEYS = new Set([
+  'blockchain',
+  'backend',
+  'web',
+  'mobile',
+  'dinacode',
+  'sae',
 ])
 
 function normalizeLooseText(raw) {
@@ -1036,6 +1056,7 @@ export function detectNestedMultiListLevel(rows = []) {
 export function detectCsvOriginSquad({
   fileName = '',
   locationSamples = [],
+  explicitRouteSamples = null,
   csvAssigneeNames = [],
   existingUsers = [],
   knownSquads = [],
@@ -1044,12 +1065,45 @@ export function detectCsvOriginSquad({
 } = {}) {
   const registry = buildResolvedSquadRegistry(knownSquads)
 
-  const currentSquadKey =
+  const currentOfficialSquadKey =
     matchProductSquadKeyFromText(currentSquadName, registry) ||
     matchProductSquadKeyFromText(currentSquadId, registry) ||
+    ''
+  const isCurrentOfficialFixedSquad = Boolean(
+    currentOfficialSquadKey && OFFICIAL_FIXED_PRODUCT_SQUAD_KEYS.has(currentOfficialSquadKey)
+  )
+
+  const currentSquadKey =
+    currentOfficialSquadKey ||
     matchSquadKeyFromText(currentSquadName, registry) ||
     matchSquadKeyFromText(currentSquadId, registry) ||
     normalizeLooseText(currentSquadName).toLowerCase()
+
+  // Evaluar columnas explícitas de ruta (`Folder`, `List`, `Lists`, `Space`) por separado
+  const routeSamplesSource = Array.isArray(explicitRouteSamples)
+    ? explicitRouteSamples
+    : Array.isArray(locationSamples)
+      ? locationSamples
+      : []
+  let explicitRouteSquadKey = ''
+  if (routeSamplesSource.length > 0) {
+    const routeFreqByKey = new Map()
+    for (const sample of routeSamplesSource) {
+      if (!sample) continue
+      const normSample = normalizeLooseText(sample).toLowerCase()
+      if (normSample === 'shared with me' || normSample === 'hidden') continue
+      const matchedProd = matchProductSquadKeyFromText(sample, registry)
+      if (matchedProd && OFFICIAL_FIXED_PRODUCT_SQUAD_KEYS.has(matchedProd)) {
+        routeFreqByKey.set(matchedProd, (routeFreqByKey.get(matchedProd) || 0) + 1)
+      }
+    }
+    if (routeFreqByKey.size > 0) {
+      const topRoute = Array.from(routeFreqByKey.entries()).sort((a, b) => b[1] - a[1])[0]
+      if (topRoute?.[0]) {
+        explicitRouteSquadKey = topRoute[0]
+      }
+    }
+  }
 
   let detectedKey = ''
   let detectedSource = ''
@@ -1171,6 +1225,21 @@ export function detectCsvOriginSquad({
     }
   }
 
+  // Candado bloqueante exclusivo: solo activa `hasMismatch` cuando el destino actual es una
+  // escuadra fija oficial y columnas explícitas de ruta (`Folder`/`List`/`Space`) pertenecen
+  // a otra escuadra fija oficial distinta (nunca en proyectos personalizados ni por Assignees).
+  const isRouteOfficialFixedMismatch = Boolean(
+    isCurrentOfficialFixedSquad &&
+    explicitRouteSquadKey &&
+    OFFICIAL_FIXED_PRODUCT_SQUAD_KEYS.has(explicitRouteSquadKey) &&
+    explicitRouteSquadKey !== currentOfficialSquadKey
+  )
+
+  if (isRouteOfficialFixedMismatch) {
+    detectedKey = explicitRouteSquadKey
+    detectedSource = 'LOCATION_COLUMNS'
+  }
+
   const detectedEntry = detectedKey ? registry.get(detectedKey) : null
   const currentEntry = currentSquadKey ? registry.get(currentSquadKey) : null
 
@@ -1179,12 +1248,7 @@ export function detectCsvOriginSquad({
   const resolvedCurrentName =
     String(currentSquadName || '').trim() || currentEntry?.name || 'Portafolio Actual'
 
-  const hasMismatch = Boolean(
-    detectedKey &&
-    currentSquadKey &&
-    detectedKey !== currentSquadKey &&
-    detectedSquadName
-  )
+  const hasMismatch = Boolean(isRouteOfficialFixedMismatch && detectedSquadName)
 
   return {
     detectedSquadKey: detectedKey,
@@ -1193,6 +1257,7 @@ export function detectCsvOriginSquad({
     detectedSource,
     currentSquadKey,
     currentSquadName: resolvedCurrentName,
+    isCustomPortfolioTarget: !isCurrentOfficialFixedSquad,
     hasMismatch,
     matchedAssigneesCount,
     totalAssigneesCount: cleanCsvAssignees.length,
@@ -1423,6 +1488,15 @@ export function buildCanonicalHomologatedSprintName({
     .replace(/\s{2,}/g, ' ')
     .trim()
 
+  if (cleanArea) {
+    const escapedArea = cleanArea.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    cleanBaseTitle = cleanBaseTitle
+      .replace(new RegExp(`\\b${escapedArea}\\b`, 'gi'), ' ')
+      .replace(/^[\s—–\-_:|·•]+|[\s—–\-_:|·•]+$/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+  }
+
   const sprintNumMatch =
     headWithoutDates.match(/\bsprint[\s\-–—_#]*0*(\d+)\b/i) ||
     cleanBaseTitle.match(/\bsprint[\s\-–—_#]*0*(\d+)\b/i) ||
@@ -1594,6 +1668,8 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
   let rowsWithPriorityCount = 0
   let rowsWithStartDateCount = 0
   let rowsWithDevEndDateCount = 0
+  let rowsWithRequirementDatesCount = 0
+  let rowsWithTimeLoggedCount = 0
   let rowsWithDateCreatedCount = 0
   let rowsWithDateClosedCount = 0
   let rowsWithMrApproverCount = 0
@@ -1675,7 +1751,9 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     if (hasTags) rowsWithTagsCount += 1
 
     // Recolección de versiones y plataformas desde tags o columnas explícitas Version / Plataforma
-    const explicitReleaseVer = String(row.releaseVersion ?? '').trim()
+    const explicitReleaseVer = String(row.releaseVersion ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
     const rowVersions =
       Array.isArray(row.appVersions) && row.appVersions.length > 0
         ? row.appVersions
@@ -1685,13 +1763,13 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
             ? [explicitReleaseVer]
             : []
     for (const ver of rowVersions) {
-      const cleanVer = String(ver || '').trim()
+      const cleanVer = String(ver || '').replace(/\s+/g, ' ').trim()
       if (cleanVer) {
         versionCountsMap.set(cleanVer, (versionCountsMap.get(cleanVer) || 0) + 1)
       }
     }
 
-    const cleanPlat = String(row.platform ?? '').trim()
+    const cleanPlat = String(row.platform ?? '').replace(/\s+/g, ' ').trim()
     if (cleanPlat) {
       const lowPlat = cleanPlat.toLowerCase()
       if (cleanPlat === 'Android & iOS' || (lowPlat.includes('android') && lowPlat.includes('ios'))) {
@@ -1746,6 +1824,28 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
 
     const devEndDateVal = extractRowDevEndDate(row)
     if (devEndDateVal) rowsWithDevEndDateCount += 1
+
+    const reqStartVal = hasCellData(row.requirementStartDate)
+      ? String(row.requirementStartDate).trim()
+      : ''
+    const reqEndVal = hasCellData(row.requirementEndDate)
+      ? String(row.requirementEndDate).trim()
+      : ''
+    if (reqStartVal || reqEndVal) {
+      rowsWithRequirementDatesCount += 1
+    }
+
+    const rowLoggedMinutes =
+      typeof row.effectiveTimeLoggedMinutes === 'number' && row.effectiveTimeLoggedMinutes > 0
+        ? row.effectiveTimeLoggedMinutes
+        : typeof row.timeLoggedMinutes === 'number' && row.timeLoggedMinutes > 0
+          ? row.timeLoggedMinutes
+          : parseClickUpDurationToMinutes(
+              row['Time Logged'] ?? row['Time Logged Rolled Up'] ?? row['Time Spent']
+            )
+    if (rowLoggedMinutes > 0) {
+      rowsWithTimeLoggedCount += 1
+    }
 
     const dateCreatedVal = extractRowDateCreated(row)
     if (dateCreatedVal) rowsWithDateCreatedCount += 1
@@ -1927,13 +2027,52 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     }
   }
 
-  // Calcular jerarquía: Épicas, Tareas Padre (no épicas con descendientes) y Subtareas vinculadas
+  // Calcular jerarquía: Épicas, Tareas Padre (no épicas con descendientes), Subtareas vinculadas
+  // y Épicas/Milestones solas sin HU ni tareas hijas asociadas en este CSV (alerta preventiva)
   let parentTasksCount = 0
   let linkedSubtasksCount = 0
+  const presentRowIdsLowerSet = new Set()
+  const childRowsCountByParentId = new Map()
+
   for (const row of safeRows) {
     if (!row || typeof row !== 'object') continue
     const rowId = extractRowTaskId(row)
-    const isEpic = isContainerEpicTask(row)
+    if (rowId) presentRowIdsLowerSet.add(rowId.toLowerCase())
+    const customId = String(row['Custom ID'] ?? '').replace(/^#+/, '').trim()
+    if (customId) presentRowIdsLowerSet.add(customId.toLowerCase())
+  }
+
+  for (const row of safeRows) {
+    if (!row || typeof row !== 'object') continue
+    const ownIdLower = extractRowTaskId(row).toLowerCase()
+    const rawPidLower = extractRowRawParentId(row).toLowerCase()
+    const epicPidLower = String(row.parentEpicId ?? '')
+      .replace(/[\[\]"'#]/g, '')
+      .trim()
+      .toLowerCase()
+
+    if (rawPidLower && rawPidLower !== ownIdLower) {
+      childRowsCountByParentId.set(
+        rawPidLower,
+        (childRowsCountByParentId.get(rawPidLower) || 0) + 1
+      )
+    }
+    if (epicPidLower && epicPidLower !== rawPidLower && epicPidLower !== ownIdLower) {
+      childRowsCountByParentId.set(
+        epicPidLower,
+        (childRowsCountByParentId.get(epicPidLower) || 0) + 1
+      )
+    }
+  }
+
+  const orphanEpicsWithoutChildren = []
+  const seenOrphanEpicKeys = new Set()
+
+  for (const row of safeRows) {
+    if (!row || typeof row !== 'object') continue
+    const rowId = extractRowTaskId(row)
+    const rowTypeDesc = classifyClickUpTaskType(row)
+    const isEpic = Boolean(rowTypeDesc.isEpic) || isContainerEpicTask(row)
     if (
       !isEpic &&
       (Number(row.descendantCount || 0) > 0 ||
@@ -1948,6 +2087,58 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     ) {
       linkedSubtasksCount += 1
     }
+
+    if (
+      isEpic &&
+      row.isForeignSquadTask !== true &&
+      row.incongruenceType !== 'INFILTRACION_SQUAD_EXTERNO'
+    ) {
+      const customIdLower = String(row['Custom ID'] ?? '')
+        .replace(/^#+/, '')
+        .trim()
+        .toLowerCase()
+      const subtaskRefs = splitNormalizedIds(
+        row["Subtask ID's"] ?? row.subtask_ids ?? row['Subtasks']
+      )
+      const presentSubtaskCount = subtaskRefs.filter((sid) =>
+        presentRowIdsLowerSet.has(String(sid).toLowerCase())
+      ).length
+      const associatedChildrenCount = Math.max(
+        rowId ? childRowsCountByParentId.get(rowId.toLowerCase()) || 0 : 0,
+        customIdLower ? childRowsCountByParentId.get(customIdLower) || 0 : 0,
+        Number(row.subtasksInCsvCount || 0),
+        Number(row.descendantCount || 0),
+        presentSubtaskCount
+      )
+
+      if (associatedChildrenCount === 0) {
+        const epicTitle =
+          String(row['Task Name'] ?? row.task_name ?? row.name ?? '').trim() ||
+          'Épica sin título'
+        const dedupKey = (rowId || epicTitle).toLowerCase()
+        if (!seenOrphanEpicKeys.has(dedupKey)) {
+          seenOrphanEpicKeys.add(dedupKey)
+          orphanEpicsWithoutChildren.push({
+            taskId: rowId || '',
+            taskName: epicTitle,
+          })
+        }
+      }
+    }
+  }
+
+  const orphanEpicNames = orphanEpicsWithoutChildren.map((ep) => ep.taskName)
+  const orphanEpicsAlert = {
+    hasOrphanEpics: orphanEpicsWithoutChildren.length > 0,
+    count: orphanEpicsWithoutChildren.length,
+    names: orphanEpicNames,
+    items: orphanEpicsWithoutChildren,
+    severity: 'warning',
+    isBlocking: false,
+    message:
+      orphanEpicsWithoutChildren.length > 0
+        ? `Se detectó ${orphanEpicsWithoutChildren.length} Épica(s) sin HU ni tareas asociadas en este CSV: [${orphanEpicNames.join(', ')}]. Las Épicas no suman al avance; revisa en ClickUp si sus HU quedaron fuera del Sprint.`
+        : '',
   }
 
   // Sobrescribir conteos de identidad si se detectaron antes de descartar filas
@@ -2044,6 +2235,8 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     parentTasksCount,
     subtasksCount: Math.max(rowsWithParentIdCount, linkedSubtasksCount),
     rowsWithParentIdCount,
+    orphanEpicsCount: orphanEpicsWithoutChildren.length,
+    orphanEpicNames,
   }
 
   const hasVersionColumnInCsv =
@@ -2710,6 +2903,10 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
       `${anomalyCounts[TASK_ANOMALY_CODES.FOREIGN_SQUAD_INFILTRATION]} tarea(s) infiltrada(s) / cruzada(s) desde otro Squad o Épica externa → Aisladas automáticamente de los KPIs del Sprint`
     )
   }
+  if (orphanEpicsAlert.hasOrphanEpics) {
+    preIngestionBullets.push(`⚠️ ${orphanEpicsAlert.message}`)
+  }
+
   if (unmappedStatusCount > 0) {
     preIngestionBullets.push(
       `${unmappedStatusCount} tarea(s) con Status fuera del vocabulario oficial de ClickUp`
@@ -2739,14 +2936,35 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
   const fallbackLocationSamples = Array.isArray(options.locationSamples)
     ? [...options.locationSamples]
     : []
+  const explicitRouteSamples = Array.isArray(options.explicitRouteSamples)
+    ? [...options.explicitRouteSamples]
+    : []
   if (dominantDetectedSprint) {
     fallbackLocationSamples.push(dominantDetectedSprint)
   }
   for (const r of safeRows) {
     if (!r || typeof r !== 'object') continue
-    for (const colKey of ['List', 'List Name', 'Folder', 'Folder Name', 'Space', 'Space Name', 'Sprints', 'Sprint']) {
+    for (const colKey of [
+      'List',
+      'List Name',
+      'Lists',
+      'Lista',
+      'Folder',
+      'Folder Name',
+      'Carpeta',
+      'Space',
+      'Space Name',
+      'Espacio',
+    ]) {
       if (hasCellData(r[colKey])) {
-        fallbackLocationSamples.push(String(r[colKey]).trim())
+        const cleanRouteVal = String(r[colKey]).trim()
+        fallbackLocationSamples.push(cleanRouteVal)
+        explicitRouteSamples.push(cleanRouteVal)
+      }
+    }
+    for (const sprintColKey of ['Sprints', 'Sprint']) {
+      if (hasCellData(r[sprintColKey])) {
+        fallbackLocationSamples.push(String(r[sprintColKey]).trim())
       }
     }
   }
@@ -2754,6 +2972,7 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
   const squadDetection = detectCsvOriginSquad({
     fileName: options.fileName || '',
     locationSamples: fallbackLocationSamples,
+    explicitRouteSamples,
     csvAssigneeNames: uniqueDeveloperNames,
     existingUsers: options.existingUsers || [],
     knownSquads: options.knownSquads || [],
@@ -2772,14 +2991,55 @@ export function buildIngestionAuditFromRows(rows = [], options = {}) {
     headerMeta.detectedHeaders
   )
 
+  const hasRequirementColumns = Boolean(
+    headerMeta.presentKeys.requirementStartDate ||
+      headerMeta.presentKeys.requirementEndDate ||
+      safeRows.some(
+        (r) =>
+          r &&
+          typeof r === 'object' &&
+          (Object.prototype.hasOwnProperty.call(r, 'requirementStartDate') ||
+            Object.prototype.hasOwnProperty.call(r, 'requirementEndDate'))
+      )
+  )
+  const hasRequirementDates = Boolean(rowsWithRequirementDatesCount > 0)
+  const hasTimeLoggedColumns = Boolean(
+    headerMeta.presentKeys.timeLogged ||
+      safeRows.some(
+        (r) =>
+          r &&
+          typeof r === 'object' &&
+          (Object.prototype.hasOwnProperty.call(r, 'Time Logged') ||
+            Object.prototype.hasOwnProperty.call(r, 'Time Logged Rolled Up'))
+      )
+  )
+  const hasTimeLoggedData = Boolean(rowsWithTimeLoggedCount > 0)
+  const hasQaColumns = Boolean(
+    qualityKpiFieldsAudit.hasQaColumns ||
+      options?.preservedAvailabilityFlags?.hasQaColumns
+  )
+
   return {
     auditedAt: options.auditedAt || new Date().toISOString(),
     fileName: String(options.fileName || '').trim(),
     detectedSprintName: dominantDetectedSprint,
     squadDetection,
+    orphanEpicsAlert,
     nestedLevelAudit,
     csvExportProfile,
     qualityKpiFieldsAudit,
+    hasRequirementColumns,
+    hasRequirementDates,
+    hasTimeLoggedColumns,
+    hasTimeLoggedData,
+    hasQaColumns,
+    availabilityFlags: {
+      hasRequirementColumns,
+      hasRequirementDates,
+      hasTimeLoggedColumns,
+      hasTimeLoggedData,
+      hasQaColumns,
+    },
     isCorruptBlocked: false,
     corruptionCode: null,
     corruptionReport: null,
@@ -3471,11 +3731,22 @@ function buildBlockedCorruptIngestionAudit({
     currentSquadName: options.currentSquadName || '',
   })
 
+  const blockedQualityAudit = buildQualityKpiFieldsAudit([], headerMeta.detectedHeaders)
+
   return {
     auditedAt: new Date().toISOString(),
     fileName: String(fileName || options.fileName || '').trim(),
     detectedSprintName: '',
     squadDetection,
+    orphanEpicsAlert: {
+      hasOrphanEpics: false,
+      count: 0,
+      names: [],
+      items: [],
+      severity: 'warning',
+      isBlocking: false,
+      message: '',
+    },
     nestedLevelAudit: {
       hasNestedRows: false,
       nestedRowsCount: 0,
@@ -3489,7 +3760,25 @@ function buildBlockedCorruptIngestionAudit({
       fallbackColumnCount: headerMeta.rawColumnCount,
       explicitExportType: headerMeta.exportType,
     }),
-    qualityKpiFieldsAudit: buildQualityKpiFieldsAudit([], headerMeta.detectedHeaders),
+    qualityKpiFieldsAudit: blockedQualityAudit,
+    hasRequirementColumns: Boolean(
+      headerMeta.presentKeys.requirementStartDate ||
+        headerMeta.presentKeys.requirementEndDate
+    ),
+    hasRequirementDates: false,
+    hasTimeLoggedColumns: Boolean(headerMeta.presentKeys.timeLogged),
+    hasTimeLoggedData: false,
+    hasQaColumns: Boolean(blockedQualityAudit.hasQaColumns),
+    availabilityFlags: {
+      hasRequirementColumns: Boolean(
+        headerMeta.presentKeys.requirementStartDate ||
+          headerMeta.presentKeys.requirementEndDate
+      ),
+      hasRequirementDates: false,
+      hasTimeLoggedColumns: Boolean(headerMeta.presentKeys.timeLogged),
+      hasTimeLoggedData: false,
+      hasQaColumns: Boolean(blockedQualityAudit.hasQaColumns),
+    },
     isCorruptBlocked: true,
     corruptionCode,
     corruptionReport: {
@@ -3665,7 +3954,9 @@ export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
 
   const tempRows = []
   const rawLocationSamples = []
-  const locationHeaderRegex = /^(list(\s*name)?|lista|folder(\s*name)?|carpeta|space(\s*name)?|espacio|sprints?)$/i
+  const explicitRouteSamples = []
+  const locationHeaderRegex = /^(list(\s*name)?|lists|lista|folder(\s*name)?|carpeta|space(\s*name)?|espacio|sprints?)$/i
+  const explicitRouteHeaderRegex = /^(list(\s*name)?|lists|lista|folder(\s*name)?|carpeta|space(\s*name)?|espacio)$/i
 
   const corruptShiftedItems = []
   const duplicateTaskItems = []
@@ -3729,8 +4020,13 @@ export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
     }
 
     for (const [rawKey, rawVal] of Object.entries(rawRow)) {
-      if (locationHeaderRegex.test(cleanHeaderName(rawKey)) && hasCellData(rawVal)) {
-        rawLocationSamples.push(String(rawVal).replace(/[\[\]]/g, '').trim())
+      const cleanedHdr = cleanHeaderName(rawKey)
+      if (locationHeaderRegex.test(cleanedHdr) && hasCellData(rawVal)) {
+        const cleanSample = String(rawVal).replace(/[\[\]]/g, '').trim()
+        rawLocationSamples.push(cleanSample)
+        if (explicitRouteHeaderRegex.test(cleanedHdr)) {
+          explicitRouteSamples.push(cleanSample)
+        }
       }
     }
 
@@ -3837,6 +4133,7 @@ export function analyzeCsvPreIngestion(rawCsvText, options = {}) {
     fileName: options.fileName,
     detectedSprintName,
     locationSamples: rawLocationSamples,
+    explicitRouteSamples,
     existingUsers: options.existingUsers,
     knownSquads: options.knownSquads,
     currentSquadId: options.currentSquadId,

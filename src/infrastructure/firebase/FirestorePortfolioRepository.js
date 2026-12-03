@@ -228,6 +228,7 @@ function mapAreaDocToItem(id, data = {}) {
 }
 
 function mapSquadDocToPortfolioItem(id, data = {}) {
+  const resolvedId = String(id || data?.id || '').trim()
   const subtitle = data.tag ?? data.description ?? ''
   const hasSortIndex =
     data.sortIndex !== undefined &&
@@ -238,11 +239,11 @@ function mapSquadDocToPortfolioItem(id, data = {}) {
   const cleanName = String(data.name ?? data.code ?? '').trim()
   const isDefault =
     data.isDefault === true ||
-    DEFAULT_PROJECT_SLUGS.includes(id) ||
+    DEFAULT_PROJECT_SLUGS.includes(resolvedId) ||
     DEFAULT_PROJECT_NAMES.includes(cleanName.toLowerCase())
 
   return {
-    id,
+    id: resolvedId,
     name: cleanName,
     description: String(subtitle).trim(),
     tag: String(subtitle).trim(),
@@ -835,14 +836,26 @@ export class FirestorePortfolioRepository {
       firestoreDoc.sortIndex = projectPayload.sortIndex
     }
 
+    const rawProvidedId = String(projectPayload?.id ?? '').trim()
     const activeDb = getFirestoreInstance()
     if (!activeDb) {
-      const localId = String(projectPayload.id || `squad-${Date.now()}`)
-      return mapSquadDocToPortfolioItem(localId, firestoreDoc)
+      const localId =
+        rawProvidedId || `squad-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      return mapSquadDocToPortfolioItem(localId, { ...firestoreDoc, id: localId })
     }
 
-    const docRef = await addDoc(collection(activeDb, SQUADS_COLLECTION), firestoreDoc)
-    return mapSquadDocToPortfolioItem(docRef.id, firestoreDoc)
+    const docRef = rawProvidedId
+      ? doc(activeDb, SQUADS_COLLECTION, rawProvidedId)
+      : doc(collection(activeDb, SQUADS_COLLECTION))
+    const resolvedId = String(
+      docRef.id || `squad-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    ).trim()
+    const persistedDoc = {
+      ...firestoreDoc,
+      id: resolvedId
+    }
+    await setDoc(docRef, persistedDoc, { merge: true })
+    return mapSquadDocToPortfolioItem(resolvedId, persistedDoc)
   }
 
   async updateDashboardProject(projectId, projectPayload) {

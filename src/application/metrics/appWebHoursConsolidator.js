@@ -180,12 +180,12 @@ export function isAppWebContext(context) {
     const id = String(context.productId ?? context.squadId ?? context.id ?? '')
       .trim()
       .toLowerCase()
-    if (code === '004' || id === '004' || id === 'squad-app-web') {
+    if (code === '004' || id === '004' || id === 'squad-app-web' || id === 'squad-web') {
       return true
     }
   } else {
     const str = String(context).trim().toLowerCase()
-    if (str === '004' || str === 'squad-app-web') {
+    if (str === '004' || str === 'squad-app-web' || str === 'squad-web') {
       return true
     }
   }

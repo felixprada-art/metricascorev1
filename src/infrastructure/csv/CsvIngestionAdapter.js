@@ -47,10 +47,14 @@ import {
   isAppWebSquad,
   isBugQualityDateColumnHeader,
   isEpicMilestoneTask,
+  isRequirementDateColumnHeader,
+  isRequirementEndDateHeader,
+  isRequirementStartDateHeader,
   resolveAgileTaskType,
   validateCsvIntegrity,
 } from '../../domain/schema/clickupSchemaConstants.js'
 import {
+  parseClickUpDate,
   parseClickUpDurationToMinutes,
   stripOrdinalDateSuffixes,
 } from '../../domain/schema/dateResolutionPolicy.js'
@@ -229,6 +233,10 @@ export const INTERNAL_SYNTHETIC_ROW_FIELDS = Object.freeze([
   'appVersions',
   'versionLabel',
   'platform',
+  'requirementStartDate',
+  'requirementEndDate',
+  'requirementDurationDays',
+  'hasInvertedQaDates',
   'isOfficialSprintTask',
   'isIncongruent',
   'incongruenceType',
@@ -456,17 +464,21 @@ function parseQaReincidenceValue(text) {
 }
 
 function applyQaVisibleField(sanitizedRow, canonicalKey, originalKey, value) {
-  const text = String(value ?? '').replace(/[[\]{}"']/g, '').trim()
+  const text = String(value ?? '')
+    .replace(/[[\]{}"']/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
   let normalizedValue = text
   if (canonicalKey === 'qaStartDate' || canonicalKey === 'qaEndDate') {
-    normalizedValue = stripOrdinalDateSuffixes(text).trim()
+    normalizedValue = stripOrdinalDateSuffixes(text).replace(/\s+/g, ' ').trim()
   } else if (canonicalKey === 'qaReincidenceCount') {
     normalizedValue = parseQaReincidenceValue(text)
   }
   if (canonicalKey !== 'platform' && (normalizedValue !== '' || !(canonicalKey in sanitizedRow))) {
     sanitizedRow[canonicalKey] = normalizedValue
   }
-  sanitizedRow[originalKey] = typeof value === 'string' ? value.trim() : value
+  sanitizedRow[originalKey] =
+    typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : value
   return normalizedValue
 }
 
@@ -813,6 +825,7 @@ function isDateColumnRequiringOrdinalClean(columnName) {
   if (!columnName) return false
   if (FIELD_UI_GROUPS.DATE_FIELDS.fields.includes(columnName)) return true
   if (isBugQualityDateColumnHeader(columnName)) return true
+  if (isRequirementDateColumnHeader(columnName)) return true
   const low = normalizeHeaderKeyNoAccents(columnName)
   return (
     low === 'start date' ||
@@ -884,11 +897,26 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
     const lowerKey = key.toLowerCase()
     const normKey = normalizeHeaderKeyNoAccents(key)
 
-    // Bloquear columnas de horas fuera de App Web cuando se informa explícitamente otro Squad
-    const isWebTimeHeader = WEB_EXCLUSIVE_TIME_COLUMNS.some(
-      (col) => col.toLowerCase() === lowerKey
-    )
-    if (isWebTimeHeader && !allowWebHours) {
+    // Fechas propias de Requerimiento / Definición (separadas estrictamente de Start Date y Fecha de Fin DES)
+    if (key === 'requirementStartDate' || isRequirementStartDateHeader(key)) {
+      const cleanReqStart = stripOrdinalDateSuffixes(String(value ?? '')).trim()
+      if (cleanReqStart || !('requirementStartDate' in sanitizedRow)) {
+        sanitizedRow.requirementStartDate = cleanReqStart
+      }
+      if (key !== 'requirementStartDate') {
+        sanitizedRow[key] = cleanReqStart
+      }
+      continue
+    }
+
+    if (key === 'requirementEndDate' || isRequirementEndDateHeader(key)) {
+      const cleanReqEnd = stripOrdinalDateSuffixes(String(value ?? '')).trim()
+      if (cleanReqEnd || !('requirementEndDate' in sanitizedRow)) {
+        sanitizedRow.requirementEndDate = cleanReqEnd
+      }
+      if (key !== 'requirementEndDate') {
+        sanitizedRow[key] = cleanReqEnd
+      }
       continue
     }
 
@@ -1057,6 +1085,29 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
   if (resolvedDueDate) {
     sanitizedRow.dueDate = resolvedDueDate
   }
+
+  // Cálculo propio de etapa de Definición (`requirementDurationDays`, saneando deltas negativos a 0)
+  if ('requirementStartDate' in sanitizedRow || 'requirementEndDate' in sanitizedRow) {
+    const reqStart = parseClickUpDate(sanitizedRow.requirementStartDate)
+    const reqEnd = parseClickUpDate(sanitizedRow.requirementEndDate)
+    if (reqStart && reqEnd) {
+      const rawReqDays = (reqEnd.getTime() - reqStart.getTime()) / 86400000
+      sanitizedRow.requirementDurationDays =
+        rawReqDays < 0 ? 0 : Math.round(rawReqDays * 100) / 100
+    } else {
+      sanitizedRow.requirementDurationDays = null
+    }
+  }
+
+  // Bandera de fechas QA invertidas (`Fecha Fin QA < Fecha Inicio QA`)
+  if (sanitizedRow.qaStartDate && sanitizedRow.qaEndDate) {
+    const parsedQaS = parseClickUpDate(sanitizedRow.qaStartDate)
+    const parsedQaE = parseClickUpDate(sanitizedRow.qaEndDate)
+    if (parsedQaS && parsedQaE && parsedQaE.getTime() < parsedQaS.getTime()) {
+      sanitizedRow.hasInvertedQaDates = true
+    }
+  }
+
   // Asegurar arreglo de tags para compatibilidad con calculadoras existentes
   if (!Array.isArray(sanitizedRow['tags'])) {
     sanitizedRow['tags'] = []
@@ -1104,14 +1155,22 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
   // Extraer Versión y Plataforma antes de eliminar descripciones/comentarios extensos
   const versionInfo = extractAppVersions(sanitizedRow)
   const preservedVersions = Array.isArray(rawRow.appVersions)
-    ? rawRow.appVersions.filter(Boolean)
+    ? rawRow.appVersions
+        .map((v) => String(v ?? '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
     : []
   sanitizedRow.appVersions =
     versionInfo.appVersions.length > 0 ? versionInfo.appVersions : preservedVersions
-  sanitizedRow.versionLabel =
+  const rawVersionLabel =
     versionInfo.versionLabel || rawRow.versionLabel || sanitizedRow.appVersions[0] || null
-  sanitizedRow.platform =
+  sanitizedRow.versionLabel = rawVersionLabel
+    ? String(rawVersionLabel).replace(/\s+/g, ' ').trim()
+    : null
+  const rawPlatform =
     explicitPlatformValue || extractTaskPlatform(sanitizedRow) || rawRow.platform || null
+  sanitizedRow.platform = rawPlatform
+    ? String(rawPlatform).replace(/\s+/g, ' ').trim()
+    : null
 
   // EXCLUSIVO APP WEB: Preservar resumen limpio y acotado (<= 4000 chars) de Contexto HU y Comentarios
   // únicamente para el exportador Excel de App Web, antes de podar las columnas crudas pesadas.
@@ -1131,7 +1190,8 @@ export function sanitizeAndPruneClickUpRow(rawRow, options = {}) {
       rawRow.webLatestComment ||
       rawRow.webCommentCount ||
       inferredRowSquadFamily === 'web' ||
-      sanitizedRow['Time Logged'] !== undefined
+      (sanitizedRow['Time Logged'] !== undefined &&
+        String(sanitizedRow['Time Logged'] ?? '').trim() !== '')
     )
 
   if (shouldPreserveWebAuditFields) {
@@ -1278,7 +1338,7 @@ export function extractAppVersions(row) {
     const matches = String(t).match(versionRegex)
     if (matches) {
       matches.forEach((m) => {
-        const trimmed = m.trim()
+        const trimmed = m.replace(/\s+/g, ' ').trim()
         if (trimmed && !found.includes(trimmed)) found.push(trimmed)
       })
     }
@@ -1287,11 +1347,11 @@ export function extractAppVersions(row) {
   if (found.length === 0) {
     const cm = content.match(/Versi[oó]n(?: de la App)?:\s*([^\n\r]+)/i)
     if (cm && cm[1]) {
-      const vText = cm[1].trim()
+      const vText = cm[1].replace(/\s+/g, ' ').trim()
       const matches = vText.match(versionRegex)
       if (matches) {
         matches.forEach((m) => {
-          const trimmed = m.trim()
+          const trimmed = m.replace(/\s+/g, ' ').trim()
           if (trimmed && !found.includes(trimmed)) found.push(trimmed)
         })
       } else if (vText.length > 0 && vText.length < 35) {
@@ -1304,7 +1364,7 @@ export function extractAppVersions(row) {
     const cmm = comment.match(versionRegex)
     if (cmm) {
       cmm.forEach((m) => {
-        const trimmed = m.trim()
+        const trimmed = m.replace(/\s+/g, ' ').trim()
         if (trimmed && !found.includes(trimmed)) found.push(trimmed)
       })
     }
@@ -1592,20 +1652,17 @@ export function consolidateHierarchyAndAppWebHours(enrichedRows = [], options = 
     return { allRows: [], officialSprintRows: [], incongruentTasks: [] }
   }
 
-  const hasExplicitSquadOption = Boolean(
-    options && (options.squadId || options.productId || options.squadName || options.squad)
-  )
   const hasAnyTimeColumnInRows = rows.some(
     (r) =>
       r &&
-      (r['Time Logged'] !== undefined || r['Time Logged Rolled Up'] !== undefined)
+      (r['Time Logged'] !== undefined ||
+        r['Time Logged Text'] !== undefined ||
+        r['Time Logged Rolled Up'] !== undefined ||
+        r['Time Logged Rolled Up Text'] !== undefined ||
+        r['Time Spent'] !== undefined ||
+        (typeof r.timeLoggedMinutes === 'number' && r.timeLoggedMinutes > 0) ||
+        (typeof r.timeLoggedRolledUpMinutes === 'number' && r.timeLoggedRolledUpMinutes > 0))
   )
-  const isWebHoursEnabled = hasExplicitSquadOption
-    ? isAppWebSquad({
-      squadName: options?.squadName || options?.squad,
-      productId: options?.squadId || options?.productId,
-    })
-    : hasAnyTimeColumnInRows
 
   // 1. Indexar tareas por ID y contar subtareas presentes en el mismo CSV
   const rowById = new Map()
@@ -1629,21 +1686,47 @@ export function consolidateHierarchyAndAppWebHours(enrichedRows = [], options = 
     }
   }
 
-  // 2. Pre-calcular minutos directos de cada fila para el cruce Padre/Hija en App Web
+  // 2. Pre-calcular minutos directos y acumulados por padre para todas las escuadras sin doble conteo
   const directMinutesByRow = new WeakMap()
   const rolledMinutesByRow = new WeakMap()
+  const childrenDirectSumByParentId = new Map()
 
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue
-    if (!isWebHoursEnabled) {
+    if (!hasAnyTimeColumnInRows) {
       directMinutesByRow.set(row, 0)
       rolledMinutesByRow.set(row, 0)
       continue
     }
-    const directMin = parseClickUpDurationToMinutes(row['Time Logged'])
-    const rolledMin = parseClickUpDurationToMinutes(row['Time Logged Rolled Up'])
+    const parsedDirect = parseClickUpDurationToMinutes(
+      row['Time Logged'] ?? row['Time Logged Text'] ?? row['Time Spent']
+    )
+    const directMin =
+      parsedDirect > 0
+        ? parsedDirect
+        : typeof row.timeLoggedMinutes === 'number' && row.timeLoggedMinutes > 0
+          ? row.timeLoggedMinutes
+          : 0
+    const parsedRolled = parseClickUpDurationToMinutes(
+      row['Time Logged Rolled Up'] ?? row['Time Logged Rolled Up Text']
+    )
+    const rolledMin =
+      parsedRolled > 0
+        ? parsedRolled
+        : typeof row.timeLoggedRolledUpMinutes === 'number' && row.timeLoggedRolledUpMinutes > 0
+          ? row.timeLoggedRolledUpMinutes
+          : 0
     directMinutesByRow.set(row, directMin)
     rolledMinutesByRow.set(row, rolledMin)
+
+    const tid = normalizeTaskId(row['Task ID'] ?? row.task_id ?? row.id)
+    const pid = normalizeTaskId(row['Parent ID'] ?? row.parent_id ?? row.parentTaskId)
+    if (pid && pid !== tid && rowById.has(pid)) {
+      childrenDirectSumByParentId.set(
+        pid,
+        (childrenDirectSumByParentId.get(pid) || 0) + directMin
+      )
+    }
   }
 
   const officialSprintRows = []
@@ -1688,14 +1771,37 @@ export function consolidateHierarchyAndAppWebHours(enrichedRows = [], options = 
     row.inferredModule = inferredMod
     row.moduleName = pid && parentNameClean ? parentNameClean : inferredMod
 
-    // Consolidación de horas propias sin resta padre-hijo ni Rolled Up (exclusivo App Web)
-    if (isWebHoursEnabled) {
+    // Consolidación horaria neta padre-hijo + Rolled Up sin doble conteo para todas las escuadras
+    if (hasAnyTimeColumnInRows) {
       const directMin = directMinutesByRow.get(row) || 0
       const rolledMin = rolledMinutesByRow.get(row) || 0
+      const hasChildren = childRows.length > 0
+      let effectiveMin = 0
 
-      row.timeLoggedMinutes = directMin
-      row.timeLoggedRolledUpMinutes = rolledMin
-      row.effectiveTimeLoggedMinutes = Math.round(directMin * 100) / 100
+      if (!hasChildren) {
+        effectiveMin = directMin > 0 ? directMin : rolledMin
+      } else {
+        const childrenSum = childrenDirectSumByParentId.get(tid) || 0
+        if (childrenSum === 0) {
+          effectiveMin = directMin > 0 ? directMin : rolledMin
+        } else if (directMin === 0) {
+          effectiveMin =
+            rolledMin > childrenSum + 2 ? Math.max(0, rolledMin - childrenSum) : 0
+        } else if (
+          rolledMin > directMin &&
+          Math.abs(rolledMin - (directMin + childrenSum)) <= 2
+        ) {
+          effectiveMin = directMin
+        } else if (directMin >= childrenSum) {
+          effectiveMin = Math.max(0, directMin - childrenSum)
+        } else {
+          effectiveMin = directMin
+        }
+      }
+
+      row.timeLoggedMinutes = Math.round(directMin * 100) / 100
+      row.timeLoggedRolledUpMinutes = Math.round(rolledMin * 100) / 100
+      row.effectiveTimeLoggedMinutes = Math.round(effectiveMin * 100) / 100
     } else {
       row.timeLoggedMinutes = 0
       row.timeLoggedRolledUpMinutes = 0
@@ -1943,20 +2049,9 @@ function processParsedCsvResult(parsedResult, options = {}) {
     (col) => col && sanitizeCsvHeaderName(col).toLowerCase() === 'tags'
   )
 
-  const hasExplicitSquadOption = Boolean(
-    options && (options.squadId || options.productId || options.squadName || options.squad)
-  )
-  const allowWebHours = !hasExplicitSquadOption || isAppWebSquad({
-    squadName: options?.squadName || options?.squad,
-    productId: options?.squadId || options?.productId,
-  })
-
   const cleanColumns = rawHeaders.filter((col) => {
     if (!col || isAdministrativelyExcludedHeader(col)) return false
     const lower = sanitizeCsvHeaderName(col).toLowerCase()
-    if (!allowWebHours && WEB_EXCLUSIVE_TIME_COLUMNS.some((w) => w.toLowerCase() === lower)) {
-      return false
-    }
     return (
       lower !== 'task content' &&
       lower !== 'content' &&
@@ -2014,6 +2109,27 @@ function processParsedCsvResult(parsedResult, options = {}) {
     },
   })
 
+  Object.defineProperty(prunedRows, 'ingestionAudit', {
+    value: ingestionAudit,
+    enumerable: false,
+    configurable: true,
+  })
+  Object.defineProperty(prunedRows, 'hasRequirementDates', {
+    value: Boolean(ingestionAudit.hasRequirementDates),
+    enumerable: false,
+    configurable: true,
+  })
+  Object.defineProperty(prunedRows, 'hasTimeLoggedData', {
+    value: Boolean(ingestionAudit.hasTimeLoggedData),
+    enumerable: false,
+    configurable: true,
+  })
+  Object.defineProperty(prunedRows, 'hasQaColumns', {
+    value: Boolean(ingestionAudit.hasQaColumns),
+    enumerable: false,
+    configurable: true,
+  })
+
   return {
     prunedRows,
     officialSprintRows: consolidated.officialSprintRows,
@@ -2024,6 +2140,9 @@ function processParsedCsvResult(parsedResult, options = {}) {
     columns: normalizedColumns,
     rawHeaders,
     hasTagsColumn,
+    hasRequirementDates: Boolean(ingestionAudit.hasRequirementDates),
+    hasTimeLoggedData: Boolean(ingestionAudit.hasTimeLoggedData),
+    hasQaColumns: Boolean(ingestionAudit.hasQaColumns),
     ingestionAudit,
     csvExportProfile: ingestionAudit.csvExportProfile,
     qualityKpiFieldsAudit: ingestionAudit.qualityKpiFieldsAudit,
@@ -2085,6 +2204,9 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
       'clickupPath',
       'hasSubtasksInCsv',
       'subtasksInCsvCount',
+      'effectiveTimeLoggedMinutes',
+      'requirementDurationDays',
+      'hasInvertedQaDates',
     ]) {
       delete clone[synthKey]
     }
@@ -2138,19 +2260,55 @@ export function reprocessStoredSprintRows(storedRows = [], options = {}) {
   const consolidated = consolidateHierarchyAndAppWebHours(hierarchyRows, options)
   const enrichedRows = consolidated.allRows
 
-  const priorAudit = options?.previousAudit || options?.existingAudit || null
+  const priorAudit =
+    options?.previousAudit ||
+    options?.existingAudit ||
+    storedRows?.ingestionAudit ||
+    null
+  const preservedRawHeaders =
+    Array.isArray(priorAudit?.detectedHeaders) && priorAudit.detectedHeaders.length > 0
+      ? priorAudit.detectedHeaders
+      : Array.isArray(storedRows?.__csvRawHeaders) && storedRows.__csvRawHeaders.length > 0
+        ? storedRows.__csvRawHeaders
+        : undefined
   const autoIngestionAudit = buildIngestionAuditFromRows(enrichedRows, {
-    rawColumns:
-      Array.isArray(priorAudit?.detectedHeaders) && priorAudit.detectedHeaders.length > 0
-        ? priorAudit.detectedHeaders
-        : undefined,
+    rawColumns: preservedRawHeaders,
     savedHeaderMeta: options?.savedHeaderMeta || priorAudit?.headerMeta || null,
     fileName: options?.fileName || priorAudit?.fileName || '',
     detectedSprintName,
+    preservedAvailabilityFlags: priorAudit
+      ? {
+          hasRequirementDates: priorAudit.hasRequirementDates,
+          hasTimeLoggedData: priorAudit.hasTimeLoggedData,
+          hasQaColumns: priorAudit.hasQaColumns,
+        }
+      : null,
   })
 
+  if (Array.isArray(preservedRawHeaders) && preservedRawHeaders.length > 0) {
+    Object.defineProperty(enrichedRows, '__csvRawHeaders', {
+      value: Object.freeze([...preservedRawHeaders]),
+      enumerable: false,
+      configurable: true,
+    })
+  }
   Object.defineProperty(enrichedRows, 'ingestionAudit', {
     value: autoIngestionAudit,
+    enumerable: false,
+    configurable: true,
+  })
+  Object.defineProperty(enrichedRows, 'hasRequirementDates', {
+    value: Boolean(autoIngestionAudit.hasRequirementDates),
+    enumerable: false,
+    configurable: true,
+  })
+  Object.defineProperty(enrichedRows, 'hasTimeLoggedData', {
+    value: Boolean(autoIngestionAudit.hasTimeLoggedData),
+    enumerable: false,
+    configurable: true,
+  })
+  Object.defineProperty(enrichedRows, 'hasQaColumns', {
+    value: Boolean(autoIngestionAudit.hasQaColumns),
     enumerable: false,
     configurable: true,
   })
@@ -2336,6 +2494,12 @@ function registerBilingualHeaderAliases(normalizedSet, rawHeader) {
     normalizedSet.add('sprints')
     normalizedSet.add('sprint')
   }
+  if (isRequirementStartDateHeader(clean)) {
+    normalizedSet.add('requirementstartdate')
+  }
+  if (isRequirementEndDateHeader(clean)) {
+    normalizedSet.add('requirementenddate')
+  }
   const qaCanonicalKey = resolveQaVisibleFieldKey(clean)
   if (qaCanonicalKey) {
     normalizedSet.add(qaCanonicalKey.toLowerCase())
@@ -2492,6 +2656,27 @@ export function reconcileAndMergeWeeklyCsvRows(
         }
 
         mergedTask[incKey] = incVal
+      }
+
+      if (allowedLowerCols.has('requirementstartdate')) {
+        mergedTask.requirementStartDate = cleanIncoming.requirementStartDate ?? ''
+      }
+      if (allowedLowerCols.has('requirementenddate')) {
+        mergedTask.requirementEndDate = cleanIncoming.requirementEndDate ?? ''
+      }
+      if (
+        'requirementStartDate' in mergedTask ||
+        'requirementEndDate' in mergedTask
+      ) {
+        const reqS = parseClickUpDate(mergedTask.requirementStartDate)
+        const reqE = parseClickUpDate(mergedTask.requirementEndDate)
+        if (reqS && reqE) {
+          const reqDiff = (reqE.getTime() - reqS.getTime()) / 86400000
+          mergedTask.requirementDurationDays =
+            reqDiff < 0 ? 0 : Math.round(reqDiff * 100) / 100
+        } else {
+          mergedTask.requirementDurationDays = null
+        }
       }
 
       // Actualizar metadatos derivados únicamente cuando su columna fuente vino en newHeaders

@@ -69,6 +69,7 @@ import {
 import { isAppWebSquad } from '../../../domain/schema/clickupSchemaConstants.js'
 import { KPI_ADMIN_DELETE_PIN } from '../../../domain/recipes/CustomMetricRecipe.js'
 import { calculateDeepBugQualityIndicators } from '../../../application/metrics/BugQualityDeepIndicatorsCalculator.js'
+import { calculateStandard25FieldCards } from '../../../application/metrics/CoreAgileMetricsCalculatorPart2.js'
 import { PR_APPROVED_GOVERNANCE_NOTE } from '../../../domain/schema/clickupStatusVocabulary.js'
 import { calculateConstructionDays } from '../../../domain/schema/dateResolutionPolicy.js'
 import { normalizeTaskId } from '../../../domain/schema/taskHierarchy.js'
@@ -912,19 +913,24 @@ const activeSprintRecord = computed(() =>
   activeSprintId.value ? sprintsStore.getSprintById(props.productId, activeSprintId.value) : null
 )
 
-// Candado obligatorio: las horas aplican ÚNICAMENTE cuando el proyecto activo es App Web (ID 004)
-const isWebSquadContext = computed(() =>
-  Boolean(
-    isAppWebSquad(props.productId || props.squadLabel) ||
-      isAppWebContext({
+// Candado obligatorio: las horas aplican ÚNICAMENTE cuando el proyecto activo es explícitamente App Web (`squad-web` / `squad-app-web` / `004`)
+const isWebSquadContext = computed(() => {
+  if (props.productId || props.squadLabel) {
+    return Boolean(
+      isAppWebSquad({
         productId: props.productId,
         squadId: props.productId,
         squadName: props.squadLabel
       }) ||
-      props.coreKpis?.kpi04?.isHoursEnabled ||
-      props.coreKpis?.kpi06?.isHoursEnabled
-  )
-)
+        isAppWebContext({
+          productId: props.productId,
+          squadId: props.productId,
+          squadName: props.squadLabel
+        })
+    )
+  }
+  return Boolean(props.coreKpis?.kpi04?.isHoursEnabled)
+})
 
 const defaultUnitMode = computed(() => (isWebSquadContext.value ? 'hours' : 'pct'))
 
@@ -1196,6 +1202,15 @@ const activeCoreKpis = computed(() => {
   })
 
   return generated.coreKpis
+})
+
+const standard25CardsView = computed(() => {
+  if (!hasCustomDateRange.value && activeCoreKpis.value?.standard25Cards) {
+    return activeCoreKpis.value.standard25Cards
+  }
+  return calculateStandard25FieldCards(effectiveFilteredRows.value, {
+    allSprintRows: universeRows.value
+  })
 })
 
 function fmtNum(val) {
@@ -7756,6 +7771,7 @@ const QA_TRACE_IMPACT_PILL_CLASSES = Object.freeze({
   funcionalidad: 'border-rose-400/40 bg-rose-500/14 text-rose-200',
   flujo: 'border-amber-400/40 bg-amber-500/14 text-amber-200',
   regla_negocio: 'border-cyan-400/40 bg-cyan-500/14 text-cyan-200',
+  visual_ui: 'border-purple-400/40 bg-purple-500/14 text-purple-200',
   unclassified: 'border-slate-500/35 bg-slate-700/35 text-slate-300',
   missing: 'border-slate-600/40 bg-slate-800/60 text-slate-400'
 })
@@ -8140,7 +8156,8 @@ const qaCard3ChartItems = computed(() => {
   const defs = [
     { key: 'func', label: 'Funcionalidad', shortAxisLabel: 'Funcionalidad', color: '#f43f5e', count: hasImp ? Number(bd.funcionalidad || 0) : 0 },
     { key: 'flujo', label: 'Flujo', shortAxisLabel: 'Flujo', color: '#f59e0b', count: hasImp ? Number(bd.flujo || 0) : 0 },
-    { key: 'regla', label: 'Regla de Negocio', shortAxisLabel: 'Regla Neg.', color: '#22d3ee', count: hasImp ? Number(bd.reglaNegocio || 0) : 0 }
+    { key: 'regla', label: 'Regla de Negocio', shortAxisLabel: 'Regla Neg.', color: '#22d3ee', count: hasImp ? Number(bd.reglaNegocio || 0) : 0 },
+    { key: 'visual_ui', label: 'Visual / UI', shortAxisLabel: 'Visual / UI', color: '#a855f7', count: hasImp ? Number(bd.visualUi || 0) : 0 }
   ]
   const unclassified = hasImp ? Number(ind.unclassifiedImpactCount || 0) : 0
   if (unclassified > 0) {
@@ -8417,7 +8434,7 @@ const bugQualityModalSummaryCards = computed(() => {
         ? `${k3.totalBlockersCount} con impacto (${fmtNum(k3.blockersPercent)}%)`
         : k3.blockerDisplay,
       hint: k3.hasBlockerData
-        ? `Func.: ${k3.blockerBreakdown.funcionalidad} · Flujo: ${k3.blockerBreakdown.flujo} · Regla: ${k3.blockerBreakdown.reglaNegocio}`
+        ? `Func.: ${k3.blockerBreakdown.funcionalidad} · Flujo: ${k3.blockerBreakdown.flujo} · Regla: ${k3.blockerBreakdown.reglaNegocio} · Visual/UI: ${k3.blockerBreakdown.visualUi ?? 0}`
         : 'Columna «Impacto QA» no incluida en el CSV',
       isPendingValue: !k3.hasBlockerData
     },
@@ -9598,6 +9615,171 @@ const filteredBugQualityModalRows = computed(() => {
             </div>
           </article>
         </template>
+      </div>
+
+      <!-- BLOQUE INICIAL DE 3 TARJETAS DE CAMPOS NUEVOS (CSV ESTÁNDAR 25 COLUMNAS · FUERA DE MODO HORAS APP WEB) -->
+      <div
+        v-if="!isWebSquadContext && standard25CardsView"
+        class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch pt-1"
+      >
+        <!-- Tarjeta 1: Días en Definición -->
+        <article class="epic-exec-card !p-4 flex flex-col justify-between gap-3 min-h-[178px]">
+          <div class="space-y-1.5 border-b border-white/[0.07] pb-2.5">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="inline-flex items-center gap-1.5 min-w-0">
+                <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-sky-400/35 bg-sky-500/12 text-sky-300">
+                  <Calendar class="h-3.5 w-3.5" />
+                </span>
+                <h3 class="text-[13px] font-bold text-white leading-snug">
+                  {{ standard25CardsView.definitionCard.title }}
+                </h3>
+              </div>
+              <span class="inline-flex items-center rounded-md border border-sky-400/30 bg-[#111a2e] px-2 py-0.5 text-[10px] font-kpi font-semibold text-sky-200">
+                {{ standard25CardsView.definitionCard.originPill }}
+              </span>
+            </div>
+            <p class="text-[11px] text-slate-300 leading-snug">
+              {{ standard25CardsView.definitionCard.subtitle }}
+            </p>
+          </div>
+
+          <div
+            v-if="standard25CardsView.definitionCard.hasData"
+            class="flex-1 flex flex-col justify-between gap-2"
+          >
+            <div class="flex items-baseline gap-2">
+              <span class="text-2xl sm:text-3xl font-extrabold font-kpi text-white tabular-nums">
+                {{ fmtNum(standard25CardsView.definitionCard.averageDays) }} días
+              </span>
+              <span class="text-[11px] font-medium text-sky-300">promedio</span>
+            </div>
+            <div class="rounded-lg border border-white/[0.06] bg-[#111827]/85 px-2.5 py-1.5 text-[11px] text-slate-300 tabular-nums">
+              <strong class="text-emerald-300 font-kpi">{{ standard25CardsView.definitionCard.closedCount }}</strong>
+              {{ standard25CardsView.definitionCard.closedCount === 1 ? 'cerrado' : 'cerrados' }}
+              ·
+              <strong class="text-amber-300 font-kpi">{{ standard25CardsView.definitionCard.openCount }}</strong>
+              {{ standard25CardsView.definitionCard.openCount === 1 ? 'abierto' : 'abiertos' }} (con fecha inicio sin fecha fin)
+            </div>
+          </div>
+
+          <div
+            v-else
+            class="bento-qa-empty-state flex-1 flex flex-col items-center justify-center text-center rounded-xl px-3 py-3"
+          >
+            <p class="bento-qa-empty-state__title text-[12px] font-semibold leading-snug">
+              {{ standard25CardsView.definitionCard.emptyMessage }}
+            </p>
+            <p
+              v-if="standard25CardsView.definitionCard.openCount > 0"
+              class="bento-qa-empty-state__sub text-[10.5px] mt-1"
+            >
+              {{ standard25CardsView.definitionCard.openCount }} en definición con fecha inicio sin fecha fin
+            </p>
+          </div>
+        </article>
+
+        <!-- Tarjeta 2: Horas Anotadas en Desarrollo -->
+        <article class="epic-exec-card !p-4 flex flex-col justify-between gap-3 min-h-[178px]">
+          <div class="space-y-1.5 border-b border-white/[0.07] pb-2.5">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="inline-flex items-center gap-1.5 min-w-0">
+                <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-lime-400/35 bg-lime-500/12 text-lime-300">
+                  <Clock class="h-3.5 w-3.5" />
+                </span>
+                <h3 class="text-[13px] font-bold text-white leading-snug">
+                  {{ standard25CardsView.loggedHoursCard.title }}
+                </h3>
+              </div>
+              <span class="inline-flex items-center rounded-md border border-lime-400/30 bg-[#111a2e] px-2 py-0.5 text-[10px] font-kpi font-semibold text-lime-200">
+                {{ standard25CardsView.loggedHoursCard.originPill }}
+              </span>
+            </div>
+            <p class="text-[11px] text-slate-300 leading-snug">
+              {{ standard25CardsView.loggedHoursCard.subtitle }}
+            </p>
+          </div>
+
+          <div
+            v-if="standard25CardsView.loggedHoursCard.hasData"
+            class="flex-1 flex flex-col justify-between gap-2"
+          >
+            <div class="flex items-baseline gap-2 flex-wrap">
+              <span class="text-2xl sm:text-3xl font-extrabold font-kpi text-white tabular-nums">
+                {{ standard25CardsView.loggedHoursCard.formattedHours }}
+              </span>
+              <span class="text-[11.5px] font-semibold text-lime-300 tabular-nums">
+                · en {{ standard25CardsView.loggedHoursCard.tasksWithHoursCount }} de {{ standard25CardsView.loggedHoursCard.totalDeliverablesCount }} {{ standard25CardsView.loggedHoursCard.totalDeliverablesCount === 1 ? 'tarea' : 'tareas' }}
+              </span>
+            </div>
+            <div class="rounded-lg border border-white/[0.06] bg-[#111827]/85 px-2.5 py-1.5 text-[11px] text-slate-300">
+              Suma neta sobre entregables sin duplicar horas acumuladas entre HU padre y subtareas
+            </div>
+          </div>
+
+          <div
+            v-else
+            class="bento-qa-empty-state flex-1 flex flex-col items-center justify-center text-center rounded-xl px-3 py-3"
+          >
+            <p class="bento-qa-empty-state__title text-[12px] font-semibold leading-snug">
+              {{ standard25CardsView.loggedHoursCard.emptyMessage }}
+            </p>
+          </div>
+        </article>
+
+        <!-- Tarjeta 3: Días por Etapa del Trabajo -->
+        <article class="epic-exec-card !p-4 flex flex-col justify-between gap-3 min-h-[178px]">
+          <div class="space-y-1.5 border-b border-white/[0.07] pb-2.5">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="inline-flex items-center gap-1.5 min-w-0">
+                <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-amber-400/35 bg-amber-500/12 text-amber-300">
+                  <TrendingUp class="h-3.5 w-3.5" />
+                </span>
+                <h3 class="text-[13px] font-bold text-white leading-snug">
+                  {{ standard25CardsView.stageComparisonCard.title }}
+                </h3>
+              </div>
+              <span class="inline-flex items-center rounded-md border border-amber-400/30 bg-[#111a2e] px-2 py-0.5 text-[10px] font-kpi font-semibold text-amber-200">
+                {{ standard25CardsView.stageComparisonCard.originPill }}
+              </span>
+            </div>
+            <p class="text-[11px] text-slate-300 leading-snug">
+              {{ standard25CardsView.stageComparisonCard.subtitle }}
+            </p>
+          </div>
+
+          <div
+            v-if="standard25CardsView.stageComparisonCard.hasData"
+            class="flex-1 grid grid-cols-3 gap-2 items-stretch"
+          >
+            <div
+              v-for="stage in standard25CardsView.stageComparisonCard.stages"
+              :key="stage.key"
+              class="rounded-lg border border-white/[0.07] bg-[#111827]/90 px-2.5 py-2 flex flex-col justify-between"
+            >
+              <span class="text-[10.5px] font-bold text-slate-300">
+                {{ stage.label }}
+              </span>
+              <strong
+                class="text-sm sm:text-base font-extrabold font-kpi tabular-nums mt-1"
+                :class="stage.hasData ? 'text-white' : 'text-slate-500 font-semibold text-xs'"
+              >
+                {{ stage.hasData ? `${fmtNum(stage.averageDays)} días` : 'Sin datos' }}
+              </strong>
+              <span class="text-[9.5px] text-slate-400 truncate mt-0.5" :title="stage.routeHint">
+                {{ stage.hasData ? `${stage.closedCount} cerrados` : stage.routeHint }}
+              </span>
+            </div>
+          </div>
+
+          <div
+            v-else
+            class="bento-qa-empty-state flex-1 flex flex-col items-center justify-center text-center rounded-xl px-3 py-3"
+          >
+            <p class="bento-qa-empty-state__title text-[12px] font-semibold leading-snug">
+              {{ standard25CardsView.stageComparisonCard.emptyMessage }}
+            </p>
+          </div>
+        </article>
       </div>
 
       <CustomSectionKpiCards
