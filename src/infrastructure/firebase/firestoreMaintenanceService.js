@@ -28,7 +28,10 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore'
-import { db as defaultDb } from './config.js'
+import {
+  db as defaultDb,
+  resolveFirestoreCollectionName,
+} from './config.js'
 import {
   compressForFirestore,
   decompressFromFirestore,
@@ -39,16 +42,18 @@ import { sanitizeAndPruneClickUpRow } from '../csv/CsvIngestionAdapter.js'
 /**
  * Colecciones activas legítimas mapeadas en `src/`.
  */
-export const ACTIVE_FIRESTORE_COLLECTIONS = Object.freeze([
-  'epic_users_registry',
-  'sprints',
-  'squads',
-  'areas',
-  'users',
-  'user_roles',
-  'portfolio_settings',
-  'portfolio_kpis',
-])
+export const ACTIVE_FIRESTORE_COLLECTIONS = Object.freeze(
+  [
+    'epic_users_registry',
+    'sprints',
+    'squads',
+    'areas',
+    'users',
+    'user_roles',
+    'portfolio_settings',
+    'portfolio_kpis',
+  ].map((name) => resolveFirestoreCollectionName(name))
+)
 
 /**
  * Colecciones huérfanas, temporales o de esquemas deprecados auditables para limpieza.
@@ -416,8 +421,9 @@ export async function runFirestoreMaintenance({
     }
   }
 
-  // 3. Auditoría y compactación sin pérdida de la colección `sprints`
-  const sprintsSnap = await getDocs(collection(targetDb, 'sprints'))
+  // 3. Auditoría y compactación sin pérdida de la colección `sprints` (o `dev_sprints` en desarrollo)
+  const sprintsCollectionName = resolveFirestoreCollectionName('sprints')
+  const sprintsSnap = await getDocs(collection(targetDb, sprintsCollectionName))
   const sprintReports = []
   const demoSprintRefs = []
   let validSprintsCount = 0
@@ -472,7 +478,7 @@ export async function runFirestoreMaintenance({
           updatePayload.csvTelemetry = analysis.nextTelemetry
         }
 
-        await updateDoc(doc(targetDb, 'sprints', sId), updatePayload)
+        await updateDoc(doc(targetDb, sprintsCollectionName, sId), updatePayload)
         sprintsCompactedCount += 1
       }
     }

@@ -20,6 +20,8 @@ import {
   appEnv,
   isProductionEnv,
   isFirebaseConfigured,
+  firestoreCollectionPrefix,
+  resolveFirestoreCollectionName,
 } from '../../firebase.js'
 
 export const firebaseConfig = canonicalConfig
@@ -62,4 +64,6 @@ export {
   appEnv,
   isProductionEnv,
   isFirebaseConfigured,
+  firestoreCollectionPrefix,
+  resolveFirestoreCollectionName,
 }

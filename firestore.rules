@@ -100,9 +100,11 @@ service cloud.firestore {
         request.resource.data.email is string &&
         request.resource.data.email.size() <= 180;
       allow update: if isAuthorizedUser() &&
+        (request.auth.uid == userId || isWhitelistedAdmin()) &&
         request.resource.data.keys().size() <= 20 &&
         !(resource.data.email in ['admin@epicapp.io']);
       allow delete: if isAuthorizedUser() &&
+        (request.auth.uid == userId || isWhitelistedAdmin()) &&
         !(resource.data.email in ['admin@epicapp.io']);
     }
 
@@ -147,13 +149,70 @@ service cloud.firestore {
 
     // Configuraciones globales acotadas (`header`, `areas_kpis`, `specialties_catalog`)
     match /portfolio_settings/{settingId} {
-      allow read, write: if isAuthorizedUser() &&
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() &&
         settingId in ['header', 'areas_kpis', 'specialties_catalog'] &&
-        (request.method == 'delete' || request.resource.data.keys().size() <= 20);
+        request.resource.data.keys().size() <= 20;
+      allow delete: if isAuthorizedUser() &&
+        settingId in ['header', 'areas_kpis', 'specialties_catalog'];
     }
 
     // Tarjetas ejecutivas de KPIs del Portafolio
     match /portfolio_kpis/{kpiId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() &&
+        request.resource.data.keys().size() <= 20;
+      allow delete: if isAuthorizedUser();
+    }
+
+    // ========================================================================
+    // 1B. COLECCIONES OPERATIVAS AISLADAS DE DESARROLLO (`dev_*`)
+    // ========================================================================
+
+    match /dev_sprints/{sprintId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() && isValidSprintDocument();
+      allow delete: if isAuthorizedUser();
+    }
+
+    match /dev_squads/{squadId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() &&
+        request.resource.data.keys().size() <= 25;
+      allow delete: if isAuthorizedUser();
+    }
+
+    match /dev_areas/{areaId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() &&
+        request.resource.data.keys().size() <= 25;
+      allow delete: if isAuthorizedUser();
+    }
+
+    match /dev_users/{memberId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() &&
+        request.resource.data.keys().size() <= 30;
+      allow delete: if isAuthorizedUser();
+    }
+
+    match /dev_user_roles/{roleId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() &&
+        request.resource.data.keys().size() <= 15;
+      allow delete: if isAuthorizedUser();
+    }
+
+    match /dev_portfolio_settings/{settingId} {
+      allow read: if isAuthorizedUser();
+      allow create, update: if isAuthorizedUser() &&
+        settingId in ['header', 'areas_kpis', 'specialties_catalog'] &&
+        request.resource.data.keys().size() <= 20;
+      allow delete: if isAuthorizedUser() &&
+        settingId in ['header', 'areas_kpis', 'specialties_catalog'];
+    }
+
+    match /dev_portfolio_kpis/{kpiId} {
       allow read: if isAuthorizedUser();
       allow create, update: if isAuthorizedUser() &&
         request.resource.data.keys().size() <= 20;

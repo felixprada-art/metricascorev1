@@ -21,7 +21,11 @@ import {
   writeBatch,
   onSnapshot
 } from 'firebase/firestore'
-import { db, resolveFirestoreDb } from './config.js'
+import {
+  db,
+  resolveFirestoreDb,
+  resolveFirestoreCollectionName
+} from './config.js'
 
 function getFirestoreInstance() {
   return resolveFirestoreDb() || db || null
@@ -40,14 +44,14 @@ import {
 import { sprintFromFirestore } from '../../domain/entities/Sprint.js'
 import { isProtectedUserIdentity } from '../../domain/entities/User.js'
 
-const SQUADS_COLLECTION = 'squads'
-const AREAS_COLLECTION = 'areas'
-const KPIS_COLLECTION = 'portfolio_kpis'
-const SETTINGS_COLLECTION = 'portfolio_settings'
-const USERS_COLLECTION = 'users'
-const ROLES_COLLECTION = 'user_roles'
+const SQUADS_COLLECTION = resolveFirestoreCollectionName('squads')
+const AREAS_COLLECTION = resolveFirestoreCollectionName('areas')
+const KPIS_COLLECTION = resolveFirestoreCollectionName('portfolio_kpis')
+const SETTINGS_COLLECTION = resolveFirestoreCollectionName('portfolio_settings')
+const USERS_COLLECTION = resolveFirestoreCollectionName('users')
+const ROLES_COLLECTION = resolveFirestoreCollectionName('user_roles')
 const REGISTRY_USERS_COLLECTION = 'epic_users_registry'
-const SPRINTS_COLLECTION = 'sprints'
+const SPRINTS_COLLECTION = resolveFirestoreCollectionName('sprints')
 const HEADER_DOC_ID = 'header'
 const AREAS_KPIS_DOC_ID = 'areas_kpis'
 
@@ -60,6 +64,7 @@ export const PROTECTED_IDENTITY_COLLECTIONS = Object.freeze(
     REGISTRY_USERS_COLLECTION,
     'registered_users',
     'auth_users',
+    'user_roles',
     ROLES_COLLECTION,
     'roles'
   ])
@@ -1357,7 +1362,7 @@ export class FirestorePortfolioRepository {
       'metrics_recipes',
       'sprint_metrics',
       KPIS_COLLECTION
-    ]
+    ].map((name) => resolveFirestoreCollectionName(name))
     let total = 0
     for (const colName of dynamicCollections) {
       total += await this.purgeCollectionWithWriteBatch(colName)

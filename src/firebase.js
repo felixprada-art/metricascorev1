@@ -65,6 +65,59 @@ export const appEnv =
 export const isProductionEnv = appEnv === 'production'
 
 /**
+ * Normaliza el prefijo de colecciones operativas de Firestore (`dev_` en desarrollo, `""` en producción).
+ *
+ * @param {unknown} rawValue
+ * @returns {string}
+ */
+function sanitizeCollectionPrefix(rawValue) {
+  const cleaned = readEnvString(rawValue).replace(/^['"]+|['"]+$/g, '').trim()
+  if (!cleaned || isPlaceholderEnvValue(cleaned)) return ''
+  return cleaned.replace(/[^a-zA-Z0-9_-]/g, '')
+}
+
+const rawFirestorePrefix = hasViteEnv
+  ? import.meta.env.VITE_FIRESTORE_COLLECTION_PREFIX
+  : typeof process !== 'undefined' && process?.env
+    ? process.env.VITE_FIRESTORE_COLLECTION_PREFIX
+    : undefined
+
+/**
+ * Prefijo activo para aislar colecciones operativas en Firestore según el entorno.
+ * En `production` se fuerza siempre a `""` para proteger los datos reales.
+ */
+export const firestoreCollectionPrefix = isProductionEnv
+  ? ''
+  : rawFirestorePrefix !== undefined
+    ? sanitizeCollectionPrefix(rawFirestorePrefix)
+    : hasViteEnv
+      ? 'dev_'
+      : ''
+
+const UNPREFIXED_IDENTITY_COLLECTIONS = Object.freeze(
+  new Set(['epic_users_registry', 'registered_users', 'auth_users'])
+)
+
+/**
+ * Resuelve el nombre efectivo de una colección de Firestore aplicando el prefijo de entorno
+ * únicamente a colecciones operativas y preservando intacto el padrón de acceso (`epic_users_registry`).
+ *
+ * @param {string} baseCollectionName
+ * @returns {string}
+ */
+export function resolveFirestoreCollectionName(baseCollectionName) {
+  const cleanName = readEnvString(baseCollectionName)
+  if (!cleanName) return ''
+  if (UNPREFIXED_IDENTITY_COLLECTIONS.has(cleanName)) {
+    return cleanName
+  }
+  if (!firestoreCollectionPrefix || cleanName.startsWith(firestoreCollectionPrefix)) {
+    return cleanName
+  }
+  return `${firestoreCollectionPrefix}${cleanName}`
+}
+
+/**
  * Configuración del cliente Firebase leída exclusivamente desde `import.meta.env`.
  */
 export const firebaseConfig = Object.freeze({
