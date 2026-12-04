@@ -2850,7 +2850,7 @@ export function calculateStandard25FieldCards(rows = [], options = {}) {
       title: 'Días en Definición',
       subtitle: 'Cuántos días tarda en quedar listo el requerimiento antes de programar.',
       originPill:
-        'Campos ClickUp: Fecha inicio Requerimineto + Fecha Fin Requerimiento',
+        'Campos ClickUp: Fecha Inicio Requerimiento + Fecha Fin Requerimiento',
       hasData: hasDefinitionData,
       averageDays: avgDefinitionDays,
       closedCount: reqClosedSamples.length,

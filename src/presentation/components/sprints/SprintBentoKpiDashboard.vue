@@ -3449,12 +3449,15 @@ function openKpiModal(kind, payload = {}) {
   } else if (kind === 'kpi05') {
     const selectedPill = payload.pill || null
     const customSubset = payload.customSubset || null
+    const resolveKpi05CategoryLabel = (item) =>
+      item?.key === 'technicalTask' ? 'Tareas Generales' : item?.label || item?.shortTitle || ''
+    const resolvedSelectedPillLabel = selectedPill ? resolveKpi05CategoryLabel(selectedPill) : ''
     auditModal.kpiKey = 'kpi05'
     auditModal.kpiTag = 'KPI 06 · Composición del Trabajo y Balance Tareas vs. Bugs'
     auditModal.title = customSubset
       ? customSubset.label
       : selectedPill
-        ? `Tipo Agile: ${selectedPill.label}`
+        ? `Tipo Agile: ${resolvedSelectedPillLabel}`
         : '¿En qué se trabaja? — Composición y Comparativa Tareas vs. Bugs'
     auditModal.currentValueBadge = customSubset
       ? `${customSubset.tasks.length} entregables (${fmtNum(customSubset.pct)}%)`
@@ -3469,7 +3472,7 @@ function openKpiModal(kind, payload = {}) {
     auditModal.explanation =
       'Clasifica el universo del Sprint bajo las 4 categorías oficiales de Nomenclatura Agile Estándar para auditar cuánto esfuerzo se dedica a construir valor frente a corregir incidencias (Bugs).'
     auditModal.subMetrics = kpi05View.value.pills.map((p) => ({
-      label: p.label,
+      label: resolveKpi05CategoryLabel(p),
       value: `${p.count} (${fmtNum(p.pct)}%)`,
       hint: 'Filtrar este tipo Agile',
       tasks: p.tasks
@@ -3480,7 +3483,7 @@ function openKpiModal(kind, payload = {}) {
       auditModal.activeSubFilterLabel = customSubset.label
       auditModal.filteredSubsetTasks = customSubset.tasks
     } else if (selectedPill) {
-      auditModal.activeSubFilterLabel = selectedPill.label
+      auditModal.activeSubFilterLabel = resolvedSelectedPillLabel
       auditModal.filteredSubsetTasks = selectedPill.tasks
     }
   } else if (kind === 'kpi06') {
@@ -4994,7 +4997,7 @@ const KPI05_COMPACT_META = Object.freeze({
     accentText: 'text-lime-300'
   },
   technicalTask: {
-    shortTitle: 'Sin clasificar',
+    shortTitle: 'Tareas Generales',
     hex: '#f59e0b',
     borderClass: 'border-l-amber-400',
     accentText: 'text-amber-300'
@@ -8945,7 +8948,7 @@ const filteredBugQualityModalRows = computed(() => {
                     class="text-[13.5px] font-semibold tracking-normal leading-tight transition-colors"
                     :class="isTipOpen('kpi02') ? 'text-lime-300' : 'text-white group-hover/kpitip:text-lime-300'"
                   >
-                    Trabajo Terminado y Listo
+                    Entregado a QA y Aprobado
                   </h3>
                   <span
                     class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border transition-colors shrink-0"
@@ -9171,7 +9174,7 @@ const filteredBugQualityModalRows = computed(() => {
                     class="text-[13.5px] font-semibold tracking-normal leading-tight transition-colors"
                     :class="isTipOpen('kpi03_top') ? 'text-amber-300' : 'text-white group-hover/kpitip:text-amber-300'"
                   >
-                    Espera en Revisión y Pruebas
+                    Espera en Revisión de Código (MR)
                   </h3>
                   <span
                     class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border transition-colors shrink-0"
@@ -9395,7 +9398,7 @@ const filteredBugQualityModalRows = computed(() => {
                     class="text-[13.5px] font-semibold tracking-normal leading-tight transition-colors"
                     :class="isTipOpen('kpi04') ? 'text-pink-300' : 'text-white group-hover/kpitip:text-pink-300'"
                   >
-                    Trabajo Detenido o Urgente
+                    Tareas Bloqueadas y Urgentes
                   </h3>
                   <span
                     class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border transition-colors shrink-0"
@@ -12380,7 +12383,7 @@ const filteredBugQualityModalRows = computed(() => {
                   :key="`kpi-tp-${tOpt}`"
                   :value="tOpt"
                 >
-                  {{ tOpt }}
+                  {{ auditModal.kpiKey === 'kpi05' && tOpt === 'Tarea Técnica' ? 'Tareas Generales' : tOpt }}
                 </option>
               </select>
 
@@ -12504,9 +12507,9 @@ const filteredBugQualityModalRows = computed(() => {
                           backgroundColor: `${resolvePillThemeColor(task.typeKey)}18`,
                           color: resolvePillThemeColor(task.typeKey)
                         }"
-                        :title="task.typeLabel"
+                        :title="auditModal.kpiKey === 'kpi05' && task.typeKey === 'technicalTask' ? 'Tareas Generales' : task.typeLabel"
                       >
-                        {{ task.typeLabel }}
+                        {{ auditModal.kpiKey === 'kpi05' && task.typeKey === 'technicalTask' ? 'Tareas Generales' : task.typeLabel }}
                       </span>
                     </td>
 
@@ -12924,7 +12927,7 @@ const filteredBugQualityModalRows = computed(() => {
                   :class="bugQualityModal.indicatorId === 'bug_kpi_1' ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40' : 'text-slate-400 hover:text-white'"
                   @click="bugQualityModal.indicatorId = 'bug_kpi_1'"
                 >
-                  1. Efectividad y Ciclos
+                  1. Estado y Resolución de Bugs
                 </button>
                 <button
                   type="button"
@@ -12932,7 +12935,7 @@ const filteredBugQualityModalRows = computed(() => {
                   :class="bugQualityModal.indicatorId === 'bug_kpi_2' ? 'bg-lime-500/20 text-lime-300 border border-lime-400/40' : 'text-slate-400 hover:text-white'"
                   @click="bugQualityModal.indicatorId = 'bug_kpi_2'"
                 >
-                  2. Saneamiento y Dificultad
+                  2. Tiempo y Complejidad
                 </button>
                 <button
                   type="button"
@@ -12940,7 +12943,7 @@ const filteredBugQualityModalRows = computed(() => {
                   :class="bugQualityModal.indicatorId === 'bug_kpi_3' ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40' : 'text-slate-400 hover:text-white'"
                   @click="bugQualityModal.indicatorId = 'bug_kpi_3'"
                 >
-                  3. Reincidencia y Salida
+                  3. Reincidencia e Impacto QA
                 </button>
               </div>
 
