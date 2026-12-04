@@ -189,6 +189,7 @@ function resolveCsvRowsForSprintSync(sprintId, directRows, compressedDatasetBase
 const LOCAL_STORAGE_SPRINTS_KEY = 'epic_sprints_v1'
 const LOCAL_CACHE_SPRINT_KEY_PREFIX = 'epic_v1_sprint_utf16:'
 const LOCAL_STORAGE_SPRINTS_FLUSHED_AT_KEY = 'epic_v1_sprints_flushed_at'
+const LOCAL_STORAGE_CROSS_SQUAD_AUTH_KEY = 'epic_v1_cross_squad_permissions'
 
 function readLastSprintsFlushTimestampMs() {
   try {
@@ -918,6 +919,12 @@ export const useSprintsStore = defineStore('sprints', () => {
                     rehydrateSprintSummaryMetricsInPlace(s)
                   }
                 }
+                if (
+                  s.crossSquadAuthorized === undefined &&
+                  typeof existingLocal?.crossSquadAuthorized === 'boolean'
+                ) {
+                  s.crossSquadAuthorized = existingLocal.crossSquadAuthorized
+                }
                 if (!s.name && s.detectedSprintName && String(s.detectedSprintName).trim()) {
                   s.name = String(s.detectedSprintName).trim()
                 }
@@ -1136,6 +1143,9 @@ export const useSprintsStore = defineStore('sprints', () => {
           velocity: 0
         },
       createdAt: createdAtIso,
+      ...(typeof rawSprint.crossSquadAuthorized === 'boolean'
+        ? { crossSquadAuthorized: rawSprint.crossSquadAuthorized }
+        : {}),
       clickupUrl: validateClickUpAuditUrl(rawSprint.clickupUrl || '').normalizedUrl || '',
       weeklySnapshots: Array.isArray(rawSprint.weeklySnapshots) ? rawSprint.weeklySnapshots : [],
       executiveWeeklySummary: buildInitialExecutiveSummaryForSprint(
@@ -1425,6 +1435,22 @@ export const useSprintsStore = defineStore('sprints', () => {
         for (const id of idsToDelete) {
           localStorage.removeItem(`${LOCAL_CACHE_SPRINT_KEY_PREFIX}${id}`)
         }
+        const rawAuth = localStorage.getItem(LOCAL_STORAGE_CROSS_SQUAD_AUTH_KEY)
+        if (rawAuth) {
+          const parsedAuth = JSON.parse(rawAuth)
+          if (parsedAuth && typeof parsedAuth === 'object' && !Array.isArray(parsedAuth)) {
+            let changedAuth = false
+            for (const key of Object.keys(parsedAuth)) {
+              if (idsToDelete.some((id) => key.endsWith(`::${id}`))) {
+                delete parsedAuth[key]
+                changedAuth = true
+              }
+            }
+            if (changedAuth) {
+              localStorage.setItem(LOCAL_STORAGE_CROSS_SQUAD_AUTH_KEY, JSON.stringify(parsedAuth))
+            }
+          }
+        }
       }
     } catch { }
 
@@ -1504,6 +1530,7 @@ export const useSprintsStore = defineStore('sprints', () => {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(LOCAL_STORAGE_SPRINTS_FLUSHED_AT_KEY, String(flushTimestamp))
         localStorage.removeItem(LOCAL_STORAGE_SPRINTS_KEY)
+        localStorage.removeItem(LOCAL_STORAGE_CROSS_SQUAD_AUTH_KEY)
         const utf16Keys = []
         for (let i = 0; i < localStorage.length; i += 1) {
           const key = localStorage.key(i)

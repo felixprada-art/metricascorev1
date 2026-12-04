@@ -833,6 +833,7 @@ export const useSchemaCatalogStore = defineStore('epicSchemaCatalog', () => {
     availableSprintIds,
 
     // Acciones
+    deactivateActiveSprintContext: clearActiveShallowRefs,
     resetAllIngestionCaches,
     purgeAllPersistedSprintDatasets,
     ingestCsvForSprintCreation,

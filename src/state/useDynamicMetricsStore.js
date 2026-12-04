@@ -893,6 +893,19 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     selectedSprintIdsForComparison.value = []
     multiSprintComparisonSummary.value = null
     isMultiSprintModalOpen.value = false
+    activeMultiSprintChartTab.value = 'burndownComparison'
+    isComputingMultiSprint.value = false
+  }
+
+  /**
+   * Limpia en memoria el contexto activo de métricas del Sprint perteneciente al equipo anterior
+   * sin purgar las cachés indexadas ni las recetas guardadas.
+   */
+  function clearActiveSprintSelectionContext() {
+    advancedMetricsResult.value = null
+    evaluatedCustomMetrics.value = []
+    livePreviewMetricResult.value = null
+    metricsError.value = null
   }
 
   /**
@@ -1459,6 +1472,7 @@ export const useDynamicMetricsStore = defineStore('epicDynamicMetrics', () => {
     // Acciones Multi-Sprint
     toggleSprintSelectionForComparison,
     clearMultiSprintComparisonSelection,
+    clearActiveSprintSelectionContext,
     generateMultiSprintSummaryModal,
     closeMultiSprintSummaryModal,
     analyzeSelectedSprintsWithAdvisor,

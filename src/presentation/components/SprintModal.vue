@@ -153,8 +153,72 @@ const draftSprintId = ref('')
 const wasSavedSuccessfully = ref(false)
 /** Casilla de confirmación cuando el CSV pertenece a otro Squad distinto al Portafolio actual */
 const confirmCrossSquadOverride = ref(false)
+/** Indica si el permiso de carga cruzada fue precargado desde memoria/metadatos de este Sprint */
+const isCrossSquadPermissionRemembered = ref(false)
+/** Indica si el usuario desmarcó manualmente el permiso recordado para revocarlo */
+const wasCrossSquadPermissionRevoked = ref(false)
 /** Metadatos retenidos de carga cruzada en modo prueba para no contaminar áreas en usersStore */
 const confirmedCrossSquadMeta = ref(null)
+
+const CROSS_SQUAD_AUTH_STORAGE_KEY = 'epic_v1_cross_squad_permissions'
+
+function buildCrossSquadAuthKey(projectId, sprintId) {
+  const cleanProj = String(projectId || '').trim()
+  const cleanSprint = String(sprintId || '').trim()
+  if (!cleanProj || !cleanSprint) return ''
+  return `${cleanProj}::${cleanSprint}`
+}
+
+function readCrossSquadAuthMap() {
+  try {
+    if (typeof localStorage === 'undefined') return {}
+    const raw = localStorage.getItem(CROSS_SQUAD_AUTH_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeStoredCrossSquadPermission(projectId, sprintId, authorized) {
+  const key = buildCrossSquadAuthKey(projectId, sprintId)
+  if (!key || typeof localStorage === 'undefined') return
+  try {
+    const currentMap = readCrossSquadAuthMap()
+    const nextMap = { ...currentMap, [key]: Boolean(authorized) }
+    localStorage.setItem(CROSS_SQUAD_AUTH_STORAGE_KEY, JSON.stringify(nextMap))
+  } catch {}
+}
+
+function hasRememberedCrossSquadPermission(projectId, sprintId, sprintMeta = null) {
+  const key = buildCrossSquadAuthKey(projectId, sprintId)
+  const map = readCrossSquadAuthMap()
+  if (key && Object.prototype.hasOwnProperty.call(map, key)) {
+    return map[key] === true
+  }
+  return sprintMeta?.crossSquadAuthorized === true
+}
+
+function handleCrossSquadOverrideChange() {
+  if (!confirmCrossSquadOverride.value && !props.isNew && props.modelValue?.id) {
+    const effectiveProjectId = props.productId || props.modelValue?.productId || ''
+    const hadRemembered =
+      isCrossSquadPermissionRemembered.value ||
+      hasRememberedCrossSquadPermission(
+        effectiveProjectId,
+        props.modelValue.id,
+        props.modelValue
+      )
+    if (hadRemembered) {
+      wasCrossSquadPermissionRevoked.value = true
+      isCrossSquadPermissionRemembered.value = false
+      writeStoredCrossSquadPermission(effectiveProjectId, props.modelValue.id, false)
+    }
+  } else if (confirmCrossSquadOverride.value) {
+    wasCrossSquadPermissionRevoked.value = false
+  }
+}
 /** Decisión explícita de Regla 7 ante tareas ausentes al actualizar un Sprint existente ('keep_previous' | 'remove_missing') */
 const missingTasksDecision = ref('keep_previous')
 /** Controla el desplegable de detalle de filas corruptas omitidas (Regla 5) en modal individual */
@@ -708,6 +772,8 @@ function discardUnsavedDraftDataset() {
   batchProgressIndex.value = 0
   batchGlobalError.value = ''
   confirmCrossSquadOverride.value = false
+  isCrossSquadPermissionRemembered.value = false
+  wasCrossSquadPermissionRevoked.value = false
   confirmedCrossSquadMeta.value = null
   missingTasksDecision.value = 'keep_previous'
   showSingleCorruptRowsDetail.value = false
@@ -740,6 +806,8 @@ watch(
       batchProgressIndex.value = 0
       batchGlobalError.value = ''
       confirmCrossSquadOverride.value = false
+      isCrossSquadPermissionRemembered.value = false
+      wasCrossSquadPermissionRevoked.value = false
       confirmedCrossSquadMeta.value = null
       missingTasksDecision.value = 'keep_previous'
       showSingleCorruptRowsDetail.value = false
@@ -1258,6 +1326,7 @@ async function stageCsvFileForPreIngestion(file) {
   nameError.value = ''
   stagedNameError.value = ''
   confirmCrossSquadOverride.value = false
+  isCrossSquadPermissionRemembered.value = false
   confirmedCrossSquadMeta.value = null
   missingTasksDecision.value = 'keep_previous'
   showSingleCorruptRowsDetail.value = false
@@ -1278,6 +1347,33 @@ async function stageCsvFileForPreIngestion(file) {
       currentSquadId: props.productId,
       currentSquadName: props.projectName
     })
+
+    const hasOfficialCrossSquadMismatch = Boolean(
+      !audit?.isCorruptBlocked &&
+        audit?.squadDetection?.hasMismatch &&
+        !audit?.squadDetection?.isCustomPortfolioTarget
+    )
+    const effectiveProjectId = String(
+      props.productId || props.modelValue?.productId || ''
+    ).trim()
+    const existingSprintId = !props.isNew
+      ? String(props.modelValue?.id || '').trim()
+      : ''
+
+    if (
+      hasOfficialCrossSquadMismatch &&
+      !props.isNew &&
+      existingSprintId &&
+      hasRememberedCrossSquadPermission(
+        effectiveProjectId,
+        existingSprintId,
+        props.modelValue
+      )
+    ) {
+      confirmCrossSquadOverride.value = true
+      isCrossSquadPermissionRemembered.value = true
+      wasCrossSquadPermissionRevoked.value = false
+    }
 
     // Autodetectar Nombre Completo del Sprint y fechas desde columna 'Sprints' (#26) o archivo CSV (incluso si está bloqueado)
     const exactSprintsColumnString = extractExactSprintsColumnString(
@@ -1390,6 +1486,7 @@ function cancelStagedCsv() {
   if (isProcessingCsv.value) return
   pendingPreIngestionReview.value = null
   confirmCrossSquadOverride.value = false
+  isCrossSquadPermissionRemembered.value = false
   confirmedCrossSquadMeta.value = null
   stagedSprintName.value = ''
   stagedNameOrigin.value = ''
@@ -1923,6 +2020,17 @@ async function acceptBatchPreIngestionAndSaveAll() {
           }
         : null
 
+      const batchItemCrossSquadAuthorized = Boolean(
+        item.hasSquadMismatch && confirmBatchCrossSquadOverride.value
+      )
+      if (batchItemCrossSquadAuthorized) {
+        writeStoredCrossSquadPermission(
+          props.productId || props.modelValue?.productId,
+          item.draftSprintId,
+          true
+        )
+      }
+
       batchPayloads.push({
         id: item.draftSprintId,
         name: item.sprintName,
@@ -1960,6 +2068,7 @@ async function acceptBatchPreIngestionAndSaveAll() {
         lastReconciliationSummary: null,
         prunedRows: Array.isArray(workerResult.prunedRows) ? workerResult.prunedRows : null,
         isCrossSquadOverride: Boolean(item.hasSquadMismatch),
+        ...(batchItemCrossSquadAuthorized ? { crossSquadAuthorized: true } : {}),
         detectedOriginSquadName: item.detectedSquadName || '',
         detectedOriginSquadId: item.detectedSquadId || '',
         metrics: {
@@ -2056,6 +2165,7 @@ function removeUploadedCsv() {
   }
   pendingPreIngestionReview.value = null
   confirmCrossSquadOverride.value = false
+  isCrossSquadPermissionRemembered.value = false
   confirmedCrossSquadMeta.value = null
   hydratedCsvBundle.value = null
   parsedSprintHeaderMeta.value = null
@@ -2432,6 +2542,35 @@ function submitSprintForm(openSprintImmediately = false) {
       }
     : props.modelValue?.ingestionAuditSummary || null
 
+  const effectiveProjectId = String(
+    props.productId || props.modelValue?.productId || ''
+  ).trim()
+  const isAuthorizedInThisSave = Boolean(
+    confirmedCrossSquadMeta.value?.isCrossSquadOverride
+  )
+  const previouslyAuthorized =
+    !props.isNew &&
+    Boolean(targetSprintId) &&
+    hasRememberedCrossSquadPermission(
+      effectiveProjectId,
+      targetSprintId,
+      props.modelValue
+    )
+
+  let resolvedCrossSquadAuthorized
+  if (isAuthorizedInThisSave) {
+    resolvedCrossSquadAuthorized = true
+    writeStoredCrossSquadPermission(effectiveProjectId, targetSprintId, true)
+  } else if (wasCrossSquadPermissionRevoked.value) {
+    resolvedCrossSquadAuthorized = false
+    writeStoredCrossSquadPermission(effectiveProjectId, targetSprintId, false)
+  } else if (previouslyAuthorized) {
+    resolvedCrossSquadAuthorized = true
+    writeStoredCrossSquadPermission(effectiveProjectId, targetSprintId, true)
+  } else if (typeof props.modelValue?.crossSquadAuthorized === 'boolean') {
+    resolvedCrossSquadAuthorized = props.modelValue.crossSquadAuthorized
+  }
+
   emit('save', {
     ...props.modelValue,
     id: targetSprintId,
@@ -2490,6 +2629,9 @@ function submitSprintForm(openSprintImmediately = false) {
       : props.modelValue?.lastReconciliationSummary || null,
     prunedRows: hasCsv && Array.isArray(csvBundle.prunedRows) ? csvBundle.prunedRows : null,
     isCrossSquadOverride: Boolean(confirmedCrossSquadMeta.value?.isCrossSquadOverride),
+    ...(typeof resolvedCrossSquadAuthorized === 'boolean'
+      ? { crossSquadAuthorized: resolvedCrossSquadAuthorized }
+      : {}),
     detectedOriginSquadName: confirmedCrossSquadMeta.value?.detectedSquadName || '',
     detectedOriginSquadId: confirmedCrossSquadMeta.value?.detectedSquadId || '',
     metrics: sprintMetricsSummary,
@@ -3255,22 +3397,31 @@ function handleDelete() {
             </p>
           </div>
 
-          <label
-            class="inline-flex cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2 text-xs sm:text-sm font-semibold transition select-none shrink-0"
-            :class="
-              confirmCrossSquadOverride
-                ? 'border-rose-400 bg-rose-500/25 text-white shadow-[0_0_16px_rgba(244,63,94,0.3)]'
-                : 'border-rose-400/55 bg-slate-950/90 text-rose-100 hover:border-rose-400'
-            "
-          >
-            <input
-              v-model="confirmCrossSquadOverride"
-              type="checkbox"
-              :disabled="isProcessingCsv"
-              class="h-4 w-4 rounded border-rose-400 bg-slate-950 text-rose-500 accent-rose-500 cursor-pointer focus:ring-0"
-            />
-            <span>Confirmar carga en este portafolio de todos modos (modo prueba)</span>
-          </label>
+          <div class="flex flex-col items-start xl:items-end gap-1 shrink-0">
+            <label
+              class="inline-flex cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2 text-xs sm:text-sm font-semibold transition select-none shrink-0"
+              :class="
+                confirmCrossSquadOverride
+                  ? 'border-rose-400 bg-rose-500/25 text-white shadow-[0_0_16px_rgba(244,63,94,0.3)]'
+                  : 'border-rose-400/55 bg-slate-950/90 text-rose-100 hover:border-rose-400'
+              "
+            >
+              <input
+                v-model="confirmCrossSquadOverride"
+                type="checkbox"
+                :disabled="isProcessingCsv"
+                class="h-4 w-4 rounded border-rose-400 bg-slate-950 text-rose-500 accent-rose-500 cursor-pointer focus:ring-0"
+                @change="handleCrossSquadOverrideChange"
+              />
+              <span>Confirmar carga en este portafolio de todos modos (modo prueba)</span>
+            </label>
+            <span
+              v-if="isCrossSquadPermissionRemembered && confirmCrossSquadOverride"
+              class="text-[11px] font-medium text-emerald-300/90 px-1"
+            >
+              Permiso de carga cruzada recordado para este sprint
+            </span>
+          </div>
         </div>
 
         <!-- ================================================================ -->

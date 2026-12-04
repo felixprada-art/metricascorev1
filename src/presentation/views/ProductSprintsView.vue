@@ -14,7 +14,7 @@
 
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useRoute, useRouter, RouterLink } from 'vue-router'
+import { useRoute, useRouter, RouterLink, onBeforeRouteLeave } from 'vue-router'
 import {
   Layers,
   ArrowRight,
@@ -1020,36 +1020,31 @@ function handleOpenFullParityFromVerdict() {
   }
 }
 
-watch(productId, () => {
-  metricsStore.clearMultiSprintComparisonSelection()
-  selectedCompareSprintIds.value = []
-  isParityComparatorOpen.value = false
-  parityLeftSprint.value = null
-  parityRightSprint.value = null
-  isParityVerdictModalOpen.value = false
-  activeParityVerdictSummary.value = null
-  isMonthlyAuditModalOpen.value = false
-  monthlyAuditSearch.value = ''
-  hasManualConsolidatedMonthSelection.value = false
-})
+watch(
+  productSprints,
+  (list) => {
+    const validIds = new Set((list || []).map((item) => item.id))
 
-watch(productSprints, (list) => {
-  const validIds = new Set((list || []).map((item) => item.id))
+    const nextMulti = selectedSprintIdsForComparison.value.filter((id) =>
+      validIds.has(id)
+    )
+    if (nextMulti.length !== selectedSprintIdsForComparison.value.length) {
+      selectedSprintIdsForComparison.value = nextMulti
+      if (nextMulti.length < 2 && isMultiSprintModalOpen.value) {
+        metricsStore.closeMultiSprintSummaryModal()
+        multiSprintComparisonSummary.value = null
+      }
+    }
 
-  const nextMulti = selectedSprintIdsForComparison.value.filter((id) =>
-    validIds.has(id)
-  )
-  if (nextMulti.length !== selectedSprintIdsForComparison.value.length) {
-    selectedSprintIdsForComparison.value = nextMulti
-  }
-
-  const nextParity = selectedCompareSprintIds.value.filter((id) =>
-    validIds.has(id)
-  )
-  if (nextParity.length !== selectedCompareSprintIds.value.length) {
-    selectedCompareSprintIds.value = nextParity
-  }
-})
+    const nextParity = selectedCompareSprintIds.value.filter((id) =>
+      validIds.has(id)
+    )
+    if (nextParity.length !== selectedCompareSprintIds.value.length) {
+      selectedCompareSprintIds.value = nextParity
+    }
+  },
+  { immediate: true }
+)
 
 /**
  * Orden 1-based de selección para comparativa Multi-Sprint (2, 3, 4+ Sprints).
@@ -1347,7 +1342,9 @@ async function handleSaveSprint(payload) {
       ? uploadedPrunedRows
       : Array.isArray(sprintDatasetObj?.prunedRows) && sprintDatasetObj.prunedRows.length > 0
         ? sprintDatasetObj.prunedRows
-        : Array.isArray(schemaStore.prunedRows)
+        : sprintPayload.hasCsvDataset &&
+            schemaStore.activeSprintId === savedSprint?.id &&
+            Array.isArray(schemaStore.prunedRows)
           ? schemaStore.prunedRows
           : []
 
@@ -1736,7 +1733,85 @@ function triggerScreenTransition() {
   }, 400)
 }
 
+let preserveActiveSprintOnUnmount = false
+
+function resetTeamSelectionAndTransientState({
+  forceDeactivateSprint = false,
+  syncMonthSelect = false
+} = {}) {
+  metricsStore.clearMultiSprintComparisonSelection()
+  selectedCompareSprintIds.value = []
+  isParityComparatorOpen.value = false
+  parityLeftSprint.value = null
+  parityRightSprint.value = null
+  isParityVerdictModalOpen.value = false
+  activeParityVerdictSummary.value = null
+  activeTab.value = 'all'
+  sprintSearchQuery.value = ''
+  currentPage.value = 1
+  isSprintModalOpen.value = false
+  selectedSprintToEdit.value = null
+  isNewSprint.value = true
+  isRestrictedModalOpen.value = false
+  restrictedSprint.value = null
+  alertModalState.value = {
+    open: false,
+    title: '',
+    message: '',
+    type: 'success'
+  }
+  isMonthlyAuditModalOpen.value = false
+  monthlyAuditSearch.value = ''
+  monthlyAuditDeveloperFilter.value = null
+  lockedMonthlyDeveloper.value = null
+  hasManualConsolidatedMonthSelection.value = false
+  if (syncMonthSelect) {
+    selectedConsolidatedMonthKey.value =
+      sortedConsolidatedMonths.value[0]?.monthKey || ''
+  }
+  hoveredTipId.value = null
+  pinnedTipId.value = null
+  cleanupDrag()
+
+  const activeSid = String(schemaStore.activeSprintId || '').trim()
+  const belongsToCurrentTeam =
+    Boolean(activeSid) &&
+    (productSprints.value || []).some((sp) => sp?.id === activeSid)
+
+  if (forceDeactivateSprint || (activeSid && !belongsToCurrentTeam)) {
+    schemaStore.deactivateActiveSprintContext?.()
+    metricsStore.clearActiveSprintSelectionContext?.()
+  }
+}
+
+// Aislamiento reactivo inmediato al entrar o cambiar de equipo/proyecto en ruta
+watch(
+  productId,
+  (nextId, prevId) => {
+    const isSwitchingTeam = prevId !== undefined && nextId !== prevId
+    resetTeamSelectionAndTransientState({
+      forceDeactivateSprint: isSwitchingTeam,
+      syncMonthSelect: isSwitchingTeam
+    })
+    if (isSwitchingTeam) {
+      triggerScreenTransition()
+    }
+  },
+  { immediate: true }
+)
+
+onBeforeRouteLeave((to) => {
+  const nextProductId = String(to?.params?.productId ?? '').trim()
+  const staysInSameTeam = Boolean(nextProductId && nextProductId === productId.value)
+  preserveActiveSprintOnUnmount = staysInSameTeam
+  resetTeamSelectionAndTransientState({
+    forceDeactivateSprint: !staysInSameTeam,
+    syncMonthSelect: false
+  })
+})
+
 onMounted(() => {
+  preserveActiveSprintOnUnmount = false
   portfolioStore.initRealtimeSubscription()
   sprintsStore.initRealtimeSubscription()
   triggerScreenTransition()
@@ -1747,23 +1822,21 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  resetTeamSelectionAndTransientState({
+    forceDeactivateSprint: !preserveActiveSprintOnUnmount,
+    syncMonthSelect: false
+  })
+  preserveActiveSprintOnUnmount = false
   if (typeof window !== 'undefined') {
     window.removeEventListener('pointerdown', handleGlobalTipPointerDown)
     window.removeEventListener('keydown', handleGlobalTipKeyDown)
   }
 })
 
-// Reacciona si cambia el proyecto en la ruta
-watch(
-  () => route.params.productId,
-  () => {
-    triggerScreenTransition()
-  }
-)
-
 function navigateToSprintMetrics(sprintId) {
   isMobileMenuOpen.value = false
   const targetId = sprintId || 'sprint-08'
+  preserveActiveSprintOnUnmount = true
   if (targetId && schemaStore?.activateSprintDataset) {
     try {
       schemaStore.activateSprintDataset(targetId)
