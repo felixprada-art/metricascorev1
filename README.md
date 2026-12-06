@@ -1526,3 +1526,5 @@ El repositorio utiliza el runner nativo de **Node.js (`node --test tests/*.test.
 | `sprintVisualBadgesAndParityGrouping.test.js` | Limpieza de títulos (`sprintTitleFormatter.js`), etiquetas `<CsvSchemaBadge />` y agrupación por paridad. |
 
 
+#   m e t r i c a s d e m o  
+ 
