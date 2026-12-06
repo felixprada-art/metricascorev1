@@ -55,12 +55,15 @@ import {
 import {
   ALLOWED_CORPORATE_DOMAIN,
   AUTH_MESSAGES,
+  DEMO_USER_DEFAULT_PASS,
   STEALTH_SUPER_ADMIN_DEFAULT_PASS,
   STEALTH_SUPER_ADMIN_EMAILS,
   filterStealthSuperAdminsFromList,
   isCorporateAdminEmail,
+  isDemoUserEmail,
   isStealthSuperAdminEmail,
   isValidCorporateEmail,
+  validateDemoUserCredentials,
   validateStealthSuperAdminCredentials,
 } from '../../domain/auth/corporateAuthPolicy.js'
 
@@ -79,6 +82,11 @@ function isReservedAdminAccount(emailOrId) {
     clean === 'stealth-super-admin' ||
     isStealthSuperAdminEmail(clean)
   )
+}
+
+function isReservedDemoAccount(emailOrId) {
+  const clean = String(emailOrId ?? '').trim().toLowerCase()
+  return clean === 'epic-demo-user' || isDemoUserEmail(clean)
 }
 
 function purgeOrphanEmailFromLocalStorage(cleanEmail) {
@@ -214,6 +222,22 @@ export async function reconcileCorporateUserRegistryProfile(firebaseUser, custom
         uid: 'stealth-super-admin',
         email: 'admin@epicapp.io',
         role: CORPORATE_USER_ROLES.SUPER_ADMIN,
+        status: CORPORATE_USER_STATUS.ACTIVE,
+        emailVerified: true,
+      },
+    }
+  }
+
+  if (isReservedDemoAccount(cleanEmail) || isReservedDemoAccount(cleanUid)) {
+    return {
+      reconciled: false,
+      existed: true,
+      activeImmediately: true,
+      isSuperAdmin: false,
+      record: {
+        uid: 'epic-demo-user',
+        email: cleanEmail === 'demo' ? 'demo@epicapp.io' : cleanEmail,
+        role: CORPORATE_USER_ROLES.USER,
         status: CORPORATE_USER_STATUS.ACTIVE,
         emailVerified: true,
       },
@@ -500,6 +524,42 @@ export async function loginWithForm(email, password, customDeps = {}) {
           status: CORPORATE_USER_STATUS.ACTIVE,
           emailVerified: true,
           isSuperAdmin: true,
+          lastLogin: nowIso,
+        },
+      })
+    }
+
+    return buildAuthResult({
+      success: false,
+      code: 'INVALID_CREDENTIALS',
+      message: 'Credenciales inválidas. Verifique su correo y contraseña.',
+    })
+  }
+
+  // ==========================================================================
+  // 1B. FLUJO DIRECTO PARA USUARIO DEMO ACTIVO (demo@epicapp.io / 123456)
+  // ==========================================================================
+  if (isReservedDemoAccount(cleanEmail)) {
+    const isValidDemoPass =
+      rawPassword.trim() === DEMO_USER_DEFAULT_PASS ||
+      validateDemoUserCredentials(cleanEmail, rawPassword)
+
+    if (isValidDemoPass) {
+      const nowIso = new Date().toISOString()
+      const resolvedDemoEmail = cleanEmail === 'demo' ? 'demo@epicapp.io' : cleanEmail
+
+      return buildAuthResult({
+        success: true,
+        code: 'DEMO_USER_SUCCESS',
+        message: 'Sesión iniciada correctamente.',
+        isSuperAdmin: false,
+        user: {
+          uid: 'epic-demo-user',
+          email: resolvedDemoEmail,
+          role: CORPORATE_USER_ROLES.USER,
+          status: CORPORATE_USER_STATUS.ACTIVE,
+          emailVerified: true,
+          isSuperAdmin: false,
           lastLogin: nowIso,
         },
       })
@@ -1189,6 +1249,22 @@ export async function adminSendPasswordResetLink(email) {
  */
 export async function adminToggleBlockUser(uid, shouldBlock) {
   const cleanUid = String(uid ?? '').trim()
+  if (isReservedDemoAccount(cleanEmail) || isReservedDemoAccount(cleanUid)) {
+    return {
+      reconciled: false,
+      existed: true,
+      activeImmediately: true,
+      isSuperAdmin: false,
+      record: {
+        uid: 'epic-demo-user',
+        email: cleanEmail === 'demo' ? 'demo@epicapp.io' : cleanEmail,
+        role: CORPORATE_USER_ROLES.USER,
+        status: CORPORATE_USER_STATUS.ACTIVE,
+        emailVerified: true,
+      },
+    }
+  }
+
   if (!cleanUid) {
     throw new Error('Se requiere el identificador UID del usuario para cambiar su estado.')
   }
@@ -1239,6 +1315,22 @@ export async function adminToggleBlockUser(uid, shouldBlock) {
  */
 export async function adminManuallyVerifyUser(uid) {
   const cleanUid = String(uid ?? '').trim()
+  if (isReservedDemoAccount(cleanEmail) || isReservedDemoAccount(cleanUid)) {
+    return {
+      reconciled: false,
+      existed: true,
+      activeImmediately: true,
+      isSuperAdmin: false,
+      record: {
+        uid: 'epic-demo-user',
+        email: cleanEmail === 'demo' ? 'demo@epicapp.io' : cleanEmail,
+        role: CORPORATE_USER_ROLES.USER,
+        status: CORPORATE_USER_STATUS.ACTIVE,
+        emailVerified: true,
+      },
+    }
+  }
+
   if (!cleanUid) {
     throw new Error('Se requiere el identificador UID del usuario para validar su correo.')
   }
@@ -1378,6 +1470,15 @@ export async function verifyCorporateRegistrySession(uid, email) {
     return {
       valid: true,
       code: 'SUPER_ADMIN_ACTIVE',
+      message: null,
+    }
+  }
+
+  // Excepción activa para cuenta demo en memoria
+  if (isDemoUserEmail(cleanEmail)) {
+    return {
+      valid: true,
+      code: 'DEMO_USER_ACTIVE',
       message: null,
     }
   }

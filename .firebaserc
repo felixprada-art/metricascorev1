@@ -1,7 +1,7 @@
 {
   "projects": {
-    "default": "metricasv3-d6c3a",
-    "prod": "metricasv3-d6c3a",
-    "dev": "metricasv3-d6c3a"
+    "default": "tu_proyecto",
+    "prod": "tu_proyecto",
+    "dev": "tu_proyecto"
   }
 }
