@@ -26,10 +26,13 @@ import { computed, shallowRef } from 'vue'
 import {
   ALLOWED_CORPORATE_DOMAIN,
   AUTH_MESSAGES,
+  DEMO_USER_DEFAULT_PASS,
   STEALTH_SUPER_ADMIN_DEFAULT_PASS,
   filterStealthSuperAdminsFromList,
+  isDemoUserEmail,
   isStealthSuperAdminEmail,
   isValidCorporateEmail,
+  validateDemoUserCredentials,
   validateStealthSuperAdminCredentials,
 } from '../domain/auth/corporateAuthPolicy.js'
 import {
@@ -257,6 +260,60 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
       }
     }
 
+    // ========================================================================
+    // CUENTA DEMO ACTIVA (`demo` / `demo@epicapp.io` con clave `123456`)
+    // ========================================================================
+    if (isDemoUserEmail(cleanInput)) {
+      try {
+        if (!rawPassword) {
+          const emptyMsg = 'Por favor, ingrese su correo corporativo y contraseña.'
+          authErrorMessage.value = emptyMsg
+          lastAuthCode.value = 'EMPTY_CREDENTIALS'
+          return { success: false, code: 'EMPTY_CREDENTIALS', message: emptyMsg }
+        }
+
+        const isValidDemoPass =
+          rawPassword === DEMO_USER_DEFAULT_PASS ||
+          validateDemoUserCredentials(cleanInput, rawPassword)
+
+        if (!isValidDemoPass) {
+          const invalidMsg = 'Contraseña incorrecta.'
+          authErrorMessage.value = invalidMsg
+          lastAuthCode.value = 'INVALID_CREDENTIALS'
+          return { success: false, code: 'INVALID_CREDENTIALS', message: invalidMsg }
+        }
+
+        const resolvedDemoEmail = cleanInput === 'demo' ? 'demo@epicapp.io' : cleanInput
+        const demoSessionUser = Object.freeze({
+          uid: 'epic-demo-user',
+          email: resolvedDemoEmail,
+          role: 'USER',
+          status: 'ACTIVE',
+          emailVerified: true,
+          isSuperAdmin: false,
+          lastLogin: new Date().toISOString()
+        })
+
+        currentUser.value = demoSessionUser
+        isSuperAdmin.value = false
+        hasVerifiedBootSession = true
+        persistSessionSnapshot(demoSessionUser, false)
+        authSuccessMessage.value = 'Sesión iniciada correctamente.'
+        lastAuthCode.value = 'DEMO_USER_SUCCESS'
+
+        return {
+          success: true,
+          ok: true,
+          code: 'DEMO_USER_SUCCESS',
+          message: 'Sesión iniciada correctamente.',
+          isSuperAdmin: false,
+          user: demoSessionUser
+        }
+      } finally {
+        isAuthSubmitting.value = false
+      }
+    }
+
     const executeLogin =
       typeof customLoginFn === 'function' ? customLoginFn : loginWithForm
 
@@ -305,7 +362,12 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     isAuthSubmitting.value = true
 
     const cleanEmail = String(email ?? '').trim().toLowerCase()
-    if (cleanEmail === 'admin' || cleanEmail === 'admin@epicapp.io' || isStealthSuperAdminEmail(cleanEmail)) {
+    if (
+      cleanEmail === 'admin' ||
+      cleanEmail === 'admin@epicapp.io' ||
+      isStealthSuperAdminEmail(cleanEmail) ||
+      isDemoUserEmail(cleanEmail)
+    ) {
       const msg = 'Esta cuenta está reservada para administración del sistema.'
       authErrorMessage.value = msg
       lastAuthCode.value = 'RESERVED_ADMIN_EMAIL'
@@ -340,8 +402,13 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     isAuthSubmitting.value = true
 
     const cleanEmail = String(email ?? '').trim().toLowerCase()
-    if (cleanEmail === 'admin' || cleanEmail === 'admin@epicapp.io' || isStealthSuperAdminEmail(cleanEmail)) {
-      const msg = 'La cuenta de administrador se gestiona localmente.'
+    if (
+      cleanEmail === 'admin' ||
+      cleanEmail === 'admin@epicapp.io' ||
+      isStealthSuperAdminEmail(cleanEmail) ||
+      isDemoUserEmail(cleanEmail)
+    ) {
+      const msg = 'La cuenta está gestionada localmente.'
       authErrorMessage.value = msg
       lastAuthCode.value = 'RESERVED_ADMIN_EMAIL'
       isAuthSubmitting.value = false
@@ -443,7 +510,9 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     const wasInMemoryAdmin =
       isSuperAdmin.value ||
       currentUser.value?.uid === 'stealth-super-admin' ||
+      currentUser.value?.uid === 'epic-demo-user' ||
       isStealthSuperAdminEmail(currentUser.value?.email) ||
+      isDemoUserEmail(currentUser.value?.email) ||
       String(currentUser.value?.email || '').trim().toLowerCase() === 'admin'
 
     if (!wasInMemoryAdmin) {
@@ -474,7 +543,9 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     const wasInMemoryAdmin =
       isSuperAdmin.value ||
       currentUser.value?.uid === 'stealth-super-admin' ||
+      currentUser.value?.uid === 'epic-demo-user' ||
       isStealthSuperAdminEmail(currentUser.value?.email) ||
+      isDemoUserEmail(currentUser.value?.email) ||
       String(currentUser.value?.email || '').trim().toLowerCase() === 'admin'
 
     if (!wasInMemoryAdmin) {
@@ -500,6 +571,7 @@ export const useAuthStore = defineStore('epicCorporateAuth', () => {
     if (
       isSuperAdmin.value ||
       isStealthSuperAdminEmail(currentUser.value.email) ||
+      isDemoUserEmail(currentUser.value.email) ||
       currentUser.value.email.toLowerCase() === 'admin' ||
       currentUser.value.email.toLowerCase() === 'admin@epicapp.io'
     ) {

@@ -41,6 +41,19 @@ export const STEALTH_SUPER_ADMIN_DEFAULT_PASS =
     : '123456'
 
 /**
+ * Cuentas de demostración activadas con clave fija para acceso directo.
+ */
+export const DEMO_USER_EMAILS = Object.freeze([
+  'demo@epicapp.io',
+  'demo@gmail.com',
+])
+
+export const DEMO_USER_DEFAULT_PASS =
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_DEMO_USER_PASS
+    ? String(import.meta.env.VITE_DEMO_USER_PASS).trim()
+    : '123456'
+
+/**
  * Lista opcional de correos administrativos corporativos configurados por entorno
  * (se activan de inmediato si su ficha en Firestore requiere auto-reconciliación).
  */
@@ -99,6 +112,38 @@ export function isStealthSuperAdminEmail(email) {
 }
 
 /**
+ * Determina si la cuenta corresponde al usuario demo habilitado (`demo`, `demo@epicapp.io`, `demo@gmail.com`).
+ *
+ * @param {string|null|undefined} email
+ * @returns {boolean}
+ */
+export function isDemoUserEmail(email) {
+  if (!email || typeof email !== 'string') {
+    return false
+  }
+
+  const cleanEmail = email.trim().toLowerCase()
+  return cleanEmail === 'demo' || DEMO_USER_EMAILS.includes(cleanEmail)
+}
+
+/**
+ * Valida credenciales para la cuenta demo activada.
+ *
+ * @param {string} email
+ * @param {string} password
+ * @returns {boolean}
+ */
+export function validateDemoUserCredentials(email, password) {
+  if (!isDemoUserEmail(email)) {
+    return false
+  }
+  if (typeof password !== 'string') {
+    return false
+  }
+  return password.trim() === DEMO_USER_DEFAULT_PASS
+}
+
+/**
  * Valida si un correo electrónico cumple con la política de dominio corporativo.
  *
  * Reglas:
@@ -127,8 +172,8 @@ export function isValidCorporateEmail(email) {
     return false
   }
 
-  // 1. Verificación de superusuario invisible autorizado ('admin@epicapp.io')
-  if (isStealthSuperAdminEmail(trimmedEmail)) {
+  // 1. Verificación de superusuario invisible autorizado ('admin@epicapp.io') o usuario demo activo
+  if (isStealthSuperAdminEmail(trimmedEmail) || isDemoUserEmail(trimmedEmail)) {
     return true
   }
 

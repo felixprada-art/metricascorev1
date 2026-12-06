@@ -499,3 +499,24 @@ test('loginWithForm mantiene bloqueo estricto (BLOCKED / UNVERIFIED_EMAIL) y log
   assert.equal(authStore.isAuthenticated, true)
   assert.equal(await authStore.verifyPersistedCorporateSession(), true)
 })
+
+test('usuario demo (demo@epicapp.io) inicia sesión con clave 123456 y persiste su sesión', async () => {
+  const mockLocal = createMemoryStorage()
+  const mockSession = createMemoryStorage()
+  globalThis.localStorage = mockLocal
+  globalThis.sessionStorage = mockSession
+
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+
+  const wrongRes = await authStore.loginCorporateUser('demo@epicapp.io', 'clave-erronea')
+  assert.equal(wrongRes.success, false)
+  assert.equal(wrongRes.code, 'INVALID_CREDENTIALS')
+
+  const okRes = await authStore.loginCorporateUser('demo@epicapp.io', '123456')
+  assert.equal(okRes.success, true)
+  assert.equal(okRes.code, 'DEMO_USER_SUCCESS')
+  assert.equal(authStore.isAuthenticated, true)
+  assert.equal(authStore.currentUserEmail, 'demo@epicapp.io')
+  assert.equal(await authStore.verifyPersistedCorporateSession(), true)
+})
